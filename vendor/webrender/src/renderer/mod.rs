@@ -1016,6 +1016,11 @@ impl Renderer {
                                 None,
                                 0,
                             ).ok();
+                        } else if !prev_doc.frame.has_been_rendered {
+                            // local patch: this frame is never drawn, and the next one tells
+                            // only what changed since it: all of it is drawn, or what this one
+                            // changed stays off the screen.
+                            self.force_redraw = true;
                         }
 
                         Some(prev_doc.frame.allocator_memory)
