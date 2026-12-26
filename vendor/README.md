@@ -187,7 +187,7 @@ What each one changes:
 - The `viewBox` of a copied `<svg>` (svg/svgsvgelement.rs).
 - `document.fonts` says which fonts came, and has `check()` (dom/css/fontfaceset.rs).
 - `document.open()` leaves the clock of animations alone (dom/document/document.rs).
-- A document that a script makes, with DOMParser or createHTMLDocument(), is not told to the app as a page that loads (dom/document/document.rs): the tab seemed to load forever.
+- A document that a script makes, with DOMParser or createHTMLDocument(), and a `<body>` that comes after the load are not told to the app as a page that loads (dom/document/document.rs, and `set_load_status` in servo's webview.rs): the tab seemed to load forever.
 - The Cache API, kept in memory (dom/serviceworker/cache.rs, cachestorage.rs).
 - A canvas drawn before it is in the page (htmlcanvaselement.rs).
 - Shared workers end with the engine (dom/workers/sharedworker.rs, engine/handle.rs).

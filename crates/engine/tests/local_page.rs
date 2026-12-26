@@ -810,13 +810,14 @@ impl Engine {
         self.browser.send(Command::Close { tab });
     }
 
-    /// The documents that a script makes are not a page that loads.
+    /// The documents and the bodies that a script makes are not a page that loads.
     fn makes_documents(&self, tab: TabId) {
         self.open(tab, "data:text/html,<title>before</title>");
         self.eval(
             tab,
-            "new DOMParser().parseFromString('<p>x', 'text/html'); document.implementation.createHTMLDocument('y'); \
-             setTimeout(() => document.title = 'after', 500); ''",
+            "setTimeout(() => { new DOMParser().parseFromString('<p>x', 'text/html'); \
+             document.implementation.createHTMLDocument('y'); document.body = document.createElement('body'); \
+             document.write('z') }, 200); setTimeout(() => document.title = 'after', 700); ''",
         );
         self.until("the title", |event| match event {
             Event::Load { state, .. } => panic!("a load is told: {state:?}"),

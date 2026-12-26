@@ -93,7 +93,8 @@ impl Shell {
                 cx.notify();
             })));
         }
-        row.child(button("clear-no", "Cancel", false, &p).on_click(cx.listener(|this, _, _, cx| {
+        // "Cancel" is where "Clear…" was: a double click there deletes nothing.
+        row.flex_row_reverse().child(button("clear-no", "Cancel", false, &p).on_click(cx.listener(|this, _, _, cx| {
             this.clearing = None;
             cx.notify();
         })))

@@ -155,7 +155,7 @@ fn tab_of(event: &Event) -> Option<TabId> {
         | Date { tab, .. } | Color { tab, .. } | Files { tab, .. } | Inspected { tab, .. } | Failed { tab, .. }
         | Icon { tab, .. } | Hover { tab, .. } | Security { tab, .. } | Found { tab, .. } | Fullscreen { tab, .. }
         | Audible { tab, .. } | Download { tab, .. } | Dialog { tab, .. }
-        | Menu { tab, .. } | SignIn { tab, .. } | Certificate { tab, .. } | Permission { tab, .. }
+        | Menu { tab, .. } | SignIn { tab, .. } | Certificate { tab, .. } | Permission { tab, .. } | NoPlayer { tab }
         | Evaluated { tab, .. } => Some(*tab),
         _ => None,
     }

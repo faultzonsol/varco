@@ -339,7 +339,10 @@ impl WebView {
     }
 
     pub(crate) fn set_load_status(self, new_value: LoadStatus) {
-        if self.inner().load_status == new_value {
+        // local patch: a `<body>` that comes after the page has loaded, from a script (`document.body = …`,
+        // `document.write()`) or in a document that it makes, is not a page that loads.
+        let late = new_value == LoadStatus::HeadParsed && self.inner().load_status != LoadStatus::Started;
+        if late || self.inner().load_status == new_value {
             return;
         }
         self.inner_mut().load_status = new_value;
