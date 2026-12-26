@@ -24,10 +24,9 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
-    # One at a time, and what has begun ends: a build is long.
     concurrency:
       group: linux-${{ github.ref }}
-      cancel-in-progress: false
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v5
       - name: room on the disk
@@ -48,7 +47,7 @@ jobs:
         run: |
           df --output=used -m / | tail -1 > disk
           (while sleep 5; do free -m | awk '/^Mem/ {print $3}'; done > memory) &
-          cargo test --locked -p varco-api -p media-source -p varco-engine --no-run 2>&1 | tee log
+          cargo build --locked --keep-going --all-targets -p varco-api -p media-source -p varco-engine 2>&1 | tee log
           kill %1
           echo "::notice::the build took $(sort -n memory | tail -1) MB of memory at most and $(($(df --output=used -m / | tail -1) - $(cat disk))) MB of disk, on $(nproc) cores"
       - name: tests
@@ -58,6 +57,8 @@ jobs:
           # Speakers that nobody hears.
           echo 'pcm.!default { type null }' > ~/.asoundrc
           xvfb-run -a -s "-screen 0 1920x1080x24" cargo test --locked -p varco-engine --test local_page -- --ignored 2>&1 | tee log
+      - name: an app with a page in it
+        run: cargo build --locked -p varco-example 2>&1 | tee log
       - name: what went wrong
         if: failure()
         run: &wrong |
@@ -76,7 +77,7 @@ jobs:
     timeout-minutes: 240
     concurrency:
       group: windows-${{ github.ref }}
-      cancel-in-progress: false
+      cancel-in-progress: true
     env:
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
       # The C++ library of these machines wants a newer Clang than theirs: its own switch lets it read the headers.
@@ -89,7 +90,7 @@ jobs:
           cache-on-failure: true
       - name: build
         run: |
-          cargo test --locked -p varco-api -p media-source -p varco-engine --no-run 2>&1 | tee log
+          cargo build --locked --keep-going --all-targets -p varco-api -p media-source -p varco-engine 2>&1 | tee log
       - name: tests
         run: cargo test --locked -p varco-api -p media-source -p varco-engine 2>&1 | tee log
       # The machines have no graphics card: Mesa draws, beside the program. And the fonts and the FFmpeg of
@@ -118,6 +119,8 @@ jobs:
         env:
           GALLIUM_DRIVER: llvmpipe
         run: cargo test --locked -p varco-engine --test local_page -- --ignored 2>&1 | tee log
+      - name: an app with a page in it
+        run: cargo build --locked -p varco-example 2>&1 | tee log
       - name: what went wrong
         if: failure()
         run: *wrong
@@ -127,7 +130,7 @@ jobs:
     timeout-minutes: 90
     concurrency:
       group: macos-${{ github.ref }}
-      cancel-in-progress: false
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v5
       - run: rustup show active-toolchain || rustup toolchain install

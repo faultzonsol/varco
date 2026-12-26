@@ -9,6 +9,7 @@ Work in progress: the engine and the browser's window are here, and have not run
 | --- | --- |
 | `crates/engine` | `varco-engine`: Servo on a thread of its own. Commands go in, events and pictures of the page come out; no GUI toolkit is needed. On macOS it goes through the system's WebKit. |
 | `crates/view` | `varco-view`: a page as a [GPUI](https://www.gpui.rs) view, for the window of any GPUI app. |
+| `crates/example` | `varco-example`: the smallest GPUI app with a page in it. |
 | `crates/window` | `varco-window`: the browser, its tabs, address field, history, downloads and settings. |
 | `crates/api` | `varco-api`: those commands, events and pictures, without the engine. |
 | `crates/media-source` | `media-source`: what a page's `MediaSource` holds, for the engine's player. |
@@ -56,6 +57,9 @@ for what in incoming {
     }
 }
 ```
+
+An app made with GPUI (`gpui-kit` 0.7.1) takes `varco-view` too, which draws the page and gives it the pointer, the keys
+and the dialogs: [`crates/example`](crates/example/src/main.rs) is a whole app with it.
 
 No `[patch]` is needed. Two things to know: Servo sets the program's global allocator, so an app can't set another, and
 on Linux the engine uses the system's FreeType.

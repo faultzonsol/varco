@@ -13343,6 +13343,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "varco-example"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "varco-engine",
+ "varco-view",
+]
+
+[[package]]
 name = "varco-view"
 version = "0.1.0"
 dependencies = [
