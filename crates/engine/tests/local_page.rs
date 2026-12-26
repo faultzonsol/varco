@@ -579,7 +579,10 @@ impl Engine {
     fn hold(&self, tab: TabId, from: (f32, f32), to: (f32, f32), milliseconds: u64) {
         let end = Instant::now() + Duration::from_secs(5);
         while !self.pictures.borrow().get(&tab).is_some_and(|picture| picture.bgra.iter().any(|byte| *byte != 255)) {
-            let left = end.checked_duration_since(Instant::now()).expect("the page is drawn");
+            let left = end.checked_duration_since(Instant::now()).unwrap_or_else(|| {
+                let size = self.pictures.borrow().get(&tab).map(|picture| (picture.width, picture.height));
+                panic!("nothing is drawn in the page: {size:?}, {:?}", self.try_eval(tab, "document.documentElement.outerHTML.slice(0, 200)"))
+            });
             if let Ok(Incoming::Frame(frame)) = self.rx.recv_timeout(left) {
                 self.shown(&frame);
             }
@@ -1776,6 +1779,18 @@ fn clicks_in_an_iframe_and_webdriver() {
     })
     .expect("start");
     let engine = Engine { browser, rx, pictures: RefCell::default() };
+
+    // What Firefox answered in small_pages.json is with the fonts of a Linux: before anything is written.
+    #[cfg(windows)]
+    {
+        engine.until("ready", |event| matches!(event, Event::Ready).then_some(()));
+        let mut prefs = servo::prefs::get().clone();
+        prefs.fonts_default = "DejaVu Serif".into();
+        prefs.fonts_serif = "DejaVu Serif".into();
+        prefs.fonts_sans_serif = "DejaVu Sans".into();
+        prefs.fonts_monospace = "DejaVu Sans Mono".into();
+        servo::prefs::set(prefs);
+    }
 
     // A person's tab.
     engine.open(1, &url);
