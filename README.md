@@ -68,10 +68,10 @@ on Linux the engine uses the system's FreeType.
 ## Test
 
 The page tests open small pages in the engine and compare them with what Firefox does. They need a display and OpenGL,
-the DejaVu and Liberation fonts, and `ffmpeg`:
+the DejaVu, Liberation and Symbola fonts, and `ffmpeg`:
 
 ```sh
-sudo apt install xvfb ffmpeg fonts-dejavu fonts-liberation
+sudo apt install xvfb ffmpeg fonts-dejavu fonts-liberation fonts-symbola
 xvfb-run -a cargo test -p varco-engine --test local_page -- --ignored
 ```
 

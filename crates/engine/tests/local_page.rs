@@ -466,8 +466,10 @@ struct Engine {
 
 impl Engine {
     /// Frames acknowledged, until `found` answers.
+    #[track_caller]
     fn until<T>(&self, what: &str, mut found: impl FnMut(&Event) -> Option<T>) -> T {
         let end = Instant::now() + Duration::from_secs(20);
+        let mut others = Vec::new();
         while let Some(left) = end.checked_duration_since(Instant::now()) {
             match self.rx.recv_timeout(left) {
                 Ok(Incoming::Frame(frame)) => self.shown(&frame),
@@ -475,12 +477,13 @@ impl Engine {
                     if let Some(value) = found(&event) {
                         return value;
                     }
+                    others.push(format!("{event:?}").chars().take(160).collect::<String>());
                 }
                 Ok(Incoming::Exited(why)) => panic!("{why}"),
                 Err(_) => break,
             }
         }
-        panic!("no {what} in 20 s");
+        panic!("no {what} in 20 s, but {others:#?}");
     }
 
     fn shown(&self, frame: &Frame) {
@@ -499,13 +502,15 @@ impl Engine {
         });
     }
 
+    #[track_caller]
     fn eval(&self, tab: TabId, script: &str) -> String {
         self.try_eval(tab, script).expect("the script runs")
     }
 
+    #[track_caller]
     fn try_eval(&self, tab: TabId, script: &str) -> Result<String, String> {
         self.browser.send(Command::Eval { tab, id: 1, script: script.into() });
-        self.until("answer", |event| match event {
+        self.until(&format!("answer to {script}"), |event| match event {
             Event::Evaluated { result, .. } => Some(result.clone()),
             _ => None,
         })
@@ -664,6 +669,7 @@ impl Engine {
     /// The pages of small_pages.json, as in Firefox.
     fn small_pages(&self, dir: &std::path::Path) {
         let pages: Vec<Value> = serde_json::from_str(SMALL_PAGES).unwrap();
+        self.browser.send(Command::ClearData { cookies: true, storage: true, cache: true });
         let mut wrong = Vec::new();
         let served = serve(dir.to_owned());
         for (page, tab) in pages.iter().zip(100..) {
@@ -1315,8 +1321,11 @@ impl Engine {
         self.becomes(tab, "location.search", "?2");
 
         // Name and password: given up, then given.
-        for (with, shown) in [(None, "shut"), (Some(("fox".to_owned(), "den".to_owned())), "open")] {
-            self.browser.send(Command::Navigate { tab, url: format!("{here}/locked") });
+        // Sent there by another host, it is still this one that asks.
+        let away = format!("{}/away/locked", here.replace("127.0.0.1", "localhost"));
+        let there = format!("{here}/locked");
+        for (from, with, shown) in [(away, None, "shut"), (there, Some(("fox".to_owned(), "den".to_owned())), "open")] {
+            self.browser.send(Command::Navigate { tab, url: from });
             let (id, host, proxy) = self.until("sign-in", |event| match event {
                 Event::SignIn { id, host, proxy, .. } => Some((*id, host.clone(), *proxy)),
                 _ => None,
@@ -1536,6 +1545,9 @@ impl Engine {
             assert_eq!(state, DownloadState::Done);
             let kept = std::fs::read_to_string(&path).unwrap();
             assert_eq!(kept.len() as u64, received);
+            // Windows knows that it came from the web.
+            #[cfg(windows)]
+            assert!(std::fs::read_to_string(format!("{}:Zone.Identifier", path.display())).unwrap().contains("ZoneId=3"));
             assert!(!dir.join(format!("{name}.part")).exists());
             kept
         };
@@ -1669,6 +1681,9 @@ impl Engine {
             self.becomes(tab, "String(window.kept)", "1");
         };
         let has = |tab: TabId, what: &str| self.becomes(tab, KEPT, what);
+        // Nothing of the parts before.
+        let forget = || self.browser.send(Command::ClearData { cookies: true, storage: true, cache: true });
+        forget();
         open(tab, false);
         keep(tab, "all");
         open(tab + 1, true);
@@ -1687,13 +1702,14 @@ impl Engine {
         for tab in [tab, tab + 4] {
             self.browser.send(Command::Close { tab });
         }
-        self.browser.send(Command::ClearData { cookies: true, storage: true, cache: true });
+        forget();
         open(tab + 5, false);
         has(tab + 5, "||");
         self.browser.send(Command::Close { tab: tab + 5 });
     }
 
     /// Waits until `script` answers this.
+    #[track_caller]
     fn becomes(&self, tab: TabId, script: &str, wanted: &str) {
         let mut answer = Ok(String::new());
         for _ in 0..100 {

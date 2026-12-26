@@ -73,6 +73,40 @@ pub fn take_failure(webview: WebViewId) -> Option<Failure> {
     failures.as_mut()?.remove(&webview)
 }
 
+/// local patch: the origins whose pages came to each webview, for the app to know that a page is
+/// what its address says: the address comes to it by another way, also before the page.
+static ARRIVED: Mutex<Option<HashMap<WebViewId, HashSet<String>>>> = Mutex::new(None);
+
+pub(crate) fn set_arrived(webview: WebViewId, origin: String, well: bool) {
+    let mut arrived = ARRIVED.lock().unwrap_or_else(|e| e.into_inner());
+    let origins = arrived.get_or_insert_default().entry(webview).or_default();
+    if well {
+        origins.insert(origin);
+    } else {
+        origins.remove(&origin);
+    }
+}
+
+/// Whether a page of `origin` came to `webview`, and the last one was no failure.
+pub fn has_arrived(webview: WebViewId, origin: &str) -> bool {
+    ARRIVED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|arrived| arrived.get(&webview))
+        .is_some_and(|origins| origins.contains(origin))
+}
+
+/// `webview` is closed.
+pub fn forget(webview: WebViewId) {
+    set_automated(webview, false);
+    set_page_on_screen(webview, None);
+    take_failure(webview);
+    take_unshown(webview);
+    let mut arrived = ARRIVED.lock().unwrap_or_else(|e| e.into_inner());
+    arrived.as_mut().map(|arrived| arrived.remove(&webview));
+}
+
 /// local patch: a file the engine can't show, which the app opens with a viewer of its own.
 pub struct Unshown {
     pub url: String,

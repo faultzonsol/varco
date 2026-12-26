@@ -340,8 +340,6 @@ struct TabState {
     /// The page of a certificate that is not good is shown: its host, and the certificate,
     /// empty when it can't be let pass.
     certificate: RefCell<Option<(String, Vec<u8>)>>,
-    /// The address of the page that could not be loaded.
-    failed: RefCell<Option<String>>,
     /// The app was told that this page needs FFmpeg.
     no_player: Cell<bool>,
     /// Servo painted a frame the app hasn't been sent.
@@ -642,9 +640,8 @@ impl Engine {
                 self.automated.remove(&tab);
                 self.sandboxed.remove(&tab);
                 if let Some(t) = self.tabs.remove(&tab) {
-                    script::set_automated(t.webview.id(), false);
+                    script::forget(t.webview.id());
                     sound::mute(t.webview.id(), false);
-                    script::set_page_on_screen(t.webview.id(), None);
                 }
                 if self.private.remove(&tab) && self.private.is_empty() {
                     self.servo.site_data_manager().forget_private();
@@ -1161,7 +1158,6 @@ impl Engine {
             behind: Cell::new(false),
             private: self.private.contains(&tab),
             certificate: RefCell::new(None),
-            failed: RefCell::new(None),
             dirty: Cell::new(false),
             hidden: Cell::new(false),
             in_flight: Cell::new(false),
@@ -1525,12 +1521,14 @@ impl TabDelegate {
     }
 
     /// Whether what the tab shows at `url` came over a connection with a good certificate.
-    fn is_secure(&self, url: &url::Url) -> bool {
+    /// The address can come before the page, or the word that there is none: until then it did not.
+    fn is_secure(&self, webview: WebViewId, url: &url::Url) -> bool {
         let let_pass = url.host_str().is_some_and(|host| {
             certificate_overrides(self.0.private).is_some_and(|all| all.has_override(host))
         });
-        let failed = self.0.failed.borrow().as_deref() == Some(url.as_str());
-        url.scheme() == "https" && !let_pass && !failed
+        url.scheme() == "https"
+            && !let_pass
+            && script::has_arrived(webview, &url.origin().ascii_serialization())
     }
 }
 
@@ -1547,10 +1545,7 @@ impl servo::WebViewDelegate for TabDelegate {
 
     fn notify_url_changed(&self, webview: WebView, url: url::Url) {
         diagnostic(Step::UrlChanged, self.0.id);
-        // The address can come before the word that there is no page there: until then it is
-        // not secure.
-        let known = webview.load_status() != LoadStatus::Started;
-        let secure = known && self.is_secure(&url);
+        let secure = self.is_secure(webview.id(), &url);
         self.send(Event::Url {
             tab: self.0.id,
             url: url.to_string(),
@@ -1571,7 +1566,6 @@ impl servo::WebViewDelegate for TabDelegate {
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
         if status == LoadStatus::Started {
             self.0.certificate.take();
-            self.0.failed.take();
             self.0.no_player.set(false);
         } else if let Some(file) = script::take_unshown(webview.id()) {
             // A file the engine can't show (servoparser's "local patch"): the app opens it, and
@@ -1588,7 +1582,6 @@ impl servo::WebViewDelegate for TabDelegate {
             });
         } else if let Some(failure) = script::take_failure(webview.id()) {
             let (tab, url, reason) = (self.0.id, failure.url, failure.reason);
-            *self.0.failed.borrow_mut() = Some(url.clone());
             self.send(Event::Security { tab, secure: false });
             self.send(if let Some(certificate) = failure.certificate {
                 let host = parse_url(&url)
@@ -1607,13 +1600,10 @@ impl servo::WebViewDelegate for TabDelegate {
                 Event::Failed { tab, url, reason }
             });
         } else {
-            if status == LoadStatus::HeadParsed {
-                self.0.failed.take();
-            }
             if let Some(url) = webview.url() {
                 self.send(Event::Security {
                     tab: self.0.id,
-                    secure: self.is_secure(&url),
+                    secure: self.is_secure(webview.id(), &url),
                 });
             }
         }

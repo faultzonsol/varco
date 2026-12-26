@@ -1589,9 +1589,13 @@ impl ParserContext {
         // then return the result of creating a document for inline content that doesn't have a DOM given
         // navigationParams's navigable, navigationParams's id, navigationParams's navigation timing type,
         // and navigationParams's user involvement.
+        // local patch: the app hears of it too (automation.rs).
+        let window = document.window();
+        if window.is_top_level() && !matches!(error, Some(NetworkError::LoadCancelled)) {
+            let origin = document.url().as_url().origin().ascii_serialization();
+            crate::automation::set_arrived(window.webview_id(), origin, error.is_none());
+        }
         if let Some(error) = error {
-            // local patch: the app hears of it too (automation.rs).
-            let window = document.window();
             if window.is_top_level() && !matches!(error, NetworkError::LoadCancelled) {
                 crate::automation::set_failure(
                     window.webview_id(),

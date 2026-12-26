@@ -39,7 +39,7 @@ jobs:
           sudo apt-get install -y -qq build-essential cmake pkg-config python3 libclang-dev \
             libfontconfig1-dev libfreetype-dev libasound2-dev libx11-dev libxcb1-dev libx11-xcb-dev \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            xvfb libgl1-mesa-dri libegl1 libgles2 ffmpeg fonts-dejavu fonts-liberation
+            xvfb libgl1-mesa-dri libegl1 libgles2 ffmpeg fonts-dejavu fonts-liberation fonts-symbola
       - run: rustup show active-toolchain || rustup toolchain install
       # The crates that are not in the repository, built.
       - uses: Swatinem/rust-cache@v2

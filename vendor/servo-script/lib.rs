@@ -29,8 +29,8 @@ extern crate script_bindings;
 pub(crate) mod conversions;
 mod automation;
 pub use automation::{
-    Failure, Unshown, media_page, open_in_sandbox, popup_sandbox, send_input_of, set_automated,
-    set_page_on_screen, take_failure, take_unshown, want_download,
+    Failure, Unshown, forget, has_arrived, media_page, open_in_sandbox, popup_sandbox,
+    send_input_of, set_automated, set_page_on_screen, take_failure, take_unshown, want_download,
 };
 mod date_picker;
 pub use date_picker::{color_passed, date_picked};
