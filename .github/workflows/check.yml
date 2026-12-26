@@ -4,7 +4,7 @@ name: check
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md", "docs/**", "crates/window/**", "crates/view/**", ".github/workflows/window.yml"]
+    paths-ignore: ["**.md", "docs/**", "crates/window/**", "crates/view/**", ".github/workflows/window.yml", ".github/workflows/browser.yml"]
   pull_request:
   workflow_dispatch:
 

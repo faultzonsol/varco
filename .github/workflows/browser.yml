@@ -1,0 +1,75 @@
+# The browser itself, with the engine, as people run it. Long: by hand, for a version, or when this file changes.
+name: browser
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths: [".github/workflows/browser.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, name: linux-x86_64 }
+          - { os: windows-2025, name: windows-x86_64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 330
+    concurrency:
+      group: browser-${{ matrix.os }}-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v5
+      - name: system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet &
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential cmake pkg-config python3 libclang-dev \
+            libfontconfig1-dev libfreetype-dev libasound2-dev libx11-dev libxcb1-dev libx11-xcb-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
+      - name: where Clang is
+        if: runner.os == 'Windows'
+        run: |
+          echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+          # The C++ library of these machines wants a newer Clang than theirs.
+          echo 'BINDGEN_EXTRA_CLANG_ARGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH' >> "$GITHUB_ENV"
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: build
+        run: cargo build --release --locked -p varco-window 2>&1 | tee log
+      - name: the folder people get
+        run: |
+          mkdir varco
+          cp target/release/varco$([ "$RUNNER_OS" = Windows ] && echo .exe) LICENSE varco/
+          ls -l varco
+      - uses: actions/upload-artifact@v4
+        with:
+          name: varco-${{ matrix.name }}
+          path: varco
+      - name: what went wrong
+        if: failure()
+        run: |
+          say() {
+            text=$(cat)
+            text=${text//'%'/'%25'}
+            text=${text//$'\r'/}
+            echo "::error::${text//$'\n'/'%0A'}"
+          }
+          grep -n -i -A12 '^error\|: error\|: fatal\|panicked at' log | cut -c1-400 | head -c 12000 | say || true
