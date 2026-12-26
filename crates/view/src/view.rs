@@ -177,12 +177,13 @@ impl PageView {
             }),
             cx.on_focus(&focus, window, |this, _, cx| this.send(Command::Focus { tab: this.tab, focused: true }, cx)),
             cx.on_blur(&focus, window, |this, _, cx| this.send(Command::Focus { tab: this.tab, focused: false }, cx)),
-            cx.on_release_in(window, |this, window, cx| {
+            cx.on_release_in(window, |this, window, _| {
                 for image in this.frame.iter().flat_map(|page| page.pieces()).map(|(_, image)| image.clone()).chain(this.retired.drain(..)) {
                     let _ = window.drop_image(image);
                 }
-                Host::unregister(this.tab, cx);
             }),
+            // Not with the images: that one never runs when the window has gone first.
+            cx.on_release(|this, cx| Host::unregister(this.tab, cx)),
         ];
         let url = url.into();
         PageView {
