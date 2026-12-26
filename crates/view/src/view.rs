@@ -1,6 +1,6 @@
 //! The view: a page's picture, and everything the person does on it.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -85,6 +85,10 @@ pub struct PageView {
     zoom: f32,
     loading: bool,
     failure: Option<Failure>,
+    /// The addresses that failed: gone back to, they are tried again.
+    failed: HashSet<String>,
+    /// Back or Forward was asked, and the page is not there yet.
+    moving: bool,
     pub(crate) can_back: bool,
     pub(crate) can_forward: bool,
     opened: bool,
@@ -186,6 +190,8 @@ impl PageView {
             zoom: 1.0,
             loading: true,
             failure: None,
+            failed: HashSet::new(),
+            moving: false,
             can_back: false,
             can_forward: false,
             opened: false,
@@ -293,6 +299,7 @@ impl PageView {
         self.url = self.target.clone();
         self.loading = true;
         self.failure = None;
+        self.moving = false;
         if self.opened {
             self.send(Command::Navigate { tab: self.tab, url: self.target.clone() }, cx);
         } else {
@@ -302,10 +309,12 @@ impl PageView {
     }
 
     pub fn back(&mut self, cx: &mut Context<Self>) {
+        self.moving = true;
         self.send(Command::Back { tab: self.tab }, cx);
     }
 
     pub fn forward(&mut self, cx: &mut Context<Self>) {
+        self.moving = true;
         self.send(Command::Forward { tab: self.tab }, cx);
     }
 
@@ -534,6 +543,16 @@ impl PageView {
             Event::Url { url, .. } => {
                 self.url = url;
                 self.hover = None;
+                // A page that was there comes back as it was, and says nothing of a load.
+                if std::mem::take(&mut self.moving) {
+                    if matches!(self.failure, Some(Failure::Load { .. } | Failure::Certificate { .. })) {
+                        self.failure = None;
+                    }
+                    if self.failure.is_none() && self.failed.remove(&self.url) {
+                        self.loading = true;
+                        self.send(Command::Reload { tab: self.tab }, cx);
+                    }
+                }
                 self.changed(cx);
             }
             Event::Title { title, .. } => {
@@ -548,12 +567,16 @@ impl PageView {
                 self.loading = state != LoadState::Complete;
                 if state == LoadState::Started {
                     self.failure = None;
+                    self.moving = false;
                     // The next page says its own.
                     self.icon = None;
                     self.close_menus();
                     self.drop_asks(window, cx);
                 }
                 if !self.loading {
+                    if self.failure.is_none() && !self.moving {
+                        self.failed.remove(&self.url);
+                    }
                     self.show_blank_soon(cx);
                 }
                 self.changed(cx);
@@ -588,7 +611,10 @@ impl PageView {
                 self.dead = false;
             }
             Event::OpenTab { url, sandbox, background, .. } => cx.emit(PageEvent::OpenTab { url, sandbox, background }),
-            Event::File { url, mime, .. } => cx.emit(PageEvent::File { url, mime }),
+            Event::File { url, mime, back, .. } => {
+                self.moving = back;
+                cx.emit(PageEvent::File { url, mime })
+            }
             Event::Found { current, total, .. } => cx.emit(PageEvent::Found { current, total }),
             Event::NoPlayer { .. } => cx.emit(PageEvent::NoPlayer),
             Event::Fullscreen { on, .. } => cx.emit(PageEvent::Fullscreen(on)),
@@ -632,6 +658,9 @@ impl PageView {
     }
 
     fn fail(&mut self, failure: Failure, cx: &mut Context<Self>) {
+        if let Failure::Load { url, .. } | Failure::Certificate { url, .. } = &failure {
+            self.failed.insert(url.clone());
+        }
         self.failure = Some(failure);
         self.loading = false;
         self.close_menus();

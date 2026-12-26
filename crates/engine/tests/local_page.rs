@@ -1536,6 +1536,7 @@ impl Engine {
             _ => None,
         });
         assert_eq!(told, (format!("{here}/some.pdf"), "application/pdf".into(), true));
+        self.until("the end of its load", |event| matches!(event, Event::Load { state: LoadState::Complete, .. }).then_some(()));
         self.becomes(tab, "location.pathname", "/title.html");
 
         // A list for FFmpeg does not play; a video does, and each kind of sound.

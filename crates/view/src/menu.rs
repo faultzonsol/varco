@@ -227,8 +227,8 @@ impl PageView {
         }
         if groups.is_empty() {
             groups.push(vec![
-                ("Back", "", self.can_back, command(Command::Back { tab })),
-                ("Forward", "", self.can_forward, command(Command::Forward { tab })),
+                ("Back", "", self.can_back, Box::new(|this, cx| this.back(cx))),
+                ("Forward", "", self.can_forward, Box::new(|this, cx| this.forward(cx))),
                 ("Reload", "R", true, command(Command::Reload { tab })),
             ]);
             groups.push(vec![("Select all", "A", true, edit(EditAction::SelectAll))]);

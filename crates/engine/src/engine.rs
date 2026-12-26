@@ -1622,6 +1622,14 @@ impl servo::WebViewDelegate for TabDelegate {
                 mime: file.mime,
                 back,
             });
+            if back {
+                // Nothing more is told of the file's own load.
+                self.send(Event::Load {
+                    tab: self.0.id,
+                    state: LoadState::Complete,
+                });
+                return;
+            }
         } else if let Some(failure) = script::take_failure(webview.id()) {
             let (tab, url, reason) = (self.0.id, failure.url, failure.reason);
             self.send(Event::Security { tab, secure: false });
