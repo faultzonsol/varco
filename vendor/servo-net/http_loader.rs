@@ -181,7 +181,9 @@ impl HttpState {
         self.embedder_proxy
             .send(NetToEmbedderMsg::RequestAuthentication(
                 webview_id,
-                request.url(),
+                // local patch: who asks, and will be told: upstream named the first address,
+                // also when that had sent the browser on to another site.
+                request.current_url(),
                 for_proxy,
                 sender,
             ));

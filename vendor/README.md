@@ -35,6 +35,7 @@ What each one changes:
 - When all cookies are deleted, and when the last private page closes, the connections and TLS sessions go too (resource_thread.rs): a session resumed is the same person for the site, and its certificate is not looked at again. The names and passwords given to servers are not written to the disk.
 - A file of this computer is read for the app, and for a page that is a file itself, not for one of a site; on Windows never from another computer (fetch/methods.rs).
 - Why a site could not be reached is a sentence for the person (reasons.rs).
+- Who asks for a name and a password is the site that will get them, not the one that sent the browser there (http_loader.rs).
 
 ## servo-default-resources 0.9.0
 

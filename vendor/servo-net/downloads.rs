@@ -117,6 +117,15 @@ fn part(path: &Path) -> PathBuf {
     name.into()
 }
 
+/// The mark by which Windows asks before a program that came from the web runs. A disk that has no
+/// place for it (FAT) goes without.
+#[cfg(windows)]
+fn from_the_web(path: &Path) {
+    let mut mark = OsString::from(path);
+    mark.push(":Zone.Identifier");
+    let _ = std::fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n");
+}
+
 impl Writer {
     fn go_to(&mut self, path: PathBuf) {
         if self.over || self.path.is_some() {
@@ -185,6 +194,8 @@ impl Writer {
     fn finish(&mut self) {
         let path = self.path.clone().expect("a download ends in its file");
         let synced = self.file.take().map_or(Ok(()), |file| file.sync_all());
+        #[cfg(windows)]
+        from_the_web(&part(&path));
         if let Err(error) = synced.and_then(|()| std::fs::rename(part(&path), &path)) {
             return self.fail(error.to_string());
         }
