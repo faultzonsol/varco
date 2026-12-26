@@ -201,6 +201,7 @@ version = "0.2"
 optional = true
 
 [dependencies.malloc_size_of]
+path = "../servo-malloc-size-of"
 version = "=0.9.0"
 package = "servo-malloc-size-of"
 
@@ -262,6 +263,7 @@ version = "2.1.2"
 optional = true
 
 [dependencies.script_bindings]
+path = "../servo-script-bindings"
 version = "=0.9.0"
 package = "servo-script-bindings"
 
@@ -270,10 +272,12 @@ version = "1.0.226"
 optional = true
 
 [dependencies.servo-base]
+path = "../servo-base"
 version = "=0.9.0"
 optional = true
 
 [dependencies.servo-constellation-traits]
+path = "../servo-constellation-traits"
 version = "=0.9.0"
 optional = true
 

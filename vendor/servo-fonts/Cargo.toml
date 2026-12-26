@@ -63,6 +63,7 @@ version = "0.22"
 version = "0.12"
 
 [dependencies.fonts_traits]
+path = "../servo-fonts-traits"
 version = "=0.9.0"
 package = "servo-fonts-traits"
 
@@ -104,6 +105,7 @@ version = "0.2"
 version = "0.4.32"
 
 [dependencies.malloc_size_of]
+path = "../servo-malloc-size-of"
 version = "=0.9.0"
 package = "servo-malloc-size-of"
 
@@ -114,6 +116,7 @@ version = "0.1"
 version = "0.9.10"
 
 [dependencies.net_traits]
+path = "../servo-net-traits"
 version = "=0.9.0"
 package = "servo-net-traits"
 
@@ -124,6 +127,7 @@ version = "0.2"
 version = "0.1.0"
 
 [dependencies.paint_api]
+path = "../servo-paint-api"
 version = "=0.9.0"
 package = "servo-paint-api"
 
@@ -137,6 +141,7 @@ features = ["use-std"]
 default-features = false
 
 [dependencies.profile_traits]
+path = "../servo-profile-traits"
 version = "=0.9.0"
 package = "servo-profile-traits"
 
@@ -150,6 +155,7 @@ version = "2.1.2"
 version = "1.0.228"
 
 [dependencies.servo-base]
+path = "../servo-base"
 version = "=0.9.0"
 
 [dependencies.servo-config]
@@ -159,6 +165,7 @@ version = "=0.9.0"
 version = "=0.9.0"
 
 [dependencies.servo-url]
+path = "../servo-url"
 version = "=0.9.0"
 
 [dependencies.servo_arc]
@@ -175,9 +182,11 @@ features = [
 ]
 
 [dependencies.stylo]
+path = "../stylo"
 version = "0.25.0"
 
 [dependencies.stylo_atoms]
+path = "../stylo_atoms"
 version = "0.25.0"
 
 [dependencies.tracing]
@@ -211,12 +220,10 @@ version = "0.70"
 version = "6"
 package = "yeslogic-fontconfig-sys"
 
-[target.'cfg(any(target_os = "android",target_env = "ohos"))'.dependencies.freetype-sys]
-version = "0.23"
-features = ["bundled"]
-
+# local patch: a program has one `freetype-sys`, and the app's own toolkit may ask for an older one. What
+# is used here is in all of these.
 [target.'cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies.freetype-sys]
-version = "0.23"
+version = ">=0.20, <0.24"
 
 [target.'cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies.harfbuzz-sys]
 version = "0.8"

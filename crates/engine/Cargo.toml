@@ -17,18 +17,30 @@ cpal = "0.18"
 # the main thread on macOS (the app's): Servo is on Linux and Windows only.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 # subtlecrypto: crypto.subtle, which every browser has.
-servo = { version = "0.9", features = ["webgl", "subtlecrypto"] }
+# And Servo's defaults but for a FreeType of its own (`bundled_freetype`): the system's, which an app's
+# toolkit uses too.
+servo = { path = "../../vendor/servo", default-features = false, features = [
+    "aws-lc-rs",
+    "baked-in-resources",
+    "clipboard",
+    "default_tooling",
+    "harfrust",
+    "js_jit",
+    "multiprocess",
+    "subtlecrypto",
+    "webgl",
+] }
 # The vendored one: which tabs an agent drives (`navigator.webdriver`).
-servo-script = "0.9"
+servo-script = { path = "../../vendor/servo-script" }
 winit = "0.30"
 dpi = "0.1"
 euclid = "0.22"
 url = "2"
 # The pages' player (src/media.rs): the same versions Servo is built with.
-servo-base = "=0.9.0"
-servo-media = "=0.9.0"
-servo-media-dummy = "=0.9.0"
-servo-malloc-size-of = "=0.9.0"
+servo-base = { path = "../../vendor/servo-base" }
+servo-media = { path = "../../vendor/servo-media" }
+servo-media-dummy = { path = "../../vendor/servo-media-dummy" }
+servo-malloc-size-of = { path = "../../vendor/servo-malloc-size-of" }
 media-source.workspace = true
 # FFmpeg's pictures to the page's (src/mse.rs); the version Servo's tree has.
 yuv = "0.8"

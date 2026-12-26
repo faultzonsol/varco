@@ -52,6 +52,7 @@ default-features = false
 version = "0.4.32"
 
 [dependencies.malloc_size_of]
+path = "../servo-malloc-size-of"
 version = "=0.9.0"
 package = "servo-malloc-size-of"
 
@@ -63,6 +64,7 @@ version = "1.0.228"
 features = ["derive"]
 
 [dependencies.servo-base]
+path = "../servo-base"
 version = "=0.9.0"
 
 [dependencies.webrender_api]

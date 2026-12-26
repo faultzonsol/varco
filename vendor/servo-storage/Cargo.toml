@@ -43,6 +43,7 @@ version = "0.2"
 version = "0.4.32"
 
 [dependencies.malloc_size_of]
+path = "../servo-malloc-size-of"
 version = "=0.9.0"
 package = "servo-malloc-size-of"
 
@@ -50,6 +51,7 @@ package = "servo-malloc-size-of"
 version = "0.1"
 
 [dependencies.net_traits]
+path = "../servo-net-traits"
 version = "=0.9.0"
 package = "servo-net-traits"
 
@@ -59,6 +61,7 @@ features = ["use-std"]
 default-features = false
 
 [dependencies.profile_traits]
+path = "../servo-profile-traits"
 version = "=0.9.0"
 package = "servo-profile-traits"
 
@@ -84,15 +87,18 @@ version = "0.8.0"
 version = "1.0.228"
 
 [dependencies.servo-base]
+path = "../servo-base"
 version = "=0.9.0"
 
 [dependencies.servo-config]
 version = "=0.9.0"
 
 [dependencies.servo-url]
+path = "../servo-url"
 version = "=0.9.0"
 
 [dependencies.storage_traits]
+path = "../servo-storage-traits"
 version = "=0.9.0"
 package = "servo-storage-traits"
 
@@ -107,10 +113,12 @@ features = [
 ]
 
 [dev-dependencies.profile]
+path = "../servo-profile"
 version = "=0.9.0"
 package = "servo-profile"
 
 [dev-dependencies.servo-default-resources]
+path = "../servo-default-resources"
 version = "=0.9.0"
 
 [dev-dependencies.url]

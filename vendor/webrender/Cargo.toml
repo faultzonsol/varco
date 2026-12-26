@@ -47,7 +47,8 @@ debugger = [
     "api/debugger",
     "capture",
 ]
-default = ["static_freetype"]
+# local patch: not `static_freetype`, which asks for one version of `freetype-sys`. servo-fonts links FreeType.
+default = []
 display_list_stats = ["api/display_list_stats"]
 dynamic_freetype = ["glyph_rasterizer/dynamic_freetype"]
 gecko = [

@@ -56,6 +56,7 @@ version = "0.5"
 version = "0.3"
 
 [dependencies.embedder_traits]
+path = "../servo-embedder-traits"
 version = "=0.9.0"
 package = "servo-embedder-traits"
 
@@ -85,6 +86,7 @@ version = "0.23"
 version = "0.4.32"
 
 [dependencies.malloc_size_of]
+path = "../servo-malloc-size-of"
 version = "=0.9.0"
 package = "servo-malloc-size-of"
 
@@ -98,6 +100,7 @@ version = "0.3.13"
 version = "0.2"
 
 [dependencies.paint_api]
+path = "../servo-paint-api"
 version = "=0.9.0"
 package = "servo-paint-api"
 
@@ -109,10 +112,12 @@ features = ["serde"]
 version = "2.3"
 
 [dependencies.pixels]
+path = "../servo-pixels"
 version = "=0.9.0"
 package = "servo-pixels"
 
 [dependencies.profile_traits]
+path = "../servo-profile-traits"
 version = "=0.9.0"
 package = "servo-profile-traits"
 
@@ -147,12 +152,14 @@ version = "0.11"
 version = "3.13"
 
 [dependencies.servo-base]
+path = "../servo-base"
 version = "=0.9.0"
 
 [dependencies.servo-config]
 version = "=0.9.0"
 
 [dependencies.servo-url]
+path = "../servo-url"
 version = "=0.9.0"
 
 [dependencies.servo_arc]
@@ -178,6 +185,7 @@ features = [
 version = "0.70"
 
 [dev-dependencies.servo-default-resources]
+path = "../servo-default-resources"
 version = "=0.9.0"
 
 [lints.clippy]

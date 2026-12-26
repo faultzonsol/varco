@@ -70,6 +70,7 @@ version = "1.0"
 version = "0.6.0"
 
 [dependencies.stylo_atoms]
+path = "../stylo_atoms"
 version = "0.25.0"
 optional = true
 

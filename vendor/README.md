@@ -1,8 +1,12 @@
 # Servo's crates, with our changes
 
-These are the published crates of [Servo](https://servo.org) 0.9.0 and of what it is built on, each with changes of
-ours that upstream does not have yet. In the code a change is marked `local patch`, and `git log -p` shows it against
-the crate as published. Each crate keeps its own licence.
+These are the published crates of [Servo](https://servo.org) 0.9.0 and of what it is built on. Some have changes of
+ours that upstream does not have yet, listed below: in the code a change is marked `local patch`, and `git log -p`
+shows it against the crate as published. Each crate keeps its own licence.
+
+The crates not listed are here as published but for their `Cargo.toml`. They stand between the changed ones and the
+engine, and all of them find each other by path: Cargo ignores the `[patch]` section of a dependency, so an app would
+otherwise get the plain ones. This way it depends on `varco-engine` and patches nothing.
 
 What each one changes:
 
@@ -133,6 +137,7 @@ What each one changes:
 
 ## servo-fonts 0.9.0
 
+- It takes the `freetype-sys` that the rest of the program uses, from 0.20 to 0.23, and webrender asks for none of its own.
 - Asks fontconfig for the equivalent of a family which is not installed (Arial, Helvetica: platform/freetype/font_list.rs).
 - A shaped word can be cut between two characters (glyph.rs), and the Nimbus fonts have the ascent they are drawn with (platform/freetype/font.rs).
 - Which fonts of `@font-face` rules came and which did not (font_context.rs).

@@ -37,6 +37,7 @@ version = "1.0"
 features = ["serde"]
 
 [dependencies.embedder_traits]
+path = "../servo-embedder-traits"
 version = "=0.9.0"
 package = "servo-embedder-traits"
 
@@ -44,6 +45,7 @@ package = "servo-embedder-traits"
 version = "1.4"
 
 [dependencies.malloc_size_of]
+path = "../servo-malloc-size-of"
 version = "=0.9.0"
 package = "servo-malloc-size-of"
 
@@ -51,10 +53,12 @@ package = "servo-malloc-size-of"
 version = "0.1"
 
 [dependencies.net_traits]
+path = "../servo-net-traits"
 version = "=0.9.0"
 package = "servo-net-traits"
 
 [dependencies.profile_traits]
+path = "../servo-profile-traits"
 version = "=0.9.0"
 package = "servo-profile-traits"
 
@@ -62,9 +66,11 @@ package = "servo-profile-traits"
 version = "1.0.228"
 
 [dependencies.servo-base]
+path = "../servo-base"
 version = "=0.9.0"
 
 [dependencies.servo-url]
+path = "../servo-url"
 version = "=0.9.0"
 
 [dependencies.uuid]

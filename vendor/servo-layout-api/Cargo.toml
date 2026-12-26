@@ -46,6 +46,7 @@ version = "0.1.14"
 version = "2.11"
 
 [dependencies.embedder_traits]
+path = "../servo-embedder-traits"
 version = "=0.9.0"
 package = "servo-embedder-traits"
 
@@ -53,6 +54,7 @@ package = "servo-embedder-traits"
 version = "0.22"
 
 [dependencies.fonts]
+path = "../servo-fonts"
 version = "=0.9.0"
 package = "servo-fonts"
 
@@ -66,6 +68,7 @@ version = "0.2"
 version = "0.4.32"
 
 [dependencies.malloc_size_of]
+path = "../servo-malloc-size-of"
 version = "=0.9.0"
 package = "servo-malloc-size-of"
 
@@ -73,10 +76,12 @@ package = "servo-malloc-size-of"
 version = "0.1"
 
 [dependencies.net_traits]
+path = "../servo-net-traits"
 version = "=0.9.0"
 package = "servo-net-traits"
 
 [dependencies.paint_api]
+path = "../servo-paint-api"
 version = "=0.9.0"
 package = "servo-paint-api"
 
@@ -85,10 +90,12 @@ version = "0.12"
 features = ["serde"]
 
 [dependencies.pixels]
+path = "../servo-pixels"
 version = "=0.9.0"
 package = "servo-pixels"
 
 [dependencies.profile_traits]
+path = "../servo-profile-traits"
 version = "=0.9.0"
 package = "servo-profile-traits"
 
@@ -96,6 +103,7 @@ package = "servo-profile-traits"
 version = "2.1.2"
 
 [dependencies.script_traits]
+path = "../servo-script-traits"
 version = "=0.9.0"
 package = "servo-script-traits"
 
@@ -106,21 +114,26 @@ version = "0.43.0"
 version = "1.0.228"
 
 [dependencies.servo-background-hang-monitor-api]
+path = "../servo-background-hang-monitor-api"
 version = "=0.9.0"
 
 [dependencies.servo-base]
+path = "../servo-base"
 version = "=0.9.0"
 
 [dependencies.servo-url]
+path = "../servo-url"
 version = "=0.9.0"
 
 [dependencies.servo_arc]
 version = "0.6.0"
 
 [dependencies.stylo]
+path = "../stylo"
 version = "0.25.0"
 
 [dependencies.stylo_traits]
+path = "../stylo_traits"
 version = "0.25.0"
 
 [dependencies.uuid]
@@ -134,6 +147,7 @@ features = [
 version = "0.70"
 
 [dev-dependencies.fonts]
+path = "../servo-fonts"
 version = "=0.9.0"
 features = ["harfrust"]
 package = "servo-fonts"

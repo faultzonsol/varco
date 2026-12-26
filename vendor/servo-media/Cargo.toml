@@ -33,21 +33,27 @@ name = "servo_media"
 path = "lib.rs"
 
 [dependencies.servo-base]
+path = "../servo-base"
 version = "=0.9.0"
 
 [dependencies.servo-media-audio]
+path = "../servo-media-audio"
 version = "=0.9.0"
 
 [dependencies.servo-media-player]
+path = "../servo-media-player"
 version = "=0.9.0"
 
 [dependencies.servo-media-streams]
+path = "../servo-media-streams"
 version = "=0.9.0"
 
 [dependencies.servo-media-traits]
+path = "../servo-media-traits"
 version = "=0.9.0"
 
 [dependencies.servo-media-webrtc]
+path = "../servo-media-webrtc"
 version = "=0.9.0"
 
 [lints.clippy]

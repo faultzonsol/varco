@@ -45,6 +45,7 @@ version = "0.23"
 version = "0.4.32"
 
 [dependencies.malloc_size_of]
+path = "../servo-malloc-size-of"
 version = "=0.9.0"
 package = "servo-malloc-size-of"
 
@@ -58,6 +59,7 @@ version = "1.0.228"
 version = "=0.9.0"
 
 [dependencies.servo-base]
+path = "../servo-base"
 version = "=0.9.0"
 
 [dependencies.time]

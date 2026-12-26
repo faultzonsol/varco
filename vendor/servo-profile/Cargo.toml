@@ -36,6 +36,7 @@ path = "lib.rs"
 version = "0.4.32"
 
 [dependencies.profile_traits]
+path = "../servo-profile-traits"
 version = "=0.9.0"
 package = "servo-profile-traits"
 
@@ -49,6 +50,7 @@ version = "1.0"
 version = "=0.9.0"
 
 [dependencies.servo-base]
+path = "../servo-base"
 version = "=0.9.0"
 
 [dependencies.servo-config]

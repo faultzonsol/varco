@@ -138,6 +138,7 @@ version = "=0.9.0"
 package = "servo-deny-public-fields"
 
 [dependencies.devtools_traits]
+path = "../servo-devtools-traits"
 version = "=0.9.0"
 optional = true
 package = "servo-devtools-traits"
@@ -147,6 +148,7 @@ version = "=0.9.0"
 package = "servo-dom-struct"
 
 [dependencies.embedder_traits]
+path = "../servo-embedder-traits"
 version = "=0.9.0"
 package = "servo-embedder-traits"
 
@@ -161,10 +163,12 @@ version = "0.22"
 version = "1.1"
 
 [dependencies.fonts]
+path = "../servo-fonts"
 version = "=0.9.0"
 package = "servo-fonts"
 
 [dependencies.fonts_traits]
+path = "../servo-fonts-traits"
 version = "=0.9.0"
 package = "servo-fonts-traits"
 
@@ -227,6 +231,7 @@ features = [
 ]
 
 [dependencies.layout_api]
+path = "../servo-layout-api"
 version = "=0.9.0"
 package = "servo-layout-api"
 
@@ -237,6 +242,7 @@ version = "0.2"
 version = "0.4.32"
 
 [dependencies.malloc_size_of]
+path = "../servo-malloc-size-of"
 version = "=0.9.0"
 package = "servo-malloc-size-of"
 
@@ -247,10 +253,12 @@ version = "0.1"
 version = "0.40"
 
 [dependencies.media]
+path = "../servo-media-thread"
 version = "=0.9.0"
 package = "servo-media-thread"
 
 [dependencies.metrics]
+path = "../servo-metrics"
 version = "=0.9.0"
 package = "servo-metrics"
 
@@ -261,6 +269,7 @@ version = "0.3.13"
 version = "2.0.5"
 
 [dependencies.net_traits]
+path = "../servo-net-traits"
 version = "=0.9.0"
 package = "servo-net-traits"
 
@@ -274,6 +283,7 @@ version = "0.2"
 version = "1.17.0"
 
 [dependencies.paint_api]
+path = "../servo-paint-api"
 version = "=0.9.0"
 package = "servo-paint-api"
 
@@ -289,6 +299,7 @@ version = "0.14"
 features = ["macros"]
 
 [dependencies.pixels]
+path = "../servo-pixels"
 version = "=0.9.0"
 package = "servo-pixels"
 
@@ -298,6 +309,7 @@ features = ["use-std"]
 default-features = false
 
 [dependencies.profile_traits]
+path = "../servo-profile-traits"
 version = "=0.9.0"
 package = "servo-profile-traits"
 
@@ -317,14 +329,17 @@ version = "0.50.0"
 version = "2.1.2"
 
 [dependencies.script_bindings]
+path = "../servo-script-bindings"
 version = "=0.9.0"
 package = "servo-script-bindings"
 
 [dependencies.script_traits]
+path = "../servo-script-traits"
 version = "=0.9.0"
 package = "servo-script-traits"
 
 [dependencies.script_webcrypto]
+path = "../servo-script-webcrypto"
 version = "=0.9.0"
 package = "servo-script-webcrypto"
 
@@ -345,9 +360,11 @@ version = "1.0"
 features = ["preserve_order"]
 
 [dependencies.servo-background-hang-monitor-api]
+path = "../servo-background-hang-monitor-api"
 version = "=0.9.0"
 
 [dependencies.servo-base]
+path = "../servo-base"
 version = "=0.9.0"
 
 [dependencies.servo-bluetooth-traits]
@@ -355,15 +372,18 @@ version = "=0.9.0"
 optional = true
 
 [dependencies.servo-canvas-traits]
+path = "../servo-canvas-traits"
 version = "=0.9.0"
 
 [dependencies.servo-config]
 version = "=0.9.0"
 
 [dependencies.servo-constellation-traits]
+path = "../servo-constellation-traits"
 version = "=0.9.0"
 
 [dependencies.servo-geometry]
+path = "../servo-geometry"
 version = "=0.9.0"
 
 # local patch
@@ -371,12 +391,14 @@ version = "=0.9.0"
 path = "../../crates/media-source"
 
 [dependencies.servo-media]
+path = "../servo-media"
 version = "=0.9.0"
 
 [dependencies.servo-tracing]
 version = "=0.9.0"
 
 [dependencies.servo-url]
+path = "../servo-url"
 version = "=0.9.0"
 
 [dependencies.servo-webvtt]
@@ -393,6 +415,7 @@ features = [
 ]
 
 [dependencies.storage_traits]
+path = "../servo-storage-traits"
 version = "=0.9.0"
 package = "servo-storage-traits"
 
@@ -401,9 +424,11 @@ version = "0.28"
 features = ["derive"]
 
 [dependencies.stylo]
+path = "../stylo"
 version = "0.25.0"
 
 [dependencies.stylo_atoms]
+path = "../stylo_atoms"
 version = "0.25.0"
 
 [dependencies.stylo_dom]
@@ -413,6 +438,7 @@ version = "0.25.0"
 version = "0.25.0"
 
 [dependencies.stylo_traits]
+path = "../stylo_traits"
 version = "0.25.0"
 
 [dependencies.swapper]
@@ -435,6 +461,7 @@ features = [
 package = "time"
 
 [dependencies.timers]
+path = "../servo-timers"
 version = "=0.9.0"
 package = "servo-timers"
 
@@ -477,6 +504,7 @@ package = "servo-webgpu-traits"
 version = "0.70"
 
 [dependencies.webxr-api]
+path = "../servo-webxr-api"
 version = "=0.9.0"
 optional = true
 package = "servo-webxr-api"
@@ -485,6 +513,7 @@ package = "servo-webxr-api"
 version = "0.40"
 
 [dependencies.xpath]
+path = "../servo-xpath"
 version = "=0.9.0"
 package = "servo-xpath"
 

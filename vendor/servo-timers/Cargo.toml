@@ -36,6 +36,7 @@ path = "lib.rs"
 version = "0.5"
 
 [dependencies.malloc_size_of]
+path = "../servo-malloc-size-of"
 version = "=0.9.0"
 package = "servo-malloc-size-of"
 

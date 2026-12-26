@@ -217,15 +217,18 @@ version = "0.28"
 version = "0.28"
 
 [dependencies.style_derive]
+path = "../stylo_derive"
 version = "0.25.0"
 package = "stylo_derive"
 
 [dependencies.style_traits]
+path = "../stylo_traits"
 version = "0.25.0"
 features = ["servo"]
 package = "stylo_traits"
 
 [dependencies.stylo_atoms]
+path = "../stylo_atoms"
 version = "0.25.0"
 optional = true
 

@@ -71,11 +71,13 @@ features = ["serde"]
 version = "0.5"
 
 [dependencies.devtools_traits]
+path = "../servo-devtools-traits"
 version = "=0.9.0"
 optional = true
 package = "servo-devtools-traits"
 
 [dependencies.embedder_traits]
+path = "../servo-embedder-traits"
 version = "=0.9.0"
 package = "servo-embedder-traits"
 
@@ -83,6 +85,7 @@ package = "servo-embedder-traits"
 version = "0.22"
 
 [dependencies.fonts]
+path = "../servo-fonts"
 version = "=0.9.0"
 package = "servo-fonts"
 
@@ -97,6 +100,7 @@ features = [
 ]
 
 [dependencies.layout_api]
+path = "../servo-layout-api"
 version = "=0.9.0"
 package = "servo-layout-api"
 
@@ -104,18 +108,22 @@ package = "servo-layout-api"
 version = "0.4.32"
 
 [dependencies.media]
+path = "../servo-media-thread"
 version = "=0.9.0"
 package = "servo-media-thread"
 
 [dependencies.net]
+path = "../servo-net"
 version = "=0.9.0"
 package = "servo-net"
 
 [dependencies.net_traits]
+path = "../servo-net-traits"
 version = "=0.9.0"
 package = "servo-net-traits"
 
 [dependencies.paint_api]
+path = "../servo-paint-api"
 version = "=0.9.0"
 package = "servo-paint-api"
 
@@ -124,6 +132,7 @@ version = "0.12"
 features = ["serde"]
 
 [dependencies.profile_traits]
+path = "../servo-profile-traits"
 version = "=0.9.0"
 package = "servo-profile-traits"
 
@@ -134,6 +143,7 @@ version = "0.10"
 version = "2.1.2"
 
 [dependencies.script_traits]
+path = "../servo-script-traits"
 version = "=0.9.0"
 package = "servo-script-traits"
 
@@ -141,12 +151,15 @@ package = "servo-script-traits"
 version = "1.0.228"
 
 [dependencies.servo-background-hang-monitor]
+path = "../servo-background-hang-monitor"
 version = "=0.9.0"
 
 [dependencies.servo-background-hang-monitor-api]
+path = "../servo-background-hang-monitor-api"
 version = "=0.9.0"
 
 [dependencies.servo-base]
+path = "../servo-base"
 version = "=0.9.0"
 
 [dependencies.servo-bluetooth-traits]
@@ -154,28 +167,34 @@ version = "=0.9.0"
 optional = true
 
 [dependencies.servo-canvas]
+path = "../servo-canvas"
 version = "=0.9.0"
 
 [dependencies.servo-canvas-traits]
+path = "../servo-canvas-traits"
 version = "=0.9.0"
 
 [dependencies.servo-config]
 version = "=0.9.0"
 
 [dependencies.servo-constellation-traits]
+path = "../servo-constellation-traits"
 version = "=0.9.0"
 
 [dependencies.servo-tracing]
 version = "=0.9.0"
 
 [dependencies.servo-url]
+path = "../servo-url"
 version = "=0.9.0"
 
 [dependencies.storage_traits]
+path = "../servo-storage-traits"
 version = "=0.9.0"
 package = "servo-storage-traits"
 
 [dependencies.stylo]
+path = "../stylo"
 version = "0.25.0"
 
 [dependencies.tracing]
@@ -193,10 +212,12 @@ optional = true
 package = "servo-webgpu-traits"
 
 [dependencies.webxr-api]
+path = "../servo-webxr-api"
 version = "=0.9.0"
 package = "servo-webxr-api"
 
 [dev-dependencies.fonts]
+path = "../servo-fonts"
 version = "=0.9.0"
 features = ["harfrust"]
 package = "servo-fonts"

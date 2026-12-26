@@ -33,6 +33,7 @@ name = "servo_wakelock"
 path = "lib.rs"
 
 [dependencies.embedder_traits]
+path = "../servo-embedder-traits"
 version = "=0.9.0"
 package = "servo-embedder-traits"
 

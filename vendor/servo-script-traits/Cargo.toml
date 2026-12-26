@@ -49,11 +49,13 @@ version = "2.11"
 version = "0.5"
 
 [dependencies.devtools_traits]
+path = "../servo-devtools-traits"
 version = "=0.9.0"
 optional = true
 package = "servo-devtools-traits"
 
 [dependencies.embedder_traits]
+path = "../servo-embedder-traits"
 version = "=0.9.0"
 package = "servo-embedder-traits"
 
@@ -61,6 +63,7 @@ package = "servo-embedder-traits"
 version = "0.22"
 
 [dependencies.fonts_traits]
+path = "../servo-fonts-traits"
 version = "=0.9.0"
 package = "servo-fonts-traits"
 
@@ -72,6 +75,7 @@ features = [
 ]
 
 [dependencies.malloc_size_of]
+path = "../servo-malloc-size-of"
 version = "=0.9.0"
 package = "servo-malloc-size-of"
 
@@ -79,22 +83,27 @@ package = "servo-malloc-size-of"
 version = "0.1"
 
 [dependencies.media]
+path = "../servo-media-thread"
 version = "=0.9.0"
 package = "servo-media-thread"
 
 [dependencies.net_traits]
+path = "../servo-net-traits"
 version = "=0.9.0"
 package = "servo-net-traits"
 
 [dependencies.paint_api]
+path = "../servo-paint-api"
 version = "=0.9.0"
 package = "servo-paint-api"
 
 [dependencies.pixels]
+path = "../servo-pixels"
 version = "=0.9.0"
 package = "servo-pixels"
 
 [dependencies.profile_traits]
+path = "../servo-profile-traits"
 version = "=0.9.0"
 package = "servo-profile-traits"
 
@@ -105,6 +114,7 @@ version = "2.1.2"
 version = "1.0.228"
 
 [dependencies.servo-base]
+path = "../servo-base"
 version = "=0.9.0"
 
 [dependencies.servo-bluetooth-traits]
@@ -112,18 +122,22 @@ version = "=0.9.0"
 optional = true
 
 [dependencies.servo-canvas-traits]
+path = "../servo-canvas-traits"
 version = "=0.9.0"
 
 [dependencies.servo-config]
 version = "=0.9.0"
 
 [dependencies.servo-constellation-traits]
+path = "../servo-constellation-traits"
 version = "=0.9.0"
 
 [dependencies.servo-url]
+path = "../servo-url"
 version = "=0.9.0"
 
 [dependencies.storage_traits]
+path = "../servo-storage-traits"
 version = "=0.9.0"
 package = "servo-storage-traits"
 
@@ -132,9 +146,11 @@ version = "0.28"
 features = ["derive"]
 
 [dependencies.stylo_atoms]
+path = "../stylo_atoms"
 version = "0.25.0"
 
 [dependencies.stylo_traits]
+path = "../stylo_traits"
 version = "0.25.0"
 
 [dependencies.webgpu_traits]
@@ -146,6 +162,7 @@ package = "servo-webgpu-traits"
 version = "0.70"
 
 [dependencies.webxr-api]
+path = "../servo-webxr-api"
 version = "=0.9.0"
 package = "servo-webxr-api"
 
