@@ -471,12 +471,11 @@ fn log_exchange<B>(request: &Request, response: &http::Response<B>, credentials:
         .collect();
     debug!(
         target: "browser::net",
-        "{}{} {address} -> {} {:?} sent={sent:?} received={received:?}{}{}",
+        "{}{} {address} -> {} {:?} sent={sent:?} received={received:?}{}",
         if request.is_navigation_request() { "navigation " } else { "" },
         request.method,
         response.status().as_u16(),
         response.version(),
-        if response.headers().contains_key("cf-mitigated") { " (a check)" } else { "" },
         if credentials { "" } else { " (without cookies)" },
     );
 }
