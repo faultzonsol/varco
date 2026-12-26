@@ -1647,6 +1647,7 @@ impl Engine {
             .current_dir(dir)
             .output();
         if !made.is_ok_and(|made| made.status.success()) {
+            assert!(std::env::var_os("CI").is_none(), "no openssl here");
             eprintln!("no openssl here: certificates not tested");
             return;
         }
