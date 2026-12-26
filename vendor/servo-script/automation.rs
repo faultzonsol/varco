@@ -18,6 +18,22 @@ use servo_base::id::{BrowsingContextId, WebViewId};
 static AUTOMATED: RwLock<Option<HashSet<WebViewId>>> = RwLock::new(None);
 static ON_SCREEN: RwLock<Option<HashMap<WebViewId, (i32, i32)>>> = RwLock::new(None);
 
+/// local patch: what the app wants to keep of a page (its "Save link as"), until the link that
+/// the app clicks for it.
+static WANTED: Mutex<Option<(WebViewId, String)>> = Mutex::new(None);
+
+pub fn want_download(webview: WebViewId, url: String) {
+    *WANTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((webview, url));
+}
+
+pub(crate) fn take_wanted_download(webview: WebViewId, url: &str) -> bool {
+    WANTED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take_if(|(of, wanted)| *of == webview && wanted == url)
+        .is_some()
+}
+
 /// local patch: a page that could not be loaded, for the app to say so by its own means.
 pub struct Failure {
     pub url: String,

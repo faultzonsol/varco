@@ -19,8 +19,8 @@ use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::fetch::fetch_controller::FetchController;
 use net_traits::pub_domains::Site;
 use net_traits::request::{
-    CredentialsMode, Destination, InsecureRequestsPolicy, Origin, PreloadedResources, RedirectMode,
-    RequestBuilder, RequestClient, RequestMode,
+    CredentialsMode, Destination, Download, InsecureRequestsPolicy, Origin, PreloadedResources,
+    RedirectMode, RequestBuilder, RequestClient, RequestMode,
 };
 use net_traits::response::ResponseInit;
 use net_traits::{
@@ -292,6 +292,18 @@ impl InProgressLoad {
         .body(self.load_data.data.clone())
         .redirect_mode(RedirectMode::Manual)
         .crash(self.load_data.crash.clone())
+        // local patch
+        .download(
+            // Neither the page that sends there nor the frame may be in a sandbox without.
+            if (self.load_data.creation_sandboxing_flag_set |
+                self.target_snapshot_params.sandboxing_flags)
+                .contains(SandboxingFlagSet::SANDBOXED_DOWNLOADS_BROWSING_CONTEXT_FLAG)
+            {
+                Download::Forbidden
+            } else {
+                Download::AsServerSays
+            },
+        )
         .client(request_client)
         .user_activation(self.load_data.has_transient_activation)
         .url_list(self.url_list.clone());

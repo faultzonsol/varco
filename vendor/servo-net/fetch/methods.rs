@@ -119,6 +119,8 @@ pub struct FetchContext {
 #[derive(Default)]
 pub struct CancellationListener {
     cancelled: AtomicBool,
+    /// local patch: a download (downloads.rs), which does not end with the page.
+    kept: AtomicBool,
 }
 
 impl CancellationListener {
@@ -127,7 +129,21 @@ impl CancellationListener {
     }
 
     pub(crate) fn cancel(&self) {
+        if !self.kept() {
+            self.stop();
+        }
+    }
+
+    pub(crate) fn stop(&self) {
         self.cancelled.store(true, Ordering::Relaxed)
+    }
+
+    pub(crate) fn keep(&self) {
+        self.kept.store(true, Ordering::Relaxed)
+    }
+
+    pub(crate) fn kept(&self) -> bool {
+        self.kept.load(Ordering::Relaxed)
     }
 }
 

@@ -53,6 +53,7 @@ use crate::connector::{
 };
 use crate::cookie::{RequestSite, ServoCookie};
 use crate::cookie_storage::CookieStorage;
+use crate::downloads::OrDownload;
 use crate::embedder::NetToEmbedderMsg;
 use crate::fetch::cors_cache::CorsCache;
 use crate::fetch::fetch_params::{FetchParams, SharedPreloadedResources};
@@ -830,7 +831,7 @@ impl CoreResourceManager {
         &self,
         request_builder: RequestBuilder,
         res_init_: Option<ResponseInit>,
-        mut sender: Target,
+        sender: Target,
         http_state: &Arc<HttpState>,
         cancellation_listener: Arc<CancellationListener>,
         protocols: Arc<ProtocolRegistry>,
@@ -845,6 +846,14 @@ impl CoreResourceManager {
             Destination::Document => ResourceTimingType::Navigation,
             _ => ResourceTimingType::Resource,
         };
+
+        // local patch: what a page goes to may be a file to keep (downloads.rs).
+        let download = matches!(
+            request_builder.destination,
+            Destination::Document | Destination::Frame | Destination::IFrame
+        )
+        .then(|| request_builder.download.clone());
+        let mut sender = OrDownload::new(sender, download, cancellation_listener.clone());
 
         let request = request_builder.build();
         let url = request.current_url();

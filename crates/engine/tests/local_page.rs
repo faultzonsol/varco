@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use varco_engine::{
-    Browser, Command, DialogKind, EditAction, Event, Frame, Incoming, LoadState, Modifiers, MouseAction, MouseButton, PermissionKind, Picture, TabId,
+    Browser, Command, DialogKind, DownloadState, EditAction, Event, Frame, Incoming, LoadState, Modifiers, MouseAction, MouseButton, PermissionKind, Picture, TabId,
 };
 use serde_json::{Value, json};
 
@@ -225,6 +225,10 @@ fn serve(dir: std::path::PathBuf) -> String {
                     ("200 OK", b"window.ran = 1".to_vec(), "Cache-Control: max-age=60\r\n".into())
                 }
                 "worker.js" => ("200 OK", b"postMessage(1)".to_vec(), String::new()),
+                "keep" => {
+                    let name = "Content-Disposition: attachment; filename=\"x.txt\"; filename*=UTF-8''..%2Fna%C3%AFve%20file.txt\r\n";
+                    ("200 OK", format!("kept {sent}").into_bytes(), name.into())
+                }
                 "locked" if request.to_ascii_lowercase().contains("authorization: basic zm94omrlbg==") => {
                     ("200 OK", b"<body>open".to_vec(), String::new())
                 }
@@ -1331,6 +1335,64 @@ impl Engine {
         self.browser.send(Command::Close { tab });
     }
 
+    /// Files to keep: what the server says is one, what the link says (from memory too, let go of at once),
+    /// what the app asks for; refused, and gone wrong. The page stays where it is.
+    fn downloads(&self, tab: TabId, dir: &std::path::Path) {
+        std::fs::write(dir.join("again.html"), "<!doctype html><body>again").unwrap();
+        let here = serve(dir.to_owned());
+        self.open(tab, &format!("{here}/again.html"));
+        self.eval(tab, "document.cookie = 'who=me'; window.still = 1; ''");
+        let asked = || {
+            self.until("download", |event| match event {
+                Event::Download { id, url, name, size, .. } => Some((*id, url.clone(), name.clone(), *size)),
+                _ => None,
+            })
+        };
+        let end = |id: u64| {
+            self.until("end of the download", |event| match event {
+                Event::DownloadProgress { id: of, state, received, .. } if *of == id && *state != DownloadState::Running => {
+                    Some((state.clone(), *received))
+                }
+                _ => None,
+            })
+        };
+        let keep = |id: u64, name: &str| {
+            let path = dir.join(name);
+            self.browser.send(Command::DownloadTo { tab, id, path: Some(path.clone()) });
+            let (state, received) = end(id);
+            assert_eq!(state, DownloadState::Done);
+            let kept = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(kept.len() as u64, received);
+            assert!(!dir.join(format!("{name}.part")).exists());
+            kept
+        };
+        self.eval(tab, "location = '/keep'; ''");
+        let (id, url, name, size) = asked();
+        assert_eq!((url, name, size), (format!("{here}/keep"), "naïve file.txt".into(), Some(11)));
+        assert_eq!(keep(id, "one"), "kept who=me");
+
+        let blob = "const u = URL.createObjectURL(new Blob(['from memory'])); \
+            Object.assign(document.createElement('a'), { href: u, download: 'a/b:c.txt' }).click(); URL.revokeObjectURL(u); ''";
+        self.eval(tab, blob);
+        let (id, _, name, _) = asked();
+        assert_eq!(name, "b_c.txt");
+        assert_eq!(keep(id, "two"), "from memory");
+
+        self.browser.send(Command::Download { tab, url: format!("{here}/again.html") });
+        let (id, _, name, _) = asked();
+        assert_eq!(name, "again.html");
+        assert_eq!(keep(id, "three"), "<!doctype html><body>again");
+
+        self.browser.send(Command::Download { tab, url: format!("{here}/keep") });
+        let id = asked().0;
+        self.browser.send(Command::DownloadTo { tab, id, path: None });
+        self.browser.send(Command::Download { tab, url: format!("{here}/nowhere.zip") });
+        let id = asked().0;
+        assert_eq!(end(id), (DownloadState::Failed("the server answered 404".into()), 0));
+        assert_eq!(self.eval(tab, "location.pathname + window.still"), "/again.html1");
+        self.browser.send(Command::Close { tab });
+    }
+
     /// A site whose certificate nobody vouches for: back from it, then on to it.
     fn bad_certificate(&self, tab: TabId, dir: &std::path::Path) {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -1548,6 +1610,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     assert_eq!((&seen["webdriver"], &seen["frame"]), (&json!(false), &json!(false)));
 
     engine.asks_the_person(9, dir.path());
+    engine.downloads(30, dir.path());
     engine.private_tabs(20, dir.path());
     engine.sandboxes(8, dir.path());
     engine.composes(10, dir.path());

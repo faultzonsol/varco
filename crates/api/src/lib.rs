@@ -10,9 +10,9 @@
 //! What the engine asks ([`Event::Dialog`], `SignIn`, `Permission`, `Certificate`) wants its answer: the page
 //! waits for it.
 //!
-//! The engine does not do these yet: [`Command::Find`], `FindEnd`, `Mute`, `Download`, `DownloadTo` and
-//! `DownloadCancel` are ignored, and [`Event::Found`], `Audible`, `Download` and `DownloadProgress` never come. On
-//! macOS, where the engine is the system's WebKit, none of the events after [`Event::Inspected`] come.
+//! The engine does not do these yet: [`Command::Find`], `FindEnd` and `Mute` are ignored, and [`Event::Found`]
+//! and `Audible` never come. On macOS, where the engine is the system's WebKit, none of the events after
+//! [`Event::Inspected`] come.
 
 pub mod keys;
 
@@ -216,12 +216,14 @@ pub enum Command {
     LeaveFullscreen {
         tab: TabId,
     },
-    /// Download `url` as the page would.
+    /// Download `url` as a link of the page would, with its cookies and its referrer: "Save link as", or a
+    /// [`Event::File`] to keep. Answered with [`Event::Download`].
     Download {
         tab: TabId,
         url: String,
     },
-    /// The answer to [`Event::Download`]: where to keep it, `None` to refuse it.
+    /// The answer to [`Event::Download`]: the file to keep it in, `None` to refuse it. Until it is whole its
+    /// name ends in `.part`; one that is there already is replaced.
     DownloadTo {
         tab: TabId,
         id: AskId,
@@ -502,7 +504,9 @@ pub enum Event {
         tab: TabId,
         on: bool,
     },
-    /// A file to keep, answered with [`Command::DownloadTo`].
+    /// A file to keep, answered with [`Command::DownloadTo`]: the server says it is one, or the link does
+    /// (`download`). It is on its way already, and goes on if the tab closes. `name` is one that any system
+    /// takes, without folders. The page stays where it was: a tab opened for it shows nothing.
     Download {
         tab: TabId,
         id: AskId,

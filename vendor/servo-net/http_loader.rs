@@ -2600,7 +2600,10 @@ async fn http_network_fetch(
                     )));
                 }
                 if let ResponseBody::Receiving(ref mut body) = *response_body_accumulator.lock() {
-                    body.extend_from_slice(&chunk);
+                    // local patch: what goes to a file is not kept here too.
+                    if !cancellation_listener.kept() {
+                        body.extend_from_slice(&chunk);
+                    }
                     timing_ptr4.inner().decoded_body_size += chunk.len() as u64;
                     let _ = done_sender.send(Data::Payload(chunk));
                 }

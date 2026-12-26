@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use net::downloads;
+
 use crate::steps::{Step, tell as diagnostic};
 use euclid::{Point2D, Scale, Size2D};
 use servo::{
@@ -37,8 +39,8 @@ use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{Window, WindowId};
 
 use crate::{
-    AskId, Command, DialogKind, EditAction, Event, Frame, Incoming, LoadState, MouseAction,
-    MouseButton, PermissionKind, SelectOption, TILE, TabId, Tile,
+    AskId, Command, DialogKind, DownloadState, EditAction, Event, Frame, Incoming, LoadState,
+    MouseAction, MouseButton, PermissionKind, SelectOption, TILE, TabId, Tile,
 };
 
 /// Servo (and winit's event loop) start once per process.
@@ -53,6 +55,8 @@ enum Wake {
     Servo,
     /// A command from the app.
     Command(Command),
+    /// Something of a download, from the network's threads.
+    Download(downloads::Told),
     /// The app is done with the engine: shut down.
     Gone,
 }
@@ -257,8 +261,10 @@ impl ApplicationHandler<Wake> for App {
         let App::Running(engine) = self else {
             return;
         };
-        if let Wake::Command(command) = wake {
-            engine.handle(command);
+        match wake {
+            Wake::Command(command) => engine.handle(command),
+            Wake::Download(told) => engine.download(told),
+            _ => {}
         }
         engine.pump();
     }
@@ -281,6 +287,8 @@ struct Engine {
     automated: HashSet<TabId>,
     /// The tabs in a sandbox that isn't their page's ([`Command::Sandboxed`]).
     sandboxed: HashMap<TabId, u32>,
+    /// Whose tab the downloads on their way are.
+    downloads: HashMap<AskId, TabId>,
     /// The private tabs open: with the last one goes what they stored.
     private: HashSet<TabId>,
     popups: Rc<RefCell<Vec<WebView>>>,
@@ -482,6 +490,11 @@ impl Engine {
         // `contain`: a box cut off from what is around it, by itself or as a
         // query container (servo-layout style_ext.rs).
         stylo_static_prefs::set_pref!("layout.css.contain.enabled", true);
+        let downloads = Mutex::new(proxy.clone());
+        downloads::listen(move |told| {
+            let proxy = downloads.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = proxy.send_event(Wake::Download(told));
+        });
         diagnostic(Step::ServoStarting, None);
         let servo = ServoBuilder::default()
             .opts(opts)
@@ -494,6 +507,7 @@ impl Engine {
             tabs: HashMap::new(),
             automated: HashSet::new(),
             sandboxed: HashMap::new(),
+            downloads: HashMap::new(),
             private: HashSet::new(),
             popups: Rc::default(),
             servo,
@@ -936,9 +950,111 @@ impl Engine {
                     t.webview.go_back(1);
                 }
             }
+            Command::Download { tab, url } => {
+                if let (Some(t), Some(url)) = (self.tabs.get(&tab), parse_url(&url)) {
+                    // As a link of the page's that has just been clicked: with its referrer
+                    // and its cookies.
+                    script::want_download(t.webview.id(), url.to_string());
+                    let url = serde_json::Value::from(url.as_str());
+                    t.webview.evaluate_javascript(
+                        format!(
+                            "Object.assign(document.createElement('a'), {{ href: {url} }}).click()"
+                        ),
+                        |_| {},
+                    );
+                }
+            }
+            Command::DownloadTo { id, path, .. } => {
+                if path.is_none() {
+                    self.downloads.remove(&id);
+                }
+                downloads::answer(id, path);
+            }
+            Command::DownloadCancel { id, .. } => {
+                self.downloads.remove(&id);
+                downloads::cancel(id);
+            }
             // Those the engine does not do yet: varco-api names them.
             _ => {}
         }
+    }
+
+    fn download(&mut self, told: downloads::Told) {
+        use downloads::Told;
+        let event = match told {
+            Told::Asked {
+                webview,
+                id,
+                url,
+                name,
+                mime,
+                size,
+            } => {
+                let tab = self
+                    .tabs
+                    .iter()
+                    .find(|(_, t)| Some(t.webview.id()) == webview)
+                    .map(|(tab, _)| *tab);
+                // Its tab has closed meanwhile: there is nobody to ask.
+                let Some(tab) = tab else {
+                    return downloads::cancel(id);
+                };
+                self.downloads.insert(id, tab);
+                Event::Download {
+                    tab,
+                    id,
+                    url,
+                    name,
+                    mime,
+                    size,
+                }
+            }
+            Told::Progress {
+                id,
+                received,
+                total,
+            } => {
+                let Some(&tab) = self.downloads.get(&id) else {
+                    return;
+                };
+                Event::DownloadProgress {
+                    tab,
+                    id,
+                    received,
+                    total,
+                    state: DownloadState::Running,
+                }
+            }
+            Told::Done { id, size } => {
+                let Some(tab) = self.downloads.remove(&id) else {
+                    return;
+                };
+                Event::DownloadProgress {
+                    tab,
+                    id,
+                    received: size,
+                    total: Some(size),
+                    state: DownloadState::Done,
+                }
+            }
+            Told::Failed {
+                id,
+                received,
+                reason,
+            } => {
+                let Some(tab) = self.downloads.remove(&id) else {
+                    return;
+                };
+                Event::DownloadProgress {
+                    tab,
+                    id,
+                    received,
+                    total: None,
+                    state: DownloadState::Failed(reason),
+                }
+            }
+        };
+        (self.out)(Incoming::Event(event));
     }
 
     fn answered(&self, tab: TabId, id: AskId) -> Option<Ask> {

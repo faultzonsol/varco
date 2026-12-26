@@ -32,6 +32,8 @@ servo = { path = "../../vendor/servo", default-features = false, features = [
 ] }
 # The vendored one: which tabs an agent drives (`navigator.webdriver`).
 servo-script = { path = "../../vendor/servo-script" }
+# And what becomes a download.
+servo-net = { path = "../../vendor/servo-net" }
 winit = "0.30"
 dpi = "0.1"
 euclid = "0.22"

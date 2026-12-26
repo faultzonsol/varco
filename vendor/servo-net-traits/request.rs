@@ -439,6 +439,18 @@ impl RequestHeadersSize for HeaderMap {
     }
 }
 
+/// local patch: whether the answer to a page's navigation may be a file to keep, and not a page.
+#[derive(Clone, Debug, Default, Deserialize, MallocSizeOf, PartialEq, Serialize)]
+pub enum Download {
+    /// When the server says so (`Content-Disposition: attachment`).
+    #[default]
+    AsServerSays,
+    /// It is one whatever the server says, with this name if not empty (`<a download>`).
+    Wanted(String),
+    /// The page is in a sandbox without `allow-downloads`.
+    Forbidden,
+}
+
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 pub struct RequestBuilder {
     pub id: RequestId,
@@ -534,6 +546,8 @@ pub struct RequestBuilder {
     pub crash: Option<String>,
     /// Servo internal: whether this request originates from Servo internal implementation
     pub is_internal_request: InternalRequest,
+    /// local patch
+    pub download: Download,
 }
 
 impl RequestBuilder {
@@ -578,6 +592,7 @@ impl RequestBuilder {
             response_tainting: ResponseTainting::Basic,
             is_internal_request: Default::default(),
             crash: None,
+            download: Default::default(),
         }
     }
 
@@ -710,6 +725,12 @@ impl RequestBuilder {
 
     pub fn response_tainting(mut self, response_tainting: ResponseTainting) -> RequestBuilder {
         self.response_tainting = response_tainting;
+        self
+    }
+
+    /// local patch
+    pub fn download(mut self, download: Download) -> Self {
+        self.download = download;
         self
     }
 

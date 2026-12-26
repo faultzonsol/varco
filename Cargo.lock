@@ -9766,6 +9766,7 @@ dependencies = [
  "servo-malloc-size-of",
  "servo-media",
  "servo-media-dummy",
+ "servo-net",
  "servo-script",
  "stylo_static_prefs",
  "tempfile",

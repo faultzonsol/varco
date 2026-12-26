@@ -30,6 +30,7 @@ What each one changes:
 - SameSite cookies stay with their site, and those Firefox refuses are not kept (cookie.rs, cookie_storage.rs, http_loader.rs): upstream sent them all.
 - A file that comes twice at once reaches also who asked for it in the meantime (http_cache.rs), and so does one that who asked first turns down, for an integrity check: a page waited forever for its stylesheet, black.
 - A GIF with no colors, or no pixels, is an empty image, not a broken one (image_cache.rs).
+- A page's navigation whose answer is a file to keep becomes a download (downloads.rs, resource_thread.rs): the page stays, and what comes goes to a file. Upstream shows it, or nothing.
 
 ## servo-net-traits 0.9.0
 
@@ -228,6 +229,7 @@ What each one changes:
 - LockManager and Lock.
 - PerformanceServerTiming, the rest of PerformanceResourceTiming and PerformanceEventTiming, getTotalLength, getPointAtLength and getRotationOfChar; toJSON() without what a preference hides (codegen.py).
 - IDBIndex's get, getKey, getAll, getAllKeys and count, and what IDBRequest.source is.
+- `<a download>` (dom/html/links/relations.rs): a file, by servo-net's downloads.
 - A page that could not be loaded is told to the app too (dom/servoparser/mod.rs, automation.rs), with why and whether it was its certificate.
 
 ## servo-constellation 0.9.0
