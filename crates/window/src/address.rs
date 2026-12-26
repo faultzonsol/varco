@@ -107,7 +107,25 @@ fn percent(text: &str) -> String {
             }
         }
     }
-    String::from_utf8(bytes).unwrap_or_else(|_| text.to_owned())
+    let Ok(read) = String::from_utf8(bytes) else { return text.to_owned() };
+    // What is not seen, or turns the order of the letters round, stays as it is written: beside
+    // the site's name it could pass for another.
+    let hidden = |c: char| {
+        c.is_control()
+            || c.is_whitespace()
+            || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180e}')
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}')
+            || matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+    };
+    let mut out = String::with_capacity(read.len());
+    for c in read.chars() {
+        if hidden(c) {
+            c.encode_utf8(&mut [0; 4]).bytes().for_each(|b| out += &format!("%{b:02X}"));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -137,5 +155,12 @@ mod tests {
         assert_eq!(shown("https://it.wikipedia.org/wiki/Citt%C3%A0?a=%2F"), ("it.wikipedia.org".into(), "/wiki/Città?a=%2F".into()));
         assert_eq!(short("http://localhost:3000/docs/"), "localhost:3000/docs");
         assert_eq!(origin("https://x.com/home"), "https://x.com");
+    }
+
+    #[test]
+    fn what_hides_in_an_address_is_seen() {
+        assert_eq!(shown("https://a.org/caff%C3%A8").1, "/caffè");
+        assert_eq!(shown("https://a.org/%E2%80%AEgro.knab").1, "/%E2%80%AEgro.knab");
+        assert_eq!(shown("https://a.org/%E3%85%A4%C2%A0x").1, "/%E3%85%A4%C2%A0x");
     }
 }

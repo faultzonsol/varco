@@ -168,6 +168,8 @@ pub struct Shell {
     pub field: Rc<Cell<Bounds<Pixels>>>,
     /// The page fills the screen: nothing of the window over it.
     pub page_fullscreen: bool,
+    /// A line over the page, and what takes it away after a while.
+    notice: Option<(String, Task<()>)>,
     /// What is about to be deleted, once the person says so.
     pub clearing: Option<Clearing>,
     /// The tab whose certificate page shows its details.
@@ -195,6 +197,12 @@ impl Shell {
             cx.observe(&look, |_, _, cx| cx.notify()),
             cx.observe(&store(cx), |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !this.private && window.is_window_active() {
+                    let front = Some((cx.weak_entity(), window.window_handle()));
+                    store(cx).update(cx, |store, _| store.front = front);
+                }
+            }),
             cx.observe_window_bounds(window, |this, window, cx| {
                 // Once it has its size, not at every step of the way.
                 this.resized = Some(cx.spawn_in(window, async move |this, cx| {
@@ -208,6 +216,10 @@ impl Shell {
                 }
             }),
         ];
+        if !private {
+            let front = Some((cx.weak_entity(), window.window_handle()));
+            store(cx).update(cx, |store, _| store.front = front);
+        }
         let mut shell = Shell {
             private,
             focus: cx.focus_handle(),
@@ -228,6 +240,7 @@ impl Shell {
             palette: Palette::light(),
             field: Rc::default(),
             page_fullscreen: false,
+            notice: None,
             clearing: None,
             details: None,
             strip: ScrollHandle::new(),
@@ -384,10 +397,23 @@ impl Shell {
         cx.notify();
     }
 
+    fn notify(&mut self, text: String, cx: &mut Context<Self>) {
+        let over = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(6)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.notice = None;
+                cx.notify();
+            });
+        });
+        self.notice = Some((text, over));
+        cx.notify();
+    }
+
     /// The page gives the screen back; true if it had it.
     fn leave_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let had = std::mem::take(&mut self.page_fullscreen);
         if had {
+            self.notice = None;
             for tab in &self.tabs {
                 if let Some(page) = tab.page() {
                     page.update(cx, |page, cx| page.leave_fullscreen(cx));
@@ -513,6 +539,8 @@ impl Shell {
         let Some(at) = self.tabs.iter().position(|tab| tab.page() == Some(page)) else { return };
         match event.clone() {
             PageEvent::Changed => self.page_changed(at, window, cx),
+            // The person's files are for their own pages, and the browser's for the person.
+            PageEvent::OpenTab { url, .. } if Own::of(&url).is_some() || (url.starts_with("file:") && !page.read(cx).url().starts_with("file:")) => {}
             PageEvent::OpenTab { url, sandbox, background } => {
                 let at = self.open_tab(&url, sandbox, background, window, cx);
                 self.tabs[at].opened = true;
@@ -533,6 +561,12 @@ impl Shell {
             }
             PageEvent::Fullscreen(on) => {
                 self.page_fullscreen = on;
+                self.notice = None;
+                if on {
+                    // Who has the screen could draw a browser on it.
+                    let site = address::host(page.read(cx).url());
+                    self.notify(format!("{} is full screen. Press Esc to leave.", if site.is_empty() { "This page" } else { &site }), cx);
+                }
                 if window.is_fullscreen() != on {
                     window.toggle_fullscreen();
                 }
@@ -560,6 +594,8 @@ impl Shell {
                     self.panel = Some(Panel::Downloads);
                 }
             }
+            PageEvent::NoPlayer if at == self.active => self.notify("Videos and sounds need FFmpeg, which is not on this computer.".into(), cx),
+            PageEvent::NoPlayer => {}
             // A file the engine can't show: kept, as any browser does.
             PageEvent::File { url, .. } => page.update(cx, |page, cx| {
                 let tab = page.tab();
@@ -1023,6 +1059,10 @@ impl Render for Shell {
                     .child(body)
                     .children(self.render_find(window, cx))
                     .children(self.render_hovered(cx))
+                    .children(self.notice.as_ref().map(|(text, _)| {
+                        let line = div().px(px(18.0)).py(px(10.0)).rounded(px(10.0)).bg(hsla(0.0, 0.0, 0.1, 0.92)).text_color(white());
+                        div().absolute().top(px(28.0)).left_0().right_0().flex().justify_center().child(line.text_size(px(14.0)).shadow_lg().child(text.clone()))
+                    }))
                     .when(asking, |el| {
                         let shade = hsla(0.0, 0.0, 0.0, if p.dark { 0.45 } else { 0.22 });
                         el.child(crate::frame::round(div(), under).absolute().inset_0().bg(shade).occlude())

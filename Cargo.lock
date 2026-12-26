@@ -13365,9 +13365,12 @@ dependencies = [
 name = "varco-window"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "chrono",
+ "embed-resource",
  "gpui-kit",
  "image",
+ "notify",
  "serde",
  "serde_json",
  "url",

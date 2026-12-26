@@ -44,6 +44,8 @@ pub enum PageEvent {
     /// How many places a search found, and which one is shown (from 1).
     Found { current: usize, total: usize },
     Fullscreen(bool),
+    /// A video or a sound of the page can't play: the engine was given no FFmpeg, or it does not start.
+    NoPlayer,
 }
 
 /// Why there is no page to show.
@@ -549,6 +551,7 @@ impl PageView {
                     // The next page says its own.
                     self.icon = None;
                     self.close_menus();
+                    self.drop_asks(window, cx);
                 }
                 if !self.loading {
                     self.show_blank_soon(cx);
@@ -572,6 +575,10 @@ impl PageView {
                 self.changed(cx);
             }
             Event::Cursor { cursor, .. } => self.cursor = cursor_style(&cursor),
+            Event::Failed { .. } | Event::Certificate { .. } | Event::Crashed { .. } if self.is_asking() => {
+                self.drop_asks(window, cx);
+                self.on_event(event, window, cx);
+            }
             Event::Failed { url, reason, .. } => self.fail(Failure::Load { url, reason }, cx),
             Event::Certificate { url, host, reason, fatal, .. } => self.fail(Failure::Certificate { url, host, reason, fatal }, cx),
             Event::Crashed { reason, .. } => self.fail(Failure::Crashed(reason), cx),
@@ -583,6 +590,7 @@ impl PageView {
             Event::OpenTab { url, sandbox, background, .. } => cx.emit(PageEvent::OpenTab { url, sandbox, background }),
             Event::File { url, mime, .. } => cx.emit(PageEvent::File { url, mime }),
             Event::Found { current, total, .. } => cx.emit(PageEvent::Found { current, total }),
+            Event::NoPlayer { .. } => cx.emit(PageEvent::NoPlayer),
             Event::Fullscreen { on, .. } => cx.emit(PageEvent::Fullscreen(on)),
             Event::Download { id, url, name, mime, size, .. } => cx.emit(PageEvent::Download { id, url, name, mime, size }),
             Event::Permission { id, origin, kind, .. } => cx.emit(PageEvent::Permission { id, origin, kind }),

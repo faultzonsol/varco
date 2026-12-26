@@ -8,12 +8,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use gpui_kit::{App, AppContext as _, Context, Entity, Global, RenderImage};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Context, Entity, Global, RenderImage, WeakEntity};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use varco_view::DownloadProgress;
 use varco_view::api::{AskId, DownloadState, PermissionKind, TabId};
 
+use crate::shell::Shell;
 use crate::{address, brand};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -170,6 +171,8 @@ pub struct Store {
     pub windows: Windows,
     /// The browser is on its way out: the windows that close now are all to be found again.
     pub quitting: bool,
+    /// The window used last, not a private one.
+    pub front: Option<(WeakEntity<Shell>, AnyWindowHandle)>,
     icons: HashMap<String, Arc<RenderImage>>,
 }
 
@@ -216,6 +219,7 @@ impl Store {
             downloads: Vec::new(),
             windows: Windows::default(),
             quitting: false,
+            front: None,
             icons: HashMap::new(),
             dir,
         };
@@ -337,6 +341,10 @@ impl Store {
 
     /// Keep the answer for a site; `None` asks again the next time.
     pub fn permit(&mut self, origin: &str, kind: &str, allow: Option<bool>) {
+        // Pages that are of no site all say this one.
+        if matches!(origin, "" | "null") {
+            return;
+        }
         let site = self.permissions.entry(origin.to_owned()).or_default();
         match allow {
             Some(allow) => site.insert(kind.to_owned(), allow),
@@ -515,6 +523,7 @@ mod tests {
             zooms: BTreeMap::new(),
             windows: Windows::default(),
             quitting: false,
+            front: None,
             icons: HashMap::new(),
         };
         store.visited("https://a.org/", "A");

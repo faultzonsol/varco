@@ -1,4 +1,5 @@
-# The browser itself, with the engine, as people run it. Long: by hand, for a version, or when this file changes.
+# The browser itself, with the engine, as people run it, and its packages. Long: by hand, for a version, or when
+# this file changes. A tag `v1.2.3` makes a draft release of them.
 name: browser
 
 on:
@@ -20,20 +21,45 @@ defaults:
     shell: bash
 
 jobs:
+  # What plays the pages' videos: FFmpeg out of its sources, for both systems on one machine.
+  ffmpeg:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: made
+        with:
+          path: ffmpeg
+          key: ffmpeg-${{ hashFiles('packaging/ffmpeg.sh') }}
+      - if: steps.made.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential nasm meson ninja-build pkg-config \
+            gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
+          packaging/ffmpeg.sh linux ffmpeg
+          packaging/ffmpeg.sh windows ffmpeg
+          rm -rf ffmpeg/build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ffmpeg
+          path: ffmpeg
+
   build:
+    needs: ffmpeg
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, name: linux-x86_64 }
-          - { os: windows-2025, name: windows-x86_64 }
+          - { os: ubuntu-24.04, name: linux }
+          - { os: windows-2025, name: windows }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 330
     concurrency:
       group: browser-${{ matrix.os }}-${{ github.ref }}
       cancel-in-progress: true
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: system packages
         if: runner.os == 'Linux'
         run: |
@@ -41,7 +67,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq build-essential cmake pkg-config python3 libclang-dev \
             libfontconfig1-dev libfreetype-dev libasound2-dev libx11-dev libxcb1-dev libx11-xcb-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev dpkg-dev
       - name: where Clang is
         if: runner.os == 'Windows'
         run: |
@@ -49,20 +75,23 @@ jobs:
           # The C++ library of these machines wants a newer Clang than theirs.
           echo 'BINDGEN_EXTRA_CLANG_ARGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH' >> "$GITHUB_ENV"
       - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
         with:
           cache-on-failure: true
       - name: build
         run: cargo build --release --locked -p varco-window 2>&1 | tee log
-      - name: the folder people get
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ffmpeg
+          path: ffmpeg
+      - name: packages
         run: |
-          mkdir varco
-          cp target/release/varco$([ "$RUNNER_OS" = Windows ] && echo .exe) LICENSE varco/
-          ls -l varco
-      - uses: actions/upload-artifact@v4
+          packaging/package.sh ${{ matrix.name }} ffmpeg packages
+          ls -l packages
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: varco-${{ matrix.name }}
-          path: varco
+          path: packages
       - name: what went wrong
         if: failure()
         run: |
@@ -73,3 +102,27 @@ jobs:
             echo "::error::${text//$'\n'/'%0A'}"
           }
           grep -n -i -A12 '^error\|: error\|: fatal\|panicked at' log | cut -c1-400 | head -c 12000 | say || true
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: all
+      - name: a draft, with checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::the tag is $GITHUB_REF_NAME, the version $version"; exit 1; }
+          mkdir files
+          mv all/varco-*/* all/ffmpeg/sources/* files/
+          (cd files && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Varco $version" \
+            --notes-file "packaging/notes/$version.md" files/*

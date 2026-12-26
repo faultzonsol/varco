@@ -191,19 +191,20 @@ impl PageView {
             let url = url.to_owned();
             Box::new(move |_, cx| cx.emit(PageEvent::OpenTab { url: url.clone(), sandbox: 0, background }))
         };
+        let opens = |url: &str| may_open(self.url(), url);
         let tab = self.tab;
         let edit = |action| command(Command::Edit { tab, action });
         let mut groups: Vec<Vec<(&str, &str, bool, Act)>> = Vec::new();
         if let Some(link) = &menu.link {
             groups.push(vec![
-                ("Open link in new tab", "", true, open(link, true)),
+                ("Open link in new tab", "", opens(link), open(link, true)),
                 ("Save link as…", "", true, command(Command::Download { tab, url: link.clone() })),
                 ("Copy link address", "", true, copy(link)),
             ]);
         }
         if let Some(image) = &menu.image {
             groups.push(vec![
-                ("Open image in new tab", "", true, open(image, true)),
+                ("Open image in new tab", "", opens(image), open(image, true)),
                 ("Save image as…", "", true, command(Command::Download { tab, url: image.clone() })),
                 ("Copy image address", "", true, copy(image)),
             ]);
@@ -264,6 +265,16 @@ impl PageView {
     }
 }
 
+/// Whether the menu of the page at `page` opens `url`, which is the page's to choose: a file of
+/// the person's only from another one, and no script nor page of the app's own.
+fn may_open(page: &str, url: &str) -> bool {
+    match url.split_once(':').map_or("", |(scheme, _)| scheme) {
+        "http" | "https" | "blob" | "data" => true,
+        "file" => page.starts_with("file:"),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use core::prelude::v1::test;
@@ -298,5 +309,13 @@ mod tests {
         assert_eq!(menu.selected, Some(0));
         menu.jump("j");
         assert_eq!(menu.selected, Some(0), "disabled");
+    }
+
+    #[test]
+    fn a_site_opens_no_file_from_its_menu() {
+        assert!(may_open("https://a.org/", "https://b.org/"));
+        assert!(!may_open("https://a.org/", "file:///etc/passwd"));
+        assert!(may_open("file:///home/a/index.html", "file:///home/a/b.html"));
+        assert!(!may_open("https://a.org/", "javascript:alert(1)") && !may_open("https://a.org/", "varco://settings"));
     }
 }

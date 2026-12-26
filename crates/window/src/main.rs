@@ -21,6 +21,7 @@ mod frame;
 mod own;
 mod panels;
 mod shell;
+mod single;
 #[cfg(not(feature = "engine"))]
 mod standin;
 mod start;
@@ -34,6 +35,7 @@ mod ui;
 use gpui_kit::*;
 
 use crate::shell::Shell;
+use crate::single::Request;
 use crate::store::{Saved, Session, Store, store};
 
 /// The least a window can be, wide and high.
@@ -47,14 +49,22 @@ fn main() {
             "--version" => return println!("{} {}", brand::NAME, brand::VERSION),
             "--help" => return println!("{} [--private] [address…]\n\nVARCO_PROFILE sets the folder where its files are kept.", brand::ID),
             "--private" => private = true,
-            address => urls.push(address.to_owned()),
+            // A file's name means something only in the folder one is in.
+            typed => urls.push(match std::path::Path::new(typed).canonicalize() {
+                Ok(path) => url::Url::from_file_path(path).map(|url| url.to_string()).unwrap_or_default(),
+                Err(_) => typed.to_owned(),
+            }),
         }
     }
+    let request = Request { urls, private };
+    let dir = store::data_dir();
+    let single::Start::First(lock) = single::start(&dir, &request) else { return };
+    let Request { urls, private } = request;
     application().with_assets(assets::Assets).run(move |cx| {
         init(cx);
         assets::register_fonts(cx);
         actions::bind(cx);
-        Store::open(store::data_dir(), cx);
+        Store::open(dir.clone(), cx);
         varco_view::set_engine(cx, engine);
         varco_view::on_download(cx, |now, cx| store(cx).update(cx, |store, cx| store.progress(now, cx)));
         cx.on_action(|_: &actions::Quit, cx| cx.quit());
@@ -73,22 +83,66 @@ fn main() {
         if windows.is_empty() {
             windows.push(Session::default());
         }
-        for typed in &urls {
-            let file = std::path::Path::new(typed);
-            let url = match file.canonicalize() {
-                Ok(path) => url::Url::from_file_path(path).map(|url| url.to_string()).unwrap_or_default(),
-                Err(_) => address::resolve(typed, &store(cx).read(cx).settings.search),
-            };
-            if let Some(last) = windows.last_mut() {
-                last.tabs.push(Saved { url, title: String::new(), pinned: false });
-                last.active = last.tabs.len() - 1;
-            }
+        if let Some(last) = windows.last_mut() {
+            add_tabs(last, &urls, cx);
         }
         for session in windows {
             open_window(private, session, cx);
         }
         cx.activate(true);
+        listen(dir, lock, cx);
     });
+}
+
+fn add_tabs(session: &mut Session, urls: &[String], cx: &App) {
+    for typed in urls {
+        let url = address::resolve(typed, &store(cx).read(cx).settings.search);
+        session.tabs.push(Saved { url, title: String::new(), pinned: false });
+        session.active = session.tabs.len() - 1;
+    }
+}
+
+/// Opens what the browser is asked for when it is started again. `lock` says it is the one.
+fn listen(dir: std::path::PathBuf, lock: Option<std::fs::File>, cx: &mut App) {
+    let (tell, told) = async_channel::bounded(1);
+    let watcher = single::watch(&dir, move || {
+        let _ = tell.try_send(());
+    });
+    cx.spawn(async move |cx| {
+        let _kept = (lock, watcher);
+        while told.recv().await.is_ok() {
+            for request in single::take(&dir) {
+                cx.update(|cx| answer(request, cx));
+            }
+        }
+        // Not watched: it is still the only one.
+        std::future::pending::<()>().await
+    })
+    .detach();
+}
+
+fn answer(request: Request, cx: &mut App) {
+    let front = store(cx).read(cx).front.clone().filter(|_| !request.private && !request.urls.is_empty());
+    let opened = front.is_some_and(|(shell, window)| {
+        window
+            .update(cx, |_, window, cx| {
+                let search = store(cx).read(cx).settings.search.clone();
+                let opened = shell.update(cx, |shell, cx| {
+                    for typed in &request.urls {
+                        shell.open_tab(&address::resolve(typed, &search), 0, false, window, cx);
+                    }
+                });
+                window.activate_window();
+                opened.is_ok()
+            })
+            .unwrap_or(false)
+    });
+    if !opened {
+        let mut session = Session::default();
+        add_tabs(&mut session, &request.urls, cx);
+        open_window(request.private, session, cx);
+        cx.activate(true);
+    }
 }
 
 #[cfg(not(feature = "engine"))]
@@ -108,7 +162,7 @@ fn ffmpeg() -> Option<std::path::PathBuf> {
     let name = format!("ffmpeg{}", std::env::consts::EXE_SUFFIX);
     let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(&name)));
     let path = std::env::var_os("PATH").unwrap_or_default();
-    beside.into_iter().chain(std::env::split_paths(&path).map(|dir| dir.join(&name))).find(|file| file.is_file())
+    beside.into_iter().chain(std::env::split_paths(&path).filter(|dir| dir.is_absolute()).map(|dir| dir.join(&name))).find(|file| file.is_file())
 }
 
 pub fn open_window(private: bool, session: Session, cx: &mut App) {

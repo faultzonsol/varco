@@ -59,6 +59,13 @@ impl PageView {
         }
     }
 
+    /// The page that asked is gone: its questions are not the next one's.
+    pub(crate) fn drop_asks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while self.is_asking() {
+            self.answer_ask(false, window, cx);
+        }
+    }
+
     pub(crate) fn ask(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
         self.asks.push_back(ask);
         if self.asks.len() == 1 {
