@@ -12,7 +12,7 @@
 //! display and GL, so it is asked for by name:
 //! `xvfb-run -a cargo test -p varco-engine --test local_page -- --ignored`
 
-#![cfg(target_os = "linux")]
+#![cfg(not(target_os = "macos"))]
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -177,6 +177,12 @@ Promise.all(Object.entries(all).map(async ([name, [run, v]]) => {
 
 fn ffmpeg() -> std::path::PathBuf {
     std::env::var_os("TEST_FFMPEG").unwrap_or("ffmpeg".into()).into()
+}
+
+/// The address of a file.
+fn address(file: &std::path::Path) -> String {
+    let path = file.display().to_string().replace('\\', "/");
+    format!("file://{}{path}", if path.starts_with('/') { "" } else { "/" })
 }
 
 /// The files of `dir` on a port of this machine: its address.
@@ -465,7 +471,7 @@ impl Engine {
     }
 
     fn open_at(&self, tab: TabId, url: &str, scale: f32) {
-        self.browser.send(Command::Open { tab, url: url.into(), width: 800, height: 600, scale });
+        self.browser.send(Command::Open { tab, url: url.into(), width: 800, height: 600, scale, private: false });
         self.until("load", |event| {
             matches!(event, Event::Load { tab: t, state: LoadState::Complete } if *t == tab).then_some(())
         });
@@ -567,7 +573,7 @@ impl Engine {
     /// app's: the page asks, and has what was chosen.
     fn fields_the_app_fills(&self, tab: TabId, dir: &std::path::Path) {
         std::fs::write(dir.join("fields.html"), FIELDS).unwrap();
-        self.open(tab, &format!("file://{}", dir.join("fields.html").display()));
+        self.open(tab, &address(&dir.join("fields.html")));
 
         // The calendar's button is at the end of the field.
         self.drag(tab, (195.0, 25.0), (195.0, 25.0));
@@ -644,7 +650,7 @@ impl Engine {
             let html = page["html"].as_str().unwrap();
             let style = "*{margin:0}body{font:16px/20px sans-serif}";
             std::fs::write(&file, format!("<!doctype html><meta charset=utf-8><style>{style}</style>{html}")).unwrap();
-            let at = if page["http"] == true { format!("{served}/{tab}.html") } else { format!("file://{}", file.display()) };
+            let at = if page["http"] == true { format!("{served}/{tab}.html") } else { address(&file) };
             self.open_at(tab, &at, page["scale"].as_f64().unwrap_or(1.0) as f32);
             if page["dark"] == true {
                 self.browser.send(Command::Theme { tab, dark: true });
@@ -736,7 +742,7 @@ impl Engine {
         let go = Arc::new(AtomicBool::new(false));
         let (port, asked) = serve_late(go.clone());
         let holder = format!("http://127.0.0.1:{port}");
-        let open = |page| Command::Open { tab, url: format!("{holder}/{page}"), width: 800, height: 600, scale: 1.0 };
+        let open = |page| Command::Open { tab, url: format!("{holder}/{page}"), width: 800, height: 600, scale: 1.0, private: false };
         self.browser.send(open("left"));
         for _ in 0..200 {
             if asked.load(Ordering::SeqCst) == 2 {
@@ -779,7 +785,7 @@ impl Engine {
         let go = Arc::new(AtomicBool::new(false));
         let (port, asked) = serve_half(go.clone());
         let holder = format!("http://127.0.0.1:{port}");
-        self.browser.send(Command::Open { tab, url: format!("{holder}/holder"), width: 800, height: 600, scale: 1.0 });
+        self.browser.send(Command::Open { tab, url: format!("{holder}/holder"), width: 800, height: 600, scale: 1.0, private: false });
         for _ in 0..200 {
             if asked.lock().unwrap().iter().any(|name| name == "/half") {
                 break;
@@ -828,9 +834,9 @@ impl Engine {
         let page = dir.join("workers.html");
         let script = "setInterval(() => new Worker('data:text/javascript,close()'), 2)";
         std::fs::write(&page, format!("<!doctype html><script>{script}</script>")).unwrap();
-        self.open(50, &format!("file://{}", page.display()));
+        self.open(50, &address(&page));
         for tab in 51..81 {
-            self.open(tab, &format!("file://{}/frame.html", dir.display()));
+            self.open(tab, &address(&dir.join("frame.html")));
             self.browser.send(Command::Close { tab });
         }
         self.browser.send(Command::Close { tab: 50 });
@@ -928,7 +934,7 @@ impl Engine {
         self.browser.send(Command::Close { tab });
 
         for (opener, wanted) in [("kept.html", BOXED), ("opens.boxed.html", BOXED), ("free.html", OWN)] {
-            self.browser.send(Command::Open { tab, url: format!("{here}/{opener}"), width: 800, height: 600, scale: 1.0 });
+            self.browser.send(Command::Open { tab, url: format!("{here}/{opener}"), width: 800, height: 600, scale: 1.0, private: false });
             let (url, flags) = self.until("window", |event| match event {
                 Event::OpenTab { url, sandbox, .. } => Some((url.clone(), *sandbox)),
                 _ => None,
@@ -967,7 +973,7 @@ impl Engine {
             const go = e => { e.focus(); e.value ? e.setSelectionRange(1, 1) : getSelection().collapse(e.firstChild, 1); log.length = 0; return ''; };
             </script>";
         std::fs::write(dir.join("composes.html"), PAGE).unwrap();
-        self.open(tab, &format!("file://{}/composes.html", dir.display()));
+        self.open(tab, &address(&dir.join("composes.html")));
         let key = |down: bool, key: &str| {
             let (key, code) = (key.to_owned(), "Unidentified".to_owned());
             self.browser.send(Command::Key { tab, down, key, code, modifiers: Modifiers::default(), repeat: false });
@@ -1045,7 +1051,7 @@ impl Engine {
         const PAGE: &str = "<!doctype html><style>p{margin:0;font:20px/24px DejaVu Sans Mono,monospace}#wide{width:11ch}</style>\
             <div contenteditable><p>ab <b>cd</b></p><p><br></p><p>one two</p><p id=wide>alpha beta gamma</p></div><p style='height:2000px'>";
         std::fs::write(dir.join("arrows.html"), PAGE).unwrap();
-        self.open(tab, &format!("file://{}/arrows.html", dir.display()));
+        self.open(tab, &address(&dir.join("arrows.html")));
         self.eval(tab, "const s = getSelection(); document.querySelector('div').focus(); s.collapse(document.querySelector('p').firstChild, 0); ''");
         let is = |wanted: &str, what: &str| {
             let mut at = String::new();
@@ -1111,7 +1117,7 @@ impl Engine {
               });
             </script>";
         std::fs::write(dir.join("drags.html"), PAGE).unwrap();
-        self.open(tab, &format!("file://{}/drags.html", dir.display()));
+        self.open(tab, &address(&dir.join("drags.html")));
         assert_eq!(
             self.eval(tab, "JSON.stringify([a.draggable, b.draggable, (b.draggable = true, b.getAttribute('draggable')), b.removeAttribute('draggable'), \
                 new DragEvent('drop').dataTransfer, new DragEvent('drop', { clientX: 3, dataTransfer: new DataTransfer }).clientX])"),
@@ -1184,7 +1190,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("frame.html"), FRAME).unwrap();
     std::fs::write(dir.path().join("page.html"), PAGE).unwrap();
-    let url = format!("file://{}/page.html", dir.path().display());
+    let url = address(&dir.path().join("page.html"));
     // In American English, as the Firefox that answered small_pages.json: dates and times are
     // written as the language does.
     // SAFETY: no other thread runs yet that could read the environment.
