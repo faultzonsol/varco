@@ -228,13 +228,17 @@ What each one changes:
 - LockManager and Lock.
 - PerformanceServerTiming, the rest of PerformanceResourceTiming and PerformanceEventTiming, getTotalLength, getPointAtLength and getRotationOfChar; toJSON() without what a preference hides (codegen.py).
 - IDBIndex's get, getKey, getAll, getAllKeys and count, and what IDBRequest.source is.
+- A page that could not be loaded is told to the app too (dom/servoparser/mod.rs, automation.rs), with why and whether it was its certificate.
 
 ## servo-constellation 0.9.0
 
 - That takes the messages of a page's BroadcastChannels by the origin the page has: upstream took the one of the address it was asked at, so none went out of a page reached by a redirect from another origin, nor of `about:blank` and `about:srcdoc` (constellation.rs).
 
+- A private WebView's pages, and those it opens, keep what they store with the private threads that upstream already had but never used; so do they after a crash.
+
 ## servo-storage 0.9.0
 
+- Whose private threads write nothing in the folder of the others: upstream gave both the same one. And that delete all that is stored, for every site at once.
 - (and what it is asked, servo-storage-traits) whose IndexedDB keeps the records of the indexes, from Servo's pull request #50391 ("Update index data in indexeddb backend", still open): upstream made the indexes and never put anything in them. Ours on top: a cursor reads the records of its step alone, by the keys of its index; and the indexes of a database already on disk are filled when a page next opens their store.
 
 ## servo-storage-traits 0.9.0

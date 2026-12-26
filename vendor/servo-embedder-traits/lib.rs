@@ -1180,6 +1180,8 @@ pub struct NewWebViewDetails {
     pub webview_id: WebViewId,
     pub viewport_details: ViewportDetails,
     pub user_content_manager_id: Option<UserContentManagerId>,
+    /// local patch: what its sites store is kept apart, and not on disk.
+    pub is_private: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug)]

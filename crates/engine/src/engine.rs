@@ -281,6 +281,8 @@ struct Engine {
     automated: HashSet<TabId>,
     /// The tabs in a sandbox that isn't their page's ([`Command::Sandboxed`]).
     sandboxed: HashMap<TabId, u32>,
+    /// The private tabs open: with the last one goes what they stored.
+    private: HashSet<TabId>,
     popups: Rc<RefCell<Vec<WebView>>>,
     servo: Servo,
     gl: Rc<WindowRenderingContext>,
@@ -492,6 +494,7 @@ impl Engine {
             tabs: HashMap::new(),
             automated: HashSet::new(),
             sandboxed: HashMap::new(),
+            private: HashSet::new(),
             popups: Rc::default(),
             servo,
             gl,
@@ -522,10 +525,12 @@ impl Engine {
                 scale,
                 private,
             } => {
-                // Not as an ordinary tab: what its sites store would stay.
+                // Again before the first one: a page on its way out may have written since.
+                if private && self.private.is_empty() {
+                    self.servo.site_data_manager().forget_private();
+                }
                 if private {
-                    let reason = "private tabs are not there yet".to_owned();
-                    return (self.out)(Incoming::Event(Event::Failed { tab, url, reason }));
+                    self.private.insert(tab);
                 }
                 self.open(tab, &url, width, height, scale)
             }
@@ -604,7 +609,18 @@ impl Engine {
                     script::set_automated(t.webview.id(), false);
                     script::set_page_on_screen(t.webview.id(), None);
                 }
+                if self.private.remove(&tab) && self.private.is_empty() {
+                    self.servo.site_data_manager().forget_private();
+                }
             }
+            Command::ClearData {
+                cookies,
+                storage,
+                cache,
+            } => self
+                .servo
+                .site_data_manager()
+                .clear_public(cookies, storage, cache),
             Command::Show { tab, shown } => {
                 if let Some(t) = self.tabs.get(&tab) {
                     t.state.hidden.set(!shown);
@@ -960,6 +976,7 @@ impl Engine {
         });
         let mut builder = WebViewBuilder::new(&self.servo, ctx.clone())
             .hidpi_scale_factor(Scale::new(scale.max(0.5)))
+            .private(self.private.contains(&tab))
             .delegate(Rc::new(TabDelegate(state.clone())));
         if let Some(url) = parse_url(url) {
             builder = builder.url(url);

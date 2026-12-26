@@ -1074,6 +1074,12 @@ impl IndexedDBManager {
                 IndexedDBThreadMsg::Sync(operation) => {
                     self.handle_sync_operation(operation);
                 },
+                IndexedDBThreadMsg::CloseAll(sender) => {
+                    self.databases.clear();
+                    self.connections.clear();
+                    self.connection_queues.clear();
+                    let _ = sender.send(());
+                },
                 IndexedDBThreadMsg::Async(
                     origin,
                     db_name,

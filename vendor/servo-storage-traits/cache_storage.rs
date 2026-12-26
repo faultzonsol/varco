@@ -81,6 +81,8 @@ pub enum CacheStorageThreadMessage {
         proxy: StorageProxyMap,
         origin: ImmutableOrigin,
     },
+    /// local patch: everything of every site, gone.
+    DeleteAll(GenericSender<()>),
     Exit(GenericSender<()>),
 }
 

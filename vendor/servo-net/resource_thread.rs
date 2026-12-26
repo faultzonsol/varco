@@ -492,6 +492,12 @@ impl ResourceChannelManager {
                     .cookie_jar
                     .write()
                     .clear_storage(request.as_ref());
+                // local patch: all cookies gone, the names and passwords given to servers too,
+                // and which hosts were visited over TLS.
+                if request.is_none() {
+                    http_state.auth_cache.write().entries.clear();
+                    *http_state.hsts_list.write() = HstsList::default();
+                }
                 if let Some(sender) = sender {
                     let _ = sender.send(());
                 }

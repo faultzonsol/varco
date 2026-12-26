@@ -228,6 +228,40 @@ impl SiteDataManager {
         }
     }
 
+    /// local patch: deletes all that every site has stored, but for private pages.
+    pub fn clear_public(&self, cookies: bool, storage: bool, cache: bool) {
+        Self::clear(
+            &self.public_resource_threads,
+            &self.public_storage_threads,
+            (cookies, storage, cache),
+        );
+    }
+
+    /// local patch: deletes all that private pages have stored.
+    pub fn forget_private(&self) {
+        Self::clear(
+            &self.private_resource_threads,
+            &self.private_storage_threads,
+            (true, true, true),
+        );
+    }
+
+    fn clear(
+        resources: &ResourceThreads,
+        storages: &StorageThreads,
+        (cookies, storage, cache): (bool, bool, bool),
+    ) {
+        if cookies {
+            resources.clear_cookies();
+        }
+        if storage {
+            storages.delete_all();
+        }
+        if cache {
+            resources.clear_cache();
+        }
+    }
+
     /// Clears all cookies from both the public and private cookie jars.
     ///
     /// An optional callback is provided for async operation.

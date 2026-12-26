@@ -50,6 +50,9 @@ trait CacheStorageEngine {
         cache_name: &str,
         proxy_map: &StorageProxyMap,
     ) -> Result<bool, CacheStorageError<Self::Error>>;
+
+    /// local patch: every site's.
+    fn delete_all(&mut self);
 }
 
 /// <https://w3c.github.io/ServiceWorker/#dfn-request-response-list>
@@ -65,6 +68,10 @@ pub struct MemCacheStorageEngine {
 
 impl CacheStorageEngine for MemCacheStorageEngine {
     type Error = ();
+
+    fn delete_all(&mut self) {
+        self.name_to_cache_map.clear();
+    }
 
     /// <https://w3c.github.io/ServiceWorker/#cache-storage-has>
     /// The parallel steps.
@@ -317,6 +324,10 @@ where
                     {
                         error!("Failed to send response to script for DeleteCache message.");
                     }
+                },
+                CacheStorageThreadMessage::DeleteAll(sender) => {
+                    self.engine.delete_all();
+                    let _ = sender.send(());
                 },
                 CacheStorageThreadMessage::Exit(sender) => {
                     let _ = sender.send(());

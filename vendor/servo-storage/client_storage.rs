@@ -50,6 +50,8 @@ trait RegistryEngine {
         permission_granted: bool,
     ) -> Result<bool, String>;
     fn estimate(&mut self, origin: ImmutableOrigin) -> Result<(u64, u64), String>;
+    /// local patch: every site's.
+    fn delete_all(&mut self) -> Result<(), String>;
 }
 
 struct SqliteEngine {
@@ -483,6 +485,18 @@ impl RegistryEngine for SqliteEngine {
         Ok((path, true))
     }
 
+    fn delete_all(&mut self) -> Result<(), String> {
+        // (What is under a shed goes with it: ON DELETE CASCADE.)
+        self.connection
+            .execute("DELETE FROM sheds;", [])
+            .map_err(|error| error.to_string())?;
+        let bottles = self.base_dir.join("bottles");
+        match std::fs::remove_dir_all(&bottles) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+            _ => Ok(()),
+        }
+    }
+
     /// Delete a database for the indexedDB endpoint.
     fn delete_database(
         &mut self,
@@ -788,6 +802,12 @@ where
                 },
                 ClientStorageThreadMessage::Estimate { origin, sender } => {
                     let _ = sender.send(self.engine.estimate(origin));
+                },
+                ClientStorageThreadMessage::DeleteAll(sender) => {
+                    if let Err(error) = self.engine.delete_all() {
+                        warn!("Failed to delete what the sites keep: {error}");
+                    }
+                    let _ = sender.send(());
                 },
                 ClientStorageThreadMessage::Exit(sender) => {
                     let _ = sender.send(());

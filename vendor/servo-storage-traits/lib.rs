@@ -76,6 +76,28 @@ impl StorageThreads {
         self.client_storage_thread.clone().into()
     }
 
+    /// local patch: deletes all that every site keeps here (cookies are elsewhere).
+    pub fn delete_all(&self) {
+        let (sender, receiver) = generic_channel::channel().unwrap();
+        // The databases are let go first: their files are the client storage's.
+        let _ = self
+            .idb_thread
+            .send(IndexedDBThreadMsg::CloseAll(sender.clone()));
+        let _ = receiver.recv();
+        let _ = self
+            .client_storage_thread
+            .send(ClientStorageThreadMessage::DeleteAll(sender.clone()));
+        let _ = receiver.recv();
+        let _ = self
+            .web_storage_thread
+            .send(WebStorageThreadMsg::DeleteAll(sender.clone()));
+        let _ = receiver.recv();
+        let _ = self
+            .cache_storage_thread
+            .send(CacheStorageThreadMessage::DeleteAll(sender));
+        let _ = receiver.recv();
+    }
+
     // TODO: Consider changing to `webstorage_sites`
     pub fn webstorage_origins(&self, storage_type: WebStorageType) -> Vec<OriginDescriptor> {
         let (sender, receiver) = generic_channel::channel().unwrap();

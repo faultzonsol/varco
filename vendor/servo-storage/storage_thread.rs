@@ -50,9 +50,11 @@ pub fn new_storage_threads(
     config_dir: Option<PathBuf>,
     temporary_storage: bool,
 ) -> (StorageThreads, StorageThreads) {
+    // local patch: not in the folder of the others, which kept what private pages store: in
+    // memory, and IndexedDB's in a temporary folder that goes with the program.
     let private_storage_threads = new_storage_thread_group(
         mem_profiler_chan.clone(),
-        config_dir.clone(),
+        None,
         temporary_storage,
         "private",
     );

@@ -269,5 +269,7 @@ pub enum ClientStorageThreadMessage {
         origin: ImmutableOrigin,
         sender: GenericCallback<Result<(u64, u64), String>>,
     },
+    /// local patch: everything of every site, gone.
+    DeleteAll(GenericSender<()>),
     Exit(GenericSender<()>),
 }

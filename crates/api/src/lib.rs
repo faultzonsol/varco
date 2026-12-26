@@ -11,9 +11,8 @@
 //! waits for it.
 //!
 //! The engine does not do these yet: [`Command::Find`], `FindEnd`, `Mute`, `Download`, `DownloadTo` and
-//! `DownloadCancel` are ignored, [`Event::Found`], `Audible`, `Download` and `DownloadProgress` never come, and a
-//! private tab is refused with [`Event::Failed`]. On macOS, where the engine is the system's WebKit, none of the
-//! events after [`Event::Inspected`] come but that one.
+//! `DownloadCancel` are ignored, and [`Event::Found`], `Audible`, `Download` and `DownloadProgress` never come. On
+//! macOS, where the engine is the system's WebKit, none of the events after [`Event::Inspected`] come.
 
 pub mod keys;
 
@@ -35,7 +34,9 @@ pub enum Command {
         width: u32,
         height: u32,
         scale: f32,
-        /// What its sites store stays in memory, apart from the other tabs'.
+        /// What its sites store is kept apart from the other tabs', and gone when the last
+        /// private tab closes. In memory, but for the files of IndexedDB, in a temporary folder.
+        /// What it opens ([`Event::OpenTab`]) is the app's to open as private too.
         private: bool,
     },
     Resize {
@@ -252,6 +253,15 @@ pub enum Command {
         tab: TabId,
         proceed: bool,
     },
+    /// Delete what every site has stored, but for private tabs: cookies (and the names and
+    /// passwords given to servers), storage (local and session storage, IndexedDB, caches) and
+    /// the network's cache. Pages already open keep what they have read until they load again.
+    /// macOS: only all three at once, with a page on screen.
+    ClearData {
+        cookies: bool,
+        storage: bool,
+        cache: bool,
+    },
     /// Run `script` in the page (an app or an agent that reads
     /// or uses it). Answered with [`Event::Evaluated`] under the same `id`.
     Eval {
@@ -262,9 +272,10 @@ pub enum Command {
 }
 
 impl Command {
-    /// The tab it is for.
-    pub fn tab(&self) -> TabId {
-        match self {
+    /// The tab it is for, if it is for one.
+    pub fn tab(&self) -> Option<TabId> {
+        Some(match self {
+            Command::ClearData { .. } => return None,
             Command::Open { tab, .. }
             | Command::Resize { tab, .. }
             | Command::Place { tab, .. }
@@ -305,7 +316,7 @@ impl Command {
             | Command::PermissionDone { tab, .. }
             | Command::CertificateDone { tab, .. }
             | Command::Eval { tab, .. } => *tab,
-        }
+        })
     }
 }
 

@@ -730,6 +730,8 @@ pub enum SyncOperation {
 #[derive(Debug, Deserialize, Serialize)]
 pub enum IndexedDBThreadMsg {
     Sync(SyncOperation),
+    /// local patch: every database let go, before its files are deleted.
+    CloseAll(GenericSender<()>),
     Async(
         ImmutableOrigin,
         String, // Database

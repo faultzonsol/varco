@@ -285,6 +285,17 @@ impl WebStorageManager {
                     self.clear_data_for_sites(storage_type, &sites);
                     let _ = sender.send(());
                 },
+                WebStorageThreadMsg::DeleteAll(sender) => {
+                    self.session_storage_origins = StorageOrigins::new();
+                    self.session_data.clear();
+                    self.environments.clear();
+                    self.local_storage_origins = StorageOrigins::new();
+                    if let Some(config_dir) = &self.config_dir {
+                        let _ = std::fs::remove_dir_all(config_dir.join("webstorage"));
+                    }
+                    self.save_local_storage_origins();
+                    let _ = sender.send(());
+                },
                 WebStorageThreadMsg::CollectMemoryReport(sender) => {
                     let reports = self.collect_memory_reports();
                     sender.send(ProcessReports::new(reports));

@@ -1369,6 +1369,49 @@ impl Engine {
         let _ = server.wait();
     }
 
+    /// What a private tab stores is its and the other private ones', until the last is closed;
+    /// and what all the others have stored can be deleted.
+    fn private_tabs(&self, tab: TabId, dir: &std::path::Path) {
+        std::fs::write(dir.join("again.html"), "<!doctype html><body>again").unwrap();
+        let url = format!("{}/again.html", serve(dir.to_owned()));
+        const KEEP: &str = "document.cookie = 'c=' + who + '; max-age=600'; localStorage.l = who; \
+            const asked = indexedDB.open('d', 1); asked.onupgradeneeded = () => asked.result.createObjectStore(who); \
+            asked.onsuccess = () => { asked.result.close(); window.kept = 1 }; ''";
+        const KEPT: &str = "window.names ??= (indexedDB.open('d').onsuccess = e => { names = [...e.target.result.objectStoreNames].join(); \
+            e.target.result.close() }, ''), [document.cookie, localStorage.l ?? '', names].join('|')";
+        let open = |tab: TabId, private: bool| {
+            self.browser.send(Command::Open { tab, url: url.clone(), width: 800, height: 600, scale: 1.0, private });
+            self.becomes(tab, "location.pathname + document.readyState", "/again.htmlcomplete");
+        };
+        let keep = |tab: TabId, who: &str| {
+            self.eval(tab, &format!("window.who = '{who}'; {KEEP}"));
+            self.becomes(tab, "String(window.kept)", "1");
+        };
+        let has = |tab: TabId, what: &str| self.becomes(tab, KEPT, what);
+        open(tab, false);
+        keep(tab, "all");
+        open(tab + 1, true);
+        self.becomes(tab + 1, "[document.cookie, localStorage.l ?? ''].join('|')", "|");
+        keep(tab + 1, "me");
+        open(tab + 2, true);
+        has(tab + 2, "c=me|me|me");
+        has(tab, "c=all|all|all");
+        self.browser.send(Command::Close { tab: tab + 1 });
+        self.browser.send(Command::Close { tab: tab + 2 });
+        open(tab + 3, true);
+        has(tab + 3, "||");
+        self.browser.send(Command::Close { tab: tab + 3 });
+        open(tab + 4, false);
+        has(tab + 4, "c=all|all|all");
+        for tab in [tab, tab + 4] {
+            self.browser.send(Command::Close { tab });
+        }
+        self.browser.send(Command::ClearData { cookies: true, storage: true, cache: true });
+        open(tab + 5, false);
+        has(tab + 5, "||");
+        self.browser.send(Command::Close { tab: tab + 5 });
+    }
+
     /// Waits until `script` answers this.
     fn becomes(&self, tab: TabId, script: &str, wanted: &str) {
         let mut answer = Ok(String::new());
@@ -1505,6 +1548,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     assert_eq!((&seen["webdriver"], &seen["frame"]), (&json!(false), &json!(false)));
 
     engine.asks_the_person(9, dir.path());
+    engine.private_tabs(20, dir.path());
     engine.sandboxes(8, dir.path());
     engine.composes(10, dir.path());
     engine.arrows(12, dir.path());

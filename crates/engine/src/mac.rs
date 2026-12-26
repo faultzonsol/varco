@@ -26,6 +26,7 @@ pub type Place = (f64, f64, f64, f64);
 struct Tab {
     /// The page to load when the view is made.
     url: String,
+    private: bool,
     scale: f32,
     view: Option<WebView>,
     place: Option<Place>,
@@ -55,7 +56,7 @@ impl Handle {
             return Ok(());
         };
         if t.view.is_none() {
-            t.view = Some(build(tab, &t.url, window, place, &self.out).map_err(io::Error::other)?);
+            t.view = Some(build(tab, t, window, place, &self.out).map_err(io::Error::other)?);
             t.place = Some(place);
             t.shown = true;
             return Ok(());
@@ -101,18 +102,17 @@ impl Handle {
     }
 
     pub(crate) fn send(&self, command: Command) {
-        let tab = command.tab();
-        match command {
-            // Not as an ordinary tab: what its sites store would stay.
-            Command::Open { url, private: true, .. } => {
-                let reason = "private tabs are not there yet".to_owned();
-                (self.out)(Incoming::Event(Event::Failed { tab, url, reason }));
-                return;
+        let Some(tab) = command.tab() else {
+            if let Command::ClearData { cookies, storage, cache } = command {
+                self.clear_data(cookies && storage && cache);
             }
-            Command::Open { url, scale, .. } => {
+            return;
+        };
+        match command {
+            Command::Open { url, scale, private, .. } => {
                 self.tabs.borrow_mut().insert(
                     tab,
-                    Tab { url, scale: scale.max(0.5), view: None, place: None, shown: false, told: Default::default() },
+                    Tab { url, private, scale: scale.max(0.5), view: None, place: None, shown: false, told: Default::default() },
                 );
                 return;
             }
@@ -149,6 +149,9 @@ impl Handle {
             Command::Back { .. } => view.go_back(),
             Command::Forward { .. } => view.go_forward(),
             Command::Reload { .. } => view.reload(),
+            Command::Stop { .. } => view.evaluate_script("window.stop()"),
+            Command::Go { delta, .. } => view.evaluate_script(&format!("history.go({delta})")),
+            Command::Zoom { factor, .. } => view.zoom(factor.into()),
             Command::Mouse { action: MouseAction::Up, x, y, .. } => {
                 view.evaluate_script(&click_script(x / scale, y / scale))
             }
@@ -194,6 +197,22 @@ impl Handle {
     }
 }
 
+impl Handle {
+    /// WebKit's data is one through wry: all of it, or none.
+    fn clear_data(&self, all: bool) {
+        let tabs = self.tabs.borrow();
+        let view = tabs.values().find_map(|t| t.view.as_ref().filter(|_| !t.private));
+        let done = match view {
+            Some(view) if all => view.clear_all_browsing_data().map_err(|e| e.to_string()),
+            Some(_) => Err("only all of it can be cleared".to_owned()),
+            None => Err("no page is on screen".to_owned()),
+        };
+        if let Err(e) = done {
+            tracing::warn!(target: "browser", "clear data: {e}");
+        }
+    }
+}
+
 /// The app's callback, in a closure wry asks to be `Send`.
 struct MainThread(Out);
 
@@ -214,10 +233,11 @@ fn rect((x, y, w, h): Place) -> Rect {
     }
 }
 
-fn build(tab: TabId, url: &str, window: &impl HasWindowHandle, place: Place, out: &Out) -> wry::Result<WebView> {
+fn build(tab: TabId, t: &Tab, window: &impl HasWindowHandle, place: Place, out: &Out) -> wry::Result<WebView> {
     let (title, load, popup) = (out.clone(), out.clone(), out.clone());
     WebViewBuilder::new()
-        .with_url(url)
+        .with_url(&t.url)
+        .with_incognito(t.private)
         .with_bounds(rect(place))
         .with_back_forward_navigation_gestures(true)
         .with_accept_first_mouse(true)
