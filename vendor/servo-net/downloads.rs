@@ -122,7 +122,7 @@ impl Writer {
         if self.over || self.path.is_some() {
             return;
         }
-        let open = || -> io::Result<File> {
+        let mut open = || -> io::Result<File> {
             let mut file = File::create(part(&path))?;
             if let Some(mut waiting) = self.waiting.take() {
                 waiting.seek(SeekFrom::Start(0))?;
