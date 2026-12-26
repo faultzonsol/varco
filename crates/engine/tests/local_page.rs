@@ -1382,8 +1382,9 @@ impl Engine {
         assert_eq!(icon, Some((2, 1, vec![255, 0, 0, 255, 0, 0, 255, 128])));
         assert_eq!(secure, Some(false));
 
-        // Dialogs: the page waits for each.
-        self.eval(tab, "setTimeout(() => { window.said = [alert('a'), confirm('b'), confirm('c'), prompt('d', 'old'), prompt('e')] }); ''");
+        // Dialogs: the page waits for each. (A while after the answer to `eval`, which passes over
+        // the events that come before it.)
+        self.eval(tab, "setTimeout(() => { window.said = [alert('a'), confirm('b'), confirm('c'), prompt('d', 'old'), prompt('e')] }, 300); ''");
         let old = || DialogKind::Prompt("old".into());
         for (kind, text, accept, answer) in [
             (DialogKind::Alert, "a", true, ""),
@@ -1403,7 +1404,7 @@ impl Engine {
 
         // Permissions, asked for and given.
         // (The page waits for the answer.)
-        self.eval(tab, "setTimeout(() => navigator.permissions.request({ name: 'geolocation' }).then(s => { window.may = s.state })); ''");
+        self.eval(tab, "setTimeout(() => navigator.permissions.request({ name: 'geolocation' }).then(s => { window.may = s.state }), 300); ''");
         let (id, kind) = self.until("permission", |event| match event {
             Event::Permission { id, kind, .. } => Some((*id, *kind)),
             _ => None,
@@ -1504,7 +1505,7 @@ impl Engine {
         self.becomes(tab, "location.pathname + document.readyState", "/asks.htmlcomplete");
         self.eval(tab, "onbeforeunload = e => { e.preventDefault(); return 'x' }; ''");
         click(MouseButton::Left, 20.0, 70.0);
-        self.eval(tab, "setTimeout(() => { location = '/again.html' }); ''");
+        self.eval(tab, "setTimeout(() => { location = '/again.html' }, 300); ''");
         let id = self.until("whether to leave", |event| match event {
             Event::Dialog { id, kind: DialogKind::Leave, .. } => Some(*id),
             _ => None,
