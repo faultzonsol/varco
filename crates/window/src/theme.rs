@@ -114,10 +114,16 @@ impl Palette {
 }
 
 /// `p` in gpui-component's theme. There is one theme for all the windows, so each window puts
-/// its own in before it draws.
+/// its own in before it draws. Changing it draws every window again, and two of different
+/// colours would go on forever: each theme is made once, and then only put in its place.
 pub fn apply(p: &Palette, cx: &mut App) {
     let theme = Theme::global(cx);
     if theme.is_dark() == p.dark && theme.colors.popover == p.over && theme.colors.primary == p.accent && theme.font_family == assets::FONT {
+        return;
+    }
+    if let Some((_, theme, base)) = cx.default_global::<Made>().0.iter().find(|made| made.0 == *p).cloned() {
+        cx.set_global(theme);
+        cx.set_global(base);
         return;
     }
     let p = *p;
@@ -149,4 +155,12 @@ pub fn apply(p: &Palette, cx: &mut App) {
         k.secondary_foreground = p.text;
         k.window_border = p.line;
     });
+    let made = (p, Theme::global(cx).clone(), cx.global::<base::Theme>().clone());
+    cx.default_global::<Made>().0.push(made);
 }
+
+/// The themes made so far, one for each set of colours.
+#[derive(Default)]
+struct Made(Vec<(Palette, Theme, base::Theme)>);
+
+impl Global for Made {}

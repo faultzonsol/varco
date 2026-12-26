@@ -18,7 +18,7 @@ impl Shell {
         let page = div().id("start").size_full().overflow_y_scroll().flex().flex_col().items_center();
         if self.private {
             let line = |name: &'static str, words: &'static str| {
-                div().flex().gap(px(12.0)).text_size(px(14.0)).line_height(px(21.0)).child(div().pt(px(2.0)).child(icon(name, 16.0, p.accent))).child(div().flex_1().text_color(p.muted).child(words))
+                div().flex().gap(px(12.0)).text_size(px(14.0)).line_height(px(21.0)).child(div().pt(px(2.0)).child(icon(name, 16.0, p.accent))).child(div().flex_1().min_w_0().text_color(p.muted).child(words))
             };
             return page
                 .child(
