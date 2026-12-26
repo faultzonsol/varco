@@ -1295,6 +1295,8 @@ impl Engine {
         });
         assert_eq!(opened, (again.clone(), true));
 
+        // (The link has the focus since the clicks.)
+        self.eval(tab, "i.focus(); ''");
         self.browser.send(Command::Edit { tab, action: EditAction::SelectAll });
         self.becomes(tab, "[i.selectionStart, i.selectionEnd].join()", "0,10");
 
