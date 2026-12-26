@@ -451,7 +451,11 @@ impl Engine {
 
         let mut opts = servo::Opts::default();
         if let Some(profile) = profile {
-            let _ = std::fs::create_dir_all(&profile);
+            // For the person alone: it holds their cookies.
+            let mut folder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+            let _ = folder.recursive(true).create(&profile);
             opts.config_dir = Some(profile);
         }
         // CSS masks (`mask-image` & co.): Stylo parses them only behind this
@@ -1660,6 +1664,15 @@ impl servo::WebViewDelegate for TabDelegate {
             (width, height) = (icon.width, icon.height);
             rgba = to_rgba(icon.data(), icon.format);
             rgba.truncate(width as usize * height as usize * 4);
+            // Servo's colours come multiplied by their alpha.
+            for pixel in rgba.chunks_exact_mut(4) {
+                let alpha = u32::from(pixel[3]);
+                if alpha != 0 {
+                    for color in &mut pixel[..3] {
+                        *color = ((u32::from(*color) * 255 + alpha / 2) / alpha).min(255) as u8;
+                    }
+                }
+            }
         }
         self.send(Event::Icon {
             tab: self.0.id,

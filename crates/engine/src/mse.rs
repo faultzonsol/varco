@@ -446,6 +446,7 @@ impl Speakers {
             let open = || -> Result<cpal::Stream, String> {
                 let device = cpal::default_host().default_output_device().ok_or("No speakers found.")?;
                 let supported = device.default_output_config().map_err(|e| format!("Speakers: {e}"))?;
+                #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
                 let mut config: cpal::StreamConfig = supported.config();
                 // ALSA's own choice is some 20 ms, which a busy machine misses,
                 // and then it is silent for a second or more.
