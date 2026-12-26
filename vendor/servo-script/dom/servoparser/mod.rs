@@ -1369,6 +1369,10 @@ impl ParserContext {
     ) {
         self.is_synthesized_document = true;
         parser.document.mark_as_internal();
+        // local patch: a page that says why another did not come is a page that loads, for the app too.
+        parser
+            .document
+            .set_document_readiness_to_loading_for_initialization();
         parser.push_string_input_chunk(page);
         // Step 7. Act as if the user agent had stopped parsing document.
         parser.last_chunk_received.set(true);
