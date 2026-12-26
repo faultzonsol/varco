@@ -690,7 +690,11 @@ impl ClientStorageThreadFactory for ClientStorageThreadHandle {
         let has_config_dir = config_dir.is_some();
         let base_dir = config_dir
             .unwrap_or_else(|| {
-                let tmp_dir = tempfile::tempdir().unwrap();
+                // local patch: private pages' data goes here: for nobody else on this computer.
+                let mut folder = tempfile::Builder::new();
+                #[cfg(unix)]
+                folder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+                let tmp_dir = folder.tempdir().unwrap();
                 let path = tmp_dir.path().to_path_buf();
                 temp_dir = Some(tmp_dir);
                 path

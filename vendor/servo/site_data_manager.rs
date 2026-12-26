@@ -255,6 +255,7 @@ impl SiteDataManager {
             resources.clear_cookies();
         }
         if storage {
+            script::forget_caches(storages.is_private());
             storages.delete_all();
         }
         if cache {

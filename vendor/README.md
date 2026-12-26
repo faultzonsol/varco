@@ -19,6 +19,7 @@ What each one changes:
 - An image shown at less than half its size is first reduced by averaging its pixels, as Firefox does: a big logo in a small place came out jagged (image_reduce.rs).
 - Text turned out of the screen's plane, as by `rotateY()`, is drawn whole (prim_store/text_run.rs).
 - Each part of the screen that a frame changed is told, not one box around them all (renderer/composite.rs).
+- After a frame that a newer one replaces before it is drawn, all of the newer one is drawn (renderer/mod.rs): what the first had changed stayed off the screen, a page white until something else moved.
 
 ## servo-net 0.9.0
 
@@ -243,19 +244,21 @@ What each one changes:
 - IDBIndex's get, getKey, getAll, getAllKeys and count, and what IDBRequest.source is.
 - The media backend can ask whose page a player is for (automation.rs), so that a tab can be muted.
 - A page that says why another did not come, or that it is a file, is told to the app as a page that loads (dom/servoparser/mod.rs).
-- `<a download>` (dom/html/links/relations.rs): a file, by servo-net's downloads.
+- `<a download>` (dom/html/links/relations.rs): a file, by servo-net's downloads, which the page's Content-Security-Policy doesn't hold back, as in every browser.
 - A page that could not be loaded is told to the app too (dom/servoparser/mod.rs, automation.rs), with why, in a sentence for the person, and, if that was what is wrong, its certificate; so is a file that the engine can't show.
 - A page of a site does not go to a file of this computer, nor open a window with one (navigation.rs, document_event_handler.rs).
 - A page opens a window only when the person has just clicked or pressed a key in it, but in a tab an agent drives (dom/window/windowproxy.rs).
 
 ## servo-constellation 0.9.0
 
+- Where a page that is still to come leaves its place to the next address, to a step in the history, to Reload and to Stop, also when it is the first of its WebView or a step in the history itself (constellation.rs, "local patch"): upstream ignored them all, and a site that never answers held the tab. A page's own next navigation replaces only one of its own. The page on screen is not let go of while a far step in the history is on its way.
 - That takes the messages of a page's BroadcastChannels by the origin the page has: upstream took the one of the address it was asked at, so none went out of a page reached by a redirect from another origin, nor of `about:blank` and `about:srcdoc` (constellation.rs).
 
 - A private WebView's pages, and those it opens, keep what they store with the private threads that upstream already had but never used; so do they after a crash.
 
 ## servo-storage 0.9.0
 
+- The temporary folder where private pages' IndexedDB goes is for its owner alone (client_storage.rs).
 - Whose private threads write nothing in the folder of the others: upstream gave both the same one. And that delete all that is stored, for every site at once.
 - (and what it is asked, servo-storage-traits) whose IndexedDB keeps the records of the indexes, from Servo's pull request #50391 ("Update index data in indexeddb backend", still open): upstream made the indexes and never put anything in them. Ours on top: a cursor reads the records of its step alone, by the keys of its index; and the indexes of a database already on disk are filled when a page next opens their store.
 

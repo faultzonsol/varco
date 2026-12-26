@@ -65,19 +65,32 @@ pub(super) type CachedItems = Arc<Mutex<Vec<CachedItem>>>;
 /// <https://w3c.github.io/ServiceWorker/#dfn-name-to-cache-map>
 type NameToCacheMap = Vec<(String, CachedItems)>;
 
-static CACHES: LazyLock<Mutex<FxHashMap<ImmutableOrigin, NameToCacheMap>>> =
+/// An origin's, and whether on private pages.
+type Keeper = (bool, ImmutableOrigin);
+
+static CACHES: LazyLock<Mutex<FxHashMap<Keeper, NameToCacheMap>>> =
     LazyLock::new(Default::default);
+
+/// Deletes what every origin keeps, on private pages or on the others.
+pub fn forget_caches(private: bool) {
+    CACHES.lock().retain(|(of_private, _), _| *of_private != private);
+}
+
+fn keeper(global: &GlobalScope) -> Keeper {
+    let origin = global.origin().immutable().clone();
+    (global.storage_threads().is_private(), origin)
+}
 
 /// Refused to an opaque origin, which has no storage.
 pub(super) fn with_caches<R>(
     global: &GlobalScope,
     f: impl FnOnce(&mut NameToCacheMap) -> R,
 ) -> Fallible<R> {
-    let origin = global.origin().immutable().clone();
-    if !origin.is_tuple() {
+    let keeper = keeper(global);
+    if !keeper.1.is_tuple() {
         return Err(Error::Security(None));
     }
-    Ok(f(CACHES.lock().entry(origin).or_default()))
+    Ok(f(CACHES.lock().entry(keeper).or_default()))
 }
 
 fn without_fragment(mut url: ServoUrl) -> ServoUrl {
@@ -282,10 +295,10 @@ impl Cache {
         };
 
         let global = self.global();
-        let origin = global.origin().immutable().clone();
+        let keeper = keeper(&global);
         let items = self.items.clone();
         let Some(stream) = response.body() else {
-            match save(&origin, &items, item) {
+            match save(&keeper, &items, item) {
                 Ok(()) => promise.resolve_native(cx, &()),
                 Err(error) => promise.reject_error(cx, error),
             }
@@ -309,7 +322,7 @@ impl Cache {
                     return;
                 };
                 item.body = Some(bytes.into());
-                match save(&origin, &items, item) {
+                match save(&keeper, &items, item) {
                     Ok(()) => success_promise.resolve_native(cx, &()),
                     Err(error) => success_promise.reject_error(cx, error),
                 }
@@ -357,9 +370,9 @@ impl Cache {
 }
 
 /// <https://w3c.github.io/ServiceWorker/#batch-cache-operations-algorithm>, "put".
-fn save(origin: &ImmutableOrigin, items: &CachedItems, item: CachedItem) -> Result<(), Error> {
+fn save(keeper: &Keeper, items: &CachedItems, item: CachedItem) -> Result<(), Error> {
     let size = |item: &CachedItem| item.body.as_ref().map_or(0, |body| body.len());
-    let used: usize = CACHES.lock().get(origin).map_or(0, |caches| {
+    let used: usize = CACHES.lock().get(keeper).map_or(0, |caches| {
         caches
             .iter()
             .map(|(_, items)| items.lock().iter().map(size).sum::<usize>())

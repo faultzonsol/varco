@@ -361,6 +361,10 @@ pub(crate) fn convert_request_to_csp_request(request: &Request) -> Option<csp::R
     if request.is_internal_request == InternalRequest::Yes {
         return None;
     }
+    // local patch: a file to keep is gone to, like a page: `connect-src` is not for it.
+    if request.initiator == Initiator::Download {
+        return None;
+    }
     let origin = match &request.origin {
         Origin::Client => return None,
         Origin::Origin(origin) => origin,

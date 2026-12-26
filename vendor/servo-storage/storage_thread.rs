@@ -42,6 +42,7 @@ fn new_storage_thread_group(
         idb,
         web_storage,
         cache_storage.into(),
+        label == "private",
     )
 }
 

@@ -265,6 +265,7 @@ fn serve(dir: std::path::PathBuf) -> String {
                 name if name.ends_with(".boxed.html") => {
                     (status, body, "Content-Security-Policy: sandbox allow-scripts allow-popups\r\n".into())
                 }
+                name if name.ends_with(".strict.html") => (status, body, "Content-Security-Policy: default-src 'none'\r\n".into()),
                 _ => (status, body, String::new()),
             };
             let origin = request.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("origin: ").map(str::to_owned));
@@ -432,7 +433,17 @@ fn serve_half(go: Arc<AtomicBool>) -> (u16, Arc<Mutex<Vec<String>>>) {
                 let read = stream.read(&mut request).unwrap_or(0);
                 let request = String::from_utf8_lossy(&request[..read]);
                 let name = request.split(' ').nth(1).unwrap_or_default().to_owned();
-                list.lock().unwrap().push(name.clone());
+                let again = {
+                    let mut list = list.lock().unwrap();
+                    list.push(name.clone());
+                    list.iter().filter(|asked| **asked == name).count() > 1
+                };
+                // One that doesn't answer, or not the second time.
+                if name.starts_with("/silent") || name == "/once" && again {
+                    while !go.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                }
                 let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n";
                 let body = match name.as_str() {
                     "/holder" => format!(
@@ -858,6 +869,93 @@ impl Engine {
                     break;
                 }
             }
+        }
+    }
+
+    /// A site that never answers doesn't hold the tab: another address, Back and Stop leave it,
+    /// also when it is the tab's first page or a step in its history.
+    fn silent_site(&self, tab: TabId) {
+        let go = Arc::new(AtomicBool::new(false));
+        let (port, asked) = serve_half(go.clone());
+        let site = format!("http://127.0.0.1:{port}");
+        let visit = |tab, name: &str| self.browser.send(Command::Navigate { tab, url: format!("{site}{name}") });
+        let is_asked = |name: &str, times: usize| {
+            for _ in 0..200 {
+                if asked.lock().unwrap().iter().filter(|asked| *asked == name).count() >= times {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            panic!("{name} is asked for: {:?}", asked.lock().unwrap());
+        };
+        let comes = |tab, name: &str| {
+            for _ in 0..100 {
+                if self.try_eval(tab, "location.pathname + document.readyState").is_ok_and(|at| at == format!("{name}complete")) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            panic!("{name} comes in tab {tab}");
+        };
+        let first = |tab, name: &str| {
+            self.browser.send(Command::Open { tab, url: format!("{site}{name}"), width: 800, height: 600, scale: 1.0, private: false });
+            is_asked(name, 1);
+        };
+
+        // The tab's first page.
+        first(tab, "/silent-first");
+        visit(tab, "/once");
+        comes(tab, "/once");
+        let stopped = tab + 1;
+        first(stopped, "/silent-stopped");
+        self.browser.send(Command::Stop { tab: stopped });
+        visit(stopped, "/next");
+        comes(stopped, "/next");
+
+        // From a page: another address, and Back.
+        visit(tab, "/silent-left");
+        is_asked("/silent-left", 1);
+        visit(tab, "/a");
+        comes(tab, "/a");
+        visit(tab, "/b");
+        comes(tab, "/b");
+        visit(tab, "/silent-back");
+        is_asked("/silent-back", 1);
+        self.browser.send(Command::Back { tab });
+        comes(tab, "/a");
+
+        // A step in the history to a page the engine has let go of, which it asks for again.
+        for name in ["/c", "/d", "/e", "/f"] {
+            visit(tab, name);
+            comes(tab, name);
+        }
+        let ends = |what: &str, wanted: (bool, bool)| {
+            self.until(what, |event| match event {
+                Event::History { back, forward, .. } => ((*back, *forward) == wanted).then_some(()),
+                _ => None,
+            });
+        };
+        self.browser.send(Command::Go { tab, delta: -5 });
+        is_asked("/once", 2);
+        ends("step back", (false, true));
+        self.browser.send(Command::Stop { tab });
+        ends("way back to the page", (true, false));
+        comes(tab, "/f");
+        self.browser.send(Command::Go { tab, delta: -5 });
+        is_asked("/once", 3);
+        self.browser.send(Command::Forward { tab });
+        comes(tab, "/a");
+
+        // Stop, and then the answers come.
+        visit(tab, "/silent-stop");
+        is_asked("/silent-stop", 1);
+        self.browser.send(Command::Stop { tab });
+        go.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_secs(1));
+        comes(tab, "/a");
+        comes(stopped, "/next");
+        for tab in [tab, stopped] {
+            self.browser.send(Command::Close { tab });
         }
     }
 
@@ -1626,6 +1724,16 @@ impl Engine {
         assert_eq!(name, "again.html");
         assert_eq!(keep(id, "three"), "<!doctype html><body>again");
 
+        // From a page that may ask for nothing: another site's, and one with `download` of its own.
+        let strict = tab + 200;
+        std::fs::write(dir.join("a.strict.html"), "<!doctype html><body>strict").unwrap();
+        self.open(strict, &format!("{here}/a.strict.html"));
+        self.browser.send(Command::Download { tab: strict, url: format!("{}/again.html", serve(dir.to_owned())) });
+        assert_eq!(keep(asked().0, "four"), "<!doctype html><body>again");
+        self.eval(strict, "Object.assign(document.createElement('a'), { href: '/again.html', download: '' }).click(); ''");
+        assert_eq!(keep(asked().0, "five"), "<!doctype html><body>again");
+        self.browser.send(Command::Close { tab: strict });
+
         self.browser.send(Command::Download { tab, url: format!("{here}/keep") });
         let id = asked().0;
         self.browser.send(Command::DownloadTo { tab, id, path: None });
@@ -1728,9 +1836,9 @@ impl Engine {
         let url = format!("{}/again.html", serve(dir.to_owned()));
         const KEEP: &str = "document.cookie = 'c=' + who + '; max-age=600'; localStorage.l = who; \
             const asked = indexedDB.open('d', 1); asked.onupgradeneeded = () => asked.result.createObjectStore(who); \
-            asked.onsuccess = () => { asked.result.close(); window.kept = 1 }; ''";
+            asked.onsuccess = async () => { asked.result.close(); await caches.open(who); window.kept = 1 }; ''";
         const KEPT: &str = "window.names ??= (indexedDB.open('d').onsuccess = e => { names = [...e.target.result.objectStoreNames].join(); \
-            e.target.result.close() }, ''), [document.cookie, localStorage.l ?? '', names].join('|')";
+            e.target.result.close() }, caches.keys().then(all => window.cached = all.join()), ''), [document.cookie, localStorage.l ?? '', names, window.cached].join('|')";
         let open = |tab: TabId, private: bool| {
             self.browser.send(Command::Open { tab, url: url.clone(), width: 800, height: 600, scale: 1.0, private });
             self.becomes(tab, "location.pathname + document.readyState", "/again.htmlcomplete");
@@ -1749,21 +1857,21 @@ impl Engine {
         self.becomes(tab + 1, "[document.cookie, localStorage.l ?? ''].join('|')", "|");
         keep(tab + 1, "me");
         open(tab + 2, true);
-        has(tab + 2, "c=me|me|me");
-        has(tab, "c=all|all|all");
+        has(tab + 2, "c=me|me|me|me");
+        has(tab, "c=all|all|all|all");
         self.browser.send(Command::Close { tab: tab + 1 });
         self.browser.send(Command::Close { tab: tab + 2 });
         open(tab + 3, true);
-        has(tab + 3, "||");
+        has(tab + 3, "|||");
         self.browser.send(Command::Close { tab: tab + 3 });
         open(tab + 4, false);
-        has(tab + 4, "c=all|all|all");
+        has(tab + 4, "c=all|all|all|all");
         for tab in [tab, tab + 4] {
             self.browser.send(Command::Close { tab });
         }
         forget();
         open(tab + 5, false);
-        has(tab + 5, "||");
+        has(tab + 5, "|||");
         self.browser.send(Command::Close { tab: tab + 5 });
     }
 
@@ -1941,6 +2049,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     part("left_early", &|| engine.left_early(4));
     part("makes_documents", &|| engine.makes_documents(4));
     part("hidden_for_a_while", &|| engine.hidden_for_a_while(70, dir.path()));
+    part("silent_site", &|| engine.silent_site(80));
     part("left_half_way", &|| engine.left_half_way(6));
     part("ended_videos", &|| engine.ended_videos(5, dir.path()));
     part("fields_the_app_fills", &|| engine.fields_the_app_fills(8, dir.path()));

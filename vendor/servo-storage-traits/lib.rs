@@ -23,6 +23,8 @@ pub struct StorageThreads {
     idb_thread: GenericSender<IndexedDBThreadMsg>,
     web_storage_thread: GenericSender<WebStorageThreadMsg>,
     cache_storage_thread: GenericSender<CacheStorageThreadMessage>,
+    /// local patch: whether they are those of private pages.
+    private: bool,
 }
 
 impl StorageThreads {
@@ -31,13 +33,20 @@ impl StorageThreads {
         idb_thread: GenericSender<IndexedDBThreadMsg>,
         web_storage_thread: GenericSender<WebStorageThreadMsg>,
         cache_storage_thread: GenericSender<CacheStorageThreadMessage>,
+        private: bool,
     ) -> StorageThreads {
         StorageThreads {
             client_storage_thread,
             idb_thread,
             web_storage_thread,
             cache_storage_thread,
+            private,
         }
+    }
+
+    /// local patch: whether they are those of private pages.
+    pub fn is_private(&self) -> bool {
+        self.private
     }
 
     pub fn persisted(

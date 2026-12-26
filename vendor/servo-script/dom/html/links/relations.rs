@@ -10,7 +10,7 @@ use js::context::JSContext;
 use malloc_size_of::malloc_size_of_is_0;
 use net_traits::fetch_async;
 use net_traits::request::{
-    CredentialsMode, Destination, Download, Referrer, RequestBuilder, RequestMode,
+    CredentialsMode, Destination, Download, Initiator, Referrer, RequestBuilder, RequestMode,
 };
 use servo_constellation_traits::{LoadData, LoadOrigin, NavigationHistoryBehavior};
 use style::str::HTML_SPACE_CHARACTERS;
@@ -441,6 +441,7 @@ pub(crate) fn download_hyperlink(
     let request = RequestBuilder::new(Some(window.webview_id()), url, referrer)
         .mode(RequestMode::Navigate)
         .destination(Destination::Document)
+        .initiator(Initiator::Download)
         .credentials_mode(CredentialsMode::Include)
         .use_url_credentials(true)
         .referrer_policy(referrer_policy_for_element(subject))

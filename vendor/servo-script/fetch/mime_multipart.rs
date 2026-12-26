@@ -167,10 +167,11 @@ impl FilePart {
         // Perhaps we just just do a tempfile, then we also have
         // one cleanup step less!
         // Setup a file to capture the contents.
-        let mut path = tempfile::Builder::new()
-            .prefix("mime_multipart")
-            .tempdir()?
-            .keep();
+        let mut folder = tempfile::Builder::new();
+        // local patch: for nobody else on this computer.
+        #[cfg(unix)]
+        folder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+        let mut path = folder.prefix("mime_multipart").tempdir()?.keep();
         let tempdir = Some(path.clone());
         // The directory name is already guaranteed to be unique.
         path.push("part");
