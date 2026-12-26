@@ -28,6 +28,16 @@ use serde_json::{Value, json};
 
 const SMALL_PAGES: &str = include_str!("small_pages.json");
 
+/// A program that ends with the part that started it, also when that fails: it holds the test's output open.
+struct Stopped(std::process::Child);
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Hosts that are this machine, for the engine (`HOST_FILE`). The last is one with HSTS, as every `.dev` is.
 const HOSTS: [&str; 3] = ["one.test", "two.test", "example.dev"];
 
@@ -1457,11 +1467,14 @@ impl Engine {
             eprintln!("no openssl here: certificates not tested");
             return;
         }
-        let mut server = std::process::Command::new("openssl")
+        let server = std::process::Command::new("openssl")
             .args(["s_server", "-quiet", "-www", "-key", "key.pem", "-cert", "cert.pem", "-accept", &port.to_string()])
             .current_dir(dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
+        let _server = Stopped(server);
         std::thread::sleep(Duration::from_secs(1));
         std::fs::write(dir.join("again.html"), "<!doctype html><body>again").unwrap();
         self.open(tab, &format!("{}/again.html", serve(dir.to_owned())));
@@ -1522,8 +1535,6 @@ impl Engine {
         for tab in [tab, tab + 100, tab + 102] {
             self.browser.send(Command::Close { tab });
         }
-        let _ = server.kill();
-        let _ = server.wait();
     }
 
     /// What a private tab stores is its and the other private ones', until the last is closed;

@@ -28,7 +28,7 @@ jobs:
     # What has begun ends: a build is long. Of those that wait, the newest stays.
     concurrency:
       group: linux-${{ github.ref }}
-      cancel-in-progress: false
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v5
       - name: room on the disk
@@ -54,6 +54,7 @@ jobs:
       - name: tests
         run: cargo test --locked -p varco-api -p media-source -p varco-engine 2>&1 | tee log
       - name: page tests
+        timeout-minutes: 40
         run: |
           # Speakers that nobody hears.
           echo 'pcm.!default { type null }' > ~/.asoundrc
@@ -78,7 +79,7 @@ jobs:
     timeout-minutes: 240
     concurrency:
       group: windows-${{ github.ref }}
-      cancel-in-progress: false
+      cancel-in-progress: true
     env:
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
       # The C++ library of these machines wants a newer Clang than theirs: its own switch lets it read the headers.
@@ -119,6 +120,7 @@ jobs:
           }
           choco install ffmpeg -y --no-progress | Select-Object -Last 3
       - name: page tests
+        timeout-minutes: 40
         env:
           GALLIUM_DRIVER: llvmpipe
         run: cargo test --locked -p varco-engine --test local_page -- --ignored 2>&1 | tee log
@@ -133,7 +135,7 @@ jobs:
     timeout-minutes: 90
     concurrency:
       group: macos-${{ github.ref }}
-      cancel-in-progress: false
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v5
       - run: rustup show active-toolchain || rustup toolchain install
