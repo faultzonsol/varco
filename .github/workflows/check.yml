@@ -141,7 +141,9 @@ jobs:
           cache-on-failure: true
       - name: build and test
         run: |
-          cargo test --locked -p varco-api -p media-source -p varco-engine 2>&1 | tee log
+          # WebKit's pages are views on the screen: the example with pictures and the page tests are not for it.
+          cargo test --locked --lib -p varco-api -p media-source -p varco-engine 2>&1 | tee log
+          cargo build --locked -p varco-example 2>&1 | tee -a log
       - name: what went wrong
         if: failure()
         run: *wrong

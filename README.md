@@ -28,7 +28,8 @@ cargo run --release -p varco-engine --example probe -- https://servo.org
 
 Windows wants Visual Studio's C++ tools, [LLVM](https://llvm.org) (`LIBCLANG_PATH` its `bin` folder), Python 3 and, when
 the C++ library is newer than that Clang takes, `BINDGEN_EXTRA_CLANG_ARGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`.
-macOS wants Xcode's command line tools.
+macOS wants Xcode's command line tools; the engine there is WebKit, which lays its own views over the app's window
+instead of giving pictures (`Browser::place`): `probe`, the page tests and, for now, `varco-view` are not for it.
 
 Servo is large: have 8 GB of memory. Videos and sounds in pages play through the `ffmpeg` program, when the app names one.
 
