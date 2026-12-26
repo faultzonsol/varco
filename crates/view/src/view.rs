@@ -77,8 +77,9 @@ pub struct PageView {
     target: String,
     url: String,
     title: Option<String>,
-    /// Whether the title came after the last load began.
+    /// Whether the title came after the last load began, and the site it is of.
     titled: bool,
+    titled_site: String,
     icon: Option<Arc<RenderImage>>,
     hover: Option<String>,
     secure: bool,
@@ -196,6 +197,7 @@ impl PageView {
             url,
             title: None,
             titled: false,
+            titled_site: String::new(),
             icon: None,
             hover: None,
             secure: false,
@@ -635,6 +637,7 @@ impl PageView {
             Event::Title { title, .. } => {
                 self.title = title;
                 self.titled = true;
+                self.titled_site = site(&self.arrived).to_owned();
                 self.changed(cx);
             }
             Event::Icon { width, height, rgba, .. } => {
@@ -648,7 +651,11 @@ impl PageView {
                     self.moving = false;
                     // The next page says its own.
                     self.icon = None;
+                    // Its address may have come first, or comes later.
                     self.titled = false;
+                    if self.titled_site != site(&self.arrived) {
+                        self.title = None;
+                    }
                     self.close_menus();
                     self.drop_asks(window, cx);
                 }
