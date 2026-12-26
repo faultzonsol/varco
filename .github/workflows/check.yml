@@ -10,10 +10,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: check-${{ github.ref }}
-  cancel-in-progress: false
-
 env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
@@ -28,8 +24,12 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    # One at a time, and what has begun ends: a build is long.
+    concurrency:
+      group: linux-${{ github.ref }}
+      cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: room on the disk
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet &
       - name: system packages
@@ -39,9 +39,13 @@ jobs:
             libfontconfig1-dev libfreetype-dev libasound2-dev libx11-dev libxcb1-dev libx11-xcb-dev \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             xvfb libgl1-mesa-dri libegl1 libgles2 ffmpeg fonts-dejavu fonts-liberation
+      - run: rustup show active-toolchain || rustup toolchain install
+      # The crates that are not in the repository, built.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: build
         run: |
-          rustup show active-toolchain || rustup toolchain install
           df --output=used -m / | tail -1 > disk
           (while sleep 5; do free -m | awk '/^Mem/ {print $3}'; done > memory) &
           cargo test --locked -p varco-api -p media-source -p varco-engine --no-run 2>&1 | tee log
@@ -57,19 +61,34 @@ jobs:
       - name: what went wrong
         if: failure()
         run: &wrong |
-          text=$(grep -v '^ *Compiling\|^ *Downloaded' log | tail -n 80 | tail -c 12000)
-          text=${text//'%'/'%25'}
-          text=${text//$'\r'/}
-          echo "::error::${text//$'\n'/'%0A'}"
+          say() {
+            text=$(cat)
+            text=${text//'%'/'%25'}
+            text=${text//$'\r'/}
+            echo "::error::${text//$'\n'/'%0A'}"
+          }
+          # First what the compiler or a tool calls an error, then how it ended.
+          grep -n -i -A12 '^error\|: error\|: fatal\|panicked at' log | cut -c1-400 | head -c 12000 | say
+          grep -v '^ *Compiling\|^ *Downloaded\| = None$\|PATH = \|rerun-if' log | cut -c1-400 | tail -n 60 | tail -c 8000 | say
 
   windows:
     runs-on: windows-2025
     timeout-minutes: 240
+    concurrency:
+      group: windows-${{ github.ref }}
+      cancel-in-progress: false
+    env:
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+      # The C++ library of these machines wants a newer Clang than theirs: its own switch lets it read the headers.
+      BINDGEN_EXTRA_CLANG_ARGS: -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: build
         run: |
-          rustup show active-toolchain || rustup toolchain install
           cargo test --locked -p varco-api -p media-source -p varco-engine --no-run 2>&1 | tee log
       - name: tests
         run: cargo test --locked -p varco-api -p media-source -p varco-engine 2>&1 | tee log
@@ -80,11 +99,17 @@ jobs:
   macos:
     runs-on: macos-15
     timeout-minutes: 90
+    concurrency:
+      group: macos-${{ github.ref }}
+      cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: build and test
         run: |
-          rustup show active-toolchain || rustup toolchain install
           cargo test --locked -p varco-api -p media-source -p varco-engine 2>&1 | tee log
       - name: what went wrong
         if: failure()
