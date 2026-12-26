@@ -1086,8 +1086,8 @@ impl servo::WebViewDelegate for TabDelegate {
     }
 
     fn notify_page_title_changed(&self, webview: WebView, title: Option<String>) {
-        // A file the engine can't show (servoparser's "local patch",
-        //): the app opens it, and the page before it comes back.
+        // A file the engine can't show (servoparser's "local patch"): the app opens it, and
+        // the page before it comes back.
         if let Some((mime, url)) = title.as_deref().and_then(crate::unshown_file) {
             let back = webview.can_go_back();
             if back {

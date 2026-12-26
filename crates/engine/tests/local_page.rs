@@ -1,15 +1,13 @@
-//! The engine on pages of our own: where a click inside an iframe lands, and
-//! `navigator.webdriver` in the tabs an agent drives, the audio compressor and
-//! the screen's orientation, when and where on the screen a click is and what the console runs of a page
-//!, a page left before its frames came, tabs that open while another starts workers
-//!, videos that ended, sandboxes, dead keys, input
-//! methods and dragged elements, and small_pages.json: a page for each
-//! thing our patches add to layout and drawing, with what Firefox answers on it
-//! (measures by a script, and the color of some pixels); those that need an origin
-//! ("http": true) come from a small server, "mouse" (where it is pressed, where it is let go
-//! and, if it is held, for how many milliseconds) and "keys" are pressed before its script runs,
-//! and "dark" is for who prefers it. It needs a
-//! display and GL, so it is asked for by name:
+//! The engine on pages of our own: where a click inside an iframe lands, and `navigator.webdriver` in the
+//! tabs an agent drives, the audio compressor and the screen's orientation, when and where on the screen a
+//! click is and what the console runs of a page, a page left before its frames came, tabs that open while
+//! another starts workers, videos that ended, sandboxes, dead keys, input methods and dragged elements, and
+//! small_pages.json: a page for each thing our patches add to layout and drawing, with what Firefox answers
+//! on it (measures by a script, and the color of some pixels). Those that need an origin ("http": true) come
+//! from a small server, "mouse" (where it is pressed, where it is let go and, if it is held, for how many
+//! milliseconds) and "keys" are pressed before its script runs, and "dark" is for who prefers it.
+//!
+//! It needs a display and GL, so it is asked for by name:
 //! `xvfb-run -a cargo test -p varco-engine --test local_page -- --ignored`
 
 #![cfg(not(target_os = "macos"))]
