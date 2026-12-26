@@ -191,6 +191,7 @@ impl PerformanceObserverMethods<crate::DomTypeHolder> for PerformanceObserver {
                 self,
                 entry_type,
                 options.buffered.unwrap_or(false),
+                options.durationThreshold.map(|threshold| *threshold),
             );
             Ok(())
         } else {

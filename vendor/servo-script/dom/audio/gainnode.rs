@@ -83,7 +83,7 @@ impl GainNodeMethods<crate::DomTypeHolder> for GainNode {
             AudioNodeType::GainNode,
             ParamType::Gain,
             AutomationRate::A_rate,
-            gain,     // default value
+            gain,     // value
             f32::MIN, // min value
             f32::MAX, // max value
         );

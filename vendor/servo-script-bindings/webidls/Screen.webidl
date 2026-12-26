@@ -4,11 +4,16 @@
 
 // http://dev.w3.org/csswg/cssom-view/#the-screen-interface
 [Exposed=Window]
-interface Screen {
+interface Screen : EventTarget {
   readonly attribute double availWidth;
   readonly attribute double availHeight;
   readonly attribute double width;
   readonly attribute double height;
   readonly attribute unsigned long colorDepth;
   readonly attribute unsigned long pixelDepth;
+  // local patch: the window is at the screen's corner.
+  readonly attribute long availLeft;
+  readonly attribute long availTop;
+  // local patch: https://w3c.github.io/window-management/#api-extensions-to-screen
+  [SecureContext] attribute EventHandler onchange;
 };

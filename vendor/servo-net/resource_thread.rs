@@ -15,7 +15,7 @@ use std::thread;
 use cookie::Cookie;
 use embedder_traits::GenericEmbedderProxy;
 use hyper_serde::Serde;
-use log::{debug, trace};
+use log::{debug, trace, warn};
 use malloc_size_of_derive::MallocSizeOf;
 use net_traits::blob_url_store::{BlobTokenCommunicator, parse_blob_url};
 use net_traits::filemanager_thread::FileTokenCheck;
@@ -51,7 +51,7 @@ use crate::async_runtime::{init_async_runtime, spawn_task};
 use crate::connector::{
     CACertificates, CertificateErrorOverrideManager, create_http_client, create_tls_config,
 };
-use crate::cookie::ServoCookie;
+use crate::cookie::{RequestSite, ServoCookie};
 use crate::cookie_storage::CookieStorage;
 use crate::embedder::NetToEmbedderMsg;
 use crate::fetch::cors_cache::CorsCache;
@@ -217,6 +217,7 @@ fn create_http_states(
         auth_cache: RwLock::new(auth_cache),
         cors_cache: RwLock::new(CorsCache::default()),
         history_states: RwLock::new(FxHashMap::default()),
+        prefetched: Mutex::new(FxHashMap::default()),
         http_cache: HttpCache::new(HttpCacheAssignment::Public),
         client: create_http_client(create_tls_config(
             ca_certificates.clone(),
@@ -234,6 +235,7 @@ fn create_http_states(
         auth_cache: RwLock::new(AuthCache::default()),
         cors_cache: RwLock::new(CorsCache::default()),
         history_states: RwLock::new(FxHashMap::default()),
+        prefetched: Mutex::new(FxHashMap::default()),
         http_cache: HttpCache::new(HttpCacheAssignment::Private),
         client: create_http_client(create_tls_config(
             ca_certificates,
@@ -245,6 +247,37 @@ fn create_http_states(
     };
 
     (Arc::new(http_state), Arc::new(private_http_state))
+}
+
+/// local patch: the cookies go to the disk as they change, not only on the way
+/// out: an app that is killed, or a computer that loses power, does not sign
+/// the person out of every site.
+fn keep_cookies(state: Weak<HttpState>, config_dir: PathBuf) {
+    let _ = thread::Builder::new()
+        .name("CookieKeeper".to_owned())
+        .spawn(move || {
+            let mut kept: Option<Vec<u8>> = None;
+            loop {
+                thread::sleep(std::time::Duration::from_secs(5));
+                let Some(state) = state.upgrade() else {
+                    return;
+                };
+                let Ok(now) = serde_json::to_vec_pretty(&*state.cookie_jar.read()) else {
+                    return;
+                };
+                drop(state);
+                // The first look is what was just read from the disk.
+                if kept.as_ref().is_some_and(|kept| *kept != now) {
+                    let part = config_dir.join("cookie_jar.json.part");
+                    let saved = std::fs::write(&part, &now)
+                        .and_then(|_| std::fs::rename(&part, config_dir.join("cookie_jar.json")));
+                    if let Err(e) = saved {
+                        warn!("cookies not saved: {e}");
+                    }
+                }
+                kept = Some(now);
+            }
+        });
 }
 
 impl ResourceChannelManager {
@@ -265,6 +298,9 @@ impl ResourceChannelManager {
             self.ignore_certificate_errors,
             embedder_proxy,
         );
+        if let Some(config_dir) = self.config_dir.clone() {
+            keep_cookies(Arc::downgrade(&public_http_state), config_dir);
+        }
 
         let mut rx_set = GenericReceiverSet::new();
         let private_id = rx_set.add(private_receiver);
@@ -513,10 +549,15 @@ impl ResourceChannelManager {
                     .read()
                     .send_response(cookie_store_id, CookieData::Set(Ok(())));
             },
-            CoreResourceMsg::GetCookieStringForUrl(url, consumer, source) => {
+            CoreResourceMsg::GetCookieStringForUrl(url, consumer, source, cross_site) => {
                 let mut cookie_jar = http_state.cookie_jar.write();
                 cookie_jar.remove_expired_cookies_for_url(&url);
-                consumer.send_or_ignore(cookie_jar.cookies_for_url(&url, source));
+                let from = if cross_site {
+                    RequestSite::Cross
+                } else {
+                    RequestSite::Same
+                };
+                consumer.send_or_ignore(cookie_jar.cookies_for_url_from(&url, source, from));
             },
             CoreResourceMsg::GetCookiesForUrl(url, consumer, source) => {
                 let mut cookie_jar = http_state.cookie_jar.write();

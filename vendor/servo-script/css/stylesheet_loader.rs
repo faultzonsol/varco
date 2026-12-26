@@ -455,6 +455,10 @@ impl ResourceTimingListener for StylesheetContext {
             InitiatorType::LocalName(self.element.root().upcast::<Element>().local_name().clone());
         (initiator_type, self.url.clone())
     }
+
+    fn is_render_blocking(&self) -> bool {
+        self.is_render_blocking
+    }
 }
 
 pub(crate) enum ElementStylesheetLoader<'a> {

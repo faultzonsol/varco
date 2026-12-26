@@ -4,6 +4,8 @@
 
 pub(crate) mod accessibility_data;
 mod animation_manager;
+pub(crate) mod caret;
+pub(crate) mod container_queries;
 #[expect(clippy::module_inception, reason = "The interface name is Document")]
 pub(crate) mod document;
 pub(crate) mod document_embedder_controls;
@@ -14,6 +16,7 @@ pub(crate) mod documentorshadowroot;
 pub(crate) mod documenttype;
 pub(crate) mod domimplementation;
 pub(crate) mod domparser;
+mod dragging;
 pub(crate) mod editing;
 pub(crate) mod favicon;
 pub(crate) mod focus;

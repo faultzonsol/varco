@@ -9,7 +9,7 @@ use std::borrow::ToOwned;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::SystemTime;
 
-use cookie::Cookie;
+use cookie::{Cookie, SameSite};
 use log::{Level, debug, log_enabled};
 use malloc_size_of_derive::MallocSizeOf;
 use net_traits::pub_domains::is_pub_domain;
@@ -23,6 +23,17 @@ use nom::{IResult, Parser};
 use serde::{Deserialize, Serialize};
 use servo_url::ServoUrl;
 use time::{Date, Duration, Month, OffsetDateTime, Time};
+
+/// Where a request comes from, for the cookies of its target (local patch).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RequestSite {
+    /// The same site, or the user.
+    Same,
+    /// Another site, that opens the target in the place of a whole page (a link).
+    CrossOpening,
+    /// Another site.
+    Cross,
+}
 
 /// A stored cookie that wraps the definition in cookie-rs. This is used to implement
 /// various behaviours defined in the spec that rely on an associated request URL,
@@ -220,7 +231,16 @@ impl ServoCookie {
 
         // TODO: Step 16, Ignore cookies from insecure request uris based on existing cookies
 
-        // TODO: Steps 17-19, same-site-flag
+        // local patch: cookies that are not kept, as in Firefox: "SameSite=None" and
+        // "Partitioned" without "Secure", and a name and value longer than 4096 bytes.
+        if !secure_only &&
+            (cookie.same_site() == Some(SameSite::None) || cookie.partitioned() == Some(true))
+        {
+            return None;
+        }
+        if cookie.name().len() + cookie.value().len() > 4096 {
+            return None;
+        }
 
         // Step 20. If the cookie-name begins with a case-insensitive match for the string "__Secure-",
         // abort these steps and ignore the cookie entirely unless the cookie's secure-only-flag is true.
@@ -337,9 +357,8 @@ impl ServoCookie {
     pub fn appropriate_for_url(&self, url: &ServoUrl, source: CookieSource) -> bool {
         if log_enabled!(Level::Debug) {
             debug!(
-                " === SENT COOKIE : {} {} {:?} {:?}",
+                " === SENT COOKIE : {} {:?} {:?}",
                 self.cookie.name(),
-                self.cookie.value(),
                 self.cookie.domain(),
                 self.cookie.path()
             );
@@ -376,10 +395,23 @@ impl ServoCookie {
         if self.cookie.http_only().unwrap_or(false) && source == CookieSource::NonHTTP {
             return false;
         }
-        // TODO: Apply same site checks
+        // local patch: the same site checks are in `goes_with`.
         // TOOD: Apply Partitioning checks
 
         true
+    }
+
+    /// Whether the cookie may be sent with, or be set by, a request that comes from there. A
+    /// cookie that does not say its "SameSite" goes everywhere, as in Firefox.
+    /// <https://www.ietf.org/archive/id/draft-ietf-httpbis-rfc6265bis-20.html#name-retrieval-algorithm>
+    ///
+    /// local patch: upstream sent every cookie to every site.
+    pub fn goes_with(&self, from: RequestSite) -> bool {
+        match self.cookie.same_site() {
+            Some(SameSite::Strict) => from == RequestSite::Same,
+            Some(SameSite::Lax) => from != RequestSite::Cross,
+            Some(SameSite::None) | None => true,
+        }
     }
 
     /// <https://www.ietf.org/archive/id/draft-ietf-httpbis-rfc6265bis-20.html#name-dates>

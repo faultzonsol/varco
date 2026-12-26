@@ -3,9 +3,11 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 mod layout;
 mod stylo_taffy;
+mod subgrid;
 use std::fmt;
 
 use app_units::Au;
+use atomic_refcell::AtomicRefCell;
 use malloc_size_of_derive::MallocSizeOf;
 use script::layout_dom::ServoLayoutNode;
 use servo_arc::Arc;
@@ -21,6 +23,7 @@ use crate::construct_modern::{ModernContainerBuilder, ModernItemKind};
 use crate::context::LayoutContext;
 use crate::dom::{LayoutBox, WeakLayoutBox};
 use crate::dom_traversal::{NodeAndStyleInfo, NonReplacedContents};
+use crate::flow::multicol::BreakableContents;
 use crate::formatting_contexts::IndependentFormattingContext;
 use crate::fragment_tree::{BoxFragment, FragmentChildren, FragmentFlags};
 use crate::geom::{PhysicalPoint, PhysicalRect, PhysicalSize};
@@ -32,9 +35,17 @@ pub(crate) struct TaffyContainer {
     children: Vec<ArcRefCell<TaffyItemBox>>,
     style: Arc<ComputedValues>,
     fragment_flags: FragmentFlags,
+    /// local patch: its style with the tracks of the grid it is a
+    /// subgrid of, from the last layout of that one.
+    subgrid_style: AtomicRefCell<Option<Arc<ComputedValues>>>,
 }
 
 impl TaffyContainer {
+    /// local patch
+    pub(crate) fn children(&self) -> &[ArcRefCell<TaffyItemBox>] {
+        &self.children
+    }
+
     pub fn construct(
         context: &LayoutContext,
         info: &NodeAndStyleInfo,
@@ -78,11 +89,13 @@ impl TaffyContainer {
             children,
             style: info.style.clone(),
             fragment_flags,
+            subgrid_style: Default::default(),
         }
     }
 
     pub(crate) fn repair_style(&mut self, new_style: &Arc<ComputedValues>) {
         self.style = new_style.clone();
+        *self.subgrid_style.borrow_mut() = None;
     }
 }
 
@@ -116,6 +129,14 @@ impl fmt::Debug for TaffyItemBox {
 }
 
 impl TaffyItemBox {
+    /// local patch
+    pub(crate) fn breakable_contents(&self) -> Option<BreakableContents<'_>> {
+        match &self.taffy_level_box {
+            TaffyItemBoxInner::InFlowBox(context) => context.breakable_contents(),
+            TaffyItemBoxInner::OutOfFlowAbsolutelyPositionedBox(..) => None,
+        }
+    }
+
     fn new(inner: TaffyItemBoxInner) -> Self {
         let style: Arc<ComputedValues> = match &inner {
             TaffyItemBoxInner::InFlowBox(item) => item.style().clone(),

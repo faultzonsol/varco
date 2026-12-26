@@ -3476,6 +3476,7 @@ class CGWrapMethod(CGAbstractMethod):
                     class: {c},
                     proto_object_fn: {proto_object_fn},
                     has_legacy_unforgeable_members: {python_bool_to_rust(self.descriptor.hasLegacyUnforgeableMembers)},
+                    emulates_undefined: {python_bool_to_rust(self.descriptor.interface.identifier.name == "HTMLAllCollection")},
                 }};
 
                 crate::wrap::wrap::<_, D>(cx, scope, given_proto, Root::new(MaybeUnreflectedDom::from_{"rc" if self.descriptor.weakReferenceable else "box"}(object)), init)
@@ -3857,9 +3858,12 @@ class CGCollectJSONAttributesMethod(CGAbstractMethod):
               """
         interface = self.descriptor.interface
         for m in interface.members:
-            if m.isAttr() and not m.isStatic() and m.type.isJSONType():
+            # local patch: a FrozenArray of what has a toJSON() too, which here is an `any`,
+            # and not what a preference hides.
+            if m.isAttr() and not m.isStatic() and (m.type.isJSONType() or m.identifier.name == "serverTiming"):
                 name = m.identifier.name
-                conditions = MemberCondition(None, None, m.exposureSet, None)
+                pref = PropertyDefiner.getStringAttr(m, "Pref")
+                conditions = MemberCondition(pref, None, None if pref else m.exposureSet, None)
                 ret_conditions = f"&[{', '.join(conditions)}]"
                 ret += fill(
                     """
@@ -3962,6 +3966,9 @@ class CGCreateInterfaceObjectsMethod(CGAbstractMethod):
                 protoGetter = "InitType::RealmErrorPrototype"
             elif self.descriptor.interface.isIteratorInterface():
                 protoGetter = "InitType::RealmIteratorPrototype"
+            # local patch
+            elif self.descriptor.interface.identifier.name == "ReadableStreamAsyncIterator":
+                protoGetter = "InitType::RealmAsyncIteratorPrototype"
             else:
                 protoGetter = "InitType::RealmObjectPrototype"
         else:
@@ -4068,9 +4075,10 @@ assert!((*cache)[PrototypeList::Constructor::{properties["id"]} as usize].is_nul
         if aliasedMembers:
 
             def defineAlias(alias: str) -> CGThing:
-                if alias == "@@iterator":
+                # local patch: and @@asyncIterator.
+                if alias in ("@@iterator", "@@asyncIterator"):
                     symbolJSID = (
-                        "RUST_SYMBOL_TO_JSID(GetWellKnownSymbol(cx, SymbolCode::iterator), iteratorId.handle_mut())"
+                        f"RUST_SYMBOL_TO_JSID(GetWellKnownSymbol(cx, SymbolCode::{alias[2:]}), iteratorId.handle_mut())"
                     )
                     getSymbolJSID: CGThing | None = CGGeneric(
                         fill("rooted!(&in(cx) let mut iteratorId: jsid);\n${symbolJSID};\n", symbolJSID=symbolJSID)
@@ -4864,7 +4872,8 @@ class CGMethodPromiseWrapper(CGAbstractExternMethod):
             let cx = &mut cx;
             return exception_to_promise(cx, (*args).rval());
             """,
-                methodName=self.method.identifier.name,
+                # local patch: a Rust keyword too, for `caches.match()`.
+                methodName=CGDictionary.makeMemberName(self.method.identifier.name),
                 args=", ".join(arg.name for arg in self.args),
             )
         )

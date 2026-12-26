@@ -6,17 +6,14 @@ noframes, param, rp, script, style, template, title {
   display: none;
 }
 
-/* The final `not()` here contains some table parts that aren't in the specification.
-   This is necessary because this rule would otherwise override the specified
-   `visibility: collapse` rule specified in the table section for these parts when hidden.
-   Adding them here prevents that issue. See: <https://github.com/whatwg/html/issues/12589> */
-[hidden]:not([hidden=until-found i]):not(embed, colgroup, col, thead, tbody, tfoot, tr) {
+/* local patch: the parts of a table too, as in Firefox and Chrome; upstream they had
+   `visibility: collapse`, that a `display` of the page turned into empty room. */
+[hidden]:not([hidden=until-found i], embed) {
   display: none;
 }
 
-/* TODO: This should be `content-visibility: hidden`, once Servo supports that feature */
-[hidden=until-found i]:not(embed, colgroup, col, thead, tbody, tfoot, tr) {
-  display: none;
+[hidden=until-found i]:not(embed) {
+  content-visibility: hidden;
 }
 
 embed[hidden] { display: inline; height: 0; width: 0; }
@@ -147,7 +144,8 @@ small { font-size: smaller; }
 
 sub { vertical-align: sub; }
 sup { vertical-align: super; }
-sub, sup { line-height: normal; font-size: smaller; }
+/* local patch: their line is as high as the others, as in Firefox and Chrome. */
+sub, sup { font-size: smaller; }
 
 ruby { display: ruby; }
 rt { display: ruby-text; }
@@ -283,6 +281,9 @@ h6 { margin-top: 2.33em; margin-bottom: 2.33em; font-size: 0.67em; font-weight: 
 dir, dd, dl, dt, menu, ol, ul { display: block; }
 li { display: list-item; text-align: match-parent; }
 
+/* local patch: each list has numbers of its own. */
+dir, menu, ol, ul { counter-reset: list-item; }
+
 dir, dl, menu, ol, ul { margin-top: 1em; margin-bottom: 1em; }
 
 :is(dir, dl, menu, ol, ul) :is(dir, dl, menu, ol, ul) {
@@ -310,18 +311,13 @@ caption {
   display: table-caption;
   text-align: center;
 }
-colgroup, colgroup[hidden] { display: table-column-group; }
-col, col[hidden] { display: table-column; }
-thead, thead[hidden] { display: table-header-group; }
-tbody, tbody[hidden] { display: table-row-group; }
-tfoot, tfoot[hidden] { display: table-footer-group; }
-tr, tr[hidden] { display: table-row; }
-td, th, td[hidden], th[hidden] { display: table-cell; }
-
-colgroup[hidden], col[hidden], thead[hidden], tbody[hidden],
-tfoot[hidden], tr[hidden] {
-  visibility: collapse;
-}
+colgroup { display: table-column-group; }
+col { display: table-column; }
+thead { display: table-header-group; }
+tbody { display: table-row-group; }
+tfoot { display: table-footer-group; }
+tr { display: table-row; }
+td, th { display: table-cell; }
 
 table {
   box-sizing: border-box;
@@ -405,7 +401,7 @@ fieldset {
   margin-left: 2px; margin-right: 2px;
   border: groove 2px;
   border-color: ThreeDFace; /* FIXME: system color */
-  padding: 0.35em 0.625em 0.75em;
+  padding: 0.35em 0.75em 0.625em;
   min-width: min-content;
 }
 

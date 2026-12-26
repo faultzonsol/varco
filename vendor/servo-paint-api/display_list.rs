@@ -6,6 +6,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 use bitflags::bitflags;
 use embedder_traits::ViewportDetails;
@@ -19,7 +20,9 @@ use servo_base::id::{ContainerTimingID, LCPCandidateID, ScrollTreeNodeId};
 use servo_base::print_tree::PrintTree;
 use servo_geometry::FastLayoutTransform;
 use style::values::specified::Overflow;
-use webrender_api::units::{LayoutPixel, LayoutPoint, LayoutRect, LayoutSize, LayoutVector2D};
+use webrender_api::units::{
+    LayoutPixel, LayoutPoint, LayoutRect, LayoutSize, LayoutTransform, LayoutVector2D,
+};
 use webrender_api::{
     ColorF, ExternalScrollId, PipelineId, PropertyBindingKey, ReferenceFrameKind, ScrollLocation,
     SpatialId, StickyOffsetBounds, TransformStyle,
@@ -210,6 +213,47 @@ impl StickyNodeInfo {
     }
 }
 
+/// local patch: what changed in a page that its last display list still
+/// describes: elements that only moved or only became more or less transparent.
+/// The display list has a key in place of these values
+/// ([`moving_transform_key`], [`moving_opacity_key`]).
+#[derive(Clone, Debug, Default, Deserialize, MallocSizeOf, Serialize)]
+pub struct Moves {
+    /// The number of the tree the nodes are of: the next tree has the same nodes for
+    /// other elements, whose keys must be others.
+    pub tree: u64,
+    pub transforms: Vec<(ScrollTreeNodeId, LayoutTransform)>,
+    /// By the number the element was given.
+    pub opacities: Vec<(u64, f32)>,
+    /// The new content of the scroll frames they moved in.
+    pub content_rects: Vec<(ScrollTreeNodeId, LayoutRect)>,
+}
+
+impl Moves {
+    pub fn is_empty(&self) -> bool {
+        self.transforms.is_empty() && self.opacities.is_empty() && self.content_rects.is_empty()
+    }
+}
+
+/// The key of a page's thing among those of all the pages on the screen.
+fn moving_key(pipeline_id: PipelineId, thing: impl Hash) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    (pipeline_id.0, pipeline_id.1, thing).hash(&mut hasher);
+    hasher.finish()
+}
+
+pub fn moving_transform_key(
+    pipeline_id: PipelineId,
+    tree: u64,
+    node: ScrollTreeNodeId,
+) -> PropertyBindingKey<LayoutTransform> {
+    PropertyBindingKey::new(moving_key(pipeline_id, (tree, node.index)))
+}
+
+pub fn moving_opacity_key(pipeline_id: PipelineId, number: u64) -> PropertyBindingKey<f32> {
+    PropertyBindingKey::new(moving_key(pipeline_id, number))
+}
+
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 pub struct ReferenceFrameNodeInfo {
     pub origin: LayoutPoint,
@@ -257,6 +301,17 @@ impl ScrollableNodeInfo {
             (self.content_rect.min - self.clip_rect.min).min(LayoutVector2D::zero()),
             (self.content_rect.max - self.clip_rect.max).max(LayoutVector2D::zero()),
         )
+    }
+
+    /// local patch: whether the offset it is at would still be right
+    /// with this content.
+    pub fn offset_fits(&self, content_rect: &LayoutRect) -> bool {
+        let min = (content_rect.min - self.clip_rect.min).min(LayoutVector2D::zero());
+        let max = (content_rect.max - self.clip_rect.max).max(LayoutVector2D::zero());
+        self.offset.x >= min.x &&
+            self.offset.x <= max.x &&
+            self.offset.y >= min.y &&
+            self.offset.y <= max.y
     }
 
     fn scroll_to_offset(
@@ -526,6 +581,29 @@ impl ScrollTree {
     /// Get an immutable reference to the node with the given index.
     pub fn get_node(&self, id: ScrollTreeNodeId) -> &ScrollTreeNode {
         &self.nodes[id.index]
+    }
+
+    /// local patch: puts what moved in its new place, without a new tree.
+    pub fn apply_moves(&mut self, moves: &Moves) {
+        for (id, transform) in &moves.transforms {
+            if let Some(SpatialTreeNodeInfo::ReferenceFrame(info)) =
+                self.nodes.get_mut(id.index).map(|node| &mut node.info)
+            {
+                info.transform = (*transform).into();
+            }
+        }
+        for (id, content_rect) in &moves.content_rects {
+            if let Some(SpatialTreeNodeInfo::Scroll(info)) =
+                self.nodes.get_mut(id.index).map(|node| &mut node.info)
+            {
+                info.content_rect = *content_rect;
+            }
+        }
+        if !moves.transforms.is_empty() {
+            for node in &self.nodes {
+                node.transformation_cache.set(None);
+            }
+        }
     }
 
     /// Get the WebRender [`SpatialId`] for the given [`ScrollNodeId`]. This will

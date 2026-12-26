@@ -100,10 +100,8 @@ impl FromJSValConvertible for RootedPromise {
         value: HandleValue,
         _option: Self::Config,
     ) -> Result<ConversionResult<Self>, ()> {
-        if value.get().is_null() {
-            return Ok(ConversionResult::Failure(c"null not allowed".into()));
-        }
-
+        // local patch: null too is a value a promise is resolved with, as in
+        // <https://webidl.spec.whatwg.org/#js-promise>: Servo threw a TypeError for it.
         let mut realm = CurrentRealm::assert(cx);
         let global_scope = GlobalScope::from_current_realm(&mut realm);
 

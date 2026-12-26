@@ -60,9 +60,16 @@ pub enum PseudoElement {
     SliderFill,
     SliderThumb,
     SliderTrack,
+    MozMeterBar,
     MozProgressBar,
 
     // Private, Servo-specific implemented pseudos. Only matchable in UA sheet.
+    // local patch: what the bar of a `<progress>` or `<meter>` runs in.
+    ServoMeterTrack,
+    // local patch: the arrows of a number field.
+    ServoNumberArrows,
+    // local patch: the arrow of a `<select>`.
+    ServoSelectArrow,
     ServoTextControlInnerContainer,
     ServoTextControlInnerEditor,
 
@@ -71,6 +78,10 @@ pub enum PseudoElement {
     ServoAnonymousTable,
     ServoAnonymousTableCell,
     ServoAnonymousTableRow,
+    // local patch: the dots of lists, drawn as boxes.
+    ServoBulletCircle,
+    ServoBulletDisc,
+    ServoBulletSquare,
     ServoTableGrid,
     ServoTableWrapper,
 }
@@ -99,13 +110,20 @@ impl ToCss for PseudoElement {
             SliderFill => "::slider-fill",
             SliderTrack => "::slider-track",
             SliderThumb => "::slider-thumb",
+            MozMeterBar => "::-moz-meter-bar",
             MozProgressBar => "::-moz-progress-bar",
+            ServoMeterTrack => "::-servo-meter-track",
+            ServoNumberArrows => "::-servo-number-arrows",
+            ServoSelectArrow => "::-servo-select-arrow",
             ServoTextControlInnerContainer => "::-servo-text-control-inner-container",
             ServoTextControlInnerEditor => "::-servo-text-control-inner-editor",
             ServoAnonymousBox => "::-servo-anonymous-box",
             ServoAnonymousTable => "::-servo-anonymous-table",
             ServoAnonymousTableCell => "::-servo-anonymous-table-cell",
             ServoAnonymousTableRow => "::-servo-anonymous-table-row",
+            ServoBulletCircle => "::-servo-bullet-circle",
+            ServoBulletDisc => "::-servo-bullet-disc",
+            ServoBulletSquare => "::-servo-bullet-square",
             ServoTableGrid => "::-servo-table-grid",
             ServoTableWrapper => "::-servo-table-wrapper",
         })
@@ -259,13 +277,20 @@ impl PseudoElement {
             | PseudoElement::SliderFill
             | PseudoElement::SliderThumb
             | PseudoElement::SliderTrack
+            | PseudoElement::MozMeterBar
             | PseudoElement::MozProgressBar
+            | PseudoElement::ServoMeterTrack
+            | PseudoElement::ServoNumberArrows
+            | PseudoElement::ServoSelectArrow
             | PseudoElement::ServoTextControlInnerContainer
             | PseudoElement::ServoTextControlInnerEditor => PseudoElementCascadeType::Lazy,
             PseudoElement::ServoAnonymousBox
             | PseudoElement::ServoAnonymousTable
             | PseudoElement::ServoAnonymousTableCell
             | PseudoElement::ServoAnonymousTableRow
+            | PseudoElement::ServoBulletCircle
+            | PseudoElement::ServoBulletDisc
+            | PseudoElement::ServoBulletSquare
             | PseudoElement::ServoTableGrid
             | PseudoElement::ServoTableWrapper => PseudoElementCascadeType::Precomputed,
         }
@@ -350,7 +375,11 @@ impl PseudoElement {
                     | Self::SliderFill
                     | Self::SliderThumb
                     | Self::SliderTrack
+                    | Self::MozMeterBar
                     | Self::MozProgressBar
+                    | Self::ServoMeterTrack
+                    | Self::ServoNumberArrows
+                    | Self::ServoSelectArrow
                     | Self::ServoTextControlInnerContainer
                     | Self::ServoTextControlInnerEditor,
             )
@@ -717,6 +746,24 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "details-content" => DetailsContent,
             "color-swatch" => ColorSwatch,
             "placeholder" => Placeholder,
+            "-servo-meter-track" => {
+                if !self.in_user_agent_stylesheet() {
+                    return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent))
+                }
+                ServoMeterTrack
+            },
+            "-servo-number-arrows" => {
+                if !self.in_user_agent_stylesheet() {
+                    return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent))
+                }
+                ServoNumberArrows
+            },
+            "-servo-select-arrow" => {
+                if !self.in_user_agent_stylesheet() {
+                    return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent))
+                }
+                ServoSelectArrow
+            },
             "-servo-text-control-inner-container" => {
                 if !self.in_user_agent_stylesheet() {
                     return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent))
@@ -732,6 +779,12 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "slider-fill" => SliderFill,
             "slider-thumb" => SliderThumb,
             "slider-track" => SliderTrack,
+            // local patch: as pages call them in Firefox.
+            "-moz-color-swatch" => ColorSwatch,
+            "-moz-range-progress" => SliderFill,
+            "-moz-range-thumb" => SliderThumb,
+            "-moz-range-track" => SliderTrack,
+            "-moz-meter-bar" => MozMeterBar,
             "-moz-progress-bar" => MozProgressBar,
             "-servo-anonymous-box" => {
                 if !self.in_user_agent_stylesheet() {
@@ -757,6 +810,9 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
                 }
                 ServoAnonymousTableCell
             },
+            "-servo-bullet-circle" if self.in_user_agent_stylesheet() => ServoBulletCircle,
+            "-servo-bullet-disc" if self.in_user_agent_stylesheet() => ServoBulletDisc,
+            "-servo-bullet-square" if self.in_user_agent_stylesheet() => ServoBulletSquare,
             "-servo-table-grid" => {
                 if !self.in_user_agent_stylesheet() {
                     return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent))

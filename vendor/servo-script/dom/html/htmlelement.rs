@@ -61,11 +61,13 @@ use crate::dom::eventtarget::EventTarget;
 use crate::dom::html::form_controls::htmlbuttonelement::HTMLButtonElement;
 use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
 use crate::dom::html::form_controls::input_type::InputType;
+use crate::dom::html::htmlanchorelement::HTMLAnchorElement;
 use crate::dom::html::htmlbodyelement::HTMLBodyElement;
 use crate::dom::html::htmldetailselement::HTMLDetailsElement;
 use crate::dom::html::htmlformelement::{FormControl, HTMLFormElement};
 use crate::dom::html::htmlframesetelement::HTMLFrameSetElement;
 use crate::dom::html::htmlhtmlelement::HTMLHtmlElement;
+use crate::dom::html::htmlimageelement::HTMLImageElement;
 use crate::dom::html::htmllabelelement::HTMLLabelElement;
 use crate::dom::html::htmltextareaelement::HTMLTextAreaElement;
 use crate::dom::html::interactive::htmldialogelement::HTMLDialogElement;
@@ -1227,6 +1229,31 @@ impl HTMLElementMethods<crate::DomTypeHolder> for HTMLElement {
     // https://html.spec.whatwg.org/multipage/#the-inert-attribute
     make_bool_getter!(Inert, "inert");
     make_bool_setter!(SetInert, "inert");
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-draggable>
+    fn Draggable(&self) -> bool {
+        let element = self.upcast::<Element>();
+        let state = element
+            .get_attribute_string_value(&LocalName::from("draggable"))
+            .map(|value| value.to_ascii_lowercase());
+        match state.as_deref() {
+            Some("true") => true,
+            Some("false") => false,
+            _ => {
+                self.is::<HTMLImageElement>() ||
+                    self.is::<HTMLAnchorElement>() && element.has_attribute(&local_name!("href"))
+            },
+        }
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-draggable>
+    fn SetDraggable(&self, cx: &mut JSContext, value: bool) {
+        self.upcast::<Element>().set_string_attribute(
+            cx,
+            &LocalName::from("draggable"),
+            DOMString::from_static(if value { "true" } else { "false" }),
+        );
+    }
 
     // https://html.spec.whatwg.org/multipage/#globaleventhandlers
     global_event_handlers!(NoOnload);

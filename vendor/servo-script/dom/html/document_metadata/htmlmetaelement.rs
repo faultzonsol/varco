@@ -7,7 +7,6 @@ use std::str::FromStr;
 
 use content_security_policy::{Policy, PolicyDisposition, PolicySource};
 use dom_struct::dom_struct;
-use embedder_traits::Theme;
 use html5ever::{LocalName, Prefix, local_name};
 use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
@@ -166,7 +165,7 @@ impl HTMLMetaElement {
         let doc = self.owner_document();
         // Step 1. Let candidate elements be the list of all meta elements
         // that meet the following criteria, in tree order:
-        let new_theme = doc
+        let new_schemes = doc
             .upcast::<Node>()
             // Do not traverse shadow trees for optimization, which also implies:
             // > the element is in a document tree;
@@ -190,18 +189,24 @@ impl HTMLMetaElement {
                 // component values given the value of element's content attribute.
                 // Step 2.2. If parsed is a valid CSS 'color-scheme' property value,
                 // then return parsed.
-                // TODO: Allow for more different themes than the ones that embedders can set
-                if content.eq_ignore_ascii_case("dark") {
-                    Some(Theme::Dark)
-                } else if content.eq_ignore_ascii_case("light") {
-                    Some(Theme::Light)
-                } else {
-                    // Step 3. Return null.
-                    None
+                // local patch: "light dark" too: what the page supports is what its
+                // system colors follow.
+                let mut schemes = (false, false);
+                for keyword in content.to_ascii_lowercase().split_ascii_whitespace() {
+                    match keyword {
+                        "light" => schemes.0 = true,
+                        "dark" => schemes.1 = true,
+                        _ => {},
+                    }
                 }
+                // Step 3. Return null.
+                (schemes != (false, false)).then_some(schemes)
             });
 
-        doc.set_theme(new_theme);
+        // local patch: and only they do. Upstream also took one for what the user
+        // prefers, so a page that says "light" never knew of `prefers-color-scheme: dark`.
+        let (light, dark) = new_schemes.unwrap_or_default();
+        doc.window().set_page_color_schemes(light, dark);
     }
 
     /// <https://html.spec.whatwg.org/multipage/#attr-meta-http-equiv-content-security-policy>

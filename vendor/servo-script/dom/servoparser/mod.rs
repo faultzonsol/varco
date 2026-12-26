@@ -49,6 +49,7 @@ use style::context::QuirksMode as ServoQuirksMode;
 use tendril::stream::LossyDecoder;
 use tendril::{ByteTendril, TendrilSink};
 
+use crate::automation::popup_sandboxing_flag_set;
 use crate::dom::SuppressObserver;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::{
     DocumentMethods, DocumentReadyState,
@@ -1136,8 +1137,14 @@ impl ParserContext {
         // some mechanism other than rendering the content in a navigable, then skip this step.
         // Otherwise, if the type is one of the following types:
         let Some(media_type) = MimeClassifier::get_media_type(&mime_type) else {
+            // local patch: a file the engine can't show (a PDF, a
+            // sound, a document) opens in a viewer of the app's. The title,
+            // after an invisible mark, tells the app its type and address;
+            // a frame inside a page just says where it went.
             let page = format!(
-                "<html><body><p>Unknown content type ({}).</p></body></html>",
+                "<html><head><title>\u{2063}engine-file {} {}</title></head><body><p>This file ({}) opens outside the page.</p></body></html>",
+                mime_type,
+                document.url().as_str().replace('&', "&amp;").replace('<', "%3C"),
                 mime_type,
             );
             self.load_inline_unknown_content(
@@ -1443,7 +1450,13 @@ impl ParserContext {
             .as_ref()
             .and_then(|csp| csp.get_sandboxing_flag_set_for_document())
             .unwrap_or(SandboxingFlagSet::empty())
-            .union(self.target_snapshot_params.sandboxing_flags);
+            .union(self.target_snapshot_params.sandboxing_flags)
+            // local patch: the constellation sends a window to a written address, and
+            // back in its history, without the flags it has as a popup.
+            .union(match self.parent_info {
+                None => popup_sandboxing_flag_set(self.webview_id),
+                Some(_) => SandboxingFlagSet::empty(),
+            });
 
         // Step 21.11. Set responseOrigin to the result of determining the origin
         // given response's URL, finalSandboxFlags, and entry's document state's
@@ -1703,6 +1716,11 @@ impl ParserContext {
             // navigationTimingType, navigationParams's response's service worker timing info,
             // and navigationParams's response's body info.
             full_timing_info.redirect_count = redirect_count;
+            // local patch: redirects through other sites are not told, their times too.
+            if self.navigation_params.redirect_taint != RedirectTaint::SameOrigin {
+                full_timing_info.redirect_start = None;
+                full_timing_info.redirect_end = None;
+            }
             document.set_resource_fetch_timing(full_timing_info);
         }
 
@@ -2442,7 +2460,9 @@ impl Document {
         // Step 5. Let ancestorOrigins be parentDoc's internal ancestor origin objects list.
         let window_proxy = self.window().window_proxy();
         let Some((parent_origin, ancestor_origins)) =
-            window_proxy.parent_origin_and_internal_ancestor_origin_objects_list()
+            window_proxy.parent_origin_and_internal_ancestor_origin_objects_list(
+                self.window().parent_info(),
+            )
         else {
             // Step 3. If parentDoc is null, then return output.
             return output;

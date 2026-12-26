@@ -17,6 +17,7 @@ use layout_api::BoxAreaType;
 use mime::{self, Mime};
 use net_traits::image_cache::{
     Image, ImageCache, ImageCacheResult, ImageOrMetadataAvailable, ImageResponse, PendingImageId,
+    RasterizationResult,
 };
 use net_traits::request::{CorsSettings, Destination, Initiator, RequestId};
 use net_traits::{
@@ -30,6 +31,8 @@ use servo_url::ServoUrl;
 use servo_url::origin::MutableOrigin;
 use style::Atom;
 use style::attr::{AttrValue, LengthOrPercentageOrAuto, parse_unsigned_integer};
+use uuid::Uuid;
+use webrender_api::units::DeviceIntSize;
 
 use crate::dom::activation::Activatable;
 use crate::dom::bindings::cell::AtomicSafeBorrowMut;
@@ -163,11 +166,24 @@ impl HTMLImageElement {
 
     /// Gets the copy of the raster image data.
     pub(crate) fn get_raster_image_data(&self) -> Option<Snapshot> {
-        let Some(raster_image) = self.image_data()?.as_raster_image() else {
-            warn!("Vector image is not supported as raster image source");
-            return None;
+        let vector_image = match self.image_data()? {
+            Image::Raster(raster_image) => return Some(raster_image.as_snapshot()),
+            Image::Vector(vector_image) => vector_image,
         };
-        Some(raster_image.as_snapshot())
+        // local patch: an SVG file is drawn at its own size, and its pixels
+        // are there at once (the nil id, see the image cache).
+        let size = DeviceIntSize::new(
+            vector_image.metadata.width as i32,
+            vector_image.metadata.height as i32,
+        );
+        match self.owner_window().image_cache().rasterize_vector_image(
+            vector_image.id,
+            size,
+            Some(Uuid::nil()),
+        ) {
+            RasterizationResult::Image(raster_image) => Some(raster_image.as_snapshot()),
+            _ => None,
+        }
     }
 }
 

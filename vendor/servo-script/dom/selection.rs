@@ -18,9 +18,13 @@ use script_bindings::reflector::{Reflector, reflect_dom_object};
 use servo_base::text::{
     AssumeUnder4GB, RangeAny, Utf16CodeUnits, Utf32CodeUnits, Utf32CodeUnitsOrNodeOffset,
 };
+use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
+use style::values::specified::Display;
+use style::values::specified::box_::DisplayOutside;
 
 use crate::dom::abstractrange::bp_position;
 use crate::dom::bindings::cell::AtomicSafeBorrowMut;
+use crate::dom::bindings::codegen::Bindings::ElementBinding::ElementMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::{GetRootNodeOptions, NodeMethods};
 use crate::dom::bindings::codegen::Bindings::RangeBinding::RangeMethods;
 use crate::dom::bindings::codegen::Bindings::SelectionBinding::{
@@ -34,13 +38,17 @@ use crate::dom::bindings::root::{Dom, DomRoot, LayoutDom, MutNullableDom};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::comparator::compare_dom_positions;
 use crate::dom::document::Document;
+use crate::dom::document::caret::Unit;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::iterators::{PrePostIteration, UnrootedFollowingFlatTreeNodesTraversal};
 use crate::dom::range::Range;
 use crate::dom::selection_range::{RootedSelectionBoundary, SelectionBoundary, SelectionRange};
 use crate::dom::staticrange::StaticRange;
 use crate::dom::traversal::FlatTreeForSelectionNoGcTraversal;
-use crate::dom::types::{HTMLInputElement, HTMLTextAreaElement, ShadowRoot};
+use crate::dom::types::{
+    HTMLBRElement, HTMLDetailsElement, HTMLInputElement, HTMLParagraphElement,
+    HTMLTextAreaElement, ShadowRoot,
+};
 use crate::dom::{
     CharacterData, Element, FlatTreeParent, Node, NodeDamage, NodeFlags, NodeTraits, StartOrEnd,
 };
@@ -89,6 +97,11 @@ pub(crate) struct Selection {
     /// Whether or not this [`Selection`] needs to remark DOM nodes with selection flags
     /// after a change to its underlying [`Range`].
     visible_selection_dirty: Cell<bool>,
+    /// local patch: the column that Up and Down keep, in pixels, while the focus stays
+    /// where they left it.
+    column: Cell<Option<f32>>,
+    column_node: MutNullableDom<Node>,
+    column_offset: Cell<u32>,
 }
 
 impl Selection {
@@ -103,7 +116,30 @@ impl Selection {
             direction: Cell::new(Direction::Directionless),
             has_scheduled_selectionchange_event: Cell::new(false),
             visible_selection_dirty: Cell::new(false),
+            column: Cell::new(None),
+            column_node: MutNullableDom::new(None),
+            column_offset: Cell::new(0),
         }
+    }
+
+    /// local patch
+    pub(crate) fn keep_column(&self, node: &Node, offset: u32, column: f32) {
+        self.column.set(Some(column));
+        self.column_node.set(Some(node));
+        self.column_offset.set(offset);
+    }
+
+    /// local patch
+    pub(crate) fn kept_column(&self, node: &Node, offset: u32) -> Option<f32> {
+        let is_there = self.column_offset.get() == offset &&
+            self.column_node.get().is_some_and(|kept| *kept == *node);
+        self.column.get().filter(|_| is_there)
+    }
+
+    /// local patch
+    pub(crate) fn forget_column(&self) {
+        self.column.set(None);
+        self.column_node.set(None);
     }
 
     pub(crate) fn new(cx: &mut JSContext, document: &Document) -> DomRoot<Selection> {
@@ -1155,6 +1191,46 @@ impl SelectionMethods<crate::DomTypeHolder> for Selection {
         self.Collapse(cx, Some(&*end_container), end_offset)
     }
 
+    /// local patch. What it does not know it leaves alone, as Firefox does; that has no
+    /// sentences, paragraphs nor documents either.
+    fn Modify(
+        &self,
+        cx: &mut JSContext,
+        alter: DOMString,
+        direction: DOMString,
+        granularity: DOMString,
+    ) {
+        let is = |given: &DOMString, name: &str| given.str().eq_ignore_ascii_case(name);
+        if !is(&alter, "move") && !is(&alter, "extend") {
+            return;
+        }
+        let forward = if is(&direction, "forward") {
+            true
+        } else if is(&direction, "backward") {
+            false
+        } else if is(&direction, "right") {
+            !self.is_right_to_left(cx)
+        } else if is(&direction, "left") {
+            self.is_right_to_left(cx)
+        } else {
+            return;
+        };
+        let unit = if is(&granularity, "character") {
+            Unit::Character
+        } else if is(&granularity, "word") {
+            Unit::Word
+        } else if is(&granularity, "line") {
+            Unit::Line
+        } else if is(&granularity, "lineboundary") {
+            Unit::LineBoundary
+        } else {
+            return;
+        };
+        // The column is for the keys, in Firefox.
+        self.forget_column();
+        self.move_focus(cx, is(&alter, "extend"), forward, unit);
+    }
+
     /// <https://w3c.github.io/selection-api/#dom-selection-extend>
     fn Extend(&self, cx: &mut JSContext, node: &Node, offset: u32) -> ErrorResult {
         // Step 1. If the document associated with this is not a shadow-including
@@ -1467,9 +1543,48 @@ impl SelectionMethods<crate::DomTypeHolder> for Selection {
             return DOMString::new();
         };
 
+        // local patch: the lines are kept apart as in `innerText`; upstream ran together
+        // the text of blocks, list items and table cells.
+        let no_gc = cx.no_gc();
         let mut user_select_cache = Default::default();
-        let mut string = DOMString::new();
+        let mut string = SelectedText::default();
+        // The elements around the current node, each with the line breaks it needs around it.
+        let mut open_elements: Vec<(UnrootedDom<'_, Node>, usize)> = Vec::new();
         for node in visible_selection.traversal() {
+            if open_elements.is_empty() {
+                let mut ancestor = node.parent_in_flat_tree(no_gc);
+                while let FlatTreeParent::Parent(parent) = ancestor {
+                    ancestor = parent.parent_in_flat_tree(no_gc);
+                    let line_breaks = required_line_breaks(&parent);
+                    open_elements.insert(0, (parent, line_breaks));
+                }
+            } else if let FlatTreeParent::Parent(parent) = node.parent_in_flat_tree(no_gc) {
+                while let Some((_, line_breaks)) =
+                    open_elements.pop_if(|(element, _)| ***element != **parent)
+                {
+                    string.require_line_breaks(line_breaks);
+                }
+            }
+
+            if let Some(element) = node.downcast::<Element>() {
+                let line_breaks = required_line_breaks(&node);
+                string.require_line_breaks(line_breaks);
+                match element.style_without_reflow().map(|style| style.slow_clone_display()) {
+                    Some(display) if display.is_none() => {},
+                    Some(Display::TableCell) => {
+                        if !string.text.is_empty() &&
+                            element.GetPreviousElementSibling().is_some()
+                        {
+                            string.push("\t");
+                        }
+                    },
+                    Some(_) if element.is::<HTMLBRElement>() => string.push("\n"),
+                    _ => {},
+                }
+                open_elements.push((node, line_breaks));
+                continue;
+            }
+
             let Some(character_data) = node.downcast::<CharacterData>() else {
                 continue;
             };
@@ -1482,10 +1597,73 @@ impl SelectionMethods<crate::DomTypeHolder> for Selection {
             let Some(text) = character_data.rendered_text(range) else {
                 continue;
             };
-            string.push_str(&text);
+            if !text.is_empty() {
+                string.push(&text);
+                string.ends_with_collapsible_space = text.ends_with(' ') &&
+                    open_elements.last().is_some_and(|(element, _)| {
+                        element
+                            .downcast::<Element>()
+                            .and_then(Element::style_without_reflow)
+                            .is_some_and(|style| {
+                                matches!(
+                                    style.get_inherited_text().white_space_collapse,
+                                    WhiteSpaceCollapse::Collapse | WhiteSpaceCollapse::PreserveBreaks
+                                )
+                            })
+                    });
+            }
         }
 
-        string
+        DOMString::from(string.text)
+    }
+}
+
+/// local patch: the text of a selection as it is put together.
+#[derive(Default)]
+struct SelectedText {
+    text: String,
+    /// The line breaks needed before the text that comes next, if any does.
+    required_line_breaks: usize,
+    /// Whether the text ends with a space that is not kept at the end of a line.
+    ends_with_collapsible_space: bool,
+}
+
+impl SelectedText {
+    fn require_line_breaks(&mut self, count: usize) {
+        self.required_line_breaks = self.required_line_breaks.max(count);
+    }
+
+    fn push(&mut self, text: &str) {
+        let count = std::mem::take(&mut self.required_line_breaks);
+        if std::mem::take(&mut self.ends_with_collapsible_space) &&
+            (count > 0 || text.starts_with('\n'))
+        {
+            self.text.pop();
+        }
+        if !self.text.is_empty() {
+            // A line break that ends a block (a `<br>`, the last one of a `<pre>`) is already one.
+            let present = usize::from(self.text.ends_with('\n'));
+            self.text.extend(std::iter::repeat_n('\n', count.saturating_sub(present)));
+        }
+        self.text.push_str(text);
+    }
+}
+
+/// local patch: the line breaks that keep an element's text apart from what is around it.
+fn required_line_breaks(node: &Node) -> usize {
+    let Some(style) = node.downcast::<Element>().and_then(Element::style_without_reflow) else {
+        return 0;
+    };
+    let display = style.slow_clone_display();
+    if display.is_none() {
+        0
+    } else if node.is::<HTMLParagraphElement>() {
+        2
+    } else {
+        usize::from(
+            display.outside() == DisplayOutside::Block ||
+                matches!(display, Display::TableRow | Display::TableCaption),
+        )
     }
 }
 
@@ -1784,7 +1962,9 @@ impl<'no_gc> Iterator for VisibleSelectionTraversal<'no_gc> {
 
                     if let Some(element) = node.downcast::<Element>() &&
                         let Some(shadow_root) = element.shadow_root() &&
-                        shadow_root.is_user_agent_widget()
+                        shadow_root.is_user_agent_widget() &&
+                        // local patch: what an open <details> shows is text of the page.
+                        !element.is::<HTMLDetailsElement>()
                     {
                         self.skip_subtree = true;
                     }

@@ -147,6 +147,10 @@ impl VirtualMethods for SVGElement {
                 &local_name!("width") |
                 &local_name!("height") |
                 &local_name!("d")
+        ) || matches!(
+            // local patch
+            &**attr.local_name(),
+            "stop-color" | "stop-opacity" | "clip-rule" | "text-anchor" | "paint-order" | "transform"
         ) || self
             .super_type()
             .unwrap()
@@ -392,6 +396,55 @@ impl<'dom> LayoutDom<'dom, SVGElement> {
             longhands::opacity::parse_declared,
             push,
         );
+        // local patch
+        self.parse_svg_attribute(
+            &parser_context,
+            "stop-color",
+            longhands::stop_color::parse_declared,
+            push,
+        );
+        self.parse_svg_attribute(
+            &parser_context,
+            "stop-opacity",
+            longhands::stop_opacity::parse_declared,
+            push,
+        );
+        self.parse_svg_attribute(
+            &parser_context,
+            "clip-rule",
+            longhands::clip_rule::parse_declared,
+            push,
+        );
+        self.parse_svg_attribute(
+            &parser_context,
+            "text-anchor",
+            longhands::text_anchor::parse_declared,
+            push,
+        );
+        self.parse_svg_attribute(
+            &parser_context,
+            "paint-order",
+            longhands::paint_order::parse_declared,
+            push,
+        );
+
+        // local patch: <https://drafts.csswg.org/css-transforms/#svg-transform>
+        // Of an outermost `<svg>`, which is a box of the page; inside it is resvg that reads
+        // the attribute.
+        if element.downcast::<SVGSVGElement>().is_some() &&
+            self.upcast::<Node>()
+                .parent_node_ref()
+                .is_none_or(|parent| parent.downcast::<SVGElement>().is_none()) &&
+            let Some(value) = element.get_attr_val_for_layout(&ns!(), &local_name!("transform"))
+        {
+            let value = css_transform(value).unwrap_or_else(|| value.to_owned());
+            let mut parser = cssparser::Parser::new(&value);
+            if let Ok(property) = parser.parse_entirely(|parse_input| {
+                longhands::transform::parse_declared(&parser_context, parse_input)
+            }) {
+                push(property);
+            }
+        }
 
         // Parse geometry attributes based on element type
         // <circle>: https://svgwg.org/svg2-draft/shapes.html#CircleElement
@@ -491,4 +544,39 @@ impl<'dom> LayoutDom<'dom, SVGElement> {
             }
         }
     }
+}
+
+/// local patch: a `transform` attribute, whose numbers have no units, as CSS
+/// has it.
+fn css_transform(value: &str) -> Option<String> {
+    let is_separator = |c: char| c.is_ascii_whitespace() || c == ',';
+    let mut css = String::new();
+    for function in value.split_inclusive(')') {
+        let function = function.trim_matches(is_separator);
+        if function.is_empty() {
+            continue;
+        }
+        let (name, numbers) = function.strip_suffix(')')?.split_once('(')?;
+        let numbers: Vec<f32> = numbers
+            .split(is_separator)
+            .filter(|number| !number.is_empty())
+            .map(|number| number.parse().ok())
+            .collect::<Option<_>>()?;
+        css.push_str(&match (name.trim(), &numbers[..]) {
+            ("matrix", [a, b, c, d, e, f]) => format!("matrix({a},{b},{c},{d},{e},{f})"),
+            ("translate", [x]) => format!("translate({x}px)"),
+            ("translate", [x, y]) => format!("translate({x}px,{y}px)"),
+            ("scale", [scale]) => format!("scale({scale})"),
+            ("scale", [x, y]) => format!("scale({x},{y})"),
+            ("rotate", [angle]) => format!("rotate({angle}deg)"),
+            ("rotate", [angle, x, y]) => format!(
+                "translate({x}px,{y}px) rotate({angle}deg) translate({}px,{}px)",
+                -x, -y
+            ),
+            ("skewX", [angle]) => format!("skewX({angle}deg)"),
+            ("skewY", [angle]) => format!("skewY({angle}deg)"),
+            _ => return None,
+        });
+    }
+    (!css.is_empty()).then_some(css)
 }

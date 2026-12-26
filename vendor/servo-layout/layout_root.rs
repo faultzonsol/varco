@@ -9,7 +9,7 @@ use crate::dom::{LayoutBox, NodeExt};
 use crate::flexbox::FlexLevelBox;
 use crate::flow::BlockLevelBox;
 use crate::flow::inline::InlineItem;
-use crate::fragment_tree::Fragment;
+use crate::fragment_tree::{Fragment, LayoutRootFragment};
 
 /// A data structure to track a layout root.
 ///
@@ -120,6 +120,16 @@ impl<'dom> LayoutRoot<'dom> {
                 &layout_root_fragment.fragment,
             )
             .is_ok()
+    }
+
+    /// local patch: what this layout root is painted from.
+    pub(crate) fn fragment(&self) -> Option<LayoutRootFragment> {
+        self.node
+            .with_layout_box_base(|base| match base.fragments().first() {
+                Some(Fragment::LayoutRoot(fragment)) => Some(fragment.clone()),
+                _ => None,
+            })
+            .flatten()
     }
 
     pub(crate) fn handle_failed_layout_root_layout(&self) {

@@ -170,6 +170,9 @@ pub enum InputEventType {
     DeleteByCut,
     DeleteContentBackward,
     DeleteContentForward,
+    /// local patch
+    DeleteWordBackward,
+    DeleteWordForward,
 }
 
 impl InputEventType {
@@ -182,6 +185,8 @@ impl InputEventType {
             Self::DeleteByCut => "deleteByCut",
             Self::DeleteContentBackward => "deleteContentBackward",
             Self::DeleteContentForward => "deleteContentForward",
+            Self::DeleteWordBackward => "deleteWordBackward",
+            Self::DeleteWordForward => "deleteWordForward",
         }
     }
 
@@ -347,6 +352,12 @@ impl<T: ClipboardProvider> TextInput<T> {
         let rope = &self.rope;
         let start = self.selection_start();
         let end = self.selection_end();
+        // local patch: open at both ends, the caret of an empty field
+        // was a selection of its whole placeholder.
+        if start == end {
+            let offset = Some(rope.index_to_character_offset(start));
+            return RangeAny::new(offset, offset);
+        }
         let start = (start != rope.first_index()).then(|| rope.index_to_character_offset(start));
         let end = (end != rope.last_index()).then(|| rope.index_to_character_offset(end));
         RangeAny::new(start, end)
@@ -589,8 +600,14 @@ impl<T: ClipboardProvider> TextInput<T> {
                     EditingMotion::Page => return KeyReaction::Nothing,
                     EditingMotion::DocumentStartOrEnd => RopeMovement::RopeStartOrEnd,
                 };
+                let is_word = motion == EditingMotion::Word && !self.has_uncollapsed_selection();
                 if self.delete_unit_or_selection(movement, EditingDirection::Backward) {
-                    KeyReaction::DispatchInput(None, InputEventType::DeleteContentBackward)
+                    let input_type = if is_word {
+                        InputEventType::DeleteWordBackward
+                    } else {
+                        InputEventType::DeleteContentBackward
+                    };
+                    KeyReaction::DispatchInput(None, input_type)
                 } else {
                     KeyReaction::Nothing
                 }

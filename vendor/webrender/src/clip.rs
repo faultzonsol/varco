@@ -111,7 +111,7 @@ use crate::scene_builder_thread::Interners;
 use crate::space::SpaceMapper;
 use crate::util::{extract_inner_rect_safe, project_rect, MatrixHelpers, MaxRect, ScaleOffset};
 use euclid::approxeq::ApproxEq;
-use std::{iter, ops, u32, mem};
+use std::{iter, ops, mem};
 
 /// A (non-leaf) node inside a clip-tree
 #[cfg_attr(feature = "capture", derive(Serialize))]
@@ -1243,6 +1243,7 @@ impl ClipNodeInfo {
                 key: image,
                 rendering: ImageRendering::Auto,
                 tile: None,
+                reduced: None,
             };
 
             if let Some(props) = resource_cache.get_image_properties(image) {

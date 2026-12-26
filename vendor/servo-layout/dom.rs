@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use layout_api::{
-    GenericLayoutDataTrait, LayoutDataTrait, LayoutElement, LayoutElementType, LayoutNode,
+    ContainerSize, GenericLayoutDataTrait, LayoutDataTrait, LayoutElement, LayoutElementType, LayoutNode,
     LayoutNodeType as ScriptLayoutNodeType, NodeRenderingType, SVGElementData,
 };
 use malloc_size_of_derive::MallocSizeOf;
@@ -19,12 +19,15 @@ use smallvec::SmallVec;
 use style::context::SharedStyleContext;
 use style::properties::ComputedValues;
 use style::selector_parser::PseudoElement;
-use style::values::specified::box_::DisplayOutside as StyloDisplayOutside;
+use style::values::specified::box_::{
+    Contain, ContainerType, DisplayOutside as StyloDisplayOutside,
+};
 use web_atoms::{local_name, ns};
 
 use crate::BoxTree;
 use crate::cell::{ArcRefCell, WeakRefCell};
 use crate::context::LayoutContext;
+use crate::counters::ShownCounters;
 use crate::dom_traversal::{Contents, NodeAndStyleInfo};
 use crate::flexbox::FlexLevelBox;
 use crate::flow::inline::text_run::TextRun;
@@ -54,6 +57,8 @@ pub struct PseudoLayoutData {
 pub struct InnerDOMLayoutData {
     pub(super) self_box: ArcRefCell<Option<LayoutBox>>,
     pub(super) pseudo_boxes: SmallVec<[PseudoLayoutData; 2]>,
+    /// local patch: the counters its pseudo-elements show.
+    pub(super) counters: Option<Box<ShownCounters>>,
 }
 
 impl InnerDOMLayoutData {
@@ -469,6 +474,43 @@ impl GenericLayoutDataTrait for DOMLayoutData {
             (range_in_text_run.end + start_in_ifc).to_utf8_code_units_in(AssumeUnder4GB, string);
         Some(string[start.0 as usize..end.0 as usize].to_owned())
     }
+
+    /// local patch
+    fn container_size(&self) -> ContainerSize {
+        let inner = self.0.borrow();
+        let self_box = inner.self_box.borrow();
+        self_box
+            .as_ref()
+            .and_then(|layout_box| layout_box.with_base(container_size))
+            .flatten()
+            .unwrap_or(ContainerSize::new(None, None))
+    }
+}
+
+fn container_size(base: &LayoutBoxBase) -> Option<ContainerSize> {
+    let containment = base.style.containment(base.base_fragment_info.flags);
+    if !containment.intersects(Contain::INLINE_SIZE) {
+        return None;
+    }
+    let fragments = base.fragments();
+    let size = fragments
+        .first()?
+        .retrieve_box_fragment()?
+        .content_rect()
+        .size;
+    let is_horizontal = base.style.writing_mode.is_horizontal();
+    let container_type = base.style.get_box().container_type;
+    let (width, height) = if container_type.intersects(ContainerType::SIZE) {
+        (true, true)
+    } else if container_type.intersects(ContainerType::INLINE_SIZE) {
+        (is_horizontal, !is_horizontal)
+    } else {
+        return None;
+    };
+    Some(ContainerSize::new(
+        width.then_some(size.width),
+        height.then_some(size.height),
+    ))
 }
 
 pub struct BoxSlot<'dom> {
@@ -951,6 +993,9 @@ impl<'dom> NodeExt<'dom> for ServoLayoutNode<'dom> {
                                 display_inside,
                                 contents.into_inner().unwrap_or_else(compute_contents),
                                 independent_formatting_context.propagated_data,
+                                // Without its parent, one that is there for its writing
+                                // mode is built again with it.
+                                None,
                             ),
                             BlockLevelCreator::Independent { .. }
                         ) {

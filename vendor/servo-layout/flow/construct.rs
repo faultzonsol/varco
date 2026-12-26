@@ -10,6 +10,7 @@ use style::properties::longhands::list_style_position::computed_value::T as List
 use style::selector_parser::PseudoElement;
 use style::str::char_is_whitespace;
 use style::values::specified::box_::DisplayOutside as StyloDisplayOutside;
+use style::values::specified::ui::FieldSizing;
 
 use super::OutsideMarker;
 use super::inline::construct::InlineFormattingContextBuilder;
@@ -29,7 +30,7 @@ use crate::flow::{BlockContainer, BlockFormattingContext, BlockLevelBox};
 use crate::formatting_contexts::{
     IndependentFormattingContext, IndependentFormattingContextContents,
 };
-use crate::fragment_tree::FragmentFlags;
+use crate::fragment_tree::{BaseFragmentInfo, FragmentFlags};
 use crate::layout_box_base::LayoutBoxBase;
 use crate::positioned::AbsolutelyPositionedBox;
 use crate::style_ext::{ComputedValuesExt, DisplayGeneratingBox, DisplayInside, DisplayOutside};
@@ -47,7 +48,10 @@ impl BlockFormattingContext {
         Self::from_block_container(
             BlockContainer::construct(context, info, contents, propagated_data, is_list_item),
             is_table_cell,
-            info.node.textarea_size(),
+            // local patch: with `field-sizing: content` a field is as big as its text.
+            info.node
+                .textarea_size()
+                .filter(|_| info.style.slow_clone_field_sizing() == FieldSizing::Fixed),
         )
     }
 
@@ -102,7 +106,13 @@ impl BlockLevelCreator {
         display_inside: DisplayInside,
         contents: Contents,
         propagated_data: PropagatedBoxTreeData,
+        parent_style: Option<&ComputedValues>,
     ) -> Self {
+        // local patch: <https://drafts.csswg.org/css-writing-modes-4/#block-flow>
+        let changes_writing_mode = parent_style.is_some_and(|parent_style| {
+            info.style.get_inherited_box().writing_mode !=
+                parent_style.get_inherited_box().writing_mode
+        });
         match contents {
             Contents::NonReplaced(contents) => match display_inside {
                 DisplayInside::Flow { is_list_item }
@@ -110,8 +120,10 @@ impl BlockLevelCreator {
                     // and whether it's a body or root propagating its `overflow` to the viewport. We have
                     // already checked that the former is not the case.
                     // TODO(#39932): empty flags are wrong when propagating `overflow` to the viewport.
-                    if !info.style.establishes_block_formatting_context(
-                        FragmentFlags::empty()
+                    // local patch: and whether it is a `<fieldset>` or its `<legend>`.
+                    if !changes_writing_mode && !info.style.establishes_block_formatting_context(
+                        BaseFragmentInfo::from(info.node).flags &
+                            (FragmentFlags::IS_FIELDSET | FragmentFlags::IS_LEGEND_OF_FIELDSET)
                     ) =>
                 {
                     Self::SameFormattingContextBlock(
@@ -607,6 +619,7 @@ impl<'dom> BlockContainerBuilder<'dom, '_> {
             display_inside,
             contents,
             propagated_data,
+            Some(&self.info.style),
         );
         let job = BlockLevelJob {
             info: info.clone(),

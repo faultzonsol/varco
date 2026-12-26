@@ -9,10 +9,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use embedder_traits::EventLoopWaker;
+use paint_api::display_list::{Moves, moving_opacity_key, moving_transform_key};
 use rustc_hash::FxHashMap;
-use servo_base::id::WebViewId;
+use servo_base::id::{ScrollTreeNodeId, WebViewId};
 use servo_config::prefs;
-use webrender_api::{ColorF, PropertyBindingKey, PropertyValue};
+use webrender_api::units::LayoutTransform;
+use webrender_api::{
+    ColorF, PipelineId as WebRenderPipelineId, PropertyBindingKey, PropertyValue,
+};
 
 use crate::refresh_driver::TimerRefreshDriver;
 use crate::webview_renderer::WebViewRenderer;
@@ -124,9 +128,53 @@ impl WebContentAnimator {
 #[derive(Default)]
 pub(crate) struct PipelineAnimations {
     caret: RefCell<Option<CaretAnimation>>,
+    /// local patch: where the things that moved since the last display
+    /// list are, by their tree and the index of their node, and how opaque the
+    /// ones that changed that are.
+    transforms: RefCell<FxHashMap<(u64, usize), LayoutTransform>>,
+    opacities: RefCell<FxHashMap<u64, f32>>,
 }
 
 impl PipelineAnimations {
+    /// local patch.
+    pub(crate) fn moved(&self, moves: Moves) {
+        let tree = moves.tree;
+        self.transforms.borrow_mut().extend(
+            moves
+                .transforms
+                .into_iter()
+                .map(|(node, transform)| ((tree, node.index), transform)),
+        );
+        self.opacities.borrow_mut().extend(moves.opacities);
+    }
+
+    /// Whether there was anything to forget.
+    pub(crate) fn forget_moves(&self) -> bool {
+        let transforms = std::mem::take(&mut *self.transforms.borrow_mut());
+        let opacities = std::mem::take(&mut *self.opacities.borrow_mut());
+        !transforms.is_empty() || !opacities.is_empty()
+    }
+
+    pub(crate) fn add_moves(
+        &self,
+        pipeline_id: WebRenderPipelineId,
+        transforms: &mut Vec<PropertyValue<LayoutTransform>>,
+        opacities: &mut Vec<PropertyValue<f32>>,
+    ) {
+        transforms.extend(self.transforms.borrow().iter().map(
+            |(&(tree, index), value)| PropertyValue {
+                key: moving_transform_key(pipeline_id, tree, ScrollTreeNodeId { index }),
+                value: *value,
+            },
+        ));
+        opacities.extend(self.opacities.borrow().iter().map(|(number, value)| {
+            PropertyValue {
+                key: moving_opacity_key(pipeline_id, *number),
+                value: *value,
+            }
+        }));
+    }
+
     /// Update this [`PipelineAnimations`], returning `true` if anything updated and
     /// `false` otherwise.
     pub(crate) fn update(&self) -> bool {

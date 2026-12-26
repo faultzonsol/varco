@@ -149,8 +149,9 @@ impl HTMLVideoElement {
             Some(frame) => {
                 let size = Size2D::new(frame.get_width() as u32, frame.get_height() as u32);
                 if !frame.is_gl_texture() {
+                    // local patch: the player gives it premultiplied, as it is drawn.
                     let alpha_mode = SnapshotAlphaMode::Transparent {
-                        premultiplied: false,
+                        premultiplied: true,
                     };
 
                     Some(Snapshot::from_vec(

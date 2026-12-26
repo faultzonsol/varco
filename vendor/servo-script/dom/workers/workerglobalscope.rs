@@ -104,7 +104,7 @@ use crate::fetch::fetch::{
     CspViolationsProcessor, Fetch, RequestWithGlobalScope, load_whole_resource,
 };
 use crate::fetch::network_listener::{
-    FetchResponseListener, ResourceTimingListener, submit_timing,
+    FetchResponseListener, ResourceTimingListener,
 };
 use crate::messaging::{CommonScriptMsg, ScriptEventLoopReceiver, ScriptEventLoopSender};
 use crate::realms::enter_auto_realm;
@@ -224,6 +224,15 @@ impl FetchResponseListener for ScriptFetchContext {
         let scope = global
             .downcast::<WorkerGlobalScope>()
             .expect("Should always be a WorkerGlobalScope here");
+        // local patch: the script is fetched for who started the worker, and is in the
+        // timeline of that page or worker, not of the new one.
+        if response.is_ok() {
+            if let Some(scope) = global.downcast::<DedicatedWorkerGlobalScope>() {
+                scope.submit_script_timing_to_parent(self.url.clone(), timing);
+            } else if let Some(scope) = global.downcast::<SharedWorkerGlobalScope>() {
+                scope.submit_script_timing_to_parent(self.url.clone(), timing);
+            }
+        }
         if response
             .as_ref()
             .inspect_err(|e| error!("error loading script {} ({:?})", self.url, e))
@@ -283,8 +292,6 @@ impl FetchResponseListener for ScriptFetchContext {
 
         // Step 6 Run onComplete given script.
         scope.on_complete(cx, Some(Script::Classic(script)));
-
-        submit_timing(cx, global, &self, &response, &timing);
     }
 
     fn process_csp_violations(
@@ -528,6 +535,8 @@ impl WorkerGlobalScope {
 
     /// Clear various items when the worker event-loop shuts-down.
     pub(crate) fn clear_js_runtime(&self) {
+        // local patch
+        crate::dom::lockmanager::give_back_all(self.upcast());
         self.upcast::<GlobalScope>()
             .remove_web_messaging_and_dedicated_workers_infra();
 
@@ -1145,6 +1154,11 @@ impl WorkerGlobalScopeMethods<crate::DomTypeHolder> for WorkerGlobalScope {
         self.upcast::<GlobalScope>().is_secure_context()
     }
 
+    /// local patch: see WindowOrWorkerGlobalScope.webidl.
+    fn CrossOriginIsolated(&self) -> bool {
+        false
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#dom-structuredclone>
     fn StructuredClone(
         &self,
@@ -1222,6 +1236,8 @@ impl WorkerGlobalScope {
         self.upcast::<GlobalScope>()
             .task_manager()
             .cancel_all_tasks_and_ignore_future_tasks();
+        // local patch
+        crate::dom::lockmanager::give_back_all(self.upcast());
 
         // From <https://w3c.github.io/IndexedDB/#database-connection>
         // > The connection can be closed through several means. If the execution context where

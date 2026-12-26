@@ -193,8 +193,9 @@ partial interface Document {
   undefined captureEvents();
   undefined releaseEvents();
 
-  // Tracking issue for document.all: https://github.com/servo/servo/issues/7396
-  // readonly attribute HTMLAllCollection all;
+  // local patch: https://github.com/servo/servo/issues/7396
+  [SameObject]
+  readonly attribute HTMLAllCollection all;
 };
 
 // https://fullscreen.spec.whatwg.org/#api

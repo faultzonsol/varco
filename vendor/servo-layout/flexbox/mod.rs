@@ -102,6 +102,11 @@ pub(crate) struct FlexContainer {
 }
 
 impl FlexContainer {
+    /// local patch
+    pub(crate) fn children(&self) -> &[ArcRefCell<FlexLevelBox>] {
+        &self.children
+    }
+
     pub fn construct(
         context: &LayoutContext,
         info: &NodeAndStyleInfo<'_>,

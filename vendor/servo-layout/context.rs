@@ -31,6 +31,8 @@ use uuid::Uuid;
 use webrender_api::ImageKey;
 use webrender_api::units::{DeviceIntSize, DeviceSize};
 
+use crate::display_list::RestyledBoxes;
+
 pub(crate) type CachedImageOrError = Result<CachedImage, ResolveImageError>;
 
 pub(crate) struct LayoutContext<'a> {
@@ -42,6 +44,9 @@ pub(crate) struct LayoutContext<'a> {
 
     /// A collection of `<iframe>` sizes to send back to script.
     pub iframe_sizes: Mutex<IFrameSizes>,
+
+    /// local patch: the boxes this restyle found changed.
+    pub restyled: Mutex<RestyledBoxes>,
 
     /// An [`ImageResolver`] used for resolving images during box and fragment
     /// tree construction. Later passed to display list construction.
@@ -128,6 +133,11 @@ pub(crate) struct ImageResolver {
     /// network load for the corresponding serialized data: urls (similar to
     /// background images).
     pub pending_svg_elements_for_serialization: Mutex<Vec<UntrustedNodeAddress>>,
+
+    /// local patch: the last picture of each inline `<svg>`, shown
+    /// until the one of its new copy is drawn: without it an icon that
+    /// changes color was gone for some frames.
+    pub svg_pictures: Arc<RwLock<HashMap<Uuid, ImageKey>>>,
 
     /// A shared reference to script's map of DOM nodes with animated images. This is used
     /// to manage image animations in script and inform the script about newly animating
@@ -259,12 +269,17 @@ impl ImageResolver {
         size: DeviceIntSize,
         node: OpaqueNode,
         svg_id: Option<Uuid>,
-    ) -> Option<RasterImage> {
+    ) -> Option<ImageKey> {
         match self
             .image_cache
             .rasterize_vector_image(image_id, size, svg_id)
         {
-            RasterizationResult::Image(raster_image) => Some(raster_image),
+            RasterizationResult::Image(raster_image) => {
+                if let Some((svg_id, key)) = svg_id.zip(raster_image.id) {
+                    self.svg_pictures.write().insert(svg_id, key);
+                }
+                raster_image.id
+            },
             RasterizationResult::PendingRasterization => {
                 self.pending_rasterization_images
                     .lock()
@@ -273,7 +288,7 @@ impl ImageResolver {
                         node: node.into(),
                         size,
                     });
-                None
+                svg_id.and_then(|svg_id| self.svg_pictures.read().get(&svg_id).copied())
             },
             RasterizationResult::InvalidSvgParameters => None,
         }
@@ -290,15 +305,16 @@ impl ImageResolver {
             CachedImage::Raster(raster_image) => raster_image.id,
             CachedImage::Vector(vector_image) => node.and_then(|node| {
                 self.rasterize_vector_image(vector_image.id, size, node, vector_image.svg_id)
-                    .and_then(|rasterized_image| rasterized_image.id)
             }),
         }
     }
 
     pub(crate) fn queue_svg_element_for_serialization(&self, element: ServoLayoutNode<'_>) {
-        self.pending_svg_elements_for_serialization
-            .lock()
-            .push(element.opaque().into())
+        let element = element.opaque().into();
+        let mut pending = self.pending_svg_elements_for_serialization.lock();
+        if !pending.contains(&element) {
+            pending.push(element);
+        }
     }
 
     pub(crate) fn resolve_image<'a>(

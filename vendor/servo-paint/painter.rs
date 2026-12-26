@@ -19,7 +19,7 @@ use image::RgbaImage;
 use log::{debug, error, info, warn};
 use media::WindowGLContext;
 use paint_api::display_list::{
-    PaintDisplayListInfo, PaintTimingInfo, PaintTimingReport, ScrollType,
+    Moves, PaintDisplayListInfo, PaintTimingInfo, PaintTimingReport, ScrollType,
 };
 use paint_api::rendering_context::RenderingContext;
 use paint_api::viewport_description::ViewportDescription;
@@ -41,11 +41,11 @@ use servo_geometry::DeviceIndependentPixel;
 use smallvec::SmallVec;
 use style_traits::CSSPixel;
 use webrender::{
-    MemoryReport, ONE_TIME_USAGE_HINT, RenderApi, RenderBackendHooks, SceneBuilderHooks,
+    CompositorConfig, MemoryReport, ONE_TIME_USAGE_HINT, RenderApi, RenderBackendHooks, SceneBuilderHooks,
     ShaderPrecacheFlags, Transaction, UploadMethod,
 };
 use webrender_api::units::{
-    DevicePixel, DevicePoint, LayoutPoint, LayoutRect, LayoutSize, LayoutVector2D, WorldPoint,
+    DeviceIntRect, DevicePixel, DevicePoint, LayoutPoint, LayoutRect, LayoutSize, LayoutVector2D, WorldPoint,
 };
 use webrender_api::{
     self, BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, DirtyRect, DisplayListPayload,
@@ -91,6 +91,11 @@ pub(crate) struct Painter {
 
     /// The number of frames pending to receive from WebRender.
     pub(crate) pending_frames: Cell<usize>,
+
+    /// local patch: why a new frame is wanted from WebRender while the one before it
+    /// is still on its way or waits to be drawn; empty when none is.
+    /// See [`Painter::generate_frame`].
+    frame_wanted: Cell<RenderReasons>,
 
     /// The [`BaseRefreshDriver`] which manages the painting of `WebView`s during animations.
     refresh_driver: Rc<BaseRefreshDriver>,
@@ -261,6 +266,13 @@ impl Painter {
                 render_backend_hooks: Some(Box::new(BoostWebRenderThread)),
                 scene_builder_hooks: Some(Box::new(BoostWebRenderThread)),
                 shared_font_namespace: Some(painter_id.into()),
+                // Where the last picture is kept, only what changed is painted over it
+                // (local patch).
+                compositor_config: CompositorConfig::Draw {
+                    max_partial_present_rects: rendering_context.keeps_picture().is_some() as usize,
+                    draw_previous_partial_present_regions: false,
+                    partial_present: None,
+                },
                 ..Default::default()
             },
             None,
@@ -283,6 +295,7 @@ impl Painter {
             rendering_context,
             needs_repaint: Cell::default(),
             pending_frames: Default::default(),
+            frame_wanted: Cell::new(RenderReasons::empty()),
             screenshot_taker: Default::default(),
             refresh_driver,
             animation_refresh_driver_observer,
@@ -364,7 +377,9 @@ impl Painter {
     /// to WebRender and is not ready yet or because the [`FrameDelayer`] is delaying a frame
     /// waiting for asynchronous (canvas) image updates to complete.
     pub(crate) fn has_pending_frames(&self) -> bool {
-        self.pending_frames.get() != 0 || self.frame_delayer.pending_frame
+        self.pending_frames.get() != 0 ||
+            !self.frame_wanted.get().is_empty() ||
+            self.frame_delayer.pending_frame
     }
 
     pub(crate) fn set_needs_repaint(&self, reason: RepaintReason) {
@@ -431,11 +446,25 @@ impl Painter {
 
                 // Paint the scene.
                 // TODO(gw): Take notice of any errors the renderer returns!
-                self.clear_background();
-                if let Some(renderer) = self.webrender_renderer.as_mut() {
-                    let size = self.rendering_context.size2d().to_i32();
-                    renderer.render(size, 0 /* buffer_age */).ok();
+                // local patch: over the last picture, if it is still there, and the
+                // context is told what changed.
+                let whole = self.rendering_context.keeps_picture() != Some(true);
+                if whole {
+                    self.clear_background();
                 }
+                let size = self.rendering_context.size2d().to_i32();
+                let mut changed = vec![DeviceIntRect::from_size(size)];
+                if let Some(renderer) = self.webrender_renderer.as_mut() {
+                    if whole {
+                        renderer.force_redraw();
+                    }
+                    if let Ok(results) = renderer.render(size, 0 /* buffer_age */) &&
+                        !whole
+                    {
+                        changed = results.dirty_rects;
+                    }
+                }
+                self.rendering_context.painted(&changed);
             }
         );
 
@@ -446,6 +475,7 @@ impl Painter {
         if !notified_refresh_driver_observers {
             self.set_needs_repaint(RepaintReason::FrameStart);
         }
+        self.generate_wanted_frame();
 
         self.screenshot_taker.maybe_take_screenshots(self);
         self.send_pending_paint_metrics_messages_after_composite();
@@ -607,9 +637,38 @@ impl Painter {
     }
 
     /// Queue a new frame in the transaction and increase the pending frames count.
+    ///
+    /// local patch: one at a time. WebRender draws every frame that it is given,
+    /// even those that a newer one has replaced, because each may put something in its
+    /// textures. Where drawing is slow (no graphics card) the frames that a page made
+    /// meanwhile piled up, and the wheel and the keys waited for all of them: 15 s on
+    /// a page with much in it. While a frame is not drawn yet the next one is only noted down
+    /// ([`Self::generate_wanted_frame`]); the transaction still brings its changes.
     pub(crate) fn generate_frame(&self, transaction: &mut Transaction, reason: RenderReasons) {
+        if self.frame_not_drawn_yet() {
+            self.frame_wanted.set(self.frame_wanted.get() | reason);
+            return;
+        }
         transaction.generate_frame(0, true /* present */, false /* tracked */, reason);
         self.pending_frames.set(self.pending_frames.get() + 1);
+    }
+
+    /// Whether WebRender is making a frame, or has made one that is not drawn yet.
+    fn frame_not_drawn_yet(&self) -> bool {
+        self.pending_frames.get() != 0 ||
+            self.needs_repaint
+                .get()
+                .contains(RepaintReason::NewWebRenderFrame)
+    }
+
+    /// Ask for the frame that [`Self::generate_frame`] put off, once nothing is before it.
+    fn generate_wanted_frame(&mut self) {
+        if self.frame_wanted.get().is_empty() || self.frame_not_drawn_yet() {
+            return;
+        }
+        let mut transaction = Transaction::new();
+        self.generate_frame(&mut transaction, self.frame_wanted.take());
+        self.send_transaction(transaction);
     }
 
     pub(crate) fn hit_test_at_point_with_api_and_document(
@@ -661,9 +720,20 @@ impl Painter {
                 })
             })
             .collect();
+        // local patch: and what moved in each page since its display list,
+        // the pages in the history too, which come back with the one they had.
+        let mut transforms = transforms;
+        let mut floats = Vec::new();
+        for renderer in self.webview_renderers.values() {
+            for (pipeline_id, details) in renderer.pipelines.iter() {
+                details
+                    .animations
+                    .add_moves(pipeline_id.into(), &mut transforms, &mut floats);
+            }
+        }
         transaction.append_dynamic_properties(DynamicProperties {
             transforms,
-            floats: Vec::new(),
+            floats,
             colors,
         });
     }
@@ -1099,6 +1169,8 @@ impl Painter {
                 .push_back((epoch, container_timing_candidates));
         }
 
+        // local patch: the new display list has everything where it is now.
+        let had_moves = details.animations.forget_moves();
         details.animations.handle_new_display_list(
             display_list_info.caret_property_binding,
             &self.web_content_animator,
@@ -1111,8 +1183,34 @@ impl Painter {
         }
 
         transaction.set_display_list(epoch, (pipeline_id, built_display_list));
+        if had_moves {
+            self.add_dynamic_properties_to_transaction(&mut transaction);
+        }
 
         self.update_transaction_with_all_scroll_offsets(&mut transaction);
+        self.send_transaction(transaction);
+    }
+
+    /// local patch: what script moved is drawn there in the next frame,
+    /// which script asks for.
+    pub(crate) fn move_in_display_list(
+        &mut self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        moves: Moves,
+    ) {
+        let Some(details) = self
+            .webview_renderers
+            .get_mut(&webview_id)
+            .and_then(|renderer| renderer.pipelines.get_mut(&pipeline_id))
+        else {
+            return;
+        };
+        details.scroll_tree.apply_moves(&moves);
+        details.animations.moved(moves);
+
+        let mut transaction = Transaction::new();
+        self.add_dynamic_properties_to_transaction(&mut transaction);
         self.send_transaction(transaction);
     }
 
@@ -1551,7 +1649,7 @@ impl Painter {
         }
     }
 
-    pub(crate) fn handle_new_webrender_frame_ready(&self, repaint_needed: bool) {
+    pub(crate) fn handle_new_webrender_frame_ready(&mut self, repaint_needed: bool) {
         if repaint_needed {
             self.refresh_cursor()
         }
@@ -1559,6 +1657,8 @@ impl Painter {
         if repaint_needed || self.animation_callbacks_running() {
             self.set_needs_repaint(RepaintReason::NewWebRenderFrame);
         }
+        // Nothing to draw: `render` may not come.
+        self.generate_wanted_frame();
 
         // If we received a new frame and a repaint isn't necessary, it may be that this
         // is the last frame that was pending. In that case, trigger a manual repaint so

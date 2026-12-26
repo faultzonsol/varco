@@ -184,9 +184,10 @@ pub(crate) fn compute_damage_and_rebuild_box_tree_below_dirty_root<'dom>(
         return damage_from_parent;
     };
 
-    let (element_damage, is_display_none) = {
+    let (was_styled_again, element_damage, is_display_none) = {
         let mut element_data = element.element_data_mut();
         (
+            !element_data.damage.is_empty(),
             LayoutDamage::from(std::mem::take(&mut element_data.damage)),
             element_data.styles.is_display_none(),
         )
@@ -199,6 +200,18 @@ pub(crate) fn compute_damage_and_rebuild_box_tree_below_dirty_root<'dom>(
         has_dirty_descendants = dangerous_style_element.has_dirty_descendants();
         dangerous_style_element.unset_dirty_descendants();
     };
+
+    if was_styled_again {
+        ask_for_svg_copy(layout_context, node);
+
+        // local patch: what the new style changes of what is drawn.
+        let mut restyled = layout_context.restyled.lock();
+        if !is_display_none && LayoutDamage::Relayout.contains(element_damage) {
+            restyled.add(&node, element_damage);
+        } else {
+            restyled.add_other(&node, element_damage);
+        }
+    }
 
     if is_display_none {
         node.unset_all_boxes();
@@ -228,6 +241,31 @@ pub(crate) fn compute_damage_and_rebuild_box_tree_below_dirty_root<'dom>(
     // Apply the calculated damage to this element (perhaps triggering box tree layout),
     // and propagate resulting damage to ancestors.
     damage_set.apply_damage(layout_context, layout_roots)
+}
+
+/// local patch: an inline `<svg>` is drawn from a copy that took its
+/// styles: when `node` is one, or is in one, script is asked to look at the
+/// copy again.
+#[expect(unsafe_code)]
+fn ask_for_svg_copy(layout_context: &LayoutContext, node: ServoLayoutNode<'_>) {
+    let is_svg = node.as_element().is_some_and(|element| {
+        *unsafe { element.dangerous_style_element() }.namespace() == web_atoms::ns!(svg)
+    });
+    if !is_svg {
+        return;
+    }
+    let mut ancestor = Some(node);
+    while let Some(node) = ancestor {
+        // Without a copy its box asks for one itself; an `<svg>` in another is in
+        // the copy of that.
+        if node.as_svg().is_some_and(|data| data.source.is_some()) {
+            layout_context
+                .image_resolver
+                .queue_svg_element_for_serialization(node);
+            return;
+        }
+        ancestor = unsafe { node.dangerous_flat_tree_parent() };
+    }
 }
 
 enum BoxDamageAction<'a> {
@@ -430,6 +468,8 @@ impl<'a> ElementDamageSet<'a> {
                 self.node.with_layout_box_base_including_pseudos(|base| {
                     inline_size_depends_on_content |= base.invalidate_caches(&self);
                     base.mark_fragments_as_descendants_changed();
+                    // local patch: the layout root may be smaller, or bigger, now.
+                    base.clear_scrollable_overflow_all_on_fragments();
                 });
                 self.adjust_inline_content_size_damage(
                     &mut damage_for_parent,

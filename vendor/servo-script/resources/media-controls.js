@@ -49,7 +49,7 @@
           <progress id="buffer-bar" class="bufferBar" value="0" max="100"></progress>
           <progress id="progress-bar" class="progressBar" value="0" max="100"></progress>
         </div>
-        <input type="range" id="scrubber" class="scrubber" value="0" min="0" max="100" step="1">
+        <input type="range" id="scrubber" class="scrubber" value="0" min="0" max="100" step="0.1">
       </div>
       <span id="position-duration-box" class="positionDurationBox">
         <span id="position-text">#1</span>
@@ -402,6 +402,12 @@
           switch (event.currentTarget) {
             case this.elements.volumeLevel:
               this.changeVolume();
+              break;
+            // local patch: the bar seeks; upstream draws it without this.
+            case this.elements.scrubber:
+              if (Number.isFinite(this.media.duration)) {
+                this.media.currentTime = (this.elements.scrubber.value / 100) * this.media.duration;
+              }
               break;
           }
           break;

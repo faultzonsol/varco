@@ -13,25 +13,33 @@ use embedder_traits::{EmbedderControlRequest, MouseButton, SelectElementRequest}
 use embedder_traits::{SelectElementOption, SelectElementOptionOrOptgroup};
 use html5ever::{local_name, LocalName, Prefix};
 use js::context::{JSContext, NoGC};
+use keyboard_types::{Key, NamedKey};
 use js::rust::HandleObject;
 use script_bindings::cell::{DomRefCell, Ref};
 use script_bindings::dom::UnrootedDom;
 use style::attr::AttrValue;
+use style::selector_parser::PseudoElement;
 use stylo_dom::ElementState;
 
 use crate::dom::element::attributes::storage::AttrRef;
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
-use crate::dom::bindings::codegen::Bindings::ElementBinding::ElementMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLCollectionBinding::HTMLCollectionMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLOptionElementBinding::HTMLOptionElementMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLOptionsCollectionBinding::HTMLOptionsCollectionMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLSelectElementBinding::HTMLSelectElementMethods;
+use crate::dom::bindings::codegen::Bindings::HTMLSlotElementBinding::HTMLSlotElementMethods;
+use crate::dom::bindings::codegen::Bindings::KeyboardEventBinding::KeyboardEventMethods;
+use crate::dom::bindings::codegen::Bindings::MouseEventBinding::MouseEventMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
+use crate::dom::bindings::codegen::Bindings::WindowBinding::ScrollBehavior;
+use crate::dom::bindings::codegen::Bindings::ElementBinding::{
+    ElementMethods, ScrollLogicalPosition,
+};
 use crate::dom::bindings::codegen::GenericBindings::CharacterDataBinding::CharacterData_Binding::CharacterDataMethods;
 use crate::dom::bindings::codegen::GenericBindings::HTMLOptGroupElementBinding::HTMLOptGroupElement_Binding::HTMLOptGroupElementMethods;
 use crate::dom::bindings::codegen::UnionTypes::{
-    HTMLElementOrLong, HTMLOptionElementOrHTMLOptGroupElement,
+    ElementOrText, HTMLElementOrLong, HTMLOptionElementOrHTMLOptGroupElement,
 };
 use crate::dom::bindings::error::ErrorResult;
 use crate::dom::bindings::inheritance::Castable;
@@ -52,12 +60,14 @@ use crate::dom::html::htmloptgroupelement::HTMLOptGroupElement;
 use crate::dom::html::htmloptionelement::HTMLOptionElement;
 use crate::dom::html::htmlhrelement::HTMLHRElement;
 use crate::dom::html::htmloptionscollection::HTMLOptionsCollection;
-use crate::dom::node::{ChildrenMutation, Node, NodeTraits,  UnbindContext};
+use crate::dom::html::htmlslotelement::HTMLSlotElement;
+use crate::dom::node::{BindContext, ChildrenMutation, Node, NodeDamage, NodeTraits, UnbindContext};
 use crate::dom::nodelist::NodeList;
 use crate::dom::shadowroot::ShadowRoot;
+use crate::dom::window::scrolling_box::ScrollAxisState;
 use crate::dom::shadowroot::ua_shadowroot::{CreateUAShadowRootForSelf, UAShadowRoot};
 use crate::dom::text::Text;
-use crate::dom::types::{FocusEvent, HTMLDataListElement, MouseEvent};
+use crate::dom::types::{FocusEvent, HTMLDataListElement, KeyboardEvent, MouseEvent};
 use crate::dom::validation::{is_barred_by_datalist_ancestor, Validatable};
 use crate::dom::validitystate::{ValidationFlags, ValidityState};
 use crate::dom::node::virtualmethods::VirtualMethods;
@@ -68,23 +78,16 @@ const SELECT_BOX_STYLE: &str = "
     display: flex;
     align-items: center;
     height: 100%;
-    gap: 4px;
+    appearance: inherit;
 ";
 
-const TEXT_CONTAINER_STYLE: &str = "flex: 1;";
+/// local patch: as wide as the widest option, and a line high with none; a menu that
+/// the page makes narrower cuts its text.
+const TEXT_CONTAINER_STYLE: &str =
+    "flex: 1; min-width: 0; min-height: 1lh; overflow: hidden; white-space: pre;";
 
-const CHEVRON_CONTAINER_STYLE: &str = "
-    background-image: url('data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"180\" height=\"180\" viewBox=\"0 0 180 180\"> <path d=\"M10 50h160L90 130z\" style=\"fill:currentcolor\"/> </svg>');
-    background-size: 100%;
-    background-repeat: no-repeat;
-    background-position: center;
-
-    vertical-align: middle;
-    line-height: 1;
-    display: inline-block;
-    width: 0.75em;
-    height: 0.75em;
-";
+/// local patch: the labels of all options, a line each, only to be measured.
+const LABELS_STYLE: &str = "height: 0; overflow: hidden; visibility: hidden;";
 
 #[derive(JSTraceable, MallocSizeOf)]
 struct OptionsFilter;
@@ -133,6 +136,12 @@ pub(crate) struct HTMLSelectElement {
     user_validity: Cell<bool>,
     validity_state: MutNullableDom<ValidityState>,
     shadow_tree: DomRefCell<Option<ShadowTree>>,
+    /// local patch: whether the next layout measures the options again.
+    are_labels_stale: Cell<bool>,
+    /// local patch: in an open list, the option last chosen and the one from which
+    /// Shift chooses.
+    current_option: Cell<usize>,
+    first_option_of_range: Cell<usize>,
 }
 
 /// Holds handles to all elements in the UA shadow tree
@@ -140,6 +149,12 @@ pub(crate) struct HTMLSelectElement {
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 struct ShadowTree {
     selected_option: Dom<Text>,
+    /// local patch: see [`LABELS_STYLE`].
+    labels: Dom<Text>,
+    /// local patch: the closed menu, and what holds the options when they are open in
+    /// the page: `multiple` or a `size`. One of the two is there.
+    menu: Dom<Element>,
+    list: Dom<Element>,
 }
 
 impl UAShadowRoot<ShadowTree> for HTMLSelectElement {
@@ -160,21 +175,40 @@ impl UAShadowRoot<ShadowTree> for HTMLSelectElement {
             .AppendChild(cx, text_container.upcast::<Node>())
             .unwrap();
 
-        let text = Text::new(cx, DOMString::new(), &document);
+        // local patch: see `update_shadow_tree`, which only comes with the first option.
+        let text = Text::new(cx, "\u{200B}".into(), &document);
         text_container
             .upcast::<Node>()
             .AppendChild(cx, text.upcast::<Node>())
             .unwrap();
 
+        let labels_container = self.create_element_in_ua_shadowroot(cx, local_name!("div"));
+        labels_container.set_string_attribute(cx, &local_name!("style"), LABELS_STYLE.into());
+        text_container
+            .upcast::<Node>()
+            .AppendChild(cx, labels_container.upcast::<Node>())
+            .unwrap();
+        let labels = Text::new(cx, DOMString::new(), &document);
+        labels_container
+            .upcast::<Node>()
+            .AppendChild(cx, labels.upcast::<Node>())
+            .unwrap();
+
         let chevron_container = self.create_element_in_ua_shadowroot(cx, local_name!("div"));
-        chevron_container.set_string_attribute(
-            cx,
-            &local_name!("style"),
-            CHEVRON_CONTAINER_STYLE.into(),
-        );
         select_box
             .upcast::<Node>()
             .AppendChild(cx, chevron_container.upcast::<Node>())
+            .unwrap();
+        // local patch: styled in servo.css; not there with `appearance: none`.
+        chevron_container
+            .upcast::<Node>()
+            .set_implemented_pseudo_element(PseudoElement::ServoSelectArrow);
+
+        let list = self.create_element_in_ua_shadowroot(cx, local_name!("div"));
+        list.set_string_attribute(cx, &local_name!("style"), "display: none;".into());
+        shadow_root
+            .upcast::<Node>()
+            .AppendChild(cx, list.upcast::<Node>())
             .unwrap();
 
         let _ = self
@@ -182,6 +216,9 @@ impl UAShadowRoot<ShadowTree> for HTMLSelectElement {
             .safe_borrow_mut(cx.no_gc())
             .insert(ShadowTree {
                 selected_option: text.as_traced(),
+                labels: labels.as_traced(),
+                menu: select_box.as_traced(),
+                list: list.as_traced(),
             });
     }
 
@@ -210,6 +247,9 @@ impl HTMLSelectElement {
             user_validity: Cell::new(false),
             validity_state: Default::default(),
             shadow_tree: Default::default(),
+            are_labels_stale: Cell::new(false),
+            current_option: Default::default(),
+            first_option_of_range: Default::default(),
         }
     }
 
@@ -441,7 +481,215 @@ impl HTMLSelectElement {
         }
     }
 
+    /// local patch: an option came, went or changed its label. The labels are
+    /// measured again before the next layout, once for all that has changed by then.
+    pub(crate) fn labels_changed(&self, no_gc: &NoGC) {
+        if !self.upcast::<Node>().is_connected() || self.are_labels_stale.replace(true) {
+            return;
+        }
+        self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
+        self.owner_document().add_select_to_measure(self);
+    }
+
+    /// local patch: what [`Self::labels_changed`] asked for.
+    pub(crate) fn update_labels(&self, cx: &mut JSContext) {
+        self.are_labels_stale.set(false);
+        let labels = itertools::join(
+            self.list_of_options(cx.no_gc()).map(|option| {
+                itertools::join(option.displayed_label().str().split_whitespace(), " ")
+            }),
+            "\n",
+        );
+        let shadow_tree = self.shadow_tree(cx);
+        shadow_tree
+            .labels
+            .upcast::<CharacterData>()
+            .SetData(cx, labels.into());
+    }
+
+    /// local patch: whether the options are open in the page and not in a menu.
+    fn is_list(&self) -> bool {
+        self.Multiple() || self.display_size() > 1
+    }
+
+    /// local patch: show the options in the page, as many rows as asked for, or the
+    /// closed menu. The options are styled in servo.css.
+    fn update_list(&self, cx: &mut JSContext) {
+        let shadow_tree = self.shadow_tree(cx);
+        let list = &shadow_tree.list;
+        let is_list = self.is_list();
+        let slot = list.upcast::<Node>().GetFirstChild();
+        if is_list == slot.is_some() && !is_list {
+            return;
+        }
+        let (menu_style, list_style) = if is_list {
+            // A row is a line and the padding of the option.
+            let rows = self.display_size();
+            (
+                "display: none;".to_owned(),
+                format!("height: calc({rows} * (1lh + 4px));"),
+            )
+        } else {
+            (SELECT_BOX_STYLE.to_owned(), "display: none;".to_owned())
+        };
+        for (element, style) in [(&shadow_tree.menu, menu_style), (list, list_style)] {
+            if element.get_string_attribute(&local_name!("style")) != style.as_str() {
+                element.set_string_attribute(cx, &local_name!("style"), style.into());
+            }
+        }
+        if !is_list {
+            if let Some(slot) = slot {
+                let _ = list.upcast::<Node>().RemoveChild(cx, &slot);
+            }
+            return;
+        }
+        let slot = slot.unwrap_or_else(|| {
+            let slot = self.create_element_in_ua_shadowroot(cx, local_name!("slot"));
+            list.upcast::<Node>()
+                .AppendChild(cx, slot.upcast::<Node>())
+                .unwrap();
+            DomRoot::upcast(slot)
+        });
+        let children = self
+            .upcast::<Node>()
+            .children()
+            .filter_map(DomRoot::downcast::<Element>)
+            .map(ElementOrText::Element)
+            .collect();
+        slot.downcast::<HTMLSlotElement>()
+            .expect("what is in it is a slot")
+            .Assign(cx, children);
+    }
+
+    /// local patch: choose `picked` in an open list: alone, from the last one chosen
+    /// to it (`extend`), or besides the others (`toggle`).
+    fn pick_in_list(&self, cx: &mut JSContext, picked: usize, extend: bool, toggle: bool) {
+        let options: Vec<DomRoot<HTMLOptionElement>> = self
+            .list_of_options(cx.no_gc())
+            .map(|option| option.as_rooted())
+            .collect();
+        let extend = extend && self.Multiple();
+        let toggle = toggle && self.Multiple() && !extend;
+        if !extend {
+            self.first_option_of_range.set(picked);
+        }
+        self.current_option.set(picked);
+        let first = self.first_option_of_range.get();
+        let range = first.min(picked)..=first.max(picked);
+
+        let mut has_changed = false;
+        for (index, option) in options.iter().enumerate() {
+            let selected = if toggle {
+                option.Selected() != (index == picked)
+            } else {
+                range.contains(&index) && !option.is_option_disabled(cx.no_gc())
+            };
+            if option.set_selectedness(cx.no_gc(), selected) {
+                option.set_dirtiness(true);
+                has_changed = true;
+            }
+        }
+        if has_changed {
+            self.validity_state(cx)
+                .perform_validation_and_update(cx, ValidationFlags::all());
+            self.update_shadow_tree(cx);
+            self.send_update_notifications();
+        }
+    }
+
+    /// local patch: the mouse on an option of an open list.
+    pub(crate) fn handle_event_on_option(
+        &self,
+        cx: &mut JSContext,
+        option: &HTMLOptionElement,
+        event: &Event,
+    ) {
+        let Some(mouse_event) = event.downcast::<MouseEvent>() else {
+            return;
+        };
+        if !event.IsTrusted() ||
+            *event.type_() != *"mousedown" ||
+            mouse_event.button() != MouseButton::Primary ||
+            !self.is_list() ||
+            self.upcast::<HTMLElement>()
+                .is_form_element_disabled(cx.no_gc()) ||
+            option.is_option_disabled(cx.no_gc())
+        {
+            return;
+        }
+        let picked = self
+            .list_of_options(cx.no_gc())
+            .position(|other| *other == option);
+        if let Some(picked) = picked {
+            let toggle = mouse_event.CtrlKey() || mouse_event.MetaKey();
+            self.pick_in_list(cx, picked, mouse_event.ShiftKey(), toggle);
+        }
+    }
+
+    /// local patch: the arrows in an open list.
+    fn handle_key_in_list(&self, cx: &mut JSContext, event: &KeyboardEvent) {
+        if !event.upcast::<Event>().IsTrusted() ||
+            *event.upcast::<Event>().type_() != *"keydown" ||
+            event.CtrlKey() ||
+            event.AltKey() ||
+            event.MetaKey() ||
+            self.upcast::<HTMLElement>()
+                .is_form_element_disabled(cx.no_gc())
+        {
+            return;
+        }
+        let options: Vec<DomRoot<HTMLOptionElement>> = self
+            .list_of_options(cx.no_gc())
+            .map(|option| option.as_rooted())
+            .collect();
+        let Some(last) = options.len().checked_sub(1) else {
+            return;
+        };
+        // With nothing chosen yet the first one is.
+        let current = options
+            .iter()
+            .any(|option| option.Selected())
+            .then(|| {
+                let current = self.current_option.get().min(last);
+                let selected = || options.iter().position(|option| option.Selected());
+                match options[current].Selected() {
+                    true => current,
+                    false => selected().unwrap_or(current),
+                }
+            });
+        let page = self.display_size().max(2) as usize - 1;
+        let (target, forward) = match event.key() {
+            Key::Named(NamedKey::ArrowDown) => (current.map_or(0, |current| current + 1), true),
+            Key::Named(NamedKey::ArrowUp) => (current.map_or(0, |at| at.saturating_sub(1)), false),
+            Key::Named(NamedKey::PageDown) => (current.map_or(0, |current| current + page), true),
+            Key::Named(NamedKey::PageUp) => (current.map_or(0, |at| at.saturating_sub(page)), false),
+            Key::Named(NamedKey::Home) => (0, true),
+            Key::Named(NamedKey::End) => (last, false),
+            _ => return,
+        };
+        event.upcast::<Event>().mark_as_handled();
+        let target = target.min(last);
+        let is_enabled = |index: &usize| !options[*index].is_option_disabled(cx.no_gc());
+        let target = if forward {
+            (target..=last).find(is_enabled)
+        } else {
+            (0..=target).rev().find(is_enabled)
+        };
+        if let Some(target) = target {
+            self.pick_in_list(cx, target, event.ShiftKey(), false);
+            options[target].upcast::<Element>().scroll_into_view_with_options(
+                cx,
+                ScrollBehavior::Auto,
+                ScrollAxisState::new_always_scroll_position(ScrollLogicalPosition::Nearest),
+                ScrollAxisState::new_always_scroll_position(ScrollLogicalPosition::Nearest),
+                None,
+                None,
+            );
+        }
+    }
+
     pub(crate) fn update_shadow_tree(&self, cx: &mut JSContext) {
+        self.update_list(cx);
         let shadow_tree = self.shadow_tree(cx);
 
         let selected_options = self.selected_options(cx.no_gc());
@@ -458,6 +706,9 @@ impl HTMLSelectElement {
 
             // Replace newlines with whitespace, then collapse and trim whitespace
             itertools::join(first_selected_option_text.str().split_whitespace(), " ")
+        } else if selected_options_count == 0 && !self.Multiple() {
+            // local patch: "0 selected" upstream, in a menu with nothing in it too.
+            String::new()
         } else {
             format!("{selected_options_count} selected")
         };
@@ -465,7 +716,15 @@ impl HTMLSelectElement {
         shadow_tree
             .selected_option
             .upcast::<CharacterData>()
-            .SetData(cx, displayed_text.trim().into());
+            .SetData(
+                cx,
+                // local patch: an invisible character for no text, or there would be no
+                // line and so no baseline.
+                match displayed_text.trim() {
+                    "" => "\u{200B}".into(),
+                    text => text.into(),
+                },
+            );
     }
 
     pub(crate) fn selected_option<'b>(
@@ -597,9 +856,9 @@ impl HTMLSelectElement {
             {
                 first_enabled.set_selectedness(cx.no_gc(), true);
             }
-
-            self.update_shadow_tree(cx);
         }
+        // local patch: with the attribute the menu becomes a list.
+        self.update_shadow_tree(cx);
     }
 
     /// <https://html.spec.whatwg.org/multipage/#send-select-update-notifications>
@@ -959,6 +1218,8 @@ impl VirtualMethods for HTMLSelectElement {
             local_name!("multiple") => {
                 self.multiple_attribute_mutated(cx, mutation);
             },
+            // local patch
+            local_name!("size") => self.update_shadow_tree(cx),
             local_name!("required") => {
                 self.update_related_validity_states(cx);
 
@@ -1012,6 +1273,14 @@ impl VirtualMethods for HTMLSelectElement {
         self.update_shadow_tree(cx);
     }
 
+    /// local patch: with no option too, it has a line and an arrow; and what was
+    /// asked of another document is asked again of this one.
+    fn bind_to_tree(&self, cx: &mut JSContext, context: &BindContext) {
+        self.super_type().unwrap().bind_to_tree(cx, context);
+        self.are_labels_stale.set(false);
+        self.labels_changed(cx.no_gc());
+    }
+
     fn parse_plain_attribute(&self, local_name: &LocalName, value: DOMString) -> AttrValue {
         match *local_name {
             local_name!("size") => AttrValue::from_u32(value.into(), DEFAULT_SELECT_SIZE),
@@ -1024,12 +1293,22 @@ impl VirtualMethods for HTMLSelectElement {
 
     fn handle_event(&self, cx: &mut js::context::JSContext, event: &Event) {
         self.super_type().unwrap().handle_event(cx, event);
+        // local patch: only when the focus leaves. Upstream closed the menu when it arrived
+        // too, just after the click that opens it, and the first choice was lost.
         if let Some(event) = event.downcast::<FocusEvent>() &&
-            *event.upcast::<Event>().type_() != *"blur"
+            *event.upcast::<Event>().type_() == *"focusout"
         {
             self.owner_document()
                 .embedder_controls()
                 .hide_embedder_control_for_element(self.upcast());
+        }
+
+        // local patch: an open list has no menu to show.
+        if self.is_list() {
+            if let Some(event) = event.downcast::<KeyboardEvent>() {
+                self.handle_key_in_list(cx, event);
+            }
+            return;
         }
 
         // https://html.spec.whatwg.org/multipage/#select-open-picker

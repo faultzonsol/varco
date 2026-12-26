@@ -87,3 +87,9 @@ interface mixin NavigatorContentUtils {
   [Throws, SecureContext, Pref="dom_navigator_protocol_handlers_enabled"] undefined registerProtocolHandler(DOMString scheme, USVString url);
   [Throws, SecureContext, Pref="dom_navigator_protocol_handlers_enabled"] undefined unregisterProtocolHandler(DOMString scheme, USVString url);
 };
+
+// local patch: standard attributes Servo's navigator lacked.
+partial interface Navigator {
+  readonly attribute boolean webdriver;
+  readonly attribute long maxTouchPoints;
+};

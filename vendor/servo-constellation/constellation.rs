@@ -164,7 +164,7 @@ use servo_config::{opts, pref};
 use servo_constellation_traits::{
     AuxiliaryWebViewCreationRequest, AuxiliaryWebViewCreationResponse, ConstellationInterest,
     EmbedderToConstellationMessage, HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData,
-    IFrameSizeMsg, LoadData, LogEntry, MessagePortMsg, NavigationHistoryBehavior, PaintMetricEvent,
+    IFrameSizeMsg, LoadData, LoadOrigin, LogEntry, MessagePortMsg, NavigationHistoryBehavior, PaintMetricEvent,
     PortMessageTask, PortTransferInfo, RemoteFocusOperation, SWManagerSenders,
     ScreenshotReadinessResponse, ScriptToConstellationMessage, ScrollStateUpdate,
     ServiceWorkerAlgorithm, ServiceWorkerManagerFactory, ServiceWorkerManagerMsg, ServiceWorkerMsg,
@@ -2156,22 +2156,28 @@ where
     /// Check the origin of a message against that of the pipeline it came from.
     /// Note: this is still limited as a security check,
     /// see <https://github.com/servo/servo/issues/11722>
+    ///
+    /// local patch: the origin of a page is the one of the address it arrived at, where
+    /// upstream took the one it was asked at, before any redirect; `about:blank` and
+    /// `about:srcdoc` have the one of who opened them. And one that is of no address
+    /// (a sandbox's, a file's) is the page's own: nobody else can name it.
     fn check_origin_against_pipeline(
         &self,
         pipeline_id: &PipelineId,
         origin: &ImmutableOrigin,
     ) -> Result<(), ()> {
-        let pipeline_origin = match self.pipelines.get(pipeline_id) {
-            Some(pipeline) => pipeline.load_data.url.origin(),
-            None => {
-                warn!("Received message from closed or unknown pipeline.");
-                return Err(());
-            },
+        let Some(pipeline) = self.pipelines.get(pipeline_id) else {
+            warn!("Received message from closed or unknown pipeline.");
+            return Err(());
         };
-        if &pipeline_origin == origin {
-            return Ok(());
-        }
-        Err(())
+        let is_its_own = match (origin, &pipeline.load_data.load_origin) {
+            (ImmutableOrigin::Opaque(_), _) => true,
+            (_, LoadOrigin::Script(opener)) if pipeline.url.scheme() == "about" => {
+                opener.immutable() == origin
+            },
+            _ => pipeline.url.origin() == *origin,
+        };
+        if is_its_own { Ok(()) } else { Err(()) }
     }
 
     /// Returns `None` on every failure path, so callers can always reply to script.
@@ -2653,9 +2659,9 @@ where
             },
         };
 
-        if self
-            .check_origin_against_pipeline(&pipeline_id, &origin)
-            .is_err()
+        if matches!(origin, ImmutableOrigin::Opaque(_)) ||
+            self.check_origin_against_pipeline(&pipeline_id, &origin)
+                .is_err()
         {
             return warn!(
                 "Attempt to schedule a serviceworker job from an origin not matching the origin of the job."

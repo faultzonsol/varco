@@ -23,7 +23,7 @@ use style::servo::selector_parser::PseudoElement;
 use style::values::computed::{AlignmentBaseline, BaselineShift};
 use style::values::generics::box_::BaselineShiftKeyword;
 use style::values::specified::align::AlignFlags;
-use style::values::specified::length::compute_unitless_value_as_servo_character_width;
+use style::values::specified::text::{TextBoxEdge, TextBoxTrim, TextEdgeKeyword};
 use style::values::specified::{Display, TextAlignKeyword};
 
 use crate::cell::ArcRefCell;
@@ -59,6 +59,7 @@ use crate::style_ext::{
 mod construct;
 pub mod float;
 pub mod inline;
+pub(crate) mod multicol;
 mod root;
 mod same_formatting_context_block;
 
@@ -71,8 +72,8 @@ pub(crate) struct BlockFormattingContext {
     pub contains_floats: bool,
     pub is_table_cell: bool,
     /// This currently drives layouts for textareas as they require sizing based
-    /// on their number of rows. This is only Some for <textarea>s, otherwise it
-    /// is always None.
+    /// on their number of rows. This is only Some for <textarea>s and the <input>s
+    /// one writes in, otherwise it is always None.
     pub textarea_size: Option<TextAreaSize>,
 }
 
@@ -292,14 +293,14 @@ impl BlockLevelBox {
         }
 
         let get_inline_content_sizes = || {
-            // TODO: support preferred aspect ratios on non-replaced boxes
-            let preferred_aspect_ratio = None;
+            let preferred_aspect_ratio =
+                style.preferred_aspect_ratio_for_non_replaced(&pbm.padding_border_sums);
             let constraint_space = if has_quirky_block_size {
                 ConstraintSpace::new_quirky(tentative_block_size, style, preferred_aspect_ratio)
             } else {
                 ConstraintSpace::new(tentative_block_size, style, preferred_aspect_ratio)
             };
-            self.inline_content_sizes(layout_context, &constraint_space)
+            self.inline_content_sizes(layout_context, &constraint_space, containing_block)
                 .sizes
         };
         let inline_size = content_box_sizes.inline.resolve(
@@ -372,7 +373,7 @@ impl OutsideMarker {
             ConstraintSpace::new(SizeConstraint::default(), style, preferred_aspect_ratio);
         let content_sizes = self
             .context
-            .inline_content_sizes(layout_context, &constraint_space);
+            .inline_content_sizes(layout_context, &constraint_space, &containing_block.into());
         let containing_block_for_children = ContainingBlock {
             size: ContainingBlockSize::new(
                 content_sizes.sizes.max_content, /* inline_size */
@@ -487,12 +488,42 @@ impl BlockFormattingContext {
         lazy_block_size: &LazySize,
         base: Option<&LayoutBoxBase>,
     ) -> IndependentFormattingContextLayoutResult {
-        let mut sequential_layout_state =
-            if self.contains_floats || !layout_context.allow_parallel_layout {
-                Some(SequentialLayoutState::new(containing_block.inline_size()))
-            } else {
-                None
-            };
+        // local patch: the contents of a box with columns are laid out in one, as wide
+        // as each of them, which is then cut.
+        let columns = base
+            .filter(|_| self.textarea_size.is_none())
+            .and_then(|base| {
+                multicol::Columns::new(&base.style, containing_block.inline_size())
+                    .map(|columns| (base, columns))
+            });
+        let column_containing_block = columns.as_ref().map(|(_, columns)| ContainingBlock {
+            size: ContainingBlockSize {
+                inline_size: columns.inline_size,
+                ..containing_block.size.clone()
+            },
+            style: containing_block.style,
+        });
+        let containing_block_for_contents =
+            column_containing_block.as_ref().unwrap_or(containing_block);
+
+        let max_lines = containing_block
+            .style
+            .get_box()
+            .line_clamp
+            .max_lines
+            .lines_value()
+            .map(|lines| lines.0 as usize);
+        let mut sequential_layout_state = if self.contains_floats ||
+            max_lines.is_some() ||
+            !layout_context.allow_parallel_layout
+        {
+            Some(SequentialLayoutState::new(
+                containing_block_for_contents.inline_size(),
+                max_lines,
+            ))
+        } else {
+            None
+        };
 
         // Since this is an independent formatting context, we don't ignore block margins when
         // resolving a stretch block size of the children.
@@ -506,7 +537,7 @@ impl BlockFormattingContext {
         let mut flow_layout = self.contents.layout(
             layout_context,
             positioning_context,
-            containing_block,
+            containing_block_for_contents,
             sequential_layout_state.as_mut(),
             CollapsibleWithParentStartMargin(false),
             ignore_block_margins_for_stretch,
@@ -524,9 +555,23 @@ impl BlockFormattingContext {
             sequential_layout_state.calculate_clearance(Clear::Both, &CollapsedMargin::zero())
         });
 
-        let content_block_size = flow_layout.content_block_size +
+        let mut content_block_size = flow_layout.content_block_size +
             flow_layout.collapsible_margins_in_children.end.solve() +
             clearance.unwrap_or_default();
+        if let Some((base, columns)) = &columns {
+            content_block_size = multicol::cut_in_columns(
+                layout_context,
+                positioning_context,
+                &self.contents,
+                self.contains_floats,
+                base,
+                containing_block,
+                columns,
+                previous_positioning_context_len,
+                &mut flow_layout,
+                content_block_size,
+            );
+        }
 
         let intrinsic_block_size = self
             .textarea_size
@@ -540,6 +585,7 @@ impl BlockFormattingContext {
                 // > of a scrollbar in CSS pixels.
                 //
                 // TODO(mttr): This should take scrollbar size into consideration.
+                let rows = textarea_size.rows?;
                 let style = &base?.style;
                 let font_ref =
                     get_font_for_first_font_for_style(style, &layout_context.font_context)?;
@@ -548,7 +594,7 @@ impl BlockFormattingContext {
                     font_ref.metrics(),
                     &InlineContainerStateFlags::empty(),
                 );
-                let rows = i32::try_from(textarea_size.rows).unwrap_or(i32::MAX);
+                let rows = i32::try_from(rows).unwrap_or(i32::MAX);
                 Some(line_height * rows)
             })
             .unwrap_or(content_block_size);
@@ -586,6 +632,8 @@ impl BlockFormattingContext {
             if align_offset.is_zero() {
                 return;
             }
+            // local patch: the baselines move with the contents.
+            flow_layout.baselines = flow_layout.baselines.offset(align_offset);
 
             // Create an `AnonymousFragment` that contains the fragments of the contents,
             // and place it as desired.
@@ -623,7 +671,7 @@ impl BlockFormattingContext {
             content_inline_size_for_table: None,
             baselines: flow_layout.baselines,
             depends_on_block_constraints: flow_layout.depends_on_block_constraints,
-            specific_layout_info: None,
+            specific_layout_info: flow_layout.specific_layout_info,
             collapsible_margins_in_children: CollapsedBlockMargins::zero(),
         }
     }
@@ -710,6 +758,36 @@ impl BlockFormattingContext {
     }
 }
 
+/// local patch: how wide a text field of so many characters is, from the measures of
+/// its font (upstream took half the font size for each character, whatever the font). The
+/// sum is the one of Firefox: the wider of the average character and the zero, and some room
+/// to spare unless all characters are as wide as each other.
+/// <https://html.spec.whatwg.org/multipage/#converting-a-character-width-to-pixels>
+fn text_control_inline_size(
+    layout_context: &LayoutContext,
+    style: &ComputedValues,
+    columns: u32,
+) -> Au {
+    let Some(font) = get_font_for_first_font_for_style(style, &layout_context.font_context) else {
+        return Au::zero();
+    };
+    let metrics = font.metrics();
+    let character = metrics
+        .average_advance
+        .max(metrics.zero_horizontal_advance.unwrap_or_default());
+    // Not every platform tells the widest advance.
+    let widest = match metrics.max_advance {
+        widest if widest.is_zero() => character * 2,
+        widest => widest.min(character * 2),
+    };
+    let to_spare = if widest - character > Au::from_px(1) {
+        Au::from_px((widest - Au::from_px(4)).max(Au::zero()).to_nearest_px())
+    } else {
+        Au::zero()
+    };
+    character * i32::try_from(columns).unwrap_or(i32::MAX) + to_spare
+}
+
 impl ComputeInlineContentSizes for BlockFormattingContext {
     fn compute_inline_content_sizes(
         &self,
@@ -717,22 +795,21 @@ impl ComputeInlineContentSizes for BlockFormattingContext {
         constraint_space: &ConstraintSpace,
     ) -> InlineContentSizesResult {
         if let Some(textarea_size) = &self.textarea_size {
-            // TODO(mttr) ServoCharacterWidth uses the size math for <input type="text">, but
-            // the math for <textarea> is a little different since we need to take
-            // scrollbar size into consideration (but we don't have a scrollbar yet!)
-            //
-            // <https://html.spec.whatwg.org/multipage/#textarea-effective-width>
-            let effective_width = compute_unitless_value_as_servo_character_width(
-                textarea_size.columns as f32,
-                constraint_space.style.get_font().font_size.computed_size(),
+            let inline_size = text_control_inline_size(
+                layout_context,
+                &constraint_space.style,
+                textarea_size.columns,
             );
             return InlineContentSizesResult {
-                sizes: Au::from(effective_width).into(),
+                sizes: inline_size.into(),
                 depends_on_block_constraints: false,
             };
         }
-        self.contents
-            .compute_inline_content_sizes(layout_context, constraint_space)
+        let mut result = self
+            .contents
+            .compute_inline_content_sizes(layout_context, constraint_space);
+        result.sizes = multicol::content_sizes(&constraint_space.style, result.sizes);
+        result
     }
 }
 
@@ -782,9 +859,15 @@ fn compute_inline_content_sizes_for_block_level_boxes(
                     &LogicalVec2::zero(),
                     false,               /* auto_block_size_stretches_to_containing_block */
                     false,               /* is_replaced */
+                    false,               /* is_compressible_form_control */
                     !is_anonymous_block, /* establishes_containing_block */
                     skippable_for_block_percentage_quirk(layout_context, base, None),
-                    |_| None, /* TODO: support preferred aspect ratios on non-replaced boxes */
+                    |padding_border_sums| {
+                        // local patch
+                        base.style
+                            .preferred_aspect_ratio_for_non_replaced(padding_border_sums)
+                            .filter(|_| !is_anonymous_block)
+                    },
                     |constraint_space| {
                         base.inline_content_sizes(layout_context, constraint_space, contents)
                     },
@@ -927,14 +1010,25 @@ impl BlockContainer {
                 collapsible_with_parent_start_margin,
                 ignore_block_margins_for_stretch,
             ),
-            BlockContainer::InlineFormattingContext(ifc) => ifc.layout(
-                layout_context,
-                positioning_context,
-                containing_block,
-                sequential_layout_state,
-                collapsible_with_parent_start_margin,
-                ignore_block_margins_for_stretch,
-            ),
+            BlockContainer::InlineFormattingContext(ifc) => {
+                let hoisted_before = positioning_context.len();
+                let mut result = ifc.layout(
+                    layout_context,
+                    positioning_context,
+                    containing_block,
+                    sequential_layout_state,
+                    collapsible_with_parent_start_margin,
+                    ignore_block_margins_for_stretch,
+                );
+                trim_text_box(
+                    layout_context,
+                    positioning_context,
+                    containing_block,
+                    hoisted_before,
+                    &mut result,
+                );
+                result
+            },
         }
     }
 
@@ -980,6 +1074,79 @@ impl BlockContainer {
                 ),
         }
     }
+}
+
+/// local patch: <https://drafts.csswg.org/css-inline-3/#propdef-text-box-trim>
+/// The space above the first line and below the last one is cut to the letters. Only
+/// for a block with lines of its own; it does not reach those of the blocks inside it.
+fn trim_text_box(
+    layout_context: &LayoutContext,
+    positioning_context: &mut PositioningContext,
+    containing_block: &ContainingBlock,
+    hoisted_before: PositioningContextLength,
+    result: &mut IndependentFormattingContextLayoutResult,
+) {
+    let style = containing_block.style;
+    let trim = style.get_text().text_box_trim;
+    if trim.is_empty() {
+        return;
+    }
+    let (Some(first), Some(last)) = (result.baselines.first, result.baselines.last) else {
+        return;
+    };
+    let Some(font) = get_font_for_first_font_for_style(style, &layout_context.font_context) else {
+        return;
+    };
+    let metrics = font.metrics();
+    let (over, under) = match style.get_inherited_text().text_box_edge {
+        TextBoxEdge::Auto => (TextEdgeKeyword::Text, TextEdgeKeyword::Text),
+        TextBoxEdge::TextEdge(edge) => (edge.over, edge.under),
+    };
+    let mut start = Au::zero();
+    if trim.contains(TextBoxTrim::TRIM_START) {
+        let letters = match over {
+            TextEdgeKeyword::Ex => metrics.x_height,
+            TextEdgeKeyword::Cap => font
+                .glyph_index('H')
+                .map(|glyph| Au::from_f32_px(font.typographic_bounds(glyph).max_y()))
+                .filter(|height| *height > Au::zero())
+                .unwrap_or(metrics.ascent),
+            _ => metrics.ascent,
+        };
+        start = first - letters;
+    }
+    let mut end = Au::zero();
+    if trim.contains(TextBoxTrim::TRIM_END) {
+        let letters = match under {
+            TextEdgeKeyword::Alphabetic => Au::zero(),
+            _ => metrics.descent,
+        };
+        end = result.content_block_size - last - letters;
+    }
+
+    result.content_block_size = (result.content_block_size - start - end).max(Au::zero());
+    if start.is_zero() {
+        return;
+    }
+    result.baselines = result.baselines.offset(-start);
+    let FragmentChildren::Logical(fragments) = &mut result.fragments;
+    for fragment in fragments {
+        fragment.logical_rect.start_corner.block -= start;
+    }
+    positioning_context.adjust_static_position_of_hoisted_fragments(
+        &LogicalRect {
+            start_corner: LogicalVec2 {
+                inline: Au::zero(),
+                block: -start,
+            },
+            size: LogicalVec2 {
+                inline: containing_block.inline_size(),
+                block: result.content_block_size,
+            },
+        },
+        containing_block.style.writing_mode,
+        hoisted_before,
+    );
 }
 
 impl ComputeInlineContentSizes for BlockContainer {
@@ -1116,10 +1283,13 @@ fn layout_block_level_children_sequentially(
     // Because floats are involved, we do layout for this block formatting context in tree
     // order without parallelism. This enables mutable access to a `SequentialLayoutState` that
     // tracks every float encountered so far (again in tree order).
+    //
+    // local patch: where the child with the last line that `line-clamp` lets through ends.
+    let mut clamped_at = None;
     let fragments = child_boxes
         .iter()
         .map(|child_box| {
-            layout_block_level_child(
+            let fragment = layout_block_level_child(
                 layout_context,
                 positioning_context,
                 &child_box.borrow(),
@@ -1127,7 +1297,20 @@ fn layout_block_level_children_sequentially(
                 placement_state,
                 ignore_block_margins_for_stretch,
                 false, /* has_inline_parent */
-            )
+            );
+            if sequential_layout_state.is_clamped() {
+                let clamped_at = *clamped_at.get_or_insert((
+                    placement_state.current_block_direction_position,
+                    placement_state.current_margin,
+                ));
+                if sequential_layout_state.has_clamped_lines() {
+                    (
+                        placement_state.current_block_direction_position,
+                        placement_state.current_margin,
+                    ) = clamped_at;
+                }
+            }
+            fragment
         })
         .collect();
     FragmentChildren::Logical(fragments)
@@ -1253,6 +1436,7 @@ impl BlockLevelBox {
         &self,
         layout_context: &LayoutContext,
         constraint_space: &ConstraintSpace,
+        containing_block: &ContainingBlock,
     ) -> InlineContentSizesResult {
         let independent_formatting_context = match self {
             BlockLevelBox::Independent(independent) => independent,
@@ -1264,7 +1448,11 @@ impl BlockLevelBox {
                     .inline_content_sizes(layout_context, constraint_space);
             },
         };
-        independent_formatting_context.inline_content_sizes(layout_context, constraint_space)
+        independent_formatting_context.inline_content_sizes(
+            layout_context,
+            constraint_space,
+            &containing_block.into(),
+        )
     }
 }
 
@@ -1298,7 +1486,7 @@ impl IndependentFormattingContext {
         }
 
         let get_inline_content_sizes = |constraint_space: &ConstraintSpace| {
-            self.inline_content_sizes(layout_context, constraint_space)
+            self.inline_content_sizes(layout_context, constraint_space, &containing_block.into())
                 .sizes
         };
         let layout_style = self.layout_style();
@@ -1513,20 +1701,27 @@ impl IndependentFormattingContext {
             } else {
                 ConstraintSpace::new(cache.tentative_block_size, style, preferred_aspect_ratio)
             };
-            self.inline_content_sizes(layout_context, &constraint_space)
+            self.inline_content_sizes(layout_context, &constraint_space, &containing_block.into())
                 .sizes
         };
 
         let justify_self = resolve_justify_self(style, containing_block.style, has_inline_parent);
-        let automatic_inline_size = automatic_inline_size(justify_self, Some(self));
         let compute_inline_size = |cache: &mut Cache, stretch_size| {
             let stretch_size = Some(stretch_size);
             if cache.depends_on_stretch_size {
                 update_cache(cache, stretch_size);
             }
+            let has_transferred_size = preferred_aspect_ratio.is_some() &&
+                cache.tentative_block_size.is_definite() &&
+                !cache.has_quirky_block_size;
             content_box_sizes.inline.resolve(
                 LogicalAxis::Inline,
-                automatic_inline_size,
+                automatic_inline_size(
+                    justify_self,
+                    Some(self),
+                    containing_block.style,
+                    has_transferred_size,
+                ),
                 Au::zero,
                 stretch_size,
                 || get_inline_content_sizes(cache),
@@ -1903,7 +2098,12 @@ fn solve_containing_block_padding_and_border_for_in_flow_box<'a>(
     let justify_self = resolve_justify_self(style, containing_block.style, has_inline_parent);
     let inline_size = content_box_sizes.inline.resolve(
         LogicalAxis::Inline,
-        automatic_inline_size(justify_self, context),
+        automatic_inline_size(
+            justify_self,
+            context,
+            containing_block.style,
+            preferred_aspect_ratio.is_some() && tentative_block_size.is_definite(),
+        ),
         Au::zero,
         inline_stretch_size,
         get_inline_content_sizes,
@@ -2029,6 +2229,8 @@ fn resolve_justify_self(
 fn automatic_inline_size<T>(
     justify_self: AlignFlags,
     context: Option<&IndependentFormattingContext>,
+    containing_block_style: &ComputedValues,
+    has_transferred_size: bool,
 ) -> Size<T> {
     let normal_stretches = || {
         !context.is_some_and(|context| {
@@ -2036,13 +2238,22 @@ fn automatic_inline_size<T>(
                 .base
                 .base_fragment_info
                 .flags
-                .intersects(FragmentFlags::IS_REPLACED | FragmentFlags::IS_WIDGET) ||
-                context.is_table()
+                .intersects(
+                    FragmentFlags::IS_REPLACED |
+                        FragmentFlags::IS_WIDGET |
+                        FragmentFlags::IS_LEGEND_OF_FIELDSET,
+                ) ||
+                context.is_table() ||
+                // local patch: this axis is the block one of the box, which is as
+                // large as its lines.
+                context.is_orthogonal_to(containing_block_style)
         })
     };
     match justify_self {
         AlignFlags::STRETCH => Size::Stretch,
-        AlignFlags::NORMAL if normal_stretches() => Size::Stretch,
+        // local patch: with an `aspect-ratio` and a block size the
+        // inline one is what these give.
+        AlignFlags::NORMAL if normal_stretches() && !has_transferred_size => Size::Stretch,
         _ => Size::FitContent,
     }
 }
@@ -2317,6 +2528,49 @@ impl<'container> PlacementState<'container> {
                 )
                 .block;
 
+                // local patch: the title of a `<fieldset>` is on its border, which has at
+                // least the height of the title and its margins. Only when it comes first: one
+                // after something else stays there.
+                // https://html.spec.whatwg.org/multipage/#the-fieldset-and-legend-elements
+                let nothing_before = self.current_block_direction_position.is_zero() &&
+                    self.current_margin.solve().is_zero() &&
+                    self.start_margin.solve().is_zero();
+                if nothing_before &&
+                    box_fragment
+                        .base
+                        .flags
+                        .contains(FragmentFlags::IS_LEGEND_OF_FIELDSET)
+                {
+                    let writing_mode = self.containing_block.style.writing_mode;
+                    let fieldset = LayoutStyle::Default(self.containing_block.style);
+                    let border = fieldset.border_width(writing_mode).block_start;
+                    let padding = fieldset
+                        .padding(writing_mode)
+                        .block_start
+                        .to_used_value(Au::zero());
+                    let margin = fragment_block_margins.start.solve();
+                    let room = margin + fragment_block_size + fragment_block_margins.end.solve();
+                    let above = (border - room).max(Au::zero()) / 2;
+                    let offset = LogicalVec2 {
+                        inline: Au::zero(),
+                        block: above + margin - border - padding,
+                    };
+                    fragment.logical_rect.start_corner += offset;
+                    box_fragment
+                        .base
+                        .translate_rect(offset.to_physical_size(writing_mode));
+
+                    let taken = (room - border).max(Au::zero());
+                    self.current_block_direction_position = taken;
+                    self.next_in_flow_margin_collapses_with_parent_start_margin = false;
+                    self.last_in_flow_margin_collapses_with_parent_end_margin = false;
+                    if let Some(sequential_layout_state) = sequential_layout_state {
+                        // The floats after it start where the contents do.
+                        sequential_layout_state.advance_block_position(taken - room);
+                    }
+                    return;
+                }
+
                 // We use `last_in_flow_margin_collapses_with_parent_end_margin` to implement
                 // this quote from https://drafts.csswg.org/css2/#collapsing-margins
                 // > If the top and bottom margins of an element with clearance are adjoining,
@@ -2496,7 +2750,7 @@ impl IndependentFormattingContext {
             } else {
                 ConstraintSpace::new(tentative_block_size, style, preferred_aspect_ratio)
             };
-            self.inline_content_sizes(layout_context, &constraint_space)
+            self.inline_content_sizes(layout_context, &constraint_space, &containing_block.into())
                 .sizes
         };
 

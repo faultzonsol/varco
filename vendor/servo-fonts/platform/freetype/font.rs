@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::ffi::CStr;
 use std::fs::File;
 use std::sync::Arc;
 
@@ -10,7 +11,7 @@ use euclid::default::{Point2D, Rect, Size2D};
 use fonts_traits::{FontDataAndIndex, FontIdentifier, LocalFontIdentifier, SkrifaFont};
 use freetype_sys::{
     FT_F26Dot6, FT_Get_Char_Index, FT_GlyphSlot, FT_LOAD_DEFAULT, FT_LOAD_NO_HINTING,
-    FT_Load_Glyph, FT_Size_Metrics, FT_SizeRec, FT_UInt, FT_ULong,
+    FT_LOAD_TARGET_LIGHT, FT_FaceRec, FT_Load_Glyph, FT_Size_Metrics, FT_SizeRec, FT_UInt, FT_ULong,
 };
 use log::debug;
 use memmap2::Mmap;
@@ -61,6 +62,15 @@ pub struct PlatformFont {
     /// Eventually, this should be eliminated in favor of reading the shared
     /// `SkrifaFont` from the `Font` itself.
     data_and_index: FontDataAndIndex,
+}
+
+/// local patch: whether this is one of the URW "Nimbus" fonts.
+fn is_nimbus(face: &FT_FaceRec) -> bool {
+    // SAFETY: when it is there, the name is a C string that lives as long as the face.
+    !face.family_name.is_null() &&
+        unsafe { CStr::from_ptr(face.family_name) }
+            .to_bytes()
+            .starts_with(b"Nimbus ")
 }
 
 impl PlatformFontMethods for PlatformFont {
@@ -183,11 +193,21 @@ impl PlatformFontMethods for PlatformFont {
             return None;
         }
 
+        let hinted_advance = unsafe { (*slot).metrics.horiAdvance };
         if self.synthetic_bold {
             mozilla_glyphslot_embolden_less(slot);
         }
 
         let advance = unsafe { (*slot).metrics.horiAdvance };
+        // local patch: the width the font gives, as Firefox does. Upstream had it
+        // rounded for the screen: a line was up to 4% longer or shorter than in Firefox.
+        if face.scalable() {
+            let linear_advance = unsafe { (*slot).linearHoriAdvance } as f64 / 65536.;
+            return Some(
+                (linear_advance + fixed_26_dot_6_to_float(advance - hinted_advance)) *
+                    self.unscalable_font_metrics_scale(),
+            );
+        }
         Some(fixed_26_dot_6_to_float(advance) * self.unscalable_font_metrics_scale())
     }
 
@@ -216,9 +236,12 @@ impl PlatformFontMethods for PlatformFont {
             y_scale = freetype_metrics.y_scale as f64 / 65536.0 / 64.0;
 
             max_advance = (face.as_ref().max_advance_width as f64) * y_scale;
-            max_ascent = (face.as_ref().ascender as f64) * y_scale;
-            max_descent = -(face.as_ref().descender as f64) * y_scale;
-            line_height = (face.as_ref().height as f64) * y_scale;
+            // local patch: in whole pixels, as FreeType gives them and Firefox takes
+            // them. In fractions a line of `line-height: normal` was up to 2px short, and what
+            // came under a text sat higher the longer the text was.
+            max_ascent = fixed_26_dot_6_to_float(freetype_metrics.ascender);
+            max_descent = -fixed_26_dot_6_to_float(freetype_metrics.descender);
+            line_height = fixed_26_dot_6_to_float(freetype_metrics.height);
             em_height = (face.as_ref().units_per_EM as f64) * y_scale;
         } else {
             max_advance = fixed_26_dot_6_to_float(freetype_metrics.max_advance);
@@ -247,14 +270,6 @@ impl PlatformFontMethods for PlatformFont {
             }
         }
 
-        // 'leading' is supposed to be the vertical distance between two baselines,
-        // reflected by the height attribute in freetype. On OS X (w/ CTFont),
-        // leading represents the distance between the bottom of a line descent to
-        // the top of the next line's ascent or: (line_height - ascent - descent),
-        // see http://stackoverflow.com/a/5635981 for CTFont implementation.
-        // Convert using a formula similar to what CTFont returns for consistency.
-        let leading = line_height - (max_ascent + max_descent);
-
         let underline_size = face.as_ref().underline_thickness as f64 * y_scale;
         let underline_offset = face.as_ref().underline_position as f64 * y_scale + 0.5;
 
@@ -267,9 +282,34 @@ impl PlatformFontMethods for PlatformFont {
         // impossible or impractical to determine the x-height, a value of
         // 0.5em should be used."
         let mut x_height = 0.5 * em_height;
+        let mut has_x_height = false;
         let mut average_advance = 0.0;
 
         if let Ok(os2) = font_ref.and_then(|font_ref| font_ref.os2()) {
+            // local patch: the Nimbus fonts, which stand in for Helvetica and Times on
+            // Linux, give a wrong ascent and descent outside OS/2's `win` fields: the text sat
+            // too high in its line. As Firefox does (its bug 2082557).
+            let use_typo_metrics = os2.fs_selection().bits() & (1 << 7) != 0;
+            if !use_typo_metrics &&
+                os2.s_typo_line_gap() > 0 &&
+                os2.us_win_ascent() > 0 &&
+                y_scale > 0.0 &&
+                is_nimbus(face.as_ref())
+            {
+                max_ascent = (os2.us_win_ascent() as f64 * y_scale).round();
+                max_descent = (os2.us_win_descent() as f64 * y_scale).round();
+                line_height = max_ascent + max_descent;
+            } else if os2.s_typo_ascender() != 0 && y_scale > 0.0 {
+                // local patch: from the font's `typo` fields, as Firefox does.
+                let ascent = os2.s_typo_ascender() as f64 * y_scale;
+                let descent = -(os2.s_typo_descender() as f64) * y_scale;
+                line_height = ascent + descent + os2.s_typo_line_gap() as f64 * y_scale;
+                if use_typo_metrics || (max_ascent == 0.0 && max_descent == 0.0) {
+                    max_ascent = ascent.round();
+                    max_descent = descent.round();
+                }
+            }
+
             let y_strikeout_size = os2.y_strikeout_size();
             let y_strikeout_position = os2.y_strikeout_position();
             if !y_strikeout_size.is_zero() && !y_strikeout_position.is_zero() {
@@ -280,6 +320,7 @@ impl PlatformFontMethods for PlatformFont {
             let sx_height = os2.sx_height().unwrap_or(0);
             if !sx_height.is_zero() {
                 x_height = sx_height as f64 * y_scale;
+                has_x_height = true;
             }
 
             let x_average_char_width = os2.x_avg_char_width();
@@ -287,6 +328,28 @@ impl PlatformFontMethods for PlatformFont {
                 average_advance = x_average_char_width as f64 * y_scale;
             }
         }
+
+        // local patch: a font that does not say it (DejaVu, the default one of many
+        // Linux) has the height of its "x" as it is on the screen, as in Firefox.
+        if !has_x_height &&
+            let Some(glyph) = self.glyph_index('x') &&
+            unsafe { FT_Load_Glyph(face.as_ptr(), glyph as FT_UInt, FT_LOAD_TARGET_LIGHT) } == 0
+        {
+            let height = unsafe { (*face.as_ref().glyph).metrics.horiBearingY };
+            if height > 0 {
+                x_height = fixed_26_dot_6_to_float(height);
+            }
+        }
+
+        line_height = line_height.max(max_ascent + max_descent).round();
+
+        // 'leading' is supposed to be the vertical distance between two baselines,
+        // reflected by the height attribute in freetype. On OS X (w/ CTFont),
+        // leading represents the distance between the bottom of a line descent to
+        // the top of the next line's ascent or: (line_height - ascent - descent),
+        // see http://stackoverflow.com/a/5635981 for CTFont implementation.
+        // Convert using a formula similar to what CTFont returns for consistency.
+        let leading = line_height - (max_ascent + max_descent);
 
         if average_advance.is_zero() {
             average_advance = self
@@ -308,19 +371,28 @@ impl PlatformFontMethods for PlatformFont {
             .and_then(|idx| self.glyph_h_advance(idx))
             .unwrap_or(average_advance);
 
+        // local patch: under a pixel the measures above are those of a pixel. A page
+        // hides a text, or closes the gaps between its boxes, with `font-size: 0`: it still took
+        // room, and had its underline.
+        let scale = if face.scalable() {
+            self.unscalable_font_metrics_scale()
+        } else {
+            1.0
+        };
+        let scaled = |length: f64| Au::from_f64_px(length * scale);
         FontMetrics {
-            underline_size: Au::from_f64_px(underline_size),
-            underline_offset: Au::from_f64_px(underline_offset),
-            strikeout_size: Au::from_f64_px(strikeout_size),
-            strikeout_offset: Au::from_f64_px(strikeout_offset),
-            leading: Au::from_f64_px(leading),
-            x_height: Au::from_f64_px(x_height),
-            em_size: Au::from_f64_px(em_height),
-            ascent: Au::from_f64_px(max_ascent),
-            descent: Au::from_f64_px(max_descent),
-            max_advance: Au::from_f64_px(max_advance),
-            average_advance: Au::from_f64_px(average_advance),
-            line_gap: Au::from_f64_px(line_height),
+            underline_size: scaled(underline_size),
+            underline_offset: scaled(underline_offset),
+            strikeout_size: scaled(strikeout_size),
+            strikeout_offset: scaled(strikeout_offset),
+            leading: scaled(leading),
+            x_height: scaled(x_height),
+            em_size: scaled(em_height),
+            ascent: scaled(max_ascent),
+            descent: scaled(max_descent),
+            max_advance: scaled(max_advance),
+            average_advance: scaled(average_advance),
+            line_gap: scaled(line_height),
             zero_horizontal_advance,
             ic_horizontal_advance,
             space_advance: Au::from_f64_px(space_advance),
@@ -361,7 +433,9 @@ impl PlatformFontMethods for PlatformFont {
         // On other platforms, we only pass this when we know that we are loading a font with
         // color characters, but not passing this flag simply *prevents* WebRender from
         // loading bitmaps. There's no harm to always passing it.
-        let mut flags = FontInstanceFlags::EMBEDDED_BITMAPS;
+        // local patch: a letter goes where it falls, as in Firefox and as Servo
+        // does on Windows. On the nearest whole pixel "52.7K" read "527K".
+        let mut flags = FontInstanceFlags::EMBEDDED_BITMAPS | FontInstanceFlags::SUBPIXEL_POSITION;
 
         // TODO: Add support for synthetic italics.
         // <https://github.com/servo/servo/issues/39637>

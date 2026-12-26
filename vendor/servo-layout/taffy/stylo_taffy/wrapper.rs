@@ -21,14 +21,50 @@ use crate::style_ext::ComputedValuesExt;
 pub struct TaffyStyloStyle<T: Deref<Target = ComputedValues>> {
     pub style: T,
     pub fragment_flags: FragmentFlags,
+    /// local patch: its row and column when they were found already.
+    placement: Option<(Lines, Lines)>,
+    /// local patch: in which axes the size of this container is settled, its minimum
+    /// and maximum included. Taffy must not apply them again: it knows no `min-width:
+    /// fit-content`, so a `max-width` won over it and the columns got less than their room.
+    settled: taffy::Size<bool>,
 }
+
+type Lines = taffy::Line<taffy::GridPlacement<Atom>>;
 
 impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
     pub fn new(style: T, fragment_flags: FragmentFlags) -> Self {
         Self {
             style,
             fragment_flags,
+            placement: None,
+            settled: taffy::Size {
+                width: false,
+                height: false,
+            },
         }
+    }
+
+    pub(crate) fn settled(mut self, settled: taffy::Size<bool>) -> Self {
+        self.settled = settled;
+        self
+    }
+
+    fn unless_settled(
+        &self,
+        size: taffy::Size<taffy::LengthPercentageAuto>,
+    ) -> taffy::Size<taffy::LengthPercentageAuto> {
+        let limit = |settled, value| {
+            if settled { taffy::LengthPercentageAuto::auto() } else { value }
+        };
+        taffy::Size {
+            width: limit(self.settled.width, size.width),
+            height: limit(self.settled.height, size.height),
+        }
+    }
+
+    pub(crate) fn placed(mut self, placement: Option<(Lines, Lines)>) -> Self {
+        self.placement = placement;
+        self
     }
 }
 
@@ -118,19 +154,19 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
     #[inline]
     fn min_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
         let position_styles = self.style.get_position();
-        taffy::Size {
+        self.unless_settled(taffy::Size {
             width: convert::min_size(&position_styles.min_width),
             height: convert::min_size(&position_styles.min_height),
-        }
+        })
     }
 
     #[inline]
     fn max_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
         let position_styles = self.style.get_position();
-        taffy::Size {
+        self.unless_settled(taffy::Size {
             width: convert::max_size(&position_styles.max_width),
             height: convert::max_size(&position_styles.max_height),
-        }
+        })
     }
 
     #[inline]
@@ -422,6 +458,9 @@ impl<T: Deref<Target = ComputedValues>> taffy::GridContainerStyle for TaffyStylo
 impl<T: Deref<Target = ComputedValues>> taffy::GridItemStyle for TaffyStyloStyle<T> {
     #[inline]
     fn grid_row(&self) -> taffy::Line<taffy::GridPlacement<Atom>> {
+        if let Some(placement) = &self.placement {
+            return placement.0.clone();
+        }
         let position_styles = self.style.get_position();
         taffy::Line {
             start: convert::grid_line(&position_styles.grid_row_start),
@@ -431,6 +470,9 @@ impl<T: Deref<Target = ComputedValues>> taffy::GridItemStyle for TaffyStyloStyle
 
     #[inline]
     fn grid_column(&self) -> taffy::Line<taffy::GridPlacement<Atom>> {
+        if let Some(placement) = &self.placement {
+            return placement.1.clone();
+        }
         let position_styles = self.style.get_position();
         taffy::Line {
             start: convert::grid_line(&position_styles.grid_column_start),

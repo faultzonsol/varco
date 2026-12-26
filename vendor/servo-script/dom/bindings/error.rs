@@ -28,6 +28,7 @@ use libc::c_uint;
 #[cfg(feature = "js_backtrace")]
 use script_bindings::cell::DomRefCell;
 pub(crate) use script_bindings::error::*;
+use script_bindings::conversions::get_property;
 use script_bindings::js::{JS_GetProperty, JS_IsExceptionPending, JS_SetPendingException};
 use script_bindings::root::DomRoot;
 use script_bindings::str::DOMString;
@@ -254,7 +255,7 @@ pub(crate) struct ErrorInfo {
 }
 
 impl ErrorInfo {
-    fn from_native_error(cx: &JSContext, object: HandleObject) -> Option<ErrorInfo> {
+    pub(crate) fn from_native_error(cx: &JSContext, object: HandleObject) -> Option<ErrorInfo> {
         js::rust::borrowed_error_report(cx, |cx, report| {
             let success = unsafe { JS_ErrorFromException(cx, object, report) };
             if !success {
@@ -295,6 +296,35 @@ impl ErrorInfo {
         })
     }
 
+    /// local patch: what `onerror` hears of a script's error has the error's name in front
+    /// ("TypeError: …"), as in the other browsers. The engine's report has the message alone.
+    fn with_error_name(mut self, cx: &mut JSContext, value: HandleValue) -> ErrorInfo {
+        if !value.is_object() {
+            return self;
+        }
+        rooted!(&in(cx) let object = value.to_object());
+        if let Ok(exception) = root_from_handleobject::<DOMException>(cx, object.handle()) {
+            self.message = exception.stringifier().into();
+            return self;
+        }
+        if ErrorInfo::from_native_error(cx, object.handle()).is_none() {
+            return self;
+        }
+        match get_property::<DOMString>(
+            cx,
+            object.handle(),
+            c"name",
+            script_bindings::conversions::StringificationBehavior::Default,
+        ) {
+            Ok(Some(name)) if !name.is_empty() => {
+                self.message = format!("{name}: {}", self.message);
+            },
+            Ok(_) => {},
+            Err(_) => unsafe { JS_ClearPendingException(cx) },
+        }
+        self
+    }
+
     fn from_dom_exception(cx: &mut JSContext, object: HandleObject) -> Option<ErrorInfo> {
         let exception = root_from_handleobject::<DOMException>(cx, object).ok()?;
         let scripted_caller = describe_scripted_caller(cx).unwrap_or_default();
@@ -321,7 +351,7 @@ impl ErrorInfo {
         if value.is_object() {
             rooted!(&in(cx) let object = value.to_object());
             if let Some(info) = ErrorInfo::from_object(cx, object.handle()) {
-                return info;
+                return info.with_error_name(cx, value);
             }
         }
 
@@ -352,20 +382,23 @@ pub(crate) fn report_pending_exception(cx: &mut CurrentRealm) {
 
 fn error_info_from_pending_exception(
     cx: &mut JSContext,
-    value: MutableHandleValue,
+    mut value: MutableHandleValue,
 ) -> Option<ErrorInfo> {
     if !JS_IsExceptionPending(cx) {
         return None;
     }
 
-    let error_info = error_info_from_exception_stack(cx, value)?;
+    let error_info = error_info_from_exception_stack(cx, value.reborrow())?;
 
-    Some(ErrorInfo {
-        message: error_info.message,
-        filename: error_info.filename,
-        lineno: error_info.line,
-        column: error_info.col,
-    })
+    Some(
+        ErrorInfo {
+            message: error_info.message,
+            filename: error_info.filename,
+            lineno: error_info.line,
+            column: error_info.col,
+        }
+        .with_error_name(cx, value.handle()),
+    )
 }
 
 pub(crate) fn javascript_error_info_from_error_info(

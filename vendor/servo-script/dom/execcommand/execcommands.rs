@@ -2,6 +2,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use cssparser::match_ignore_ascii_case;
 use js::context::JSContext;
 use script_bindings::inheritance::Castable;
@@ -10,18 +13,25 @@ use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLElementBinding::HTMLElementMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::bindings::codegen::Bindings::RangeBinding::RangeMethods;
+use crate::dom::bindings::codegen::Bindings::SelectionBinding::SelectionMethods;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::DOMString;
+use crate::dom::characterdata::CharacterData;
 use crate::dom::comment::Comment;
+use crate::dom::datatransfer::DataTransfer;
 use crate::dom::document::Document;
 use crate::dom::event::Event;
 use crate::dom::event::inputevent::{InputEvent, InputEventFlags};
 use crate::dom::execcommand::basecommand::CommandName;
 use crate::dom::execcommand::commands::fontsize::maybe_normalize_pixels;
+use crate::dom::execcommand::commands::inserttext::execute_paste;
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::node::Node;
 use crate::dom::processinginstruction::ProcessingInstruction;
 use crate::dom::selection::Selection;
+use crate::dom::staticrange::StaticRange;
+use crate::dom::text::Text;
+use crate::drag::drag_data_store::{DragDataStore, Kind, Mode};
 
 /// <https://w3c.github.io/editing/docs/execCommand/#miscellaneous-commands>
 fn is_command_listed_in_miscellaneous_section(command_name: CommandName) -> bool {
@@ -98,7 +108,7 @@ fn mapped_value_of_command(command: CommandName) -> DOMString {
 }
 
 impl Node {
-    fn is_in_plaintext_only_state(&self) -> bool {
+    pub(crate) fn is_in_plaintext_only_state(&self) -> bool {
         self.downcast::<HTMLElement>()
             .is_some_and(|el| el.ContentEditable().str() == "plaintext-only")
     }
@@ -182,6 +192,22 @@ impl Document {
     }
 }
 
+/// local patch: what a person did, where the command alone does not tell.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Edit {
+    /// The command, also when a script asks for it.
+    Command,
+    /// "insertText" of what an input method has so far: it stays selected, for the next one to
+    /// take its place.
+    Composing,
+    /// "delete" or "forwardDelete" of a word.
+    Word,
+    /// "delete" of what goes to the clipboard.
+    Cut,
+    /// "insertText" of what is in the clipboard.
+    Paste,
+}
+
 pub(crate) trait DocumentExecCommandSupport {
     fn is_command_supported(&self, command_id: DOMString) -> bool;
     fn is_command_indeterminate(&self, cx: &mut JSContext, command_id: DOMString) -> bool;
@@ -197,6 +223,14 @@ pub(crate) trait DocumentExecCommandSupport {
         cx: &mut JSContext,
         command_id: DOMString,
         value: DOMString,
+    ) -> bool;
+    /// local patch
+    fn exec_command_as(
+        &self,
+        cx: &mut JSContext,
+        command_id: DOMString,
+        value: DOMString,
+        edit: Edit,
     ) -> bool;
 }
 
@@ -271,10 +305,51 @@ impl DocumentExecCommandSupport for Document {
         command_id: DOMString,
         value: DOMString,
     ) -> bool {
+        self.exec_command_as(cx, command_id, value, Edit::Command)
+    }
+
+    fn exec_command_as(
+        &self,
+        cx: &mut JSContext,
+        command_id: DOMString,
+        value: DOMString,
+        edit: Edit,
+    ) -> bool {
         let window = self.window();
         // Step 3. If command is not supported or not enabled, return false.
         let Some((command, mut selection)) = self.check_support_and_enabled(cx, &command_id) else {
             return false;
+        };
+        // local patch: editors like Slate and Lexical write the `data` of `beforeinput`
+        // at its `getTargetRanges()` themselves; upstream said neither.
+        // <https://w3c.github.io/input-events/#overview>
+        let data = (command == CommandName::InsertText && edit != Edit::Paste).then(|| value.clone());
+        // With something selected, Ctrl+Backspace deletes that.
+        let edit = if edit == Edit::Word && !selection.collapsed() { Edit::Command } else { edit };
+        let composing = edit == Edit::Composing;
+        let input_type = match edit {
+            Edit::Command => mapped_value_of_command(command),
+            Edit::Composing => DOMString::from_static("insertCompositionText"),
+            Edit::Word if command == CommandName::Delete => DOMString::from_static("deleteWordBackward"),
+            Edit::Word => DOMString::from_static("deleteWordForward"),
+            Edit::Cut => mapped_value_of_command(CommandName::Cut),
+            Edit::Paste => mapped_value_of_command(CommandName::Paste),
+        };
+        let data_transfer = (edit == Edit::Paste).then(|| {
+            let mut store = DragDataStore::new();
+            store.set_mode(Mode::ReadWrite);
+            let _ = store.add(Kind::Text {
+                data: value.clone(),
+                type_: DOMString::from_static("text/plain"),
+            });
+            store.set_mode(Mode::ReadOnly);
+            DataTransfer::new(cx, window, Rc::new(RefCell::new(Some(store))))
+        });
+        selection.forget_column();
+        let flags = if composing {
+            InputEventFlags::BUBBLES | InputEventFlags::COMPOSING
+        } else {
+            InputEventFlags::BUBBLES
         };
         // Step 4. If command is not in the Miscellaneous commands section:
         let affected_editing_host = if !is_command_listed_in_miscellaneous_section(command) {
@@ -297,13 +372,29 @@ impl DocumentExecCommandSupport for Document {
                 window,
                 None,
                 atom!("beforeinput"),
-                InputEventFlags::BUBBLES | InputEventFlags::CANCELABLE,
+                if composing {
+                    flags
+                } else {
+                    flags | InputEventFlags::CANCELABLE
+                },
                 Some(window),
                 0,
-                None,
-                mapped_value_of_command(command),
+                data.clone(),
+                input_type.clone(),
             );
+            let range = if edit == Edit::Word {
+                selection.word_to_delete(cx, self, command == CommandName::ForwardDelete)
+            } else {
+                target_range(cx, self, &selection, command)
+            };
+            if let Some(range) = range {
+                event.set_target_range(&range);
+            }
+            if let Some(data_transfer) = &data_transfer {
+                event.set_data_transfer(data_transfer);
+            }
             let event = event.upcast::<Event>();
+            event.set_composed(true);
             // Step 4.3. If the value returned by the previous step is false, return false.
             if !event.fire(cx, affected_editing_host.upcast()) {
                 return false;
@@ -334,10 +425,17 @@ impl DocumentExecCommandSupport for Document {
         }
 
         // Step 5. Take the action for command, passing value to the instructions as an argument.
-        let result = command.execute(cx, self, &selection, value);
+        let result = match edit {
+            Edit::Word => selection.delete_word(cx, self, command == CommandName::ForwardDelete),
+            Edit::Paste => execute_paste(cx, self, &selection, &value.str()),
+            _ => command.execute(cx, self, &selection, value),
+        };
         // Step 6. If the previous step returned false, return false.
         if !result {
             return false;
+        }
+        if composing && let Some(text) = &data {
+            select_text_before_caret(cx, &selection, text.len_utf16().0);
         }
         // Step 7. If the action modified DOM tree, then fire an event named "input" at affected editing
         // host using InputEvent, with its isTrusted and bubbles attributes initialized to true,
@@ -348,18 +446,75 @@ impl DocumentExecCommandSupport for Document {
                 window,
                 None,
                 atom!("input"),
-                InputEventFlags::BUBBLES,
+                flags,
                 Some(window),
                 0,
-                None,
-                mapped_value_of_command(command),
+                data,
+                input_type,
             );
+            if let Some(data_transfer) = &data_transfer {
+                event.set_data_transfer(data_transfer);
+            }
             let event = event.upcast::<Event>();
+            event.set_composed(true);
             event.set_trusted(true);
             event.fire(cx, affected_editing_host.upcast());
         }
 
         // Step 8. Return true.
         true
+    }
+}
+
+/// local patch: what `command` is about to change: the selection, or the character that
+/// it deletes. <https://w3c.github.io/input-events/#dom-inputevent-gettargetranges>
+fn target_range(
+    cx: &mut JSContext,
+    document: &Document,
+    selection: &Selection,
+    command: CommandName,
+) -> Option<DomRoot<StaticRange>> {
+    let range = selection.active_range(cx)?;
+    let (start_container, end_container) = (range.start_container(), range.end_container());
+    let (mut start, mut end) = (range.start_offset(), range.end_offset());
+    if range.collapsed() && let Some(text) = start_container.downcast::<CharacterData>() {
+        let units: Vec<u16> = text.data().encode_utf16().collect();
+        let is_low_surrogate =
+            |at: u32| matches!(units.get(at as usize), Some(unit) if (0xDC00..0xE000).contains(unit));
+        match command {
+            CommandName::Delete if start > 0 => {
+                start -= 1;
+                if start > 0 && is_low_surrogate(start) {
+                    start -= 1;
+                }
+            },
+            CommandName::ForwardDelete if (end as usize) < units.len() => {
+                end += 1;
+                if is_low_surrogate(end) {
+                    end += 1;
+                }
+            },
+            _ => {},
+        }
+    }
+    Some(StaticRange::new(
+        cx,
+        document,
+        &start_container,
+        start,
+        &end_container,
+        end,
+    ))
+}
+
+/// local patch
+fn select_text_before_caret(cx: &mut JSContext, selection: &Selection, length: u32) {
+    let Some(range) = selection.active_range(cx) else {
+        return;
+    };
+    let (node, end) = (range.end_container(), range.end_offset());
+    if length > 0 && length <= end && node.is::<Text>() {
+        let _ = selection.Collapse(cx, Some(&node), end - length);
+        let _ = selection.Extend(cx, &node, end);
     }
 }

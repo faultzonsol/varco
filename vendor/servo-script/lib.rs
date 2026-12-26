@@ -27,6 +27,12 @@ mod tasks;
 extern crate script_bindings;
 
 pub(crate) mod conversions;
+mod automation;
+pub use automation::{
+    open_in_sandbox, popup_sandbox, send_input_of, set_automated, set_page_on_screen,
+};
+mod date_picker;
+pub use date_picker::{color_passed, date_picked};
 mod css;
 mod fetch;
 #[macro_use]

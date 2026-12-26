@@ -73,6 +73,7 @@ use storage_traits::webstorage_thread::WebStorageThreadMsg;
 use style::attr::parse_integer;
 
 use crate::DomTypeHolder;
+use crate::automation::set_popup_sandboxing_flag_set;
 use crate::dom::bindings::conversions::{ToJSValConvertible, root_from_handleobject};
 use crate::dom::bindings::error::{Error, Fallible};
 use crate::dom::bindings::inheritance::Castable;
@@ -370,6 +371,7 @@ impl WindowProxy {
         window.send_to_constellation(constellation_msg);
 
         let response = response_receiver.recv().unwrap()?;
+        set_popup_sandboxing_flag_set(response.new_webview_id, sandboxing_flag_set);
         let new_browsing_context_id = BrowsingContextId::from(response.new_webview_id);
         let new_pipeline_info = NewPipelineInfo {
             webview_state: WebViewState {
@@ -991,10 +993,18 @@ impl WindowProxy {
         result
     }
 
-    pub(crate) fn document_origin_and_internal_ancestor_origin_objects_list(
+    /// The origin of a document and those of the pages that hold it. local patch:
+    /// also of one that is no longer the active one, a page left while its frame was
+    /// loading; upstream asked only for the active one. `None` once it is gone.
+    pub(crate) fn origin_details_of(
         &self,
+        pipeline_id: PipelineId,
     ) -> Option<(OriginSnapshot, Vec<ImmutableOrigin>)> {
-        let pipeline_id = self.currently_active()?;
+        // Asking our own thread through the constellation would wait forever.
+        if let Some(document) = ScriptThread::find_document(pipeline_id) {
+            let ancestors = document.internal_ancestor_origin_objects_list().clone();
+            return Some((document.origin().snapshot(), ancestors.unwrap_or_default()));
+        }
         let (result_sender, result_receiver) = generic_channel::channel().unwrap();
         self.global()
             .script_to_constellation_chan()
@@ -1007,8 +1017,10 @@ impl WindowProxy {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#internal-ancestor-origin-objects-list-creation-steps>
+    /// `parent_info`: the pipeline of the document that holds the frame.
     pub(crate) fn parent_origin_and_internal_ancestor_origin_objects_list(
         &self,
+        parent_info: Option<PipelineId>,
     ) -> Option<(OriginSnapshot, Vec<ImmutableOrigin>)> {
         if let Some(frame_element) = self.frame_element() {
             let parent_document = frame_element.owner_document();
@@ -1024,10 +1036,12 @@ impl WindowProxy {
                     .clone()
                     .expect("Must always be fully active"),
             ))
-        } else if let Some(parent_proxy) = self.parent() {
+        } else if self.parent().is_some() {
             // Step 4. Assert: parentDoc is fully active.
-            assert!(parent_proxy.currently_active().is_some());
-            parent_proxy.document_origin_and_internal_ancestor_origin_objects_list()
+            // local patch: it is not when the person has moved on before the
+            // frame came, and upstream's assert took down the thread. The frame comes back
+            // with its page (Back), so it must know who holds it all the same.
+            self.origin_details_of(parent_info?)
         } else {
             None
         }

@@ -2,26 +2,31 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::ptr;
+use std::sync::LazyLock;
 
 use fontconfig_sys::constants::{
-    FC_FAMILY, FC_FILE, FC_FONTFORMAT, FC_INDEX, FC_SLANT, FC_SLANT_ITALIC, FC_SLANT_OBLIQUE,
-    FC_WEIGHT, FC_WEIGHT_BOLD, FC_WEIGHT_EXTRABLACK, FC_WEIGHT_REGULAR, FC_WIDTH,
+    FC_CHARSET, FC_FAMILY, FC_FILE, FC_FONTFORMAT, FC_INDEX, FC_LANG, FC_SCALABLE, FC_SLANT,
+    FC_SLANT_ITALIC, FC_SLANT_OBLIQUE, FC_WEIGHT, FC_WEIGHT_BOLD, FC_WEIGHT_EXTRABLACK, FC_WEIGHT_REGULAR, FC_WIDTH,
     FC_WIDTH_CONDENSED, FC_WIDTH_EXPANDED, FC_WIDTH_EXTRACONDENSED, FC_WIDTH_EXTRAEXPANDED,
     FC_WIDTH_NORMAL, FC_WIDTH_SEMICONDENSED, FC_WIDTH_SEMIEXPANDED, FC_WIDTH_ULTRACONDENSED,
     FC_WIDTH_ULTRAEXPANDED,
 };
 use fontconfig_sys::{
-    FcChar8, FcConfigGetCurrent, FcConfigGetFonts, FcConfigSubstitute, FcDefaultSubstitute,
-    FcFontMatch, FcFontSetDestroy, FcFontSetList, FcMatchPattern, FcNameParse, FcObjectSetAdd,
-    FcObjectSetCreate, FcObjectSetDestroy, FcPattern, FcPatternAddString, FcPatternCreate,
-    FcPatternDestroy, FcPatternGetInteger, FcPatternGetString, FcResultMatch, FcSetSystem,
+    FcChar8, FcCharSetAddChar, FcCharSetCreate, FcCharSetDestroy, FcCharSetHasChar,
+    FcConfigGetCurrent, FcConfigGetFonts, FcConfigSubstitute, FcDefaultSubstitute, FcFontMatch,
+    FcFontSetDestroy, FcFontSetList, FcMatchPattern, FcNameParse, FcObjectSetAdd,
+    FcObjectSetCreate, FcObjectSetDestroy, FcPattern, FcPatternAddBool, FcPatternAddCharSet,
+    FcPatternAddInteger, FcPatternAddString, FcPatternCreate, FcPatternDestroy,
+    FcPatternGetCharSet, FcPatternGetInteger, FcPatternGetString, FcResultMatch, FcSetSystem,
 };
 use fonts_traits::{FontTemplate, FontTemplateDescriptor, LocalFontIdentifier};
-use icu_locale_core::subtags::language;
+use icu_locale_core::subtags::{Language, language};
 use libc::{c_char, c_int};
 use log::debug;
+use parking_lot::Mutex;
 use servo_base::text::{UnicodeBlock, UnicodeBlockMethod};
 use style::Atom;
 use style::values::computed::font::GenericFontFamily;
@@ -31,8 +36,8 @@ use unicode_script::Script;
 use crate::font::map_platform_values_to_style_values;
 use crate::platform::add_noto_fallback_families;
 use crate::{
-    EmojiPresentationPreference, FallbackFontSelectionOptions, FontIdentifier,
-    LowercaseFontFamilyName,
+    EmojiPresentationPreference, FallbackFontSelectionOptions, FontDescriptor, FontIdentifier,
+    FontTemplateRef, LowercaseFontFamilyName,
 };
 
 pub(crate) fn for_each_available_family<F>(mut callback: F)
@@ -126,46 +131,9 @@ where
         for variation_index in 0..((*matches).nfont as isize) {
             let font = (*matches).fonts.offset(variation_index);
 
-            let mut path: *mut FcChar8 = ptr::null_mut();
-            let result = FcPatternGetString(*font, FC_FILE.as_ptr() as *mut c_char, 0, &mut path);
-            assert_eq!(result, FcResultMatch);
-
-            let mut index: libc::c_int = 0;
-            let result =
-                FcPatternGetInteger(*font, FC_INDEX.as_ptr() as *mut c_char, 0, &mut index);
-            assert_eq!(result, FcResultMatch);
-
-            let Some(weight) = font_weight_from_fontconfig_pattern(*font) else {
-                continue;
-            };
-            let Some(width) = font_width_from_fontconfig_pattern(*font) else {
-                continue;
-            };
-            let Some(style) = font_style_from_fontconfig_pattern(*font) else {
-                continue;
-            };
-
-            let path = match CStr::from_ptr(path as *const c_char).to_str() {
-                Ok(path) => path,
-                Err(error) => {
-                    log::error!(
-                        "Ignoring font variation from the {family_name:?} family because file path contains invalid UTF-8: {error:?}"
-                    );
-                    continue;
-                },
-            };
-            let local_font_identifier = LocalFontIdentifier {
-                path: Atom::from(path),
-                face_index: (index & 0xFFFF) as u16,
-                named_instance_index: (index >> 16) as u16,
-            };
-            let descriptor = FontTemplateDescriptor::new(weight, width, style);
-
-            callback(FontTemplate::new(
-                FontIdentifier::Local(local_font_identifier),
-                descriptor,
-                None,
-            ))
+            if let Some(template) = font_template_from_fontconfig_pattern(*font) {
+                callback(template);
+            }
         }
 
         FcFontSetDestroy(matches);
@@ -175,6 +143,101 @@ where
 }
 
 // Based on gfxPlatformGtk::GetCommonFallbackFonts() in Gecko
+/// The font that this pattern describes, if it says all that is needed.
+unsafe fn font_template_from_fontconfig_pattern(font: *mut FcPattern) -> Option<FontTemplate> {
+    let mut path: *mut FcChar8 = ptr::null_mut();
+    let mut index: c_int = 0;
+    unsafe {
+        if FcPatternGetString(font, FC_FILE.as_ptr() as *mut c_char, 0, &mut path) != FcResultMatch ||
+            FcPatternGetInteger(font, FC_INDEX.as_ptr() as *mut c_char, 0, &mut index) !=
+                FcResultMatch
+        {
+            return None;
+        }
+    }
+    let descriptor = FontTemplateDescriptor::new(
+        font_weight_from_fontconfig_pattern(font)?,
+        font_width_from_fontconfig_pattern(font)?,
+        font_style_from_fontconfig_pattern(font)?,
+    );
+    let path = match unsafe { CStr::from_ptr(path as *const c_char) }.to_str() {
+        Ok(path) => path,
+        Err(error) => {
+            log::error!("Ignoring a font because its path contains invalid UTF-8: {error:?}");
+            return None;
+        },
+    };
+    let local_font_identifier = LocalFontIdentifier {
+        path: Atom::from(path),
+        face_index: (index & 0xFFFF) as u16,
+        named_instance_index: (index >> 16) as u16,
+    };
+    Some(FontTemplate::new(
+        FontIdentifier::Local(local_font_identifier),
+        descriptor,
+        None,
+    ))
+}
+
+/// local patch: whichever font of the system has this character, when none of
+/// [`fallback_font_families`] does, as in Firefox and as Servo does on macOS. Upstream a symbol
+/// such as "ⓘ" was an empty box, if the only font with it was one for Chinese.
+pub(crate) fn font_template_for_character(
+    options: &FallbackFontSelectionOptions,
+    descriptor: &FontDescriptor,
+) -> Option<FontTemplateRef> {
+    type Key = (char, Language, bool, bool);
+    static FOUND: LazyLock<Mutex<HashMap<Key, Option<FontTemplateRef>>>> =
+        LazyLock::new(Default::default);
+
+    let bold = descriptor.weight >= FontWeight::from_float(600.);
+    let slanted = descriptor.style != FontStyle::NORMAL;
+    let key = (options.character, options.language, bold, slanted);
+    FOUND
+        .lock()
+        .entry(key)
+        .or_insert_with(|| {
+            let language = CString::new(options.language.as_str()).ok()?;
+            unsafe {
+                let characters = FcCharSetCreate();
+                let pattern = FcNameParse(c"sans-serif".as_ptr() as *const FcChar8);
+                FcCharSetAddChar(characters, options.character.into());
+                FcPatternAddCharSet(pattern, FC_CHARSET.as_ptr(), characters);
+                FcPatternAddBool(pattern, FC_SCALABLE.as_ptr(), 1);
+                if !options.language.is_unknown() {
+                    FcPatternAddString(pattern, FC_LANG.as_ptr(), language.as_ptr() as *const FcChar8);
+                }
+                if bold {
+                    FcPatternAddInteger(pattern, FC_WEIGHT.as_ptr(), FC_WEIGHT_BOLD);
+                }
+                if slanted {
+                    FcPatternAddInteger(pattern, FC_SLANT.as_ptr(), FC_SLANT_ITALIC);
+                }
+                FcConfigSubstitute(ptr::null_mut(), pattern, FcMatchPattern);
+                FcDefaultSubstitute(pattern);
+
+                let mut result = 0;
+                let font = FcFontMatch(ptr::null_mut(), pattern, &mut result);
+                let mut template = None;
+                if !font.is_null() {
+                    // It gives the nearest one, which may not have the character.
+                    let mut its_characters = ptr::null_mut();
+                    if FcPatternGetCharSet(font, FC_CHARSET.as_ptr(), 0, &mut its_characters) ==
+                        FcResultMatch &&
+                        FcCharSetHasChar(its_characters, options.character.into()) != 0
+                    {
+                        template = font_template_from_fontconfig_pattern(font);
+                    }
+                    FcPatternDestroy(font);
+                }
+                FcPatternDestroy(pattern);
+                FcCharSetDestroy(characters);
+                template.map(FontTemplateRef::new)
+            }
+        })
+        .clone()
+}
+
 pub fn fallback_font_families(options: FallbackFontSelectionOptions) -> Vec<&'static str> {
     let mut families = Vec::new();
     if options.presentation_preference == EmojiPresentationPreference::Emoji {
@@ -217,6 +280,45 @@ pub fn fallback_font_families(options: FallbackFontSelectionOptions) -> Vec<&'st
     families.push("Symbola");
     families.push("Droid Sans Fallback");
 
+    families
+}
+
+/// local patch: the families that fontconfig declares equivalent to one that is not
+/// installed ("Arial" is "Liberation Sans" on most systems), in order. Upstream ignored them, and
+/// pages in Arial or Helvetica came out in the default sans-serif font, often much wider.
+pub(crate) fn equivalent_families(family_name: &str) -> Vec<String> {
+    // Families bound "same" to the one asked for go next to it, and so before the sentinel; the
+    // generic fallbacks go after it.
+    const SENTINEL: &CStr = c"-no-such-family";
+    let Ok(name) = CString::new(family_name) else {
+        return vec![];
+    };
+    let mut families = vec![];
+    unsafe {
+        let pattern = FcPatternCreate();
+        if pattern.is_null() {
+            return vec![];
+        }
+        let family = FC_FAMILY.as_ptr() as *mut c_char;
+        FcPatternAddString(pattern, family, name.as_ptr() as *const FcChar8);
+        FcPatternAddString(pattern, family, SENTINEL.as_ptr() as *const FcChar8);
+        FcConfigSubstitute(ptr::null_mut(), pattern, FcMatchPattern);
+        let mut value: *mut FcChar8 = ptr::null_mut();
+        let mut index = 0;
+        while FcPatternGetString(pattern, family, index, &mut value) == FcResultMatch {
+            let value = CStr::from_ptr(value as *const c_char);
+            if value == SENTINEL {
+                break;
+            }
+            if let Ok(value) = value.to_str() &&
+                !value.eq_ignore_ascii_case(family_name)
+            {
+                families.push(value.to_owned());
+            }
+            index += 1;
+        }
+        FcPatternDestroy(pattern);
+    }
     families
 }
 

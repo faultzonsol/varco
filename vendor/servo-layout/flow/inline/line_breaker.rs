@@ -8,6 +8,12 @@ use icu_segmenter::LineSegmenter;
 use icu_segmenter::options::LineBreakOptions;
 use servo_base::text::Utf8CodeUnits;
 
+/// The characters of `unicode-bidi`, that
+/// [`super::construct::InlineFormattingContextBuilder`] puts around an inline box.
+pub(crate) fn is_bidi_control(character: char) -> bool {
+    matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 pub(crate) struct LineBreaker {
     linebreaks: Vec<Utf8CodeUnits>,
     current_linebreak_offset: usize,
@@ -18,18 +24,25 @@ pub(crate) struct LineBreaker {
 impl LineBreaker {
     pub(crate) fn new(string: &str, options: LineBreakOptions<'_>) -> Self {
         let line_segmenter = LineSegmenter::new_auto(options);
-        Self {
+        let mut linebreaks: Vec<_> = line_segmenter
+            .segment_str(string)
             // From https://docs.rs/icu_segmenter/1.5.0/icu_segmenter/struct.LineSegmenter.html
             // > For consistency with the grapheme, word, and sentence segmenters, there is always a
             // > breakpoint returned at index 0, but this breakpoint is not a meaningful line break
             // > opportunity.
             //
             // Skip this first line break opportunity, as it isn't interesting to us.
-            linebreaks: line_segmenter
-                .segment_str(string)
-                .skip(1)
-                .map(|offset| Utf8CodeUnits(offset as u32))
-                .collect(),
+            .skip(1)
+            // local patch: the characters that stand for the start and the end of a box
+            // with a direction of its own are in no run of text: a break before them was lost.
+            .map(|offset| {
+                let after_it = string[offset..].trim_start_matches(is_bidi_control);
+                Utf8CodeUnits((string.len() - after_it.len()) as u32)
+            })
+            .collect();
+        linebreaks.dedup();
+        Self {
+            linebreaks,
             current_linebreak_offset: 0,
             additional_break_at_start: None,
         }
@@ -89,6 +102,19 @@ mod test {
         linebreaker.linebreaks_in_range_after_current_offset(
             Utf8CodeUnits(range.start)..Utf8CodeUnits(range.end),
         )
+    }
+
+    #[test]
+    fn test_linebreak_before_bidi_control() {
+        // `abc <bdi>def </bdi>ghi`
+        let linebreaker = LineBreaker::new(
+            "abc \u{2068}def \u{2069}ghi",
+            LineBreakOptions::default(),
+        );
+        assert_eq!(
+            linebreaker.linebreaks,
+            [Utf8CodeUnits(7), Utf8CodeUnits(14), Utf8CodeUnits(17)]
+        );
     }
 
     #[test]

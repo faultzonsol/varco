@@ -30,7 +30,7 @@ use crate::stylesheets::keyframes_rule::{KeyframesAnimation, KeyframesStep, Keyf
 use crate::stylesheets::layer_rule::LayerOrder;
 use crate::values::animated::{Animate, Procedure};
 use crate::values::computed::TimingFunction;
-use crate::values::generics::easing::BeforeFlag;
+use crate::values::generics::easing::{BeforeFlag, TimingKeyword};
 use crate::values::specified::TransitionBehavior;
 use debug_unreachable::debug_unreachable;
 use parking_lot::RwLock;
@@ -841,11 +841,6 @@ impl Animation {
     /// Fill in an `AnimationValueMap` with values calculated from this animation at
     /// the given time value.
     fn get_property_declaration_at_time(&self, now: f64, map: &mut AnimationValueMap) {
-        if self.computed_steps.is_empty() {
-            // Nothing to do.
-            return;
-        }
-
         // Raw progress ratio of the animation: can be negative (before start) or
         // >1.0 (after end or during multiple iterations).
         let progress = match self.state {
@@ -855,6 +850,19 @@ impl Animation {
             AnimationState::Paused(progress) => progress,
             AnimationState::Canceled => return,
         };
+        self.get_property_declaration(now, progress, map);
+    }
+
+    /// local patch: as above, `progress` being already known.
+    fn get_property_declaration_at_progress(&self, progress: f64, map: &mut AnimationValueMap) {
+        self.get_property_declaration(progress, progress, map);
+    }
+
+    fn get_property_declaration(&self, now: f64, progress: f64, map: &mut AnimationValueMap) {
+        if self.computed_steps.is_empty() {
+            // Nothing to do.
+            return;
+        }
 
         if progress < 0.
             && self.fill_mode != AnimationFillMode::Backwards
@@ -1175,9 +1183,99 @@ impl Transition {
     }
 }
 
+/// local patch: an animation a script started, `Element.animate()`. The script keeps
+/// its time (servo-script's dom/animations/animation.rs) and says here how far it is; the
+/// keyframes are computed when the element is next styled.
+///
+/// <https://drafts.csswg.org/web-animations-1/>
+#[derive(Clone, Debug, MallocSizeOf)]
+pub struct ScriptAnimation {
+    /// Which of the script's animations it is.
+    pub id: usize,
+    /// How far into its keyframes it is, from 0 to 1; `None` when it has no effect.
+    pub progress: Option<f64>,
+    /// Whether it is moving, and so needs ticks.
+    pub playing: bool,
+    #[ignore_malloc_size_of = "shared with nothing big"]
+    keyframes: Arc<KeyframesAnimation>,
+    composition: AnimationComposition,
+    computed: Option<Animation>,
+}
+
+impl ScriptAnimation {
+    /// A new one, with no effect until its progress is set.
+    pub fn new(
+        id: usize,
+        keyframes: Arc<KeyframesAnimation>,
+        composition: AnimationComposition,
+    ) -> Self {
+        Self {
+            id,
+            progress: None,
+            playing: false,
+            keyframes,
+            composition,
+            computed: None,
+        }
+    }
+
+    /// The keyframes as an animation one second long, held where the script says.
+    fn compute<E>(
+        &mut self,
+        element: E,
+        context: &SharedStyleContext,
+        new_style: &Arc<ComputedValues>,
+        resolver: &mut StyleResolverForElement<E>,
+    ) where
+        E: TElement,
+    {
+        let animating_properties = self.keyframes.properties_changed.clone();
+        let number_of_animating_properties = animating_properties.iter().count();
+        let computed_steps = if self.keyframes.steps.is_empty() {
+            Default::default()
+        } else {
+            ComputedKeyframe::generate_for_keyframes(
+                element,
+                &self.keyframes,
+                context,
+                new_style,
+                TimingFunction::Keyword(TimingKeyword::Linear),
+                self.composition,
+                resolver,
+                animating_properties.clone(),
+                number_of_animating_properties,
+            )
+        };
+        self.computed = Some(Animation {
+            name: Atom::from(""),
+            properties_changed: animating_properties,
+            computed_steps,
+            started_at: 0.,
+            duration: 1.,
+            delay: 0.,
+            fill_mode: AnimationFillMode::Both,
+            iteration_state: KeyframesIterationState::Finite(0., 1.),
+            state: AnimationState::Paused(0.),
+            direction: AnimationDirection::Normal,
+            current_direction: AnimationDirection::Normal,
+            number_of_animating_properties,
+            is_new: false,
+        });
+    }
+
+    fn get_property_declaration(&self, map: &mut AnimationValueMap) {
+        if let (Some(progress), Some(computed)) = (self.progress, &self.computed) {
+            computed.get_property_declaration_at_progress(progress, map);
+        }
+    }
+}
+
 /// Holds the animation state for a particular element.
 #[derive(Debug, Default, MallocSizeOf)]
 pub struct ElementAnimationSet {
+    /// local patch: the animations scripts started on this element.
+    pub script_animations: Vec<ScriptAnimation>,
+
     /// The animations for this element.
     pub animations: Vec<Animation>,
 
@@ -1241,7 +1339,9 @@ impl ElementAnimationSet {
     /// Whether this `ElementAnimationSet` is empty, which means it doesn't
     /// hold any animations in any state.
     pub fn is_empty(&self) -> bool {
-        self.animations.is_empty() && self.transitions.is_empty()
+        self.animations.is_empty()
+            && self.transitions.is_empty()
+            && self.script_animations.is_empty()
     }
 
     /// Whether or not this state needs animation ticks for its transitions
@@ -1250,6 +1350,10 @@ impl ElementAnimationSet {
         self.animations
             .iter()
             .any(|animation| animation.state.needs_to_be_ticked())
+            || self
+                .script_animations
+                .iter()
+                .any(|animation| animation.playing)
             || self
                 .transitions
                 .iter()
@@ -1267,6 +1371,11 @@ impl ElementAnimationSet {
                 .iter()
                 .filter(|transition| transition.state.needs_to_be_ticked())
                 .count()
+            + self
+                .script_animations
+                .iter()
+                .filter(|animation| animation.playing)
+                .count()
     }
 
     /// If this `ElementAnimationSet` has any any active animations.
@@ -1274,6 +1383,7 @@ impl ElementAnimationSet {
         self.animations
             .iter()
             .any(|animation| animation.state != AnimationState::Canceled)
+            || !self.script_animations.is_empty()
     }
 
     /// If this `ElementAnimationSet` has any any active transitions.
@@ -1301,6 +1411,31 @@ impl ElementAnimationSet {
         }
 
         maybe_start_animations(element, &context, &new_style, self, resolver);
+    }
+
+    /// local patch: whether a script started an animation since the last styling.
+    pub fn has_new_script_animations(&self) -> bool {
+        self.script_animations
+            .iter()
+            .any(|animation| animation.computed.is_none())
+    }
+
+    /// local patch: computes the keyframes of what scripts just started.
+    pub fn compute_script_animations<E>(
+        &mut self,
+        element: E,
+        context: &SharedStyleContext,
+        new_style: &Arc<ComputedValues>,
+        resolver: &mut StyleResolverForElement<E>,
+    ) where
+        E: TElement,
+    {
+        for animation in &mut self.script_animations {
+            if animation.computed.is_none() {
+                animation.compute(element, context, new_style, resolver);
+                self.dirty = true;
+            }
+        }
     }
 
     /// Update our transitions given a new style, canceling or starting new animations
@@ -1606,6 +1741,11 @@ impl ElementAnimationSet {
         for animation in &self.animations {
             animation.get_property_declaration_at_time(now, &mut map);
         }
+        // They come after the CSS ones.
+        // <https://drafts.csswg.org/web-animations-1/#animation-class>
+        for animation in &self.script_animations {
+            animation.get_property_declaration(&mut map);
+        }
 
         Some(map)
     }
@@ -1819,7 +1959,7 @@ pub fn maybe_start_animations<E>(
     E: TElement,
 {
     let style = new_style.get_ui();
-    for (i, name) in style.animation_name_iter().enumerate() {
+    'names: for (i, name) in style.animation_name_iter().enumerate() {
         let name = match name.as_atom() {
             Some(atom) => atom,
             None => continue,
@@ -1924,7 +2064,8 @@ pub fn maybe_start_animations<E>(
             if new_animation.name == existing_animation.name {
                 existing_animation
                     .update_from_other(&new_animation, context.current_time_for_animations);
-                return;
+                // local patch: the other names of the list too, upstream stopped here.
+                continue 'names;
             }
         }
 

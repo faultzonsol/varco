@@ -158,6 +158,14 @@ impl CachedResource {
         self.body.lock().is_done()
     }
 
+    /// Whether the cache can drop this resource: its body is all here, and the fetches that
+    /// were waiting for it know. They are told a moment after the body ends (see
+    /// [`HttpCache::update_awaiting_consumers`]), and a resource dropped in between leaves
+    /// them waiting forever: a stylesheet that never loads, and a page that stays black.
+    fn can_be_dropped(&self) -> bool {
+        self.is_done() && self.awaiting_body.lock().is_empty()
+    }
+
     /// Whether this [`CachedResource`] can be used to answer the given `Request`. This
     /// is true if:
     ///
@@ -373,7 +381,7 @@ impl Lifecycle<CacheKey, CacheEntry> for MemoryCacheLifecycle {
     fn is_pinned(&self, key: &CacheKey, val: &CacheEntry) -> bool {
         let pinned = val
             .try_read()
-            .map(|cached_resources| cached_resources.iter().any(|resource| !resource.is_done()))
+            .map(|cached_resources| cached_resources.iter().any(|resource| !resource.can_be_dropped()))
             .unwrap_or(true);
         info!("Key {key:?} is pinned",);
         pinned
@@ -1028,7 +1036,7 @@ impl HttpCache {
     /// Wake-up consumers of cached resources
     /// whose response body was still receiving data when the resource was constructed,
     /// and whose response has now either been completed or cancelled.
-    pub(crate) async fn update_awaiting_consumers(&self, request: &Request, response: &Response) {
+    pub(crate) async fn update_awaiting_consumers(&self, request: &Request) {
         let entry_key = CacheKey::new(request);
 
         let cached_resources = match self.entries.get(&entry_key) {
@@ -1036,19 +1044,12 @@ impl HttpCache {
             Some(resources) => resources,
         };
 
-        let actual_response = response.actual_response();
-
-        // Ensure we only wake-up consumers of relevant resources,
-        // ie we don't want to wake-up 200 awaiting consumers with a 206.
+        // local patch: whoever waits for a body that has ended is told, whatever became
+        // of the fetch that asked for it first. Upstream looked at that fetch's response, and a
+        // file turned down once it is here (an integrity check, a wrong type) ends as an error:
+        // nobody was told, and a page waited forever for its stylesheet, black.
         let lock = cached_resources.read().await;
-        let relevant_cached_resources = lock.iter().filter(|resource| {
-            if actual_response.is_network_error() {
-                return *resource.body.lock() == ResponseBody::Empty;
-            }
-            resource.status == actual_response.status
-        });
-
-        for cached_resource in relevant_cached_resources {
+        for cached_resource in lock.iter() {
             let mut awaiting_consumers = cached_resource.awaiting_body.lock();
             if awaiting_consumers.is_empty() {
                 continue;
@@ -1241,7 +1242,7 @@ impl<'a> CachedResourcesOrGuard<'a> {
                 if response.status == StatusCode::OK {
                     cached_resources.retain(|cached_resource| {
                         cached_resource.status != StatusCode::OK ||
-                            !cached_resource.is_done() ||
+                            !cached_resource.can_be_dropped() ||
                             !cached_resource.vary_header_matches(&request.headers)
                     });
                 }

@@ -1370,16 +1370,14 @@ impl Renderer {
                     // casted to an i32 rect below.
                     if let Some(dirty_rect) = dirty_rect.intersection(&fb_rect) {
                         combined_dirty_rect = combined_dirty_rect.union(&dirty_rect);
+                        // local patch: the embedder is told each part that changed.
+                        results.dirty_rects.push(dirty_rect.round_out().to_i32());
                     }
                 }
 
                 let combined_dirty_rect = combined_dirty_rect.round();
-                let combined_dirty_rect_i32 = combined_dirty_rect.to_i32();
-                // Return this frame's dirty region. If nothing has changed, don't return any dirty
-                // rects at all (the client can use this as a signal to skip present completely).
-                if !combined_dirty_rect.is_empty() {
-                    results.dirty_rects.push(combined_dirty_rect_i32);
-                }
+                // local patch: upstream returned the combined rect here. If nothing has
+                // changed there are no dirty rects at all, as before.
 
                 // Track this frame's dirty region, for calculating subsequent frames' damage.
                 if draw_previous_partial_present_regions {

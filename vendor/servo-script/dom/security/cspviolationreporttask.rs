@@ -29,7 +29,7 @@ use crate::dom::securitypolicyviolationevent::SecurityPolicyViolationEvent;
 use crate::dom::types::GlobalScope;
 use crate::fetch::fetch::{RequestWithGlobalScope, create_a_potential_cors_request_with_claim};
 use crate::fetch::network_listener::{
-    FetchResponseListener, ResourceTimingListener, submit_timing,
+    FetchResponseListener, ResourceTimingListener,
 };
 use crate::tasks::task::TaskOnce;
 use crate::url::ensure_blob_referenced_by_url_is_kept_alive;
@@ -203,13 +203,13 @@ impl FetchResponseListener for CSPReportUriFetchListener {
 
     fn process_response_eof(
         self,
-        cx: &mut JSContext,
-        global: &GlobalScope,
+        _cx: &mut JSContext,
+        _global: &GlobalScope,
         _: RequestId,
-        response: Result<(), NetworkError>,
-        timing: ResourceFetchTiming,
+        _response: Result<(), NetworkError>,
+        _timing: ResourceFetchTiming,
     ) {
-        submit_timing(cx, global, &self, &response, &timing)
+        // local patch: a report is the browser's own request, not one of the page's.
     }
 
     fn process_csp_violations(

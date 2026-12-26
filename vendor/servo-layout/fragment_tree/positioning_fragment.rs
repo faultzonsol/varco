@@ -12,6 +12,7 @@ use servo_base::id::AtomicOptionScrollTreeNodeId;
 use servo_base::print_tree::PrintTree;
 use style::logical_geometry::WritingMode;
 use style::properties::ComputedValues;
+use webrender_api::FontInstanceKey;
 
 use super::{BaseFragment, BaseFragmentInfo, Fragment};
 use crate::SharedStyle;
@@ -43,11 +44,48 @@ pub(crate) struct PositioningFragment {
     /// Whether or not this [`PositioningFragment`] is a line box.
     is_line_box: bool,
 
+    /// local patch: what `text-overflow: ellipsis` puts at the end of
+    /// this line, when it is longer than its block.
+    pub ellipsis: Option<LineEllipsis>,
+
     /// The containing spatial tree node of this [`PositioningFragment`]. This is assigned
     /// during `StackingContextTree` construction, so isn't available before that time.
     /// This is used to for determining final viewport size and position of this node and
     /// will also be used in the future for hit testing.
     pub spatial_tree_node: AtomicOptionScrollTreeNodeId,
+}
+
+/// local patch: the "…" of `text-overflow`, only painted: the line keeps
+/// its text and its size, as `scrollWidth` and the selection want.
+#[derive(Clone, Debug, MallocSizeOf)]
+pub(crate) struct LineEllipsis {
+    pub font_key: FontInstanceKey,
+    /// Each glyph with its advance.
+    #[ignore_malloc_size_of = "few glyphs"]
+    pub glyphs: Vec<(u32, Au)>,
+    /// The baseline, from the top of the line.
+    pub baseline: Au,
+    /// local patch: what `line-clamp` does with this line.
+    pub clamp: LineClampPosition,
+}
+
+/// local patch: where a line is with respect to the limit of `line-clamp`.
+#[derive(Clone, Debug, Default, MallocSizeOf)]
+pub(crate) enum LineClampPosition {
+    /// Before the last line allowed, or without a limit.
+    #[default]
+    Before,
+    /// The last line allowed. If more lines come after it, which is known only once the
+    /// whole box is laid out, it ends with "…" even when all of its text fits.
+    Last(#[ignore_malloc_size_of = "shared"] Arc<AtomicBool>),
+    /// Past the limit: nothing of it is painted.
+    After,
+}
+
+impl LineClampPosition {
+    pub fn is_last(&self) -> bool {
+        matches!(self, Self::Last(has_more) if has_more.load(Ordering::Relaxed))
+    }
 }
 
 impl PositioningFragment {
@@ -87,6 +125,22 @@ impl PositioningFragment {
         )
     }
 
+    /// local patch: like [`Self::new_anonymous`] for children that already have
+    /// their place.
+    pub(crate) fn new_with_children(
+        style: ServoArc<ComputedValues>,
+        rect: PhysicalRect<Au>,
+        children: Vec<Fragment>,
+    ) -> Arc<Self> {
+        Self::new_with_base_fragment_info(
+            BaseFragmentInfo::anonymous(),
+            style,
+            rect,
+            children,
+            false, /* is_line_box */
+        )
+    }
+
     pub fn new_empty(
         base_fragment_info: BaseFragmentInfo,
         rect: PhysicalRect<Au>,
@@ -110,6 +164,7 @@ impl PositioningFragment {
             scrollable_overflow_is_up_to_date: AtomicBool::new(false),
             cumulative_parent_content_rect: Default::default(),
             is_line_box,
+            ellipsis: None,
             spatial_tree_node: Default::default(),
         })
     }

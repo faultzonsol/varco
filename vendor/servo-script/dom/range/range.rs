@@ -375,9 +375,11 @@ impl Range {
     }
 
     /// <https://drafts.csswg.org/cssom-view/#dom-range-getclientrects>
-    fn client_rects(&self, cx: &mut JSContext) -> Vec<Rect<Au, CSSPixel>> {
-        // FIXME: For text nodes that are only partially selected, this should return the client
-        // rect of the selected part, not the whole text node.
+    pub(crate) fn client_rects(&self, cx: &mut JSContext) -> Vec<Rect<Au, CSSPixel>> {
+        // local patch: upstream took the boxes of every node that follows the start,
+        // the start's own included, up to the end container. When both ends were the same
+        // element (`range.selectNodeContents(element)`) that was the rest of the document; and
+        // text had no rectangles at all.
         let start = self.start_container();
         let end = self.end_container();
         // > The getClientRects() method, when invoked, must return an empty DOMRectList
@@ -385,36 +387,75 @@ impl Range {
         if !start.is_connected() || !end.is_connected() {
             return vec![];
         }
+        let window = start.owner_window();
+        let start_is_text = start.is::<CharacterData>();
+        let end_is_text = end.is::<CharacterData>();
 
-        // Per the spec, only Text nodes contribute rects when the range is collapsed
-        // (including when the boundary points are identical).
-        if self.collapsed() {
-            if start.is::<CharacterData>() {
-                return start.border_boxes(cx);
-            } else {
-                return vec![];
-            }
+        // > For each Text node selected or partially selected by the range (including when the
+        // > boundary-points are identical), include DOMRect objects for the part selected.
+        if self.collapsed() && !start_is_text {
+            return vec![];
         }
 
+        // The first node after the range's start and the first after its end, in tree order.
+        // Every element between them starts inside the range, so it is contained in it unless
+        // the range ends inside the element.
         let document = start.owner_doc();
-        let nodes: Vec<DomRoot<Node>> = {
-            let unrooted_end = end.as_unrooted(cx.no_gc());
-            start
-                .following_nodes_unrooted(
-                    cx.no_gc(),
-                    document.upcast::<Node>(),
-                    ShadowIncluding::No,
-                )
-                .take_while(|node| *node != *end)
-                .chain(iter::once(unrooted_end))
-                .map(|node| node.as_rooted())
-                .collect()
+        let after = |node: &Node| {
+            node.following_nodes(document.upcast::<Node>(), ShadowIncluding::No)
+                .next_skipping_children()
         };
+        let first = if start_is_text {
+            Some(start.clone())
+        } else {
+            start
+                .children()
+                .nth(self.start_offset() as usize)
+                .or_else(|| after(&start))
+        };
+        let stop = if end_is_text {
+            after(&end)
+        } else {
+            end.children()
+                .nth(self.end_offset() as usize)
+                .or_else(|| after(&end))
+        };
+        let Some(first) = first else {
+            return vec![];
+        };
+        if stop.as_ref() == Some(&first) {
+            return vec![];
+        }
+        let nodes: Vec<DomRoot<Node>> = iter::once(first.clone())
+            .chain(first.following_nodes(document.upcast::<Node>(), ShadowIncluding::No))
+            .take_while(|node| stop.as_ref() != Some(node))
+            .collect();
 
-        nodes
-            .iter()
-            .flat_map(move |node| node.border_boxes(cx))
-            .collect()
+        let mut rects = vec![];
+        let mut contained: Option<DomRoot<Node>> = None;
+        for node in nodes {
+            if let Some(text) = node.downcast::<Text>() {
+                let text = text.upcast::<CharacterData>();
+                let from = if node == start { self.start_offset() } else { 0 };
+                let to = if node == end {
+                    self.end_offset()
+                } else {
+                    text.Length()
+                };
+                rects.extend(window.text_areas_query(cx, text, from, to));
+            } else if node.is::<Element>() &&
+                // > For each element selected by the range, whose parent is not selected by the
+                // > range, include the list of DOMRect objects.
+                contained
+                    .as_ref()
+                    .is_none_or(|ancestor| !ancestor.is_ancestor_of(&node)) &&
+                !node.is_inclusive_ancestor_of(&end)
+            {
+                rects.extend(node.border_boxes(cx));
+                contained = Some(node);
+            }
+        }
+        rects
     }
 
     /// <https://dom.spec.whatwg.org/#concept-range-bp-set>
@@ -1419,9 +1460,13 @@ impl RangeMethods<crate::DomTypeHolder> for Range {
         // Step 3. If all rectangles in list have zero width or height, return the first rectangle in list.
         // Step 4. Otherwise, return a DOMRect object describing the smallest rectangle that includes all
         // of the rectangles in list of which the height or width is not zero.
+        // local patch: step 3 was missing, so a caret's rectangle was always at 0, 0.
+        let first = list.first().copied().unwrap_or_default();
         let bounding_rect = list
             .into_iter()
-            .fold(euclid::Rect::zero(), |acc, rect| acc.union(&rect));
+            .filter(|rect| !rect.is_empty())
+            .reduce(|acc, rect| acc.union(&rect))
+            .unwrap_or(first);
 
         DOMRect::new(
             cx,

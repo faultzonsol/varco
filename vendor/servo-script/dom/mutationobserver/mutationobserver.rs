@@ -34,6 +34,8 @@ pub(crate) struct MutationObserver {
     callback: TracedCallback<MutationCallback>,
     record_queue: DomRefCell<Vec<Dom<MutationRecord>>>,
     node_list: DomRefCell<Vec<Dom<Node>>>,
+    /// local patch: the removed nodes this observer goes on observing until its next call.
+    transient_node_list: DomRefCell<Vec<Dom<Node>>>,
 }
 
 pub(crate) enum Mutation<'a> {
@@ -58,9 +60,14 @@ pub(crate) enum Mutation<'a> {
 pub(crate) struct RegisteredObserver {
     pub(crate) observer: Dom<MutationObserver>,
     options: ObserverOptions,
+    /// local patch: for a [transient registered observer], the node whose registration it
+    /// comes from.
+    ///
+    /// [transient registered observer]: https://dom.spec.whatwg.org/#transient-registered-observer
+    source: Option<Dom<Node>>,
 }
 
-#[derive(JSTraceable, MallocSizeOf)]
+#[derive(Clone, JSTraceable, MallocSizeOf)]
 pub(crate) struct ObserverOptions {
     attribute_old_value: bool,
     attributes: bool,
@@ -70,6 +77,12 @@ pub(crate) struct ObserverOptions {
     subtree: bool,
     #[no_trace]
     attribute_filter: Vec<LocalName>,
+}
+
+impl RegisteredObserver {
+    fn has_source(&self, node: &Node) -> bool {
+        self.source.as_ref().is_some_and(|source| *source == node)
+    }
 }
 
 impl MutationObserver {
@@ -89,6 +102,79 @@ impl MutationObserver {
             callback: callback.to_traced(),
             record_queue: DomRefCell::new(vec![]),
             node_list: DomRefCell::new(vec![]),
+            transient_node_list: DomRefCell::new(vec![]),
+        }
+    }
+
+    /// local patch: step 15 of <https://dom.spec.whatwg.org/#concept-node-remove>. Whoever
+    /// observes `parent` with its subtree goes on observing `node`, just removed from it, until its
+    /// next call. That call is asked for here too, as Firefox does: an observer of attributes alone
+    /// gets no record of the removal, and would observe the node for good.
+    pub(crate) fn observe_removed_node(cx: &mut JSContext, node: &Node, parent: &Node) {
+        if !parent.global().as_window().get_exists_mut_observer() {
+            return;
+        }
+
+        let mut followers = Vec::new();
+        for ancestor in parent.inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::No) {
+            let Some(registered) = ancestor.registered_mutation_observers() else {
+                continue;
+            };
+            for registered in registered.iter().filter(|r| r.options.subtree) {
+                let source = match registered.source {
+                    Some(ref source) => source.as_rooted(),
+                    None => DomRoot::from_ref(&**ancestor),
+                };
+                followers.push((
+                    registered.observer.as_rooted(),
+                    registered.options.clone(),
+                    source,
+                ));
+            }
+        }
+
+        for (observer, options, source) in followers {
+            let mut registered = node.registered_mutation_observers_mut();
+            if registered
+                .iter()
+                .any(|r| r.observer == &*observer && r.has_source(&source))
+            {
+                continue;
+            }
+            registered.push(RegisteredObserver {
+                observer: Dom::from_ref(&observer),
+                options,
+                source: Some(Dom::from_ref(&source)),
+            });
+            drop(registered);
+            observer
+                .transient_node_list
+                .borrow_mut()
+                .push(Dom::from_ref(node));
+            let mutation_observers = ScriptThread::mutation_observers();
+            mutation_observers.add_mutation_observer(&observer);
+            mutation_observers.queue_mutation_observer_microtask(cx);
+        }
+    }
+
+    /// local patch: stop observing the removed nodes, all of them or those that come from
+    /// the registration on `source`.
+    pub(crate) fn forget_removed_nodes(&self, source: Option<&Node>) {
+        let nodes: Vec<DomRoot<Node>> = self
+            .transient_node_list
+            .borrow()
+            .iter()
+            .map(|node| node.as_rooted())
+            .collect();
+        for node in nodes {
+            node.registered_mutation_observers_mut().retain(|r| {
+                r.observer != self ||
+                    r.source.is_none() ||
+                    source.is_some_and(|source| !r.has_source(source))
+            });
+        }
+        if source.is_none() {
+            self.transient_node_list.borrow_mut().clear();
         }
     }
 
@@ -313,13 +399,14 @@ impl MutationObserverMethods<crate::DomTypeHolder> for MutationObserver {
         }
 
         // Step 7
+        // local patch: the transient registered observers that come from this node.
+        self.forget_removed_nodes(Some(target));
         let add_new_observer = {
             let mut replaced = false;
             for registered in &mut *target.registered_mutation_observers_mut() {
-                if registered.observer != self {
+                if registered.observer != self || registered.source.is_some() {
                     continue;
                 }
-                // TODO: remove matching transient registered observers
                 registered.options.attribute_old_value = attribute_old_value;
                 registered.options.attributes = attributes;
                 registered.options.character_data = character_data;
@@ -348,6 +435,7 @@ impl MutationObserverMethods<crate::DomTypeHolder> for MutationObserver {
                     attribute_filter,
                     child_list,
                 },
+                source: None,
             });
 
             self.node_list.borrow_mut().push(Dom::from_ref(target));
@@ -382,6 +470,7 @@ impl MutationObserverMethods<crate::DomTypeHolder> for MutationObserver {
         for node in nodes {
             node.remove_mutation_observer(self);
         }
+        self.forget_removed_nodes(None);
 
         // Step 2
         self.record_queue.borrow_mut().clear();

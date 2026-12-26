@@ -310,6 +310,11 @@ impl AudioNodeMethods<crate::DomTypeHolder> for AudioNode {
                     )));
                 }
             },
+            EventTargetTypeId::AudioNode(AudioNodeTypeId::DynamicsCompressorNode) if value > 2 => {
+                return Err(Error::NotSupported(Some(
+                    "DynamicsCompressorNode channel count cannot be greater than 2".into(),
+                )));
+            },
             EventTargetTypeId::AudioNode(AudioNodeTypeId::PannerNode) if value > 2 => {
                 return Err(Error::NotSupported(Some(
                     "PannerNode channel count cannot be greater than 2".into(),
@@ -374,6 +379,13 @@ impl AudioNodeMethods<crate::DomTypeHolder> for AudioNode {
             {
                 return Err(Error::NotSupported(Some(
                     "PannerNode channel count mode cannot be \"max\"".into(),
+                )));
+            },
+            EventTargetTypeId::AudioNode(AudioNodeTypeId::DynamicsCompressorNode)
+                if value == ChannelCountMode::Max =>
+            {
+                return Err(Error::NotSupported(Some(
+                    "DynamicsCompressorNode channel count mode cannot be \"max\"".into(),
                 )));
             },
             EventTargetTypeId::AudioNode(AudioNodeTypeId::AudioScheduledSourceNode(

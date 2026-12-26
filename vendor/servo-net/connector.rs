@@ -688,5 +688,10 @@ pub fn create_http_client(tls_config: TlsConfig) -> ServoClient {
         // limit controls the maximum idle connections per host, which we still don't want to grow
         // without bound.
         .pool_max_idle_per_host(6)
+        // local patch: hyper's HTTP/2 default caps a response's headers at
+        // 16 KiB and resets the stream past it (PROTOCOL_ERROR); some sites
+        // send ~19 KiB (CSP, origin trials, cookies) and failed to load.
+        // Chrome allows 256 KiB.
+        .http2_max_header_list_size(256 * 1024)
         .build(InstrumentedConnector::from(connector))
 }

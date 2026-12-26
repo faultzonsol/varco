@@ -20,12 +20,17 @@ use script_bindings::reflector::reflect_dom_object;
 use servo_base::cross_process_instant::CrossProcessInstant;
 use time::Duration;
 
+use super::eventcounts::EventCounts;
 use super::performanceentry::{EntryType, PerformanceEntry};
+use super::performanceeventtiming::{
+    EventTimingState, PerformanceEventTiming, event_timing_entry, first_input_entry,
+};
 use super::performancemark::PerformanceMark;
 use super::performancemeasure::PerformanceMeasure;
 use super::performancenavigation::PerformanceNavigation;
 use super::performanceobserver::PerformanceObserver as DOMPerformanceObserver;
 use crate::dom::PERFORMANCE_TIMING_ATTRIBUTES;
+use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
 use crate::dom::bindings::codegen::Bindings::PerformanceBinding::{
     DOMHighResTimeStamp, PerformanceMethods,
 };
@@ -35,11 +40,13 @@ use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::num::Finite;
 use crate::dom::bindings::refcounted::Trusted;
 use crate::dom::bindings::reflector::DomGlobal;
-use crate::dom::bindings::root::{AsHandleValue, Dom, DomRoot};
+use crate::dom::bindings::root::{AsHandleValue, Dom, DomRoot, MutNullableDom};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::bindings::structuredclone;
+use crate::dom::event::Event;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
+use crate::dom::node::Node;
 use crate::dom::performance::performancetiming::PerformanceTiming;
 use crate::dom::window::Window;
 
@@ -111,12 +118,28 @@ impl PerformanceEntryList {
     }
 }
 
+/// local patch: without the entries that only an observer gives.
+fn in_the_timeline(mut entries: Vec<DomRoot<PerformanceEntry>>) -> Vec<DomRoot<PerformanceEntry>> {
+    entries.retain(|entry| entry.entry_type().is_in_the_timeline());
+    entries
+}
+
 #[derive(JSTraceable, MallocSizeOf)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 struct PerformanceObserver {
     observer: Dom<DOMPerformanceObserver>,
     entry_types: Vec<EntryType>,
+    /// local patch: the shortest event it hears of, in milliseconds.
+    /// <https://w3c.github.io/event-timing/#should-add-performanceeventtiming>
+    event_duration_threshold: f64,
 }
+
+/// The shortest event that is kept for a page that has not asked for shorter ones, in ms.
+const EVENT_DURATION_THRESHOLD: f64 = 104.;
+
+/// How many events are kept for an observer still to come.
+/// <https://w3c.github.io/timing-entrytypes-registry/#registry>
+const EVENT_BUFFER_SIZE: usize = 150;
 
 #[dom_struct]
 pub(crate) struct Performance {
@@ -145,6 +168,9 @@ pub(crate) struct Performance {
     navigation_entry_queued: Cell<bool>,
     timing: Dom<PerformanceTiming>,
     navigation: Dom<PerformanceNavigation>,
+    /// local patch: the events of the window's input, and how long they took.
+    event_timing: DomRefCell<EventTimingState>,
+    event_counts: MutNullableDom<EventCounts>,
 }
 
 impl Performance {
@@ -167,6 +193,8 @@ impl Performance {
             navigation_entry_queued: Cell::new(false),
             timing: Dom::from_ref(timing),
             navigation: Dom::from_ref(navigation),
+            event_timing: DomRefCell::new(EventTimingState::new()),
+            event_counts: MutNullableDom::new(None),
         }
     }
 
@@ -229,11 +257,15 @@ impl Performance {
         match observers.iter().position(|o| *o.observer == *observer) {
             // If the observer is already in the list, we only update the observed
             // entry types.
-            Some(p) => observers[p].entry_types = entry_types,
+            Some(p) => {
+                observers[p].entry_types = entry_types;
+                observers[p].event_duration_threshold = EVENT_DURATION_THRESHOLD;
+            },
             // Otherwise, we create and insert the new PerformanceObserver.
             None => observers.push(PerformanceObserver {
                 observer: Dom::from_ref(observer),
                 entry_types,
+                event_duration_threshold: EVENT_DURATION_THRESHOLD,
             }),
         };
     }
@@ -243,7 +275,11 @@ impl Performance {
         observer: &DOMPerformanceObserver,
         entry_type: EntryType,
         buffered: bool,
+        duration_threshold: Option<f64>,
     ) {
+        // <https://w3c.github.io/event-timing/#should-add-performanceeventtiming>
+        let event_duration_threshold =
+            duration_threshold.map_or(EVENT_DURATION_THRESHOLD, |threshold| threshold.max(16.));
         if buffered {
             let buffer = self.buffer.borrow();
             let new_entries = buffer.get_entries_by_name_and_type(None, Some(entry_type));
@@ -276,11 +312,15 @@ impl Performance {
                 if !observers[p].entry_types.contains(&entry_type) {
                     observers[p].entry_types.push(entry_type)
                 }
+                if entry_type == EntryType::Event {
+                    observers[p].event_duration_threshold = event_duration_threshold;
+                }
             },
             // Otherwise, we create and insert the new PerformanceObserver.
             None => observers.push(PerformanceObserver {
                 observer: Dom::from_ref(observer),
                 entry_types: vec![entry_type],
+                event_duration_threshold,
             }),
         };
     }
@@ -347,6 +387,77 @@ impl Performance {
 
         // Steps 5-6.
         self.queue_observer_notification_task();
+    }
+
+    /// An event is about to be dispatched: the entry that [`Self::end_event`] completes.
+    /// local patch.
+    pub(crate) fn begin_event(
+        &self,
+        cx: &mut JSContext,
+        event: &Event,
+    ) -> DomRoot<PerformanceEventTiming> {
+        let global = self.global();
+        let entry = event_timing_entry(cx, &global, event);
+        self.EventCounts(cx).add(&event.Type().str());
+        self.event_timing.borrow_mut().begin(event, &entry);
+        entry
+    }
+
+    pub(crate) fn end_event(&self, entry: &PerformanceEventTiming, target: Option<&Node>) {
+        self.event_timing.borrow_mut().end(entry, target);
+    }
+
+    /// The page was drawn, or had nothing to draw: the events before this are complete.
+    /// <https://w3c.github.io/event-timing/#flush-event-timing-entries>
+    /// local patch.
+    pub(crate) fn flush_events(&self, cx: &mut JSContext, reset: bool) {
+        if !reset && !self.event_timing.borrow().has_pending() {
+            return;
+        }
+        let ready = {
+            let mut events = self.event_timing.borrow_mut();
+            if reset {
+                events.reset();
+            }
+            events.take_ready(CrossProcessInstant::now(), !reset)
+        };
+        for entry in ready {
+            if self.event_timing.borrow_mut().is_first_input(&entry) {
+                let global = self.global();
+                let first = first_input_entry(cx, &global, &entry);
+                self.queue_entry(first.upcast());
+            }
+            if entry.duration() >= 16. {
+                self.queue_event_entry(&entry);
+            }
+        }
+    }
+
+    /// <https://w3c.github.io/event-timing/#should-add-performanceeventtiming>
+    fn queue_event_entry(&self, entry: &PerformanceEventTiming) {
+        let duration = entry.duration();
+        let mut heard = false;
+        for observer in self.observers.borrow().iter().filter(|observer| {
+            observer.entry_types.contains(&EntryType::Event) &&
+                duration >= observer.event_duration_threshold
+        }) {
+            observer.observer.queue_entry(entry.upcast());
+            heard = true;
+        }
+        if duration >= EVENT_DURATION_THRESHOLD {
+            let mut buffer = self.buffer.borrow_mut();
+            let kept = buffer
+                .entries
+                .iter()
+                .filter(|other| other.entry_type() == EntryType::Event)
+                .count();
+            if kept < EVENT_BUFFER_SIZE {
+                buffer.entries.push(Dom::from_ref(entry.upcast()));
+            }
+        }
+        if heard {
+            self.queue_observer_notification_task();
+        }
     }
 
     /// Add the current document's navigation timing entry to the performance
@@ -607,6 +718,19 @@ impl Performance {
 }
 
 impl PerformanceMethods<crate::DomTypeHolder> for Performance {
+    /// <https://w3c.github.io/event-timing/#dom-performance-eventcounts>
+    fn EventCounts(&self, cx: &mut JSContext) -> DomRoot<EventCounts> {
+        self.event_counts.or_init(|| {
+            let global = self.global();
+            EventCounts::new(cx, &global)
+        })
+    }
+
+    /// <https://w3c.github.io/event-timing/#dom-performance-interactioncount>
+    fn InteractionCount(&self) -> u64 {
+        self.event_timing.borrow().interaction_count()
+    }
+
     /// <https://w3c.github.io/navigation-timing/#dom-performance-timing>
     fn Timing(&self) -> DomRoot<PerformanceTiming> {
         DomRoot::from_ref(&*self.timing)
@@ -624,16 +748,22 @@ impl PerformanceMethods<crate::DomTypeHolder> for Performance {
 
     /// <https://www.w3.org/TR/hr-time-2/#dom-performance-timeorigin>
     fn TimeOrigin(&self) -> DOMHighResTimeStamp {
-        (self.time_origin - CrossProcessInstant::epoch()).to_dom_high_res_time_stamp()
+        // local patch: milliseconds since 1970, as the spec says
+        // and every browser gives; upstream counted from the monotonic
+        // clock's zero (the machine's boot), so `timeOrigin + now()` was
+        // nowhere near `Date.now()`.
+        Finite::wrap((unix_millis(self.time_origin) * 100.).floor() / 100.)
     }
 
     /// <https://www.w3.org/TR/performance-timeline-2/#dom-performance-getentries>
     fn GetEntries(&self) -> Vec<DomRoot<PerformanceEntry>> {
         // > Returns a PerformanceEntryList object returned by the filter buffer map by name and type
         // > algorithm with name and type set to null.
-        self.buffer
-            .borrow()
-            .get_entries_by_name_and_type(None, None)
+        in_the_timeline(
+            self.buffer
+                .borrow()
+                .get_entries_by_name_and_type(None, None),
+        )
     }
 
     /// <https://www.w3.org/TR/performance-timeline-2/#dom-performance-getentriesbytype>
@@ -641,9 +771,11 @@ impl PerformanceMethods<crate::DomTypeHolder> for Performance {
         let Ok(entry_type) = EntryType::try_from(&*entry_type.str()) else {
             return Vec::new();
         };
-        self.buffer
-            .borrow()
-            .get_entries_by_name_and_type(None, Some(entry_type))
+        in_the_timeline(
+            self.buffer
+                .borrow()
+                .get_entries_by_name_and_type(None, Some(entry_type)),
+        )
     }
 
     /// <https://www.w3.org/TR/performance-timeline-2/#dom-performance-getentriesbyname>
@@ -661,9 +793,11 @@ impl PerformanceMethods<crate::DomTypeHolder> for Performance {
             },
             None => None,
         };
-        self.buffer
-            .borrow()
-            .get_entries_by_name_and_type(Some(name), entry_type)
+        in_the_timeline(
+            self.buffer
+                .borrow()
+                .get_entries_by_name_and_type(Some(name), entry_type),
+        )
     }
 
     /// <https://w3c.github.io/user-timing/#dom-performance-mark>
@@ -883,18 +1017,32 @@ impl PerformanceMethods<crate::DomTypeHolder> for Performance {
     );
 }
 
+/// local patch: when `instant` was, in milliseconds since 1970: the
+/// monotonic clock (Servo's instants) plus its distance from the wall clock,
+/// taken once so that the same instant always gives the same time.
+pub(crate) fn unix_millis(instant: CrossProcessInstant) -> f64 {
+    static OFFSET: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    let since_zero = |i: CrossProcessInstant| (i - CrossProcessInstant::epoch()).as_seconds_f64() * 1000.;
+    let offset = OFFSET.get_or_init(|| {
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0., |d| d.as_secs_f64() * 1000.);
+        wall - since_zero(CrossProcessInstant::now())
+    });
+    offset + since_zero(instant)
+}
+
 pub(crate) trait ToDOMHighResTimeStamp {
     fn to_dom_high_res_time_stamp(&self) -> DOMHighResTimeStamp;
 }
 
 impl ToDOMHighResTimeStamp for Duration {
     fn to_dom_high_res_time_stamp(&self) -> DOMHighResTimeStamp {
-        // https://www.w3.org/TR/hr-time-2/#clock-resolution
-        // We need a granularity no finer than 5 microseconds. 5 microseconds isn't an
-        // exactly representable f64 so WPT tests might occasionally corner-case on
-        // rounding.  web-platform-tests/wpt#21526 wants us to use an integer number of
-        // microseconds; the next divisor of milliseconds up from 5 microseconds is 10.
-        let microseconds_rounded = (self.whole_microseconds() as f64 / 10.).floor() * 10.;
+        // https://w3c.github.io/hr-time/#dfn-coarsen-time
+        // local patch: no finer than 100 microseconds, unless the page is
+        // isolated from other origins, and none is here (`crossOriginIsolated`). Upstream
+        // follows an older text, with 10.
+        let microseconds_rounded = (self.whole_microseconds() as f64 / 100.).floor() * 100.;
         Finite::wrap(microseconds_rounded / 1000.)
     }
 }

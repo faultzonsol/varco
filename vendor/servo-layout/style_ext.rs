@@ -31,7 +31,7 @@ use style::values::generics::box_::Perspective;
 use style::values::generics::position::{GenericAspectRatio, PreferredRatio};
 use style::values::generics::transform::{GenericRotate, GenericScale, GenericTranslate};
 use style::values::specified::align::AlignFlags;
-use style::values::specified::{Overflow, WillChangeBits, box_ as stylo};
+use style::values::specified::{ContentVisibility, Overflow, WillChangeBits, box_ as stylo};
 use unicode_bidi::Level;
 use webrender_api as wr;
 use webrender_api::units::LayoutTransform;
@@ -355,6 +355,7 @@ pub(crate) trait ComputedValuesExt {
     fn z_index_applies(&self, fragment_flags: FragmentFlags) -> bool;
     fn effective_z_index(&self, fragment_flags: FragmentFlags) -> i32;
     fn effective_overflow(&self, fragment_flags: FragmentFlags) -> AxesOverflow;
+    fn containment(&self, fragment_flags: FragmentFlags) -> stylo::Contain;
     fn used_transform_style(&self, fragment_flags: FragmentFlags) -> ComputedTransformStyle;
     fn establishes_block_formatting_context(&self, fragment_flags: FragmentFlags) -> bool;
     fn establishes_stacking_context(&self, fragment_flags: FragmentFlags) -> bool;
@@ -693,7 +694,72 @@ impl ComputedValuesExt for ComputedValues {
             return AxesOverflow::default();
         }
 
+        // local patch: <https://drafts.csswg.org/css-contain/#containment-paint>
+        // > The contents of the element including any ink or scrollable overflow must be
+        // > clipped to the overflow clip edge of the paint containment box.
+        if self
+            .containment(fragment_flags)
+            .intersects(stylo::Contain::PAINT)
+        {
+            for axis in [&mut overflow.x, &mut overflow.y] {
+                if *axis == Overflow::Visible {
+                    *axis = Overflow::Clip;
+                }
+            }
+        }
+
         overflow
+    }
+
+    /// local patch: the ways in which the box is contained, by `contain` and by
+    /// `container-type`.
+    fn containment(&self, fragment_flags: FragmentFlags) -> stylo::Contain {
+        let box_style = self.get_box();
+        let mut contain = box_style.contain;
+        // <https://drafts.csswg.org/css-conditional-5/#container-type>
+        if box_style
+            .container_type
+            .intersects(stylo::ContainerType::SIZE)
+        {
+            contain.insert(stylo::Contain::SIZE);
+        } else if box_style
+            .container_type
+            .intersects(stylo::ContainerType::INLINE_SIZE)
+        {
+            contain.insert(stylo::Contain::INLINE_SIZE);
+        }
+        // local patch: <https://drafts.csswg.org/css-contain/#content-visibility>
+        // With `auto` what is off the screen is laid out and painted all the same.
+        match box_style.content_visibility {
+            ContentVisibility::Visible => {},
+            ContentVisibility::Auto => {
+                contain.insert(stylo::Contain::LAYOUT | stylo::Contain::PAINT | stylo::Contain::STYLE)
+            },
+            ContentVisibility::Hidden => contain.insert(
+                stylo::Contain::LAYOUT |
+                    stylo::Contain::PAINT |
+                    stylo::Contain::STYLE |
+                    stylo::Contain::SIZE,
+            ),
+        }
+        if contain.is_empty() || self.is_inline_box(fragment_flags) {
+            return stylo::Contain::empty();
+        }
+
+        match box_style.display.inside() {
+            stylo::DisplayInside::TableColumn |
+            stylo::DisplayInside::TableColumnGroup |
+            stylo::DisplayInside::TableRow |
+            stylo::DisplayInside::TableRowGroup |
+            stylo::DisplayInside::TableHeaderGroup |
+            stylo::DisplayInside::TableFooterGroup => return stylo::Contain::empty(),
+            // Tables and their cells are sized by their contents all the same.
+            stylo::DisplayInside::Table | stylo::DisplayInside::TableCell => {
+                contain.remove(stylo::Contain::SIZE);
+            },
+            _ => {},
+        }
+        contain
     }
 
     /// Get the used `transform-style` value according to the the rules in
@@ -751,6 +817,13 @@ impl ComputedValuesExt for ComputedValues {
             return true;
         }
 
+        // local patch: <https://html.spec.whatwg.org/multipage/#the-fieldset-and-legend-elements>
+        if fragment_flags
+            .intersects(FragmentFlags::IS_FIELDSET | FragmentFlags::IS_LEGEND_OF_FIELDSET)
+        {
+            return true;
+        }
+
         if self.get_column().is_multicol() {
             return true;
         }
@@ -768,8 +841,20 @@ impl ComputedValuesExt for ComputedValues {
             return true;
         }
 
-        // TODO: We need to handle CSS Contain here.
-        false
+        // local patch: layout and paint containment, and
+        // <https://drafts.csswg.org/css-conditional-5/#container-type>:
+        // > the principal box establishes an independent formatting context
+        if self
+            .containment(fragment_flags)
+            .intersects(stylo::Contain::all())
+        {
+            // `contain: size` alone should not, but only such boxes are sized as if they
+            // were empty (formatting_contexts.rs).
+            return true;
+        }
+        self.get_box()
+            .container_type
+            .intersects(stylo::ContainerType::SIZE | stylo::ContainerType::INLINE_SIZE)
     }
 
     /// Whether or not the `overflow` value of this style establishes a scroll container.
@@ -885,6 +970,20 @@ impl ComputedValuesExt for ComputedValues {
             return true;
         }
 
+        // local patch: from <https://drafts.fxtf.org/css-masking/#the-mask-image>
+        // > A computed value of other than none results in the creation of a stacking
+        // > context. (The mask is painted as a clip on that stacking context, see
+        // > display_list/mask.rs.)
+        if self
+            .get_svg()
+            .mask_image
+            .0
+            .iter()
+            .any(|image| !matches!(image, style::values::computed::Image::None))
+        {
+            return true;
+        }
+
         // From <https://www.w3.org/TR/compositing-1/#isolation>
         // > For CSS, setting `isolation` to `isolate` will turn the element into a stacking context.
         // Note `will-change: isolation` is handled above by `STACKING_CONTEXT_UNCONDITIONAL`.
@@ -906,8 +1005,9 @@ impl ComputedValuesExt for ComputedValues {
             return true;
         }
 
-        // TODO: We need to handle CSS Contain here.
-        false
+        // local patch: <https://drafts.csswg.org/css-contain/#containment-layout>
+        self.containment(fragment_flags)
+            .intersects(stylo::Contain::LAYOUT | stylo::Contain::PAINT)
     }
 
     /// Returns true if this style establishes a containing block for absolute
@@ -1003,8 +1103,11 @@ impl ComputedValuesExt for ComputedValues {
             return true;
         }
 
-        // TODO: We need to handle CSS Contain here.
-        false
+        // local patch: <https://drafts.csswg.org/css-contain/#containment-layout>
+        // > The box establishes an absolute positioning containing block and a fixed
+        // > positioning containing block.
+        self.containment(fragment_flags)
+            .intersects(stylo::Contain::LAYOUT | stylo::Contain::PAINT)
     }
 
     /// Return true if this style indicates that a box should be in the top layer.
@@ -1451,6 +1554,10 @@ impl From<stylo::Display> for Display {
             stylo::DisplayInside::Flex => DisplayInside::Flex,
             stylo::DisplayInside::Grid => DisplayInside::Grid,
             stylo::DisplayInside::Table => DisplayInside::Table,
+            // The style adjuster turns it into a flow-root already.
+            stylo::DisplayInside::WebkitBox => DisplayInside::FlowRoot {
+                is_list_item: packed.is_list_item(),
+            },
 
             // These should not be values of DisplayInside, but oh well
             stylo::DisplayInside::None => return Display::None,
@@ -1469,8 +1576,7 @@ impl From<stylo::Display> for Display {
             stylo::DisplayInside::RubyBase |
             stylo::DisplayInside::RubyBaseContainer |
             stylo::DisplayInside::RubyText |
-            stylo::DisplayInside::RubyTextContainer |
-            stylo::DisplayInside::WebkitBox => {
+            stylo::DisplayInside::RubyTextContainer => {
                 unreachable!("Should be disabled behind a pref")
             },
         };

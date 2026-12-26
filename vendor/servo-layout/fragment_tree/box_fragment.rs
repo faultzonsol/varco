@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use app_units::{Au, MAX_AU, MIN_AU};
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
@@ -20,6 +21,8 @@ use style::computed_values::border_collapse::T as BorderCollapse;
 use style::computed_values::overflow_x::T as ComputedOverflow;
 use style::logical_geometry::WritingMode;
 use style::properties::ComputedValues;
+use style::values::computed::Resize;
+use style::values::specified::box_::Contain;
 
 use super::{BaseFragment, BaseFragmentInfo, CollapsedBlockMargins, Fragment, FragmentFlags};
 use crate::SharedStyle;
@@ -28,7 +31,7 @@ use crate::formatting_contexts::Baselines;
 use crate::fragment_tree::debug::{PrintableRect, PrintableSides};
 use crate::fragment_tree::{CumulativeContentRectCalculation, FragmentChildren};
 use crate::geom::{
-    AuOrAuto, LogicalSides, LogicalVec2, PhysicalPoint, PhysicalRect, PhysicalSides,
+    AuOrAuto, LogicalSides, LogicalVec2, PhysicalPoint, PhysicalRect, PhysicalSides, PhysicalSize,
     SyncPhysicalRectAu,
 };
 use crate::style_ext::{ComputedValuesExt, PaddingBorderMargin};
@@ -58,6 +61,9 @@ pub(crate) struct ExtraBackground {
 #[derive(Clone, Debug, MallocSizeOf)]
 pub(crate) enum SpecificLayoutInfo {
     Grid(Box<SpecificTaffyGridInfo>),
+    /// local patch: the gaps between the columns of a box, from its contents'
+    /// origin: `column-rule` is painted there.
+    Columns(Vec<PhysicalRect<Au>>),
     TableCellWithCollapsedBorders,
     TableGridWithCollapsedBorders(Box<SpecificTableGridInfo>),
     TableWrapper,
@@ -76,8 +82,27 @@ pub(crate) struct BlockLevelLayoutInfo {
     pub block_margins_collapsed_with_children: CollapsedBlockMargins,
 }
 
+/// local patch: one of the fragments of an inline box broken over
+/// lines. With `box-decoration-break: slice` they are pieces of one box, and the
+/// background is laid out in the whole of it: the icon at the end of a link on
+/// two lines is at the end of the second only. The same for a box cut in columns,
+/// whose pieces follow each other from top to bottom.
+#[derive(Clone, MallocSizeOf)]
+pub(crate) struct InlineSlice {
+    /// The physical border, padding and content sizes of every piece, in order,
+    /// the same list for all of them.
+    #[ignore_malloc_size_of = "Shared with the other pieces"]
+    pub pieces: Arc<AtomicRefCell<Vec<[PhysicalSize<Au>; 3]>>>,
+    pub index: usize,
+    pub writing_mode: WritingMode,
+}
+
 #[derive(Clone, Default, MallocSizeOf)]
 pub(crate) struct BoxFragmentRareData {
+    /// local patch: set for an inline box with a background image and for the
+    /// fragments of a box cut in columns.
+    pub(crate) inline_slice: Option<InlineSlice>,
+
     /// The resolved box insets if this box is `position: sticky`. These are calculated
     /// during `StackingContextTree` construction because they rely on the size of the
     /// scroll container.
@@ -93,6 +118,20 @@ pub(crate) struct BoxFragmentRareData {
     /// If the associated [`BoxFragment`] establishes a spatial node via CSS this holds the
     /// [`ScrollTreeNodeId`] for the generated node set during stacking context tree construction.
     pub generated_scroll_tree_node_id: Option<ScrollTreeNodeId>,
+
+    /// local patch: when the box was last given another transform without
+    /// being laid out again.
+    #[ignore_malloc_size_of = "an Instant has no heap"]
+    pub last_move: Option<Instant>,
+
+    /// It moves again and again: its reference frame has a key.
+    pub moves: bool,
+
+    /// That reference frame, in the current `StackingContextTree`.
+    pub moving_frame: Option<ScrollTreeNodeId>,
+
+    /// The box was given another opacity: the number its own has a key by.
+    pub moving_opacity: Option<u64>,
 }
 
 impl BoxFragmentRareData {
@@ -102,10 +141,15 @@ impl BoxFragmentRareData {
         specific_layout_info
             .map(|info| {
                 OnceBox::with_value(Box::new(AtomicRefCell::new(BoxFragmentRareData {
+                    inline_slice: None,
                     resolved_sticky_insets: None,
                     specific_layout_info: Some(info),
                     generated_clip_id: None,
                     generated_scroll_tree_node_id: None,
+                    last_move: None,
+                    moves: false,
+                    moving_frame: None,
+                    moving_opacity: None,
                 })))
             })
             .unwrap_or_default()
@@ -268,6 +312,80 @@ impl BoxFragment {
         }
     }
 
+    /// local patch: this box cut in columns: a fragment for each of `parts`, which
+    /// have the content rect, the children, and whether the box starts and ends there.
+    /// <https://drafts.csswg.org/css-break/#break-decoration>
+    pub(crate) fn cut_in_columns(
+        &self,
+        parts: Vec<(PhysicalRect<Au>, Vec<Fragment>, bool, bool)>,
+    ) -> Vec<Self> {
+        let pieces = Arc::new(AtomicRefCell::new(Vec::with_capacity(parts.len())));
+        parts
+            .into_iter()
+            .enumerate()
+            .map(|(index, (content_rect, children, starts, ends))| {
+                let mut sides = self.sides;
+                if !starts {
+                    sides.padding.top = Au::zero();
+                    sides.border.top = Au::zero();
+                    sides.margin.top = Au::zero();
+                }
+                if !ends {
+                    sides.padding.bottom = Au::zero();
+                    sides.border.bottom = Au::zero();
+                    sides.margin.bottom = Au::zero();
+                }
+                let info = BaseFragmentInfo {
+                    tag: self.base.tag,
+                    flags: self.base.flags,
+                };
+                let specific_layout_info = self.specific_layout_info().map(|info| info.clone());
+                let part = Self {
+                    base: BaseFragment::new(info, content_rect),
+                    style: self.style.clone(),
+                    children,
+                    cumulative_parent_content_rect: Default::default(),
+                    sides,
+                    baselines: if starts {
+                        self.baselines
+                    } else {
+                        Baselines::default()
+                    },
+                    scrollable_overflow: Default::default(),
+                    scrollable_overflow_is_up_to_date: AtomicBool::new(false),
+                    background_mode: self.background_mode.clone(),
+                    rare_data: BoxFragmentRareData::new(specific_layout_info),
+                    block_level_layout_info: self.block_level_layout_info.clone(),
+                    spatial_tree_node: Default::default(),
+                };
+                pieces.borrow_mut().push([
+                    part.border_rect().size,
+                    part.padding_rect().size,
+                    part.content_rect().size,
+                ]);
+                part.ensure_rare_data().inline_slice = Some(InlineSlice {
+                    pieces: pieces.clone(),
+                    index,
+                    writing_mode: WritingMode::VERTICAL,
+                });
+                part
+            })
+            .collect()
+    }
+
+    /// local patch: whether a box cut in columns starts and ends in this fragment.
+    pub(crate) fn starts_and_ends_here(&self) -> (bool, bool) {
+        self.rare_data
+            .get()
+            .and_then(|rare_data| {
+                let rare_data = rare_data.borrow();
+                let slice = rare_data.inline_slice.as_ref()?;
+                (!slice.writing_mode.is_horizontal())
+                    .then(|| (slice.index == 0, slice.index + 1 == slice.pieces.borrow().len()))
+            })
+            .unwrap_or((true, true))
+    }
+
     pub(crate) fn with_baselines(mut self, baselines: Baselines) -> Self {
         self.baselines = baselines;
         self
@@ -288,6 +406,13 @@ impl BoxFragment {
     /// If they are not compatible, [`Baselines::default()`] is returned.
     pub(crate) fn baselines(&self, writing_mode: WritingMode) -> Baselines {
         let style = self.style();
+        // local patch: <https://drafts.csswg.org/css-contain/#containment-layout>
+        // > For the purpose of the vertical-align property … the containment box is treated as
+        // > having no baseline.
+        if style.get_box().contain.contains(Contain::LAYOUT) {
+            return Baselines::default();
+        }
+
         let mut baselines = if writing_mode.is_horizontal() == style.writing_mode.is_horizontal() {
             self.baselines
         } else {
@@ -305,7 +430,16 @@ impl BoxFragment {
         //
         // This applies even if there is no baseline set, so we unconditionally set the value here
         // and ignore anything that is set via [`Self::with_baselines`].
-        if style.establishes_scroll_container(self.base.flags) {
+        //
+        // local patch: a text field is one only here, to scroll what is typed in it:
+        // its baseline is that of its text. And so it is for a button with an `overflow` of its
+        // own, in every browser.
+        if style.establishes_scroll_container(self.base.flags) &&
+            !self
+                .base
+                .flags
+                .intersects(FragmentFlags::IS_INPUT_ELEMENT | FragmentFlags::IS_BUTTON)
+        {
             let content_rect_size =
                 LogicalVec2::from_physical_size(&self.content_rect().size, writing_mode);
             let padding = LogicalSides::from_physical(&self.sides.padding, writing_mode);
@@ -314,6 +448,15 @@ impl BoxFragment {
             baselines.last = Some(
                 content_rect_size.block + padding.block_end + border.block_end + margin.block_end,
             )
+        }
+
+        // local patch: a button without text, as a color field, sits on the line with the
+        // end of its content, not with that of its margin, as in Firefox.
+        if self.base.flags.contains(FragmentFlags::IS_BUTTON) && baselines.last.is_none() {
+            let content_rect_size =
+                LogicalVec2::from_physical_size(&self.content_rect().size, writing_mode);
+            baselines.first = Some(content_rect_size.block);
+            baselines.last = Some(content_rect_size.block);
         }
         baselines
     }
@@ -333,6 +476,24 @@ impl BoxFragment {
         self.rare_data.get_or_init(Default::default).borrow_mut()
     }
 
+    /// local patch.
+    pub(crate) fn has_same_border_and_padding(&self, other: &Self) -> bool {
+        self.sides.border == other.sides.border && self.sides.padding == other.sides.padding
+    }
+
+    /// local patch: whether the style and the size say all there is to paint of
+    /// this box, as they do not for tables and for inline boxes on more lines.
+    pub(crate) fn is_painted_from_its_style(&self) -> bool {
+        self.rare_data.get().is_none_or(|rare_data| {
+            let rare_data = rare_data.borrow();
+            rare_data.inline_slice.is_none() &&
+                matches!(
+                    rare_data.specific_layout_info,
+                    None | Some(SpecificLayoutInfo::Grid(..))
+                )
+        })
+    }
+
     pub(crate) fn specific_layout_info(&self) -> Option<AtomicRef<'_, SpecificLayoutInfo>> {
         let rare_data = self.rare_data.get()?.borrow();
 
@@ -347,7 +508,22 @@ impl BoxFragment {
             rare_data.generated_clip_id = None;
             rare_data.generated_scroll_tree_node_id = None;
             rare_data.resolved_sticky_insets = None;
+            rare_data.moving_frame = None;
         }
+    }
+
+    pub(crate) fn moves(&self) -> bool {
+        self.rare_data
+            .get()
+            .is_some_and(|rare_data| rare_data.borrow().moves)
+    }
+
+    pub(crate) fn moving_frame(&self) -> Option<ScrollTreeNodeId> {
+        self.rare_data.get()?.borrow().moving_frame
+    }
+
+    pub(crate) fn moving_opacity(&self) -> Option<u64> {
+        self.rare_data.get()?.borrow().moving_opacity
     }
 
     pub(crate) fn resolved_sticky_insets(
@@ -477,6 +653,34 @@ impl BoxFragment {
 
     pub(crate) fn padding_border_margin(&self) -> PhysicalSides<Au> {
         self.sides.padding + self.sides.border + self.sides.margin
+    }
+
+    /// local patch: the border box of the title of a `<fieldset>`, where flow layout put
+    /// it on the border (`place_fragment()` in flow/mod.rs), in the space of this box.
+    pub(crate) fn legend_rect(&self) -> Option<PhysicalRect<Au>> {
+        if !self.base.flags.contains(FragmentFlags::IS_FIELDSET) {
+            return None;
+        }
+        let legend = self
+            .children
+            .iter()
+            .find(|child| {
+                !matches!(
+                    child,
+                    Fragment::Float(..) | Fragment::AbsoluteOrFixedPositionedPlaceholder(..)
+                )
+            })?
+            .retrieve_box_fragment()?;
+        (legend
+            .base
+            .flags
+            .contains(FragmentFlags::IS_LEGEND_OF_FIELDSET) &&
+            legend.block_level_layout_info.is_some())
+        .then(|| {
+            legend
+                .border_rect()
+                .translate(self.content_rect().origin.to_vector())
+        })
     }
 
     pub(crate) fn is_root_element(&self) -> bool {
@@ -848,5 +1052,12 @@ impl<'a> BoxFragmentWithStyle<'a> {
         let style = self.style();
         let outline = style.get_outline();
         !outline.outline_style.none_or_hidden() && !outline.outline_width.0.is_zero()
+    }
+
+    /// Whether its corner can be dragged (local patch).
+    pub(crate) fn has_resize_handle(&self) -> bool {
+        let style = self.style();
+        style.get_box().resize != Resize::None &&
+            style.effective_overflow(self.base.flags).x != ComputedOverflow::Visible
     }
 }

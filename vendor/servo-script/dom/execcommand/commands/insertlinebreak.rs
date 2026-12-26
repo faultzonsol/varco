@@ -28,6 +28,16 @@ pub(crate) fn execute_insert_line_break_command(
     document: &Document,
     selection: &Selection,
 ) -> bool {
+    insert_line_break(cx, document, selection, true)
+}
+
+/// local patch: `is_last` unless text comes after it, and the line is not to be padded.
+pub(crate) fn insert_line_break(
+    cx: &mut JSContext,
+    document: &Document,
+    selection: &Selection,
+    is_last: bool,
+) -> bool {
     // Step 1. Delete the selection, with strip wrappers false.
     selection.delete_the_selection(
         cx,
@@ -164,7 +174,7 @@ pub(crate) fn execute_insert_line_break_command(
 
     // Step 10. If br is a collapsed line break, call createElement("br") on the context object and
     //          let extra br be the result, then call insertNode(extra br) on the active range.
-    if newline_node.is_collapsed_line_break(cx) {
+    if is_last && newline_node.is_collapsed_line_break(cx) {
         // Same as above at step 7, we insert a newline character when appropriate
         let extra_newline_node = if has_preformatted_styling {
             DomRoot::upcast(document.CreateTextNode(cx, DOMString::from_static("\n")))

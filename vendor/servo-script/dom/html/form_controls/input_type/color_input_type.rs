@@ -18,6 +18,8 @@ use style_traits::{ParsingMode, ToCss};
 
 use crate::css::css::{ANONYMOUS_CONTENT_URL_DATA, parser_context_for_document};
 use crate::dom::bindings::inheritance::Castable;
+use crate::dom::bindings::refcounted::Trusted;
+use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::str::{DOMString, FromInputValueString};
 use crate::dom::document::Document;
 use crate::dom::document_embedder_controls::ControlElement;
@@ -26,7 +28,9 @@ use crate::dom::element::{AttributeMutation, Element};
 use crate::dom::event::Event;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
-use crate::dom::html::form_controls::input_type::{SpecificInputActivationType, SpecificInputType};
+use crate::dom::html::form_controls::input_type::{
+    SpecificInputActivationType, SpecificInputType, ValueChangeEvents,
+};
 use crate::dom::htmlformelement::HTMLFormElement;
 use crate::dom::input_type::text_input_widget::TextInputWidget;
 use crate::dom::node::{Node, NodeTraits, UnbindContext};
@@ -37,27 +41,37 @@ use crate::dom::shadowroot::ua_shadowroot::{SpecificShadowTree, UAShadowRoot};
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 pub(crate) struct ColorInputType {
     shadow_tree: DomRefCell<Option<ColorInputShadowTree>>,
+    /// The value the picker opened with, and its colour as the picker has it: the value may say
+    /// more, as an alpha (local patch).
+    opened_with: DomRefCell<(String, String)>,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct ColorInputActivation;
 
 impl ColorInputType {
-    pub(crate) fn handle_color_picker_response(
+    /// The person goes over `color` in the picker, or is `done` and it is their choice: the
+    /// events that tell it, `input` for each and `change` for the last if it is not the one the
+    /// picker opened with. Upstream set the value at the end and told the page nothing
+    /// (local patch).
+    pub(crate) fn picked(
         &self,
-        cx: &mut js::context::JSContext,
+        cx: &mut JSContext,
         input: &HTMLInputElement,
-        response: Option<RgbColor>,
-    ) {
-        let Some(selected_color) = response else {
-            return;
-        };
-
-        let formatted_color = format!(
-            "#{:0>2x}{:0>2x}{:0>2x}",
-            selected_color.red, selected_color.green, selected_color.blue
-        );
-        let _ = input.set_value(cx, formatted_color.into(), true);
+        color: RgbColor,
+        done: bool,
+    ) -> ValueChangeEvents {
+        let (value_before, color_before) = self.opened_with.borrow().clone();
+        let color = simple_color(color);
+        let value = if color == color_before { value_before.clone() } else { color };
+        let mut events = ValueChangeEvents::empty();
+        if input.Value().to_string() != value {
+            events = input.set_value_by_user(cx, value.into()) & ValueChangeEvents::Input;
+        }
+        if done && input.Value().to_string() != value_before {
+            events |= ValueChangeEvents::Change;
+        }
+        events
     }
 
     /// <https://html.spec.whatwg.org/multipage/#update-a-color-well-control-color>
@@ -185,6 +199,14 @@ impl SpecificInputType for ColorInputType {
             green: (current_color.components.1 * 255.0).round() as u8,
             blue: (current_color.components.2 * 255.0).round() as u8,
         };
+        // local patch
+        *self.opened_with.safe_borrow_mut(cx.no_gc()) =
+            (current_value.to_string(), simple_color(current_color));
+        crate::date_picker::ask(
+            document.window().webview_id(),
+            Trusted::new(input),
+            input.owner_global().task_manager().user_interaction_task_source().to_sendable(),
+        );
         document.embedder_controls().show_embedder_control(
             cx,
             ControlElement::ColorInput(Dom::from_ref(input)),
@@ -243,6 +265,11 @@ impl SpecificInputActivationType for ColorInputActivation {
     ) {
         input.show_the_picker_if_applicable(cx);
     }
+}
+
+/// "#1a2b3c" (local patch).
+fn simple_color(color: RgbColor) -> String {
+    format!("#{:0>2x}{:0>2x}{:0>2x}", color.red, color.green, color.blue)
 }
 
 fn parse_color_value(document: &Document, value: &str) -> AbsoluteColor {

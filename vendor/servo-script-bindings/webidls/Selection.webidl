@@ -18,6 +18,9 @@ readonly attribute Node? anchorNode;
   [Throws] undefined removeRange(Range range);
   undefined removeAllRanges();
   undefined empty();
+  // local patch: in every browser, not in the specification.
+  undefined modify(optional DOMString alter = "", optional DOMString direction = "",
+                   optional DOMString granularity = "");
   sequence<StaticRange> getComposedRanges(optional GetComposedRangesOptions options = {});
   [Throws] undefined collapse(Node? node, optional unsigned long offset = 0);
   [Throws] undefined setPosition(Node? node, optional unsigned long offset = 0);

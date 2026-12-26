@@ -48,6 +48,7 @@ use crate::dom::documentfragment::DocumentFragment;
 use crate::dom::documentorshadowroot::{
     DocumentOrShadowRoot, ServoStylesheetInDocument, StylesheetSource,
 };
+use crate::dom::animation::Animation;
 use crate::dom::element::Element;
 use crate::dom::html::htmlslotelement::HTMLSlotElement;
 use crate::dom::htmldetailselement::DetailsNameGroups;
@@ -638,6 +639,16 @@ impl ShadowRootMethods<crate::DomTypeHolder> for ShadowRoot {
             self.upcast::<Node>(),
             self.document.overlay_handler().fullscreen_element(),
         )
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-documentorshadowroot-getanimations>
+    fn GetAnimations(&self) -> Vec<DomRoot<Animation>> {
+        self.document
+            .animation_manager()
+            .script_animations(|target| {
+                self.upcast::<Node>()
+                    .is_inclusive_ancestor_of(target.upcast())
+            })
     }
 }
 

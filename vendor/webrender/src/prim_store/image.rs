@@ -3,7 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 use api::{
-    AlphaType, ColorDepth, ColorF, ColorRange, ColorU, ExternalImageData, ExternalImageType, ImageBufferKind, ImageKey as ApiImageKey, ImageRendering, PremultipliedColorF, RasterSpace, Shadow, YuvColorSpace, YuvFormat
+    AlphaType, ColorDepth, ColorF, ColorRange, ColorU, ExternalImageData, ExternalImageType, ImageBufferKind, ImageDescriptor, ImageFormat, ImageKey as ApiImageKey, ImageRendering, PremultipliedColorF, RasterSpace, Shadow, YuvColorSpace, YuvFormat
 };
 use api::units::*;
 use euclid::point2;
@@ -15,6 +15,7 @@ use crate::quad::QuadTransformState;
 use crate::renderer::{GpuBufferAddress, GpuBufferBuilderF, GpuBufferWriterF};
 use crate::scene_building::{CreateShadow, IsVisible};
 use crate::frame_builder::{FrameBuildingContext, FrameBuildingState, PictureContext};
+use crate::image_reduce::reduced_side;
 use crate::intern::{DataStore, Handle as InternHandle, InternDebug, Internable};
 use crate::internal_types::LayoutPrimitiveInfo;
 use crate::prim_store::{
@@ -30,6 +31,7 @@ use crate::render_task_cache::{
 use crate::resource_cache::{ImageRequest, ImageProperties, ResourceCache};
 use crate::visibility::compute_conservative_visible_rect;
 use crate::spatial_tree::SpatialNodeIndex;
+use crate::util::scale_factors;
 use crate::{image_tiling, quad};
 
 #[derive(Debug)]
@@ -252,6 +254,7 @@ impl ImageData {
             key: self.key,
             rendering: self.image_rendering,
             tile: None,
+            reduced: None,
         };
 
         // Tighten the clip rect because decomposing the repeated image can
@@ -279,6 +282,16 @@ impl ImageData {
             // Non-tiled (most common) path.
             Some(ImageProperties { tiling: None, ref descriptor, ref external_image, adjustment, .. }) => {
                 image_scratch.adjustment = adjustment;
+
+                let request = ImageRequest {
+                    reduced: self.reduced_size(
+                        descriptor,
+                        effective_stretch_size,
+                        prim_spatial_node_index,
+                        frame_context,
+                    ),
+                    ..request
+                };
 
                 let mut size = frame_state.resource_cache.request_image(
                     request,
@@ -488,6 +501,36 @@ impl ImageData {
         scratch.frame.images.push(image_scratch)
     }
 
+    /// The size to reduce the image to when it is shown smaller than it is. Images of
+    /// more than 512 pixels on both sides have mipmaps for that (see `ResourceCache`).
+    fn reduced_size(
+        &self,
+        descriptor: &ImageDescriptor,
+        stretch_size: LayoutSize,
+        spatial_node_index: SpatialNodeIndex,
+        frame_context: &FrameBuildingContext,
+    ) -> Option<DeviceIntSize> {
+        let size = descriptor.size;
+        if !descriptor.allow_mipmaps()
+            || !matches!(descriptor.format, ImageFormat::BGRA8 | ImageFormat::RGBA8)
+            || self.image_rendering != ImageRendering::Auto
+            || self.alpha_type != AlphaType::PremultipliedAlpha
+            || size.is_empty()
+            || size.width.min(size.height) > 512
+        {
+            return None;
+        }
+
+        let transform = frame_context.spatial_tree.get_world_transform(spatial_node_index);
+        let (scale_x, scale_y) = scale_factors(&transform.into_transform());
+        let scale = frame_context.global_device_pixel_scale.0;
+        let shown = DeviceIntSize::new(
+            reduced_side(stretch_size.width * scale_x * scale, size.width),
+            reduced_side(stretch_size.height * scale_y * scale, size.height),
+        );
+        (shown != size).then_some(shown)
+    }
+
     pub fn write_prim_gpu_blocks(
         &self,
         adjustment: &AdjustedImageSource,
@@ -548,6 +591,7 @@ pub fn prepare_image_quads(
         key: image_data.key,
         rendering: image_data.image_rendering,
         tile: None,
+        reduced: None,
     };
 
     let mut sampler_kind = ImageBufferKind::Texture2D;
@@ -559,12 +603,21 @@ pub fn prepare_image_quads(
     match image_properties.tiling {
         // Non-tiled (most common) path.
         None => {
+            let effective_stretch_size = image_data.stretch_size.resolve(prim_rect);
+            let request = ImageRequest {
+                reduced: image_data.reduced_size(
+                    &image_properties.descriptor,
+                    effective_stretch_size,
+                    quad_transform.prim_spatial_node_index(),
+                    frame_context,
+                ),
+                ..request
+            };
             let size = frame_state.resource_cache.request_image(
                 request,
                 &mut frame_state.frame_gpu_data.f32,
             );
 
-            let effective_stretch_size = image_data.stretch_size.resolve(prim_rect);
             let prim_rect = image_properties.adjustment.map_local_rect(&prim_rect);
             let stretch_size = image_properties.adjustment.map_stretch_size(effective_stretch_size);
 
@@ -960,6 +1013,7 @@ impl YuvImageData {
                 key: self.yuv_key[channel],
                 rendering: self.image_rendering,
                 tile: None,
+                reduced: None,
             };
 
             let size = frame_state.resource_cache.request_image(
@@ -999,6 +1053,7 @@ impl YuvImageData {
                     key: self.yuv_key[channel],
                     rendering: self.image_rendering,
                     tile: None,
+                    reduced: None,
                 },
                 gpu_buffer,
             );

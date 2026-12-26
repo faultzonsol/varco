@@ -594,6 +594,29 @@ pub struct ShapedTextSlice {
 }
 
 impl ShapedTextSlice {
+    /// local patch: the whole of a [`ShapedText`] that is not in the page's text, so
+    /// that it stands for none of its characters: the hyphen of a word broken at the end of a line.
+    pub fn for_no_characters(shaped_text: Arc<ShapedText>) -> Arc<Self> {
+        let glyph_range = 0..shaped_text.glyph_count();
+        let total_advance = shaped_text
+            .glyph_slice(glyph_range.clone())
+            .map(|glyph| glyph.advance())
+            .sum();
+        let nothing = || GlyphCountAndAdvance::new(0, Au::zero());
+        Arc::new(Self {
+            shaped_text,
+            glyph_range,
+            total_advance,
+            character_count: Utf32CodeUnits(0),
+            total_word_separators: 0,
+            trailing_white_space: TrailingWhiteSpace {
+                hangable: nothing(),
+                removable: nothing(),
+            },
+            all_white_space: false,
+        })
+    }
+
     /// Return the number of glyphs represented by this [`ShapedTextSlice`].
     #[inline]
     pub fn glyph_count(&self) -> usize {
@@ -710,7 +733,9 @@ impl ShapedTextSlice {
 
         let removable_glyphs_to_trim = trimmed_glyph_count.min(removable_glyphs);
         let removable_advance_to_trim = trimmed_advance.min(removable_advance);
-        let hangable_glyphs_to_trim = trimmed_glyph_count - removable_glyphs_to_trim;
+        // local patch: more than white space can be split off.
+        let hangable_glyphs_to_trim = (trimmed_glyph_count - removable_glyphs_to_trim)
+            .min(self.trailing_white_space.hangable.count);
         let hangable_advance_to_trim =
             (trimmed_advance - removable_advance_to_trim).min(self.hangable_advance());
 
@@ -740,6 +765,57 @@ impl ShapedTextSlice {
             // split off.
             all_white_space: true,
         })
+    }
+
+    /// local patch: the characters of the slice, or what cannot be parted
+    /// of them, in the order they are read: how many glyphs and how wide.
+    fn clusters(&self) -> impl Iterator<Item = (usize, Au)> + use<'_> {
+        let mut glyphs = if self.shaped_text.is_rtl {
+            Either::Left(self.glyphs().rev())
+        } else {
+            Either::Right(self.glyphs())
+        }
+        .peekable();
+        std::iter::from_fn(move || {
+            let first = glyphs.next()?;
+            let (mut count, mut advance) = (1, first.advance());
+            // The other glyphs of a cluster stand for no character.
+            while let Some(glyph) = glyphs.next_if(|glyph| glyph.character_count().0 == 0) {
+                count += 1;
+                advance += glyph.advance();
+            }
+            Some((count, advance))
+        })
+    }
+
+    /// The widest character: the narrowest a line can be to have this slice broken
+    /// anywhere.
+    pub fn widest_cluster_advance(&self) -> Au {
+        self.clusters()
+            .map(|(_, advance)| advance)
+            .max()
+            .unwrap_or_default()
+    }
+
+    /// Break the slice after as many characters as `room` has place for, and after one
+    /// in any case if `at_least_one`. `None` when that leaves nothing on one side.
+    pub fn break_anywhere(&self, room: Au, at_least_one: bool) -> Option<(Arc<Self>, Arc<Self>)> {
+        let mut head_glyphs = 0;
+        let mut head_advance = Au::zero();
+        for (count, advance) in self.clusters() {
+            if head_advance + advance > room && !(at_least_one && head_glyphs == 0) {
+                break;
+            }
+            head_glyphs += count;
+            head_advance += advance;
+        }
+        if head_glyphs == 0 || head_glyphs >= self.glyph_count() {
+            return None;
+        }
+        let mut head = self.clone();
+        let mut tail = (*head.split_off_count(self.glyph_count() - head_glyphs)).clone();
+        tail.all_white_space = !tail.has_non_hangable_non_removable_content();
+        Some((Arc::new(head), Arc::new(tail)))
     }
 
     /// Produce a new [`ShapedTextSlice`] that includes all of the glyphs that `self`

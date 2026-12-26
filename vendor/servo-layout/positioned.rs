@@ -249,6 +249,43 @@ impl PositioningContext {
         }
     }
 
+    /// local patch: the boxes hoisted since `from` were found in a tall column that
+    /// was then cut: `offset` says how much each block position moves.
+    pub(crate) fn move_static_positions(
+        &mut self,
+        from: PositioningContextLength,
+        container_size: LogicalVec2<Au>,
+        writing_mode: WritingMode,
+        offset: impl Fn(Au) -> LogicalVec2<Au>,
+    ) {
+        for hoisted_box in &mut self.absolutes[from.0..] {
+            let mut position = hoisted_box
+                .static_position_rect()
+                .in_writing_mode(container_size, writing_mode);
+            position.rect.start_corner += offset(position.rect.start_corner.block);
+            hoisted_box.adjusted_static_position_rect = Some(position);
+        }
+    }
+
+    /// local patch: forget these boxes: what they are in is laid out again.
+    pub(crate) fn forget(
+        &mut self,
+        from: PositioningContextLength,
+        hoisted: &[ArcRefCell<HoistedSharedFragment>],
+    ) {
+        if hoisted.is_empty() {
+            return;
+        }
+        let mut index = 0;
+        self.absolutes.retain(|hoisted_box| {
+            index += 1;
+            index <= from.0 ||
+                !hoisted
+                    .iter()
+                    .any(|shared| shared.ptr_eq(&hoisted_box.fragment))
+        });
+    }
+
     /// Given `fragment_layout_fn`, a closure which lays out a fragment in a provided
     /// `PositioningContext`, create a new positioning context if necessary for the fragment and
     /// lay out the fragment and all its children. Returns the newly created `BoxFragment`.
@@ -769,7 +806,7 @@ impl IndependentFormattingContext {
         let get_inline_content_size = || {
             let constraint_space =
                 ConstraintSpace::new(tentative_block_size, &style, preferred_aspect_ratio);
-            self.inline_content_sizes(layout_context, &constraint_space)
+            self.inline_content_sizes(layout_context, &constraint_space, &containing_block.into())
                 .sizes
         };
         let inline_size = inline_axis_solver.computed_sizes.resolve(

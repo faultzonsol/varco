@@ -198,8 +198,95 @@ fn eval_aspect_ratio(context: &Context) -> Ratio {
     Ratio::new(size.width.0 as f32, size.height.0 as f32)
 }
 
+// local patch: the media features every browser has and Servo doesn't, with
+// the values of an ordinary desktop: a query such as `(scripting: enabled)` matched
+// neither way.
+
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, ToCss)]
+#[repr(u8)]
+enum ForcedColorsQuery {
+    None,
+    Active,
+}
+
+fn eval_forced_colors(_: &Context, query: Option<ForcedColorsQuery>) -> bool {
+    matches!(query, Some(ForcedColorsQuery::None))
+}
+
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, ToCss)]
+#[repr(u8)]
+enum ColorGamut {
+    Srgb,
+    P3,
+    Rec2020,
+}
+
+fn eval_color_gamut(_: &Context, query: Option<ColorGamut>) -> bool {
+    matches!(query, None | Some(ColorGamut::Srgb))
+}
+
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, ToCss)]
+#[repr(u8)]
+enum DynamicRange {
+    Standard,
+    High,
+}
+
+fn eval_dynamic_range(_: &Context, query: Option<DynamicRange>) -> bool {
+    matches!(query, None | Some(DynamicRange::Standard))
+}
+
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, ToCss)]
+#[repr(u8)]
+enum DisplayMode {
+    Browser,
+    MinimalUi,
+    Standalone,
+    Fullscreen,
+}
+
+fn eval_display_mode(_: &Context, query: Option<DisplayMode>) -> bool {
+    matches!(query, None | Some(DisplayMode::Browser))
+}
+
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, ToCss)]
+#[repr(u8)]
+enum Scripting {
+    None,
+    InitialOnly,
+    Enabled,
+}
+
+fn eval_scripting(_: &Context, query: Option<Scripting>) -> bool {
+    matches!(query, None | Some(Scripting::Enabled))
+}
+
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, ToCss)]
+#[repr(u8)]
+enum Update {
+    None,
+    Slow,
+    Fast,
+}
+
+fn eval_update(_: &Context, query: Option<Update>) -> bool {
+    matches!(query, None | Some(Update::Fast))
+}
+
+fn eval_color(_: &Context) -> i32 {
+    8
+}
+
+fn eval_zero(_: &Context) -> i32 {
+    0
+}
+
+fn eval_grid(_: &Context) -> bool {
+    false
+}
+
 /// A list with all the media features that Servo supports.
-pub static MEDIA_FEATURES: [QueryFeatureDescription; 19] = [
+pub static MEDIA_FEATURES: [QueryFeatureDescription; 30] = [
     feature!(
         atom!("width"),
         AllowsRanges::Yes,
@@ -315,6 +402,72 @@ pub static MEDIA_FEATURES: [QueryFeatureDescription; 19] = [
             eval_prefers_reduced_transparency,
             PrefersReducedTransparency
         ),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        atom!("forced-colors"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_forced_colors, ForcedColorsQuery),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        atom!("color-gamut"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_color_gamut, ColorGamut),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        atom!("dynamic-range"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_dynamic_range, DynamicRange),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        atom!("video-dynamic-range"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_dynamic_range, DynamicRange),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        atom!("display-mode"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_display_mode, DisplayMode),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        atom!("scripting"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_scripting, Scripting),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        atom!("update"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_update, Update),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        atom!("color"),
+        AllowsRanges::Yes,
+        Evaluator::Integer(eval_color),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        atom!("color-index"),
+        AllowsRanges::Yes,
+        Evaluator::Integer(eval_zero),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        atom!("monochrome"),
+        AllowsRanges::Yes,
+        Evaluator::Integer(eval_zero),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        atom!("grid"),
+        AllowsRanges::No,
+        Evaluator::BoolInteger(eval_grid),
         FeatureFlags::empty(),
     ),
 ];

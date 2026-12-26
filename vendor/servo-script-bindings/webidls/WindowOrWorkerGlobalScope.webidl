@@ -44,6 +44,8 @@ partial interface mixin WindowOrWorkerGlobalScope {
 // https://w3c.github.io/webappsec-secure-contexts/#monkey-patching-global-object
 partial interface mixin WindowOrWorkerGlobalScope {
   readonly attribute boolean isSecureContext;
+  // local patch: never isolated (Servo has no COOP/COEP).
+  readonly attribute boolean crossOriginIsolated;
 };
 
 // https://www.w3.org/TR/trusted-types/#extensions-to-the-windoworworkerglobalscope-interface
@@ -58,7 +60,7 @@ partial interface mixin WindowOrWorkerGlobalScope {
 
 // https://w3c.github.io/ServiceWorker/#global-caches-attribute
 partial interface mixin WindowOrWorkerGlobalScope {
-  [Pref="dom_serviceworker_enabled", SecureContext, SameObject] readonly attribute CacheStorage caches;
+  [SecureContext, SameObject] readonly attribute CacheStorage caches;
 };
 
 Window includes WindowOrWorkerGlobalScope;

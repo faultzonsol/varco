@@ -43,11 +43,14 @@ use crate::dom::document::Document;
 use crate::dom::element::Element;
 use crate::dom::eventtarget::{EventListeners, EventTarget, ListenerPhase};
 use crate::dom::globalscope::GlobalScope;
-use crate::dom::html::form_controls::htmlinputelement::InputActivationState;
+use crate::dom::html::form_controls::htmlinputelement::{HTMLInputElement, InputActivationState};
+use crate::dom::html::form_controls::htmlselectelement::HTMLSelectElement;
+use crate::dom::html::form_controls::htmltextareaelement::HTMLTextAreaElement;
 use crate::dom::html::htmlslotelement::HTMLSlotElement;
 use crate::dom::mouseevent::MouseEvent;
 use crate::dom::node::virtualmethods::vtable_for;
 use crate::dom::node::{Node, NodeTraits};
+use crate::dom::performance::performanceeventtiming::TIMED_EVENTS;
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
 use crate::dom::types::{KeyboardEvent, PointerEvent, UserActivation};
 use crate::dom::window::Window;
@@ -89,7 +92,7 @@ pub(crate) struct Event {
 
     /// <https://dom.spec.whatwg.org/#dom-event-timestamp>
     #[no_trace]
-    time_stamp: CrossProcessInstant,
+    time_stamp: Cell<CrossProcessInstant>,
 
     /// <https://dom.spec.whatwg.org/#event-path>
     #[custom_trace]
@@ -122,7 +125,33 @@ pub(crate) struct EventPathSegment {
     slot_in_closed_tree: bool,
 }
 
+/// local patch: the node that acts on an event fired on `node`: itself or, for the parts
+/// a field is drawn with, that field. Upstream used `GetTarget()`, which after the dispatch is the
+/// outermost shadow host, so a field inside a shadow tree never saw the mouse or the focus: the
+/// sliders of a video's controls, and any input in a web component.
+pub(crate) fn default_action_node(node: &Node) -> DomRoot<Node> {
+    let mut node = DomRoot::from_ref(node);
+    while !node.is::<HTMLInputElement>() &&
+        !node.is::<HTMLTextAreaElement>() &&
+        !node.is::<HTMLSelectElement>() &&
+        let Some(shadow_root) = node.containing_shadow_root() &&
+        shadow_root.is_user_agent_widget()
+    {
+        node = DomRoot::upcast(shadow_root.Host());
+    }
+    node
+}
+
 impl Event {
+    /// local patch: when what the event tells of happened, if before now.
+    pub(crate) fn set_time_stamp(&self, time_stamp: CrossProcessInstant) {
+        self.time_stamp.set(time_stamp);
+    }
+
+    pub(crate) fn time_stamp(&self) -> CrossProcessInstant {
+        self.time_stamp.get()
+    }
+
     pub(crate) fn new_inherited() -> Event {
         Event {
             reflector_: Reflector::new(),
@@ -134,7 +163,7 @@ impl Event {
             cancelable: Cell::new(false),
             bubbles: Cell::new(false),
             is_trusted: Cell::new(false),
-            time_stamp: CrossProcessInstant::now(),
+            time_stamp: Cell::new(CrossProcessInstant::now()),
             path: DomRefCell::default(),
             related_target: Default::default(),
         }
@@ -304,8 +333,40 @@ impl Event {
         self.dispatch_inner(cx, target, legacy_target_override, None)
     }
 
-    /// <https://dom.spec.whatwg.org/#concept-event-dispatch>
+    /// The dispatch, timed for the page: <https://w3c.github.io/event-timing/#sec-modifications-DOM>.
+    /// local patch.
     fn dispatch_inner(
+        &self,
+        cx: &mut JSContext,
+        target: &EventTarget,
+        legacy_target_override: bool,
+        legacy_output_did_listeners_throw: Option<&Cell<bool>>,
+    ) -> bool {
+        let timed = self.is_trusted.get() &&
+            TIMED_EVENTS.contains(&&*self.type_()) &&
+            target.global().is::<Window>();
+        if !timed {
+            return self.dispatch_steps(
+                cx,
+                target,
+                legacy_target_override,
+                legacy_output_did_listeners_throw,
+            );
+        }
+        let performance = target.global().performance(cx);
+        let entry = performance.begin_event(cx, self);
+        let result = self.dispatch_steps(
+            cx,
+            target,
+            legacy_target_override,
+            legacy_output_did_listeners_throw,
+        );
+        performance.end_event(&entry, target.downcast::<Node>());
+        result
+    }
+
+    /// <https://dom.spec.whatwg.org/#concept-event-dispatch>
+    fn dispatch_steps(
         &self,
         cx: &mut JSContext,
         target: &EventTarget,
@@ -706,10 +767,9 @@ impl Event {
                     let vtable = vtable_for(node);
                     vtable.handle_event(cx, self);
                 }
-            } else if let Some(target) = self.GetTarget() &&
-                let Some(node) = target.downcast::<Node>()
-            {
-                let vtable = vtable_for(node);
+            } else if let Some(node) = original_target.downcast::<Node>() {
+                let node = default_action_node(node);
+                let vtable = vtable_for(&node);
                 vtable.handle_event(cx, self);
             }
         }
@@ -864,6 +924,17 @@ impl Event {
 
         // Step 6. Return event.
         event
+    }
+
+    /// local patch: the target the event was dispatched at, inside its shadow tree; after
+    /// the dispatch, what `target` says.
+    pub(crate) fn first_target(&self) -> Option<DomRoot<EventTarget>> {
+        let first = self
+            .path
+            .borrow()
+            .first()
+            .map(|segment| segment.invocation_target.as_rooted());
+        first.or_else(|| self.GetTarget())
     }
 
     /// Implements the logic behind the [get the parent](https://dom.spec.whatwg.org/#get-the-parent)
@@ -1144,7 +1215,7 @@ impl EventMethods<crate::DomTypeHolder> for Event {
     fn TimeStamp(&self, cx: &mut JSContext) -> DOMHighResTimeStamp {
         self.global()
             .performance(cx)
-            .to_dom_high_res_time_stamp(self.time_stamp)
+            .to_dom_high_res_time_stamp(self.time_stamp.get())
     }
 
     /// <https://dom.spec.whatwg.org/#dom-event-initevent>

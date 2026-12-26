@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use js::context::JSContext;
+use keyboard_types::Modifiers;
 use layout_api::QueryMsg;
 use script_bindings::codegen::GenericBindings::HTMLElementBinding::HTMLElementMethods;
 use script_bindings::codegen::GenericBindings::HTMLOptionElementBinding::HTMLOptionElementMethods;
@@ -173,18 +174,18 @@ impl InteractiveElementCommand {
             // > Firing a click event at target means firing a synthetic pointer event named click at target.
             InteractiveElementCommand::Anchor(anchor_element) => anchor_element
                 .upcast::<Node>()
-                .fire_synthetic_pointer_event_not_trusted(cx, atom!("click")),
+                .fire_click_from_the_keyboard(cx, Modifiers::empty()),
             // <https://html.spec.whatwg.org/multipage/#using-the-button-element-to-define-a-command>
             // > The Label, Access Key, Hidden State, and Action facets of the command are
             // > determined as for a elements (see the previous section).
             InteractiveElementCommand::Button(button_element) => button_element
                 .upcast::<Node>()
-                .fire_synthetic_pointer_event_not_trusted(cx, atom!("click")),
+                .fire_click_from_the_keyboard(cx, Modifiers::empty()),
             // <https://html.spec.whatwg.org/multipage/#using-the-input-element-to-define-a-command>
             // > The Action of the command is to fire a click event at the element.
             InteractiveElementCommand::Input(input_element) => input_element
                 .upcast::<Node>()
-                .fire_synthetic_pointer_event_not_trusted(cx, atom!("click")),
+                .fire_click_from_the_keyboard(cx, Modifiers::empty()),
             // <https://html.spec.whatwg.org/multipage/#using-the-option-element-to-define-a-command>
             // > If the option's nearest ancestor select element has a multiple attribute, the
             // > Action of the command is to toggle the option element. Otherwise, the Action is to
@@ -199,7 +200,7 @@ impl InteractiveElementCommand {
             InteractiveElementCommand::HTMLElement(html_element) => {
                 let node: &Node = html_element.upcast();
                 node.run_the_focusing_steps(cx, None, FocusTrigger::Click);
-                node.fire_synthetic_pointer_event_not_trusted(cx, atom!("click"));
+                node.fire_click_from_the_keyboard(cx, Modifiers::empty());
             },
         }
     }

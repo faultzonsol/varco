@@ -84,6 +84,7 @@ pub(crate) fn execute_forward_delete_command(
             !(child.is_block_node(cx) ||
                 child.is::<HTMLBRElement>() ||
                 child.is::<HTMLImageElement>() ||
+                child.is_atom(cx) ||
                 child.is_collapsed_block_prop(cx))
         {
             node = child;
@@ -128,16 +129,13 @@ pub(crate) fn execute_forward_delete_command(
         return true;
     }
 
-    // Step 6. If node is an inline node, return true.
-    if node.is_inline_node(cx) {
-        return true;
-    }
-
+    // local patch: in an inline node too, and what is not editable; so step 6 comes after.
     // Step 7. If node has a child with index offset and that child is a br or hr or img, but is not a collapsed block prop:
     if let Some(child) = node.children().nth(offset as usize) &&
         (child.is::<HTMLBRElement>() ||
             child.is::<HTMLHRElement>() ||
-            child.is::<HTMLImageElement>()) &&
+            child.is::<HTMLImageElement>() ||
+            child.is_atom(cx)) &&
         !child.is_collapsed_block_prop(cx)
     {
         // Step 7.1. Call collapse(node, offset) on the context object's selection.
@@ -160,6 +158,11 @@ pub(crate) fn execute_forward_delete_command(
         );
 
         // Step 7.4. Return true.
+        return true;
+    }
+
+    // Step 6. If node is an inline node, return true.
+    if node.is_inline_node(cx) {
         return true;
     }
 

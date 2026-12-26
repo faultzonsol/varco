@@ -22,6 +22,9 @@ pub struct FontMetrics {
     pub ic_width: Option<Length>,
     /// The ascent of the font (a value is always available for this).
     pub ascent: Length,
+    /// local patch: how high a line with `line-height: normal` is, for the `lh` unit.
+    #[cfg(feature = "servo")]
+    pub normal_line_height: Length,
     /// Script scale down factor for math-depth 1.
     /// https://w3c.github.io/mathml-core/#dfn-scriptpercentscaledown
     pub script_percent_scale_down: Option<f32>,
@@ -38,6 +41,8 @@ impl Default for FontMetrics {
             cap_height: None,
             ic_width: None,
             ascent: Length::new(0.0),
+            #[cfg(feature = "servo")]
+            normal_line_height: Length::new(0.0),
             script_percent_scale_down: None,
             script_script_percent_scale_down: None,
         }

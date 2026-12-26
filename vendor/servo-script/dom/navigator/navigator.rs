@@ -49,6 +49,7 @@ use crate::dom::csp::{GlobalCspReporting, Violation};
 use crate::dom::gamepad::Gamepad;
 use crate::dom::geolocation::Geolocation;
 use crate::dom::globalscope::GlobalScope;
+use crate::dom::lockmanager::LockManager;
 use crate::dom::mediadevices::MediaDevices;
 use crate::dom::mediasession::MediaSession;
 use crate::dom::mimetypearray::MimeTypeArray;
@@ -134,6 +135,7 @@ pub(crate) struct Navigator {
     mediasession: MutNullableDom<MediaSession>,
     clipboard: MutNullableDom<Clipboard>,
     storage: MutNullableDom<StorageManager>,
+    locks: MutNullableDom<LockManager>,
     #[cfg(feature = "webgpu")]
     gpu: MutNullableDom<GPU>,
     /// <https://www.w3.org/TR/gamepad/#dfn-hasgamepadgesture>
@@ -164,6 +166,7 @@ impl Navigator {
             mediasession: Default::default(),
             clipboard: Default::default(),
             storage: Default::default(),
+            locks: Default::default(),
             #[cfg(feature = "webgpu")]
             gpu: Default::default(),
             #[cfg(feature = "gamepad")]
@@ -351,6 +354,17 @@ impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
         navigatorinfo::UserAgent(&pref!(user_agent))
     }
 
+    /// <https://w3c.github.io/webdriver/#dom-navigatorautomationinformation-webdriver>
+    /// local patch: an agent drives this tab (automation.rs).
+    fn Webdriver(&self) -> bool {
+        crate::automation::is_automated(self.global().as_window().webview_id())
+    }
+
+    /// local patch: no touch input in the app.
+    fn MaxTouchPoints(&self) -> i32 {
+        0
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#dom-navigator-appversion>
     fn AppVersion(&self) -> DOMString {
         navigatorinfo::AppVersion()
@@ -382,7 +396,7 @@ impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-navigator-languages>
     fn Languages(&self, cx: &mut js::context::JSContext, retval: MutableHandleValue) {
-        to_frozen_array(cx, &[self.Language()], retval)
+        to_frozen_array(cx, &navigatorinfo::Languages(), retval)
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-navigator-online>
@@ -530,6 +544,11 @@ impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
     fn Storage(&self, cx: &mut js::context::JSContext) -> DomRoot<StorageManager> {
         self.storage
             .or_init(|| StorageManager::new(cx, &self.global()))
+    }
+
+    /// <https://w3c.github.io/web-locks/#navigator-mixins> (local patch)
+    fn Locks(&self, cx: &mut js::context::JSContext) -> DomRoot<LockManager> {
+        self.locks.or_init(|| LockManager::new(cx, &self.global()))
     }
 
     /// <https://w3c.github.io/beacon/#sec-processing-model>

@@ -463,8 +463,19 @@ impl<'dom> style::dom::TElement for ServoDangerousStyleElement<'dom> {
         self.element.namespace()
     }
 
-    fn query_container_size(&self, _display: &Display) -> Size2D<Option<app_units::Au>> {
-        todo!();
+    /// local patch: the size the last layout gave it. The document keeps
+    /// note of the answer, and has the page styled again if layout changes it.
+    fn query_container_size(&self, display: &Display) -> Size2D<Option<app_units::Au>> {
+        if display.is_contents() || display.is_none() {
+            return Size2D::new(None, None);
+        }
+        let node = self.element.upcast::<Node>();
+        let size = node
+            .layout_data()
+            .map_or(Size2D::new(None, None), |data| data.container_size());
+        node.owner_doc_for_layout()
+            .note_container_query_for_layout(self.element, size);
+        size
     }
 
     fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool {

@@ -933,12 +933,62 @@ impl HTMLBRElement {
         {
             return false;
         }
-        // TODO: Figure out what this actually makes it have no visual effect
-        !node.is_block_node(cx)
+        // local patch: one that ends a line with something on it, at the end of a block.
+        // Upstream took every one for extraneous, and Backspace after a line break also took the
+        // character before it.
+        !node.is_block_node(cx) &&
+            node.beside_on_the_line(cx, false)
+                .is_some_and(|before| !before.is::<HTMLBRElement>()) &&
+            node.beside_on_the_line(cx, true).is_none()
     }
 }
 
 impl Node {
+    /// local patch: what the page shows right before or after this in the same block, a
+    /// text, a picture or a `<br>`.
+    pub(crate) fn beside_on_the_line(&self, cx: &mut JSContext, forward: bool) -> Option<DomRoot<Node>> {
+        let mut node = DomRoot::from_ref(self);
+        loop {
+            let sibling = if forward { node.GetNextSibling() } else { node.GetPreviousSibling() };
+            let Some(sibling) = sibling else {
+                node = node.GetParentNode()?;
+                if node.is_block_node(cx) || node.is_editing_host() {
+                    return None;
+                }
+                continue;
+            };
+            node = sibling;
+            loop {
+                if node.is::<Element>() && node.is_block_node(cx) {
+                    return None;
+                }
+                let child = if forward { node.children().next() } else { node.children().last() };
+                match child {
+                    Some(child) => node = child,
+                    None => break,
+                }
+            }
+            let is_shown = match node.downcast::<Text>() {
+                Some(text) => !text.is_whitespace_node(cx),
+                None => {
+                    node.is::<HTMLBRElement>() || node.is::<HTMLImageElement>() || node.is_atom(cx)
+                },
+            };
+            if is_shown {
+                return Some(node);
+            }
+        }
+    }
+
+    /// local patch: not editable inside something that is: a name or a tag that an
+    /// editor put there, which goes away whole.
+    pub(crate) fn is_atom(&self, cx: &mut JSContext) -> bool {
+        self.is::<Element>() &&
+            !self.is_editable(cx) &&
+            self.GetParentNode()
+                .is_some_and(|parent| parent.is_editable_or_editing_host())
+    }
+
     /// <https://w3c.github.io/editing/docs/execCommand/#push-down-values>
     pub(crate) fn push_down_values(
         &self,

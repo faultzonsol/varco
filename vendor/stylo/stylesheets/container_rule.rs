@@ -285,7 +285,12 @@ impl ContainerCondition {
             }
         }
 
-        let size = potential_container.query_container_size(box_style.get_display());
+        // local patch: only when the query is about the size.
+        let size = if self.flags.container_axes().is_empty() {
+            Size2D::new(None, None)
+        } else {
+            potential_container.query_container_size(box_style.get_display())
+        };
         let style = style.to_arc();
         TraversalResult::Done(ContainerLookupResult {
             element: potential_container,
@@ -667,6 +672,11 @@ impl<'a> ContainerSizeQuery<'a> {
         let box_style = style.get_box();
 
         let container_type = *box_style.get_container_type();
+        // local patch: the size of the others is not looked at below,
+        // and Servo keeps note of whose was asked.
+        if !container_type.intersects(ContainerType::SIZE | ContainerType::INLINE_SIZE) {
+            return TraversalResult::InProgress;
+        }
         let size = e.query_container_size(box_style.get_display());
         if container_type.intersects(ContainerType::SIZE) {
             TraversalResult::Done(ContainerSizeQueryResult {

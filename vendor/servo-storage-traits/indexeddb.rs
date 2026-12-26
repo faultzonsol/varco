@@ -34,6 +34,8 @@ pub enum BackendError {
     QuotaExceeded,
     /// The transaction was aborted
     Abort,
+    /// A uniqueness constraint of an index was violated
+    Constraint,
 
     DbErr(DbError),
 }
@@ -51,6 +53,7 @@ impl Display for BackendError {
             BackendError::StoreNotFound => write!(f, "StoreNotFound"),
             BackendError::QuotaExceeded => write!(f, "QuotaExceeded"),
             BackendError::Abort => write!(f, "Abort"),
+            BackendError::Constraint => write!(f, "Constraint"),
             BackendError::DbErr(err) => write!(f, "{err}"),
         }
     }
@@ -265,6 +268,38 @@ pub struct IndexedDBIndex {
     pub key_path: KeyPath,
     pub multi_entry: bool,
     pub unique: bool,
+    // local patch: whether it holds the records of its object store. One made
+    // before index records were kept, or put back by an aborted upgrade, has none yet.
+    pub filled: bool,
+}
+
+// local patch
+/// A step of a cursor, <https://www.w3.org/TR/IndexedDB-3/#iterate-a-cursor>: the storage
+/// answers with the records it may stop at, no more than `count`, and not with the whole
+/// source each time.
+#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
+pub struct IndexedDBIteration {
+    /// The index the cursor goes over; none when it goes over the object store.
+    pub index_name: Option<String>,
+    pub key_range: IndexedDBKeyRange,
+    /// Where it goes on from; none at the start.
+    pub from: Option<IndexedDBIterationStart>,
+    /// "prev" and "prevunique".
+    pub backwards: bool,
+    /// "nextunique" and "prevunique": of the records with the same key only the first.
+    pub unique: bool,
+    pub count: u32,
+    /// Without the values.
+    pub key_only: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
+pub struct IndexedDBIterationStart {
+    pub key: IndexedDBKeyType,
+    /// The key of the object, for the records of an index with the same key.
+    pub primary_key: Option<IndexedDBKeyType>,
+    /// Whether the record at this very place counts.
+    pub included: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
@@ -274,6 +309,15 @@ pub struct IndexedDBObjectStore {
     pub has_key_generator: bool,
     pub key_generator_current_number: Option<i64>,
     pub indexes: Vec<IndexedDBIndex>,
+}
+
+/// Sent to script when an index is created on a non-empty object store
+#[derive(Debug, Deserialize, MallocSizeOf, Serialize)]
+pub struct IndexPopulationRequest {
+    /// The serialized values of the records in the object store.
+    pub values: Vec<Vec<u8>>,
+    /// Receives the index key of each value
+    pub sender: GenericSender<Vec<Option<IndexedDBKeyType>>>,
 }
 
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, PartialEq, Serialize)]
@@ -309,8 +353,39 @@ pub enum AsyncReadOnlyOperation {
         callback: GenericCallback<BackendResult<u64>>,
         key_range: IndexedDBKeyRange,
     },
+    // local patch: it had the range alone, and read all of it from the object store.
     Iterate {
         callback: GenericCallback<BackendResult<Vec<IndexedDBRecord>>>,
+        iteration: IndexedDBIteration,
+    },
+
+    /// Gets the primary key of the first record in the given index range
+    IndexGetKey {
+        callback: GenericCallback<BackendResult<Option<IndexedDBKeyType>>>,
+        index_name: String,
+        key_range: IndexedDBKeyRange,
+    },
+    /// Gets the value of the first record in the given index range
+    IndexGetItem {
+        callback: GenericCallback<BackendResult<Option<Vec<u8>>>>,
+        index_name: String,
+        key_range: IndexedDBKeyRange,
+    },
+    IndexGetAllKeys {
+        callback: GenericCallback<BackendResult<Vec<IndexedDBKeyType>>>,
+        index_name: String,
+        key_range: IndexedDBKeyRange,
+        count: Option<u32>,
+    },
+    IndexGetAllItems {
+        callback: GenericCallback<BackendResult<Vec<Vec<u8>>>>,
+        index_name: String,
+        key_range: IndexedDBKeyRange,
+        count: Option<u32>,
+    },
+    IndexCount {
+        callback: GenericCallback<BackendResult<u64>>,
+        index_name: String,
         key_range: IndexedDBKeyRange,
     },
 }
@@ -324,6 +399,11 @@ impl AsyncReadOnlyOperation {
             Self::GetAllItems { callback, .. } => callback.send(Err(error)),
             Self::Count { callback, .. } => callback.send(Err(error)),
             Self::Iterate { callback, .. } => callback.send(Err(error)),
+            Self::IndexGetKey { callback, .. } => callback.send(Err(error)),
+            Self::IndexGetItem { callback, .. } => callback.send(Err(error)),
+            Self::IndexGetAllKeys { callback, .. } => callback.send(Err(error)),
+            Self::IndexGetAllItems { callback, .. } => callback.send(Err(error)),
+            Self::IndexCount { callback, .. } => callback.send(Err(error)),
         };
     }
 }
@@ -338,6 +418,9 @@ pub enum AsyncReadWriteOperation {
         should_overwrite: bool,
         /// New object store key generator current number to persist if the put succeeds.
         key_generator_current_number: Option<i64>,
+        /// The key of the record in each index of the object store, by index name.
+        /// Indexes for which the value has no valid key are omitted.
+        index_keys: Vec<(String, IndexedDBKeyType)>,
     },
 
     /// Removes the key/value pair for the given key in the associated idb data
@@ -364,10 +447,18 @@ pub enum AsyncSchemaOperation {
     /// Creates a new index for the database
     CreateIndex {
         callback: GenericCallback<BackendError>,
+        /// Asks script for the index keys of the records already in the object store.
+        populate_callback: GenericCallback<IndexPopulationRequest>,
         index_name: String,
         key_path: KeyPath,
         unique: bool,
         multi_entry: bool,
+    },
+    // local patch
+    /// Fills an index that is not (`IndexedDBIndex::filled`)
+    FillIndex {
+        populate_callback: GenericCallback<IndexPopulationRequest>,
+        index_name: String,
     },
     /// Rename an index
     RenameIndex {
@@ -396,6 +487,7 @@ impl AsyncSchemaOperation {
     pub fn notify_error(&self, error: BackendError) {
         match self {
             AsyncSchemaOperation::CreateIndex { .. } |
+            AsyncSchemaOperation::FillIndex { .. } |
             AsyncSchemaOperation::RenameIndex { .. } |
             AsyncSchemaOperation::DeleteIndex { .. } => {},
             AsyncSchemaOperation::CreateObjectStore { callback, .. } => {

@@ -38,10 +38,11 @@ use crate::dom::node::{Node, NodeTraits};
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
 use crate::dom::shadowroot::ua_shadowroot::{SpecificShadowTree, UAShadowRoot};
 
-const DEFAULT_FILE_INPUT_VALUE: &str = "No file chosen";
-const DEFAULT_FILE_INPUT_MULTIPLE_VALUE: &str = "No files chosen";
-const SELECTOR_BUTTON_TEXT: &str = "Choose file";
-const SELECTOR_BUTTON_MULTIPLE_TEXT: &str = "Choose files";
+// local patch: Firefox's words, and the room it keeps for the name of the file.
+const DEFAULT_FILE_INPUT_VALUE: &str = "No file selected.";
+const DEFAULT_FILE_INPUT_MULTIPLE_VALUE: &str = "No files selected.";
+const SELECTOR_BUTTON_TEXT: &str = "Browse…";
+const VALUE_STYLE: &str = "display: inline-block; min-inline-size: 12em; user-select: none;";
 
 #[derive(Default, JSTraceable, MallocSizeOf, PartialEq)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
@@ -104,6 +105,8 @@ impl FileInputType {
         }
 
         self.set_files(&FileList::new(cx, &window, files));
+        // local patch: the field shows the name of the file, and a required one is no longer missing.
+        input.value_changed(cx, false);
         input.fire_value_change_events(cx, ValueChangeEvents::Input | ValueChangeEvents::Change);
     }
 }
@@ -132,7 +135,7 @@ impl SpecificInputType for FileInputType {
         };
         let length = filelist.Length();
         if length > 1 {
-            return format!("{length} files").into();
+            return format!("{length} files selected.").into();
         }
 
         let Some(first_item) = filelist.Item(0) else {
@@ -264,6 +267,7 @@ impl FileInputShadowTree {
 
         let value_container =
             Self::create_element_in_ua_shadowroot(cx, &document, local_name!("span"));
+        value_container.set_string_attribute(cx, &local_name!("style"), VALUE_STYLE.into());
 
         let _ = shadow_root.AppendChild(cx, value_container.upcast());
 
@@ -281,21 +285,9 @@ impl SpecificShadowTree<HTMLInputElement, FileInputType> for FileInputShadowTree
         file_input: &FileInputType,
         input_element: &HTMLInputElement,
     ) {
-        if input_element.Multiple() {
-            self.selector_button
-                .upcast::<Node>()
-                .set_text_content_for_element(
-                    cx,
-                    Some(DOMString::from_static(SELECTOR_BUTTON_MULTIPLE_TEXT)),
-                );
-        } else {
-            self.selector_button
-                .upcast::<Node>()
-                .set_text_content_for_element(
-                    cx,
-                    Some(DOMString::from_static(SELECTOR_BUTTON_TEXT)),
-                );
-        }
+        self.selector_button
+            .upcast::<Node>()
+            .set_text_content_for_element(cx, Some(SELECTOR_BUTTON_TEXT.into()));
 
         self.selector_button
             .downcast::<HTMLButtonElement>()

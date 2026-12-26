@@ -15,6 +15,7 @@ use js::rust::HandleObject;
 use script_bindings::cell::DomRefCell;
 use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethods;
 use script_bindings::domstring::TracedDOMString;
+use script_bindings::traits::DomEventTrait;
 use servo_base::text::{RangeAny, Utf16CodeUnits, Utf32CodeUnits};
 use style::attr::AttrValue;
 use stylo_dom::ElementState;
@@ -36,7 +37,7 @@ use crate::dom::event::event::{EventBubbles, EventCancelable, EventComposed};
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
 use crate::dom::html::form_controls::input_type::text_input_widget::TextInputWidget;
-use crate::dom::html::form_controls::text_control::TextControlElement;
+use crate::dom::html::form_controls::text_control::{TextControlElement, fire_input_event};
 use crate::dom::html::form_controls::text_input::{KeyReaction, Lines, TextInput};
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::html::htmlformelement::{FormControl, HTMLFormElement};
@@ -46,7 +47,7 @@ use crate::dom::node::{
 };
 use crate::dom::nodelist::NodeList;
 use crate::dom::text_input::EmbedderClipboardProvider;
-use crate::dom::types::FocusEvent;
+use crate::dom::types::{FocusEvent, InputEvent};
 use crate::dom::validation::{Validatable, is_barred_by_datalist_ancestor};
 use crate::dom::validitystate::{ValidationFlags, ValidityState};
 
@@ -167,6 +168,16 @@ impl HTMLTextAreaElement {
         !(self.is_form_element_disabled() || self.ReadOnly())
     }
 
+    /// local patch: as `HTMLInputElement::commit_user_change`; upstream a textarea
+    /// never fired "change".
+    pub(crate) fn commit_user_change(&self, cx: &mut JSContext) {
+        if self.changed_by_user_while_focused.replace(false) {
+            self.set_user_validity(cx.no_gc(), true);
+            self.upcast::<EventTarget>()
+                .fire_bubbling_event(cx, atom!("change"));
+        }
+    }
+
     fn update_related_validity_states(&self, cx: &mut JSContext) {
         self.validity_state(cx)
             .perform_validation_and_update(cx, ValidationFlags::all());
@@ -180,7 +191,6 @@ impl HTMLTextAreaElement {
             document
                 .embedder_controls()
                 .hide_embedder_control_for_element(self.upcast());
-            self.set_user_validity(cx.no_gc(), self.changed_by_user_while_focused.get());
         } else if *event_type == *"focus" {
             // If there is a Document selection collapse it. This isn't really specified
             // and there are quite a few open specification issues about the interaction
@@ -362,11 +372,11 @@ impl TextControlElement for HTMLTextAreaElement {
         match action {
             KeyReaction::TriggerDefaultAction => (),
             KeyReaction::DispatchInput(text, input_type) => {
-                self.queue_input_event(text, input_type);
                 self.changed_by_user_while_focused.set(true);
                 self.value_dirty.set(true);
                 self.handle_text_content_changed(cx);
                 self.maybe_update_shared_selection();
+                fire_input_event(cx, self.upcast(), text, input_type);
             },
             KeyReaction::RedrawSelection => {
                 self.maybe_update_shared_selection();
@@ -486,6 +496,7 @@ impl HTMLTextAreaElementMethods<crate::DomTypeHolder> for HTMLTextAreaElement {
 
         // Step 3: Set this element's dirty value flag to true.
         self.value_dirty.set(true);
+        self.changed_by_user_while_focused.set(false);
 
         // Step 4: If the new API value is different from oldAPIValue, then move
         // the text entry cursor position to the end of the text control,
@@ -812,6 +823,12 @@ impl VirtualMethods for HTMLTextAreaElement {
     fn handle_event(&self, cx: &mut JSContext, event: &Event) {
         if let Some(event) = event.downcast::<FocusEvent>() {
             self.handle_focus_event(cx, event);
+        }
+
+        // local patch: what is pasted or cut is a change too.
+        if event.is::<InputEvent>() && event.IsTrusted() && event.type_() == atom!("input") {
+            self.changed_by_user_while_focused
+                .set(self.upcast::<Element>().focus_state());
         }
 
         self.update_related_validity_states(cx);

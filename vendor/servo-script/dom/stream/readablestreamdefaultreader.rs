@@ -33,6 +33,7 @@ use crate::dom::promise::{Promise, RootedPromise, TracedPromise};
 use crate::dom::promisenativehandler::{Callback, PromiseNativeHandler};
 use crate::dom::readablestream::ReadableStream;
 use crate::dom::stream::defaultteereadrequest::DefaultTeeReadRequest;
+use crate::dom::stream::readablestreamasynciterator::ReadableStreamAsyncIterator;
 use crate::dom::stream::readablestreamgenericreader::ReadableStreamGenericReader;
 use crate::dom::types::ReadableStreamDefaultController;
 use crate::realms::enter_auto_realm;
@@ -109,6 +110,12 @@ pub(crate) enum ReadRequest {
     ByteTee {
         byte_tee_read_request: Dom<ByteTeeReadRequest>,
     },
+    /// local patch: one step of `for await`.
+    /// <https://streams.spec.whatwg.org/#ref-for-dfn-get-the-next-iteration-result>
+    Iterate {
+        promise: TracedPromise,
+        iterator: Dom<ReadableStreamAsyncIterator>,
+    },
 }
 
 impl js::rust::Rootable for ReadRequest {}
@@ -122,7 +129,7 @@ impl ReadRequest {
         global: &GlobalScope,
     ) {
         match self {
-            ReadRequest::Read(promise) => {
+            ReadRequest::Read(promise) | ReadRequest::Iterate { promise, .. } => {
                 // chunk steps, given chunk
                 // Resolve promise with «[ "value" → chunk, "done" → false ]».
                 promise.resolve_native(
@@ -214,7 +221,10 @@ impl ReadRequest {
     /// <https://streams.spec.whatwg.org/#read-request-close-steps>
     pub(crate) fn close_steps(&self, cx: &mut js::context::JSContext) {
         match self {
-            ReadRequest::Read(promise) => {
+            ReadRequest::Read(promise) | ReadRequest::Iterate { promise, .. } => {
+                if let ReadRequest::Iterate { iterator, .. } = self {
+                    iterator.finish(cx);
+                }
                 // close steps
                 // Resolve promise with «[ "value" → undefined, "done" → true ]».
                 promise.resolve_native(
@@ -255,7 +265,10 @@ impl ReadRequest {
     /// <https://streams.spec.whatwg.org/#read-request-error-steps>
     pub(crate) fn error_steps(&self, cx: &mut js::context::JSContext, e: SafeHandleValue) {
         match self {
-            ReadRequest::Read(promise) => {
+            ReadRequest::Read(promise) | ReadRequest::Iterate { promise, .. } => {
+                if let ReadRequest::Iterate { iterator, .. } = self {
+                    iterator.finish(cx);
+                }
                 // error steps, given e
                 // Reject promise with e.
                 promise.reject_native(cx, &e)

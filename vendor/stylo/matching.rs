@@ -555,6 +555,7 @@ trait PrivateMatchMethods: TElement {
             &mut old_styles.primary,
             new_resolved_styles.primary_style_mut(),
             /* pseudo_element = */ None,
+            /* primary_style = */ None,
         );
 
         // If we have modified animation or transitions, we recascade style for this node.
@@ -644,6 +645,7 @@ trait PrivateMatchMethods: TElement {
             &old_style,
             &style,
             Some(pseudo_element.clone()),
+            Some(&new_resolved_styles.primary),
         );
 
         if !self.may_have_animations() {
@@ -708,6 +710,7 @@ trait PrivateMatchMethods: TElement {
         old_values: &Option<Arc<ComputedValues>>,
         new_values: &Arc<ComputedValues>,
         pseudo_element: Option<PseudoElement>,
+        primary_style: Option<&crate::style_resolver::PrimaryStyle>,
     ) -> bool {
         use crate::animation::{AnimationSetKey, AnimationState};
         use crate::properties::longhands::animation_fill_mode::computed_value::single_value::T as AnimationFillMode;
@@ -758,7 +761,29 @@ trait PrivateMatchMethods: TElement {
                 PseudoElementResolution::IfApplicable,
             );
 
+            // local patch: a keyframe the page leaves out has the element's own values,
+            // not those the running animation gives it at this moment: with those, a stylesheet
+            // that comes halfway through a fade made it end there.
+            let without_animations = resolver
+                .style_without_animations(new_values, pseudo_element.as_ref().zip(primary_style));
+
             animation_set.update_animations_for_new_style::<Self>(
+                *self,
+                &shared_context,
+                without_animations.as_ref().unwrap_or(new_values),
+                &mut resolver,
+            );
+        }
+
+        // local patch: what `Element.animate()` started.
+        if animation_set.has_new_script_animations() {
+            let mut resolver = StyleResolverForElement::new(
+                *self,
+                context,
+                RuleInclusion::All,
+                PseudoElementResolution::IfApplicable,
+            );
+            animation_set.compute_script_animations::<Self>(
                 *self,
                 &shared_context,
                 &new_values,

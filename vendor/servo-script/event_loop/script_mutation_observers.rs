@@ -63,8 +63,10 @@ impl ScriptMutationObservers {
             // Step 6.2 Empty mo’s record queue.
             record_queue.borrow_mut().clear();
 
-            // TODO Step 6.3 For each node of mo’s node list, remove all transient registered observers
+            // Step 6.3 For each node of mo’s node list, remove all transient registered observers
             // whose observer is mo from node’s registered observer list.
+            // local patch.
+            mo.forget_removed_nodes(None);
 
             // Step 6.4 If records is not empty, then invoke mo’s callback with « records,
             // mo » and "report", and with callback this value mo.

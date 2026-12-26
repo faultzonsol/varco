@@ -36,6 +36,21 @@ dictionary MouseEventInit : EventModifierInit {
     short          button = 0;
     unsigned short buttons = 0;
     EventTarget?   relatedTarget = null;
+    // local patch: Pointer Lock's movementX/Y.
+    long           movementX = 0;
+    long           movementY = 0;
+};
+
+// local patch: https://w3c.github.io/pointerlock/#extensions-to-the-mouseevent-interface
+partial interface MouseEvent {
+    readonly attribute long movementX;
+    readonly attribute long movementY;
+};
+
+// local patch: https://w3c.github.io/uievents/#interface-mouseevent
+partial interface MouseEvent {
+    readonly attribute long layerX;
+    readonly attribute long layerY;
 };
 
 // https://w3c.github.io/pointerevents/#dom-mouseevent-initmouseevent

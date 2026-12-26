@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::Cell;
+use std::f64::consts::{FRAC_PI_2, PI};
 
 use dom_struct::dom_struct;
 use embedder_traits::MouseButton;
@@ -18,6 +19,8 @@ use script_traits::MouseButtons;
 use style::Atom;
 use style_traits::CSSPixel;
 
+use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
+use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::codegen::Bindings::MouseEventBinding::MouseEventMethods;
 use crate::dom::bindings::codegen::Bindings::PointerEventBinding::{
     PointerEventInit, PointerEventMethods,
@@ -25,7 +28,7 @@ use crate::dom::bindings::codegen::Bindings::PointerEventBinding::{
 use crate::dom::bindings::num::Finite;
 use crate::dom::bindings::root::{Dom, DomRoot};
 use crate::dom::bindings::str::DOMString;
-use crate::dom::event::{EventBubbles, EventCancelable};
+use crate::dom::event::{Event, EventBubbles, EventCancelable};
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::mouseevent::MouseEvent;
 use crate::dom::window::Window;
@@ -224,6 +227,73 @@ impl PointerEvent {
     }
 }
 
+impl PointerEvent {
+    /// local patch: the moves a trusted pointermove stands for, itself included:
+    /// <https://w3c.github.io/pointerevents/#coalesced-events>.
+    pub(crate) fn set_coalesced_events(&self, cx: &JSContext, events: Vec<DomRoot<PointerEvent>>) {
+        *self.coalesced_events.safe_borrow_mut(cx.no_gc()) =
+            events.into_iter().map(|event| event.as_traced()).collect();
+    }
+}
+
+/// local patch: how a pen is held, as tilts and as angles: each from the other when only one
+/// is given, and upright when neither is.
+/// <https://w3c.github.io/pointerevents/#converting-between-tiltx-tilty-and-altitudeangle-azimuthangle>
+fn tilts_and_angles(init: &PointerEventInit) -> (i32, i32, f64, f64) {
+    let tilt = (init.tiltX, init.tiltY);
+    let angles = (init.altitudeAngle.map(|a| *a), init.azimuthAngle.map(|a| *a));
+    let (tilt_x, tilt_y) = (tilt.0.unwrap_or(0), tilt.1.unwrap_or(0));
+    let (altitude, azimuth) = (angles.0.unwrap_or(FRAC_PI_2), angles.1.unwrap_or(0.0));
+    match (tilt, angles) {
+        ((None, None), (None, None)) => (0, 0, FRAC_PI_2, 0.0),
+        ((None, None), _) => {
+            let (x, y) = if altitude == 0.0 {
+                // Lying on the surface: towards one side or the other of each axis.
+                let side = |value: f64| match value {
+                    v if v.abs() < 1e-9 => 0.0,
+                    v => FRAC_PI_2.copysign(v),
+                };
+                (side(azimuth.cos()), side(azimuth.sin()))
+            } else {
+                (
+                    (azimuth.cos() / altitude.tan()).atan(),
+                    (azimuth.sin() / altitude.tan()).atan(),
+                )
+            };
+            (
+                x.to_degrees().round() as i32,
+                y.to_degrees().round() as i32,
+                altitude,
+                azimuth,
+            )
+        },
+        (_, (None, None)) => {
+            let (x, y) = (f64::from(tilt_x).to_radians(), f64::from(tilt_y).to_radians());
+            let azimuth = if tilt_x == 0 && tilt_y == 0 {
+                0.0
+            } else if tilt_x.abs() == 90 || tilt_y.abs() == 90 {
+                // Lying on the surface, along the axis that says so.
+                let along = |tilt: i32| if tilt.abs() == 90 { f64::from(tilt.signum()) } else { 0.0 };
+                along(tilt_y).atan2(along(tilt_x))
+            } else {
+                y.tan().atan2(x.tan())
+            };
+            let altitude = if tilt_x.abs() == 90 || tilt_y.abs() == 90 {
+                0.0
+            } else {
+                (1.0 / x.tan().hypot(y.tan())).atan()
+            };
+            (
+                tilt_x,
+                tilt_y,
+                altitude,
+                if azimuth < 0.0 { azimuth + 2.0 * PI } else { azimuth },
+            )
+        },
+        _ => (tilt_x, tilt_y, altitude, azimuth),
+    }
+}
+
 impl PointerEventMethods<crate::DomTypeHolder> for PointerEvent {
     /// <https://w3c.github.io/pointerevents/#dom-pointerevent-constructor>
     fn Constructor(
@@ -240,6 +310,7 @@ impl PointerEventMethods<crate::DomTypeHolder> for PointerEvent {
             scroll_offset.x as i32 + init.parent.clientX,
             scroll_offset.y as i32 + init.parent.clientY,
         );
+        let (tilt_x, tilt_y, altitude_angle, azimuth_angle) = tilts_and_angles(init);
         PointerEvent::new_with_proto(
             cx,
             window,
@@ -262,11 +333,11 @@ impl PointerEventMethods<crate::DomTypeHolder> for PointerEvent {
             init.height,
             *init.pressure,
             *init.tangentialPressure,
-            init.tiltX.unwrap_or_default(),
-            init.tiltY.unwrap_or_default(),
+            tilt_x,
+            tilt_y,
             init.twist,
-            *init.altitudeAngle.unwrap_or_default(),
-            *init.azimuthAngle.unwrap_or_default(),
+            altitude_angle,
+            azimuth_angle,
             init.pointerType.clone(),
             init.isPrimary,
             init.coalescedEvents.as_ref_slice(),
@@ -336,11 +407,20 @@ impl PointerEventMethods<crate::DomTypeHolder> for PointerEvent {
 
     /// <https://w3c.github.io/pointerevents/#dom-pointerevent-getcoalescedevents>
     fn GetCoalescedEvents(&self) -> Vec<DomRoot<PointerEvent>> {
-        self.coalesced_events
+        let events: Vec<DomRoot<PointerEvent>> = self
+            .coalesced_events
             .borrow()
             .iter()
             .map(|event| event.as_rooted())
-            .collect()
+            .collect();
+        // local patch: a trusted event's coalesced ones have its target.
+        if self.mouseevent.IsTrusted() {
+            let target = self.upcast::<Event>().GetTarget();
+            for event in &events {
+                event.upcast::<Event>().set_target(target.as_deref());
+            }
+        }
+        events
     }
 
     /// <https://w3c.github.io/pointerevents/#dom-pointerevent-getpredictedevents>

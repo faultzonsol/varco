@@ -2,13 +2,14 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use style::counter_style::{CounterStyle, Symbol, SymbolsType};
-use style::properties::longhands::list_style_type::computed_value::T as ListStyleType;
+use style::counter_style::CounterStyle;
+use style::selector_parser::PseudoElement;
 use style::values::computed::Image;
 use style::values::generics::counters::Content;
-use stylo_atoms::atom;
 
 use crate::context::LayoutContext;
+use crate::counter_styles::represent;
+use crate::counters::list_item_value;
 use crate::dom_traversal::{
     NodeAndStyleInfo, PseudoElementContentItem, generate_pseudo_element_content,
 };
@@ -20,7 +21,7 @@ pub(crate) fn make_marker<'dom>(
     info: &NodeAndStyleInfo<'dom>,
 ) -> Option<(NodeAndStyleInfo<'dom>, Vec<PseudoElementContentItem>)> {
     let marker_info =
-        info.with_pseudo_element(context, style::selector_parser::PseudoElement::Marker)?;
+        info.with_pseudo_element(context, PseudoElement::Marker)?;
     let style = &marker_info.style;
     let list_style = style.get_list();
 
@@ -48,122 +49,28 @@ pub(crate) fn make_marker<'dom>(
         Content::Items(_) => generate_pseudo_element_content(&marker_info, context),
         Content::None => return None,
         Content::Normal => marker_image().or_else(|| {
-            Some(vec![PseudoElementContentItem::Text(marker_string(
-                &list_style.list_style_type,
-            )?)])
+            // local patch: with its number, which was always 0.
+            let list_style_type = &list_style.list_style_type.0;
+            if matches!(list_style_type, CounterStyle::None) {
+                return None;
+            }
+            if let CounterStyle::Name(name) = list_style_type {
+                let bullet = match &*name.0 {
+                    "circle" => Some(PseudoElement::ServoBulletCircle),
+                    "disc" => Some(PseudoElement::ServoBulletDisc),
+                    "square" => Some(PseudoElement::ServoBulletSquare),
+                    _ => None,
+                };
+                if let Some(bullet) = bullet {
+                    return Some(vec![PseudoElementContentItem::Bullet(bullet)]);
+                }
+            }
+            let value = list_item_value(marker_info.node);
+            Some(vec![PseudoElementContentItem::Text(
+                represent(context, list_style_type, value).marker(),
+            )])
         })?,
     };
 
     Some((marker_info, content))
-}
-
-fn symbol_to_string(symbol: &Symbol) -> &str {
-    match symbol {
-        Symbol::String(string) => string,
-        Symbol::Ident(ident) => &ident.0,
-    }
-}
-
-/// <https://drafts.csswg.org/css-counter-styles-3/#generate-a-counter>
-pub(crate) fn generate_counter_representation(counter_style: &CounterStyle) -> &str {
-    // TODO: Most counter styles produce different results depending on the counter value.
-    // Since we don't support counter properties yet, assume a value of 0 for now.
-    match counter_style {
-        CounterStyle::None | CounterStyle::String(_) => unreachable!("Invalid counter style"),
-        CounterStyle::Name(name) => match name.0 {
-            atom!("disc") => "\u{2022}",            /* "•" */
-            atom!("circle") => "\u{25E6}",          /* "◦" */
-            atom!("square") => "\u{25AA}",          /* "▪" */
-            atom!("disclosure-open") => "\u{25BE}", /* "▾" */
-            // TODO: Use U+25C2 "◂" depending on the direction.
-            atom!("disclosure-closed") => "\u{25B8}", /* "▸" */
-            atom!("decimal-leading-zero") => "00",
-            atom!("arabic-indic") => "\u{660}", /* "٠" */
-            atom!("bengali") => "\u{9E6}",      /* "০" */
-            atom!("cambodian") | atom!("khmer") => "\u{17E0}", /* "០" */
-            atom!("devanagari") => "\u{966}",   /* "०" */
-            atom!("gujarati") => "\u{AE6}",     /* "૦" */
-            atom!("gurmukhi") => "\u{A66}",     /* "੦" */
-            atom!("kannada") => "\u{CE6}",      /* "೦" */
-            atom!("lao") => "\u{ED0}",          /* "໐" */
-            atom!("malayalam") => "\u{D66}",    /* "൦" */
-            atom!("mongolian") => "\u{1810}",   /* "᠐" */
-            atom!("myanmar") => "\u{1040}",     /* "၀" */
-            atom!("oriya") => "\u{B66}",        /* "୦" */
-            atom!("persian") => "\u{6F0}",      /* "۰" */
-            atom!("tamil") => "\u{BE6}",        /* "௦" */
-            atom!("telugu") => "\u{C66}",       /* "౦" */
-            atom!("thai") => "\u{E50}",         /* "๐" */
-            atom!("tibetan") => "\u{F20}",      /* "༠" */
-            atom!("cjk-decimal") |
-            atom!("cjk-earthly-branch") |
-            atom!("cjk-heavenly-stem") |
-            atom!("japanese-informal") => "\u{3007}", /* "〇" */
-            atom!("korean-hangul-formal") => "\u{C601}", /* "영" */
-            atom!("korean-hanja-informal") |
-            atom!("korean-hanja-formal") |
-            atom!("japanese-formal") |
-            atom!("simp-chinese-informal") |
-            atom!("simp-chinese-formal") |
-            atom!("trad-chinese-informal") |
-            atom!("trad-chinese-formal") |
-            atom!("cjk-ideographic") => "\u{96F6}", /* "零" */
-            // Fall back to decimal.
-            _ => "0",
-        },
-        CounterStyle::Symbols { ty, symbols } => match ty {
-            // For numeric, use the first symbol, which represents the value 0.
-            SymbolsType::Numeric => {
-                symbol_to_string(symbols.0.first().expect("symbols() should have symbols"))
-            },
-            // For cyclic, the first symbol represents the value 1. However, it loops back,
-            // so the last symbol represents the value 0.
-            SymbolsType::Cyclic => {
-                symbol_to_string(symbols.0.last().expect("symbols() should have symbols"))
-            },
-            // For the others, the first symbol represents the value 1, and 0 is out of range.
-            // Therefore, fall back to `decimal`.
-            SymbolsType::Alphabetic | SymbolsType::Symbolic | SymbolsType::Fixed => "0",
-        },
-    }
-}
-
-/// <https://drafts.csswg.org/css-lists/#marker-string>
-pub(crate) fn marker_string(list_style_type: &ListStyleType) -> Option<String> {
-    let suffix = match &list_style_type.0 {
-        CounterStyle::None => return None,
-        CounterStyle::String(string) => return Some(string.to_string()),
-        CounterStyle::Name(name) => match name.0 {
-            atom!("disc") |
-            atom!("circle") |
-            atom!("square") |
-            atom!("disclosure-open") |
-            atom!("disclosure-closed") => " ",
-            atom!("hiragana") |
-            atom!("hiragana-iroha") |
-            atom!("katakana") |
-            atom!("katakana-iroha") |
-            atom!("cjk-decimal") |
-            atom!("cjk-earthly-branch") |
-            atom!("cjk-heavenly-stem") |
-            atom!("japanese-informal") |
-            atom!("japanese-formal") |
-            atom!("simp-chinese-informal") |
-            atom!("simp-chinese-formal") |
-            atom!("trad-chinese-informal") |
-            atom!("trad-chinese-formal") |
-            atom!("cjk-ideographic") => "\u{3001}", /* "、" */
-            atom!("korean-hangul-formal") |
-            atom!("korean-hanja-informal") |
-            atom!("korean-hanja-formal") => ", ",
-            atom!("ethiopic-numeric") => "/ ",
-            _ => ". ",
-        },
-        CounterStyle::Symbols { .. } => " ",
-    };
-    Some(format!(
-        "{}{}",
-        generate_counter_representation(&list_style_type.0),
-        suffix
-    ))
 }

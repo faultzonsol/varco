@@ -14,13 +14,13 @@ use std::ops::Deref;
 use std::rc::Rc;
 use std::str::FromStr;
 use std::sync::{Arc as StdArc, LazyLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use atomic_refcell::{AtomicRef, AtomicRefCell};
 use bitflags::bitflags;
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use content_security_policy::{CspList, Policy as CspPolicy, PolicyDisposition};
-use cookie::Cookie;
+use cookie::{Cookie, SameSite};
 use data_url::mime::Mime;
 #[cfg(feature = "devtools")]
 use devtools_traits::ScriptToDevtoolsControlMsg;
@@ -96,6 +96,7 @@ use url::{Host, Position};
 
 use crate::css::stylesheet_loader::StylesheetContextId;
 use crate::css::stylesheet_set::StylesheetSetRef;
+use crate::dom::animation::Animation;
 use crate::dom::animationtimeline::AnimationTimeline;
 use crate::dom::attr::Attr;
 use crate::dom::beforeunloadevent::BeforeUnloadEvent;
@@ -179,6 +180,7 @@ use crate::dom::history::History;
 use crate::dom::html::htmlanchorelement::HTMLAnchorElement;
 use crate::dom::html::htmlareaelement::HTMLAreaElement;
 use crate::dom::html::htmlbaseelement::HTMLBaseElement;
+use crate::dom::html::htmlallcollection::HTMLAllCollection;
 use crate::dom::html::htmlcollection::{CollectionFilter, HTMLCollection};
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::html::htmlembedelement::HTMLEmbedElement;
@@ -196,6 +198,7 @@ use crate::dom::iterators::ShadowIncluding;
 use crate::dom::keyboardevent::KeyboardEvent;
 use crate::dom::largestcontentfulpaint::LargestContentfulPaint;
 use crate::dom::location::Location;
+use crate::dom::lockmanager::give_back_all;
 use crate::dom::messageevent::MessageEvent;
 use crate::dom::mouseevent::MouseEvent;
 use crate::dom::node::focus::FocusTrigger;
@@ -221,7 +224,7 @@ use crate::dom::textevent::TextEvent;
 use crate::dom::touchevent::TouchEvent as DomTouchEvent;
 use crate::dom::touchlist::TouchList;
 use crate::dom::trustedtypes::trustedhtml::TrustedHTML;
-use crate::dom::types::{HTMLCanvasElement, VisibilityStateEntry};
+use crate::dom::types::{HTMLCanvasElement, HTMLSelectElement, VisibilityStateEntry};
 use crate::dom::uievent::UIEvent;
 use crate::dom::window::scrolling_box::{ScrollAxisState, ScrollingBox};
 use crate::dom::window::{PerformReflow, Window};
@@ -489,6 +492,7 @@ pub(crate) struct Document {
     links: MutNullableDom<HTMLCollection>,
     forms: MutNullableDom<HTMLCollection>,
     scripts: MutNullableDom<HTMLCollection>,
+    all: MutNullableDom<HTMLAllCollection>,
     anchors: MutNullableDom<HTMLCollection>,
     applets: MutNullableDom<HTMLCollection>,
     /// Information about the `<iframes>` in this [`Document`].
@@ -524,6 +528,9 @@ pub(crate) struct Document {
     /// <https://html.spec.whatwg.org/multipage/#animation-frame-callback-identifier>
     /// Current identifier of animation frame callback
     animation_frame_ident: Cell<u32>,
+
+    /// local patch: when the animation frame callbacks last ran.
+    last_animation_frame: Cell<Option<Instant>>,
     /// <https://html.spec.whatwg.org/multipage/#list-of-animation-frame-callbacks>
     /// List of animation frame callbacks
     animation_frame_list: DomRefCell<VecDeque<(u32, Option<AnimationFrameCallback>)>>,
@@ -590,6 +597,10 @@ pub(crate) struct Document {
     throw_on_dynamic_markup_insertion_counter: Cell<u64>,
     /// <https://html.spec.whatwg.org/multipage/#page-showing>
     page_showing: Cell<bool>,
+    /// local patch: the constellation has made this the page of its tab.
+    in_place: Cell<bool>,
+    /// local patch: the page finished loading before it was in place.
+    completed_before_in_place: Cell<bool>,
     /// Whether the document is salvageable.
     salvageable: Cell<bool>,
     /// Whether the document was aborted with an active parser
@@ -629,6 +640,8 @@ pub(crate) struct Document {
     /// A set of dirty HTML canvas elements that need their WebRender images updated the
     /// next time the rendering is updated.
     dirty_canvases: DomRefCell<Vec<Dom<HTMLCanvasElement>>>,
+    /// local patch: the menus whose options changed since the last layout.
+    selects_to_measure: DomRefCell<Vec<Dom<HTMLSelectElement>>>,
     /// Whether or not animated images need to have their contents updated.
     has_pending_animated_image_update: Cell<bool>,
     /// <https://w3c.github.io/slection-api/#dfn-selection>
@@ -804,10 +817,6 @@ pub(crate) struct Document {
     /// <https://html.spec.whatwg.org/multipage/#doc-history>
     history: MutNullableDom<History>,
 
-    /// Theme specific for this document, set by a meta element
-    #[no_trace]
-    theme: Cell<Option<Theme>>,
-
     /// A theme override provided by devtools.
     #[no_trace]
     theme_override: Cell<Option<Theme>>,
@@ -835,9 +844,24 @@ pub(crate) struct Document {
     /// <https://html.spec.whatwg.org/multipage/#concept-settings-object-module-map>
     #[ignore_malloc_size_of = "mozjs"]
     module_map: DomRefCell<HashMapTracedValues<ModuleRequest, ModuleStatus>>,
+
+    /// local patch: the SVG files its inline `<svg>`s take elements from.
+    #[ignore_malloc_size_of = "Rc"]
+    #[no_trace]
+    external_svgs: RefCell<crate::dom::svg::external::ExternalSvgs>,
+    /// local patch: the sizes `@container` queries were answered with.
+    container_queries: super::container_queries::ContainerQueries,
 }
 
 impl Document {
+    pub(crate) fn external_svgs(&self) -> &RefCell<crate::dom::svg::external::ExternalSvgs> {
+        &self.external_svgs
+    }
+
+    pub(crate) fn container_queries(&self) -> &super::container_queries::ContainerQueries {
+        &self.container_queries
+    }
+
     pub(crate) fn module_map(
         &self,
     ) -> &DomRefCell<HashMapTracedValues<ModuleRequest, ModuleStatus>> {
@@ -1070,6 +1094,29 @@ impl Document {
         self.set_dirty_root(no_gc, Some(&*new_dirty_root));
     }
 
+    /// local patch: the same for elements that `:has()` was found to
+    /// reach. Finding them marked some of what is around them already, so no
+    /// mark says where the dirty root is: it becomes the document element.
+    pub(crate) fn note_dirty_elements_from_root(&self, no_gc: &NoGC, elements: &[DomRoot<Element>]) {
+        let Some(document_element) = self.GetDocumentElement() else {
+            return;
+        };
+        let old_dirty_root = self.dirty_root.get();
+        for element in elements.iter().chain(old_dirty_root.iter()) {
+            let node = element.upcast::<Node>();
+            let unstyled = |parent: DomRoot<Element>| !parent.is_styled() || parent.is_display_none();
+            if !node.is_connected() || node.GetParentElement().is_some_and(unstyled) {
+                continue;
+            }
+            for ancestor in node.inclusive_ancestors_in_flat_tree_unrooted(no_gc) {
+                if ancestor.is::<Element>() {
+                    ancestor.set_flag(NodeFlags::HAS_DIRTY_DESCENDANTS, true);
+                }
+            }
+        }
+        self.set_dirty_root(no_gc, Some(&document_element));
+    }
+
     fn set_dirty_root(&self, no_gc: &NoGC, new_dirty_root: Option<&Element>) {
         // Assertion: No nodes above the dirty root should be marked with the HAS_DIRTY_DESCENDANTS flag.
         debug_assert!(new_dirty_root.as_ref().is_none_or(|new_dirty_root| {
@@ -1176,6 +1223,8 @@ impl Document {
             ClientContextId::build(pipeline_id.namespace_id.0, pipeline_id.index.0.get());
 
         if activity != DocumentActivity::FullyActive {
+            // local patch: the page that comes after may want them.
+            give_back_all(&self.owner_global());
             if !self.window_detached() {
                 self.window().suspend(cx);
             }
@@ -1585,8 +1634,23 @@ impl Document {
             .map(|element| DomRoot::from_ref(&**element))
     }
 
+    /// local patch: the constellation reads what the page and the embedder tell it from
+    /// two queues, in no set order. A quick page finished loading before the constellation had
+    /// put it in its tab, and what the embedder asked of the loaded page went to the one before,
+    /// or to nobody (`InternalError`): "loaded" now waits for the page to be in place.
+    pub(crate) fn set_in_place(&self) {
+        self.in_place.set(true);
+        if self.completed_before_in_place.take() {
+            self.notify_embedder_of_load_completion();
+        }
+    }
+
     pub(crate) fn notify_embedder_of_load_completion(&self) {
         if self.window().is_top_level() && !self.loader().aborted() {
+            if !self.in_place.get() {
+                self.completed_before_in_place.set(true);
+                return;
+            }
             self.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
                 self.webview_id(),
                 LoadStatus::Complete,
@@ -2023,6 +2087,11 @@ impl Document {
         !self.animation_frame_list.borrow().is_empty()
     }
 
+    /// When the animation frame callbacks last ran, if they ever did.
+    pub(crate) fn last_animation_frame(&self) -> Option<Instant> {
+        self.last_animation_frame.get()
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#dom-window-requestanimationframe>
     pub(crate) fn request_animation_frame(&self, callback: AnimationFrameCallback) -> u32 {
         let ident = self.animation_frame_ident.get() + 1;
@@ -2062,6 +2131,7 @@ impl Document {
     /// <https://html.spec.whatwg.org/multipage/#run-the-animation-frame-callbacks>
     pub(crate) fn run_the_animation_frame_callbacks(&self, cx: &mut CurrentRealm) {
         self.running_animation_callbacks.set(true);
+        self.last_animation_frame.set(Some(Instant::now()));
         let timing = self.global().performance(cx).Now();
 
         let num_callbacks = self.animation_frame_list.borrow().len();
@@ -3373,7 +3443,30 @@ impl Document {
         );
     }
 
+    /// local patch
+    pub(crate) fn add_select_to_measure(&self, select: &HTMLSelectElement) {
+        self.selects_to_measure
+            .borrow_mut()
+            .push(Dom::from_ref(select));
+    }
+
+    /// local patch: before a layout, so that a menu has room for its widest option.
+    pub(crate) fn measure_selects(&self, cx: &mut JSContext) {
+        loop {
+            let Some(select) = self
+                .selects_to_measure
+                .borrow_mut()
+                .pop()
+                .map(|select| select.as_rooted())
+            else {
+                return;
+            };
+            select.update_labels(cx);
+        }
+    }
+
     pub(crate) fn mark_canvas_as_dirty(&self, canvas: &Dom<HTMLCanvasElement>) {
+        canvas.set_drawn();
         let mut dirty_canvases = self.dirty_canvases.borrow_mut();
         if dirty_canvases
             .iter()
@@ -3415,6 +3508,9 @@ impl Document {
         }
         if self.has_pending_animated_image_update.get() || !self.dirty_canvases.borrow().is_empty()
         {
+            return true;
+        }
+        if self.animation_manager.is_rest_due() {
             return true;
         }
         if self.window().has_pending_media_query_evaluation() {
@@ -3493,8 +3589,14 @@ impl Document {
             );
         }
 
+        self.animation_manager.settle_if_due(&self.window);
         let (reflow_phases, statistics) = self.window().reflow(cx, ReflowGoal::UpdateTheRendering);
         let phases = phases.union(reflow_phases);
+
+        // local patch.
+        if self.window().layout().has_moving_parts() {
+            self.animation_manager.schedule_rest(&self.window);
+        }
 
         self.window().paint_api().update_epoch(
             self.webview_id(),
@@ -3521,27 +3623,30 @@ impl Document {
     /// >  - the document has pending layout operations which might cause the user agent to request
     /// >    a font, or which depend on recently-loaded fonts
     ///
-    /// Returns true if the promise was fulfilled.
+    /// Returns true if the promise, or one of a font, was fulfilled.
     pub(crate) fn maybe_fulfill_font_ready_promise(&self, cx: &mut JSContext) -> bool {
         if !self.is_fully_active() {
             return false;
         }
 
         let fonts = self.Fonts(cx);
+        // local patch
+        let any_finished = fonts.update_css_font_faces(cx);
+
         if !fonts.waiting_to_fullfill_promise() {
-            return false;
+            return any_finished;
         }
         if self.window().font_context().web_fonts_still_loading() != 0 {
-            return false;
+            return any_finished;
         }
         if self.ReadyState() != DocumentReadyState::Complete {
-            return false;
+            return any_finished;
         }
         if !self.restyle_reason(cx.no_gc()).is_empty() {
-            return false;
+            return any_finished;
         }
         if !self.rendering_update_reasons.get().is_empty() {
-            return false;
+            return any_finished;
         }
 
         let result = fonts.fulfill_ready_promise_if_needed(cx);
@@ -3553,7 +3658,7 @@ impl Document {
             self.add_rendering_update_reason(RenderingUpdateReason::FontReadyPromiseFulfilled);
         }
 
-        result
+        result || any_finished
     }
 
     pub(crate) fn id_map(&self) -> &TreeOrderedIndexMap {
@@ -4428,6 +4533,7 @@ impl Document {
             links: Default::default(),
             forms: Default::default(),
             scripts: Default::default(),
+            all: Default::default(),
             anchors: Default::default(),
             applets: Default::default(),
             iframes: IFrameCollection::new(),
@@ -4446,6 +4552,7 @@ impl Document {
             asap_in_order_scripts_list: Default::default(),
             asap_scripts_set: Default::default(),
             animation_frame_ident: Cell::new(0),
+            last_animation_frame: Default::default(),
             animation_frame_list: DomRefCell::new(VecDeque::new()),
             running_animation_callbacks: Cell::new(false),
             loader: DomRefCell::new(doc_loader),
@@ -4470,6 +4577,8 @@ impl Document {
             tti_window: DomRefCell::new(InteractiveWindow::default()),
             throw_on_dynamic_markup_insertion_counter: Cell::new(0),
             page_showing: Cell::new(false),
+            in_place: Cell::new(false),
+            completed_before_in_place: Cell::new(false),
             salvageable: Cell::new(true),
             active_parser_was_aborted: Cell::new(false),
             fired_unload: Cell::new(false),
@@ -4483,6 +4592,7 @@ impl Document {
             shadow_roots_styles_changed: Cell::new(false),
             media_controls: DomRefCell::new(HashMap::new()),
             dirty_canvases: DomRefCell::new(Default::default()),
+            selects_to_measure: Default::default(),
             has_pending_animated_image_update: Cell::new(false),
             selection: MutNullableDom::new(None),
             timeline: Dom::from_ref(timeline),
@@ -4540,12 +4650,13 @@ impl Document {
             )),
             image_cache,
             history: Default::default(),
-            theme: Default::default(),
             theme_override: Default::default(),
             default_language: Default::default(),
             window_detached: Default::default(),
             live_ranges: Default::default(),
             module_map: Default::default(),
+            external_svgs: Default::default(),
+            container_queries: Default::default(),
         }
     }
 
@@ -4816,7 +4927,17 @@ impl Document {
             "domComplete" => self.navigation_timing().dom_complete.get(),
             "loadEventStart" => self.navigation_timing().load_event_start.get(),
             "loadEventEnd" => self.navigation_timing().load_event_end.get(),
-            "redirectStart" | "redirectEnd" | "secureConnectionStart" | "responseEnd" => self
+            "redirectStart" |
+            "redirectEnd" |
+            "fetchStart" |
+            "domainLookupStart" |
+            "domainLookupEnd" |
+            "connectStart" |
+            "connectEnd" |
+            "secureConnectionStart" |
+            "requestStart" |
+            "responseStart" |
+            "responseEnd" => self
                 .resource_fetch_timing()
                 .as_ref()
                 .and_then(|resource_fetch_timing| match name {
@@ -4824,6 +4945,15 @@ impl Document {
                     "redirectEnd" => resource_fetch_timing.redirect_end,
                     "secureConnectionStart" => resource_fetch_timing.secure_connection_start,
                     "responseEnd" => resource_fetch_timing.response_end,
+                    // local patch
+                    "fetchStart" => resource_fetch_timing.fetch_start,
+                    "domainLookupStart" | "domainLookupEnd" => {
+                        resource_fetch_timing.domain_lookup_start
+                    },
+                    "connectStart" => resource_fetch_timing.connect_start,
+                    "connectEnd" => resource_fetch_timing.connect_end,
+                    "requestStart" => resource_fetch_timing.request_start,
+                    "responseStart" => resource_fetch_timing.response_start,
                     _ => None,
                 }),
             _ => {
@@ -5363,6 +5493,8 @@ impl Document {
         let current_timeline_value = self.current_animation_timeline_value();
         self.animation_manager
             .update_for_new_timeline_value(&self.window, current_timeline_value);
+        self.animation_manager
+            .update_script_animations(self.window(), cx);
         self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
 
         // > 3. Perform a microtask checkpoint.
@@ -5498,6 +5630,11 @@ impl Document {
         self.window
             .Performance(cx)
             .queue_entry(entry.upcast::<PerformanceEntry>());
+        // local patch, <https://w3c.github.io/event-timing/#sec-modifications-HTML>:
+        // a hidden page is not drawn, and the keys and buttons still down are let go elsewhere.
+        if visibility_state == DocumentVisibilityState::Hidden {
+            self.window.flush_event_timing(cx, true);
+        }
 
         // Step 4 Run the screen orientation change steps with document.
         // TODO ScreenOrientation hasn't implemented yet
@@ -5566,6 +5703,23 @@ impl Document {
                 .and_then(|ancestors| ancestors.last().cloned())
         } else {
             None
+        }
+    }
+
+    /// Whether this is a frame of a page of another site, whose cookies are then only those
+    /// that go anywhere. The scheme does not count, as in Firefox.
+    ///
+    /// local patch
+    fn is_in_a_page_of_another_site(&self) -> bool {
+        if self.window().is_top_level() {
+            return false;
+        }
+        match (
+            self.determine_the_network_partition_key(),
+            Site::from_origin(self.origin().immutable()),
+        ) {
+            (Some(Site::Tuple { host: page, .. }), Site::Tuple { host, .. }) => page != host,
+            _ => true,
         }
     }
 
@@ -5739,15 +5893,6 @@ impl Document {
 
     pub(crate) fn set_iframe_load_in_progress(&self, value: bool) {
         self.iframe_load_in_progress.set(value)
-    }
-
-    pub(crate) fn theme(&self) -> Option<Theme> {
-        self.theme.get()
-    }
-
-    pub(crate) fn set_theme(&self, new_theme: Option<Theme>) {
-        self.theme.set(new_theme);
-        self.window.refresh_theme();
     }
 
     pub(crate) fn theme_override(&self) -> Option<Theme> {
@@ -6849,6 +6994,12 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
         })
     }
 
+    /// <https://html.spec.whatwg.org/multipage/#dom-document-all>
+    fn All(&self, cx: &mut JSContext) -> DomRoot<HTMLAllCollection> {
+        self.all
+            .or_init(|| HTMLAllCollection::new(cx, &self.window, self.upcast()))
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#dom-document-anchors>
     fn Anchors(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
         self.anchors.or_init(|| {
@@ -6964,7 +7115,12 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
             .window
             .as_global_scope()
             .resource_threads()
-            .send(GetCookieStringForUrl(url, tx, NonHTTP));
+            .send(GetCookieStringForUrl(
+                url,
+                tx,
+                NonHTTP,
+                self.is_in_a_page_of_another_site(),
+            ));
         let cookies = rx.recv().unwrap();
         Ok(cookies.map_or(DOMString::new(), DOMString::from))
     }
@@ -6983,7 +7139,17 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
             return Ok(());
         }
 
-        let cookies = if let Some(cookie) = Cookie::parse(cookie.to_string()).ok().map(Serde) {
+        // local patch: in a page of another site only the cookies that go anywhere.
+        let cookies = if let Some(cookie) = Cookie::parse(cookie.to_string())
+            .ok()
+            .filter(|cookie| {
+                !matches!(
+                    cookie.same_site(),
+                    Some(SameSite::Strict) | Some(SameSite::Lax)
+                ) || !self.is_in_a_page_of_another_site()
+            })
+            .map(Serde)
+        {
             vec![cookie]
         } else {
             vec![]
@@ -7292,7 +7458,10 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
         // TODO: prompt to unload.
         // TODO: set unload_event_start and unload_event_end
 
-        self.window().set_navigation_start();
+        // local patch: upstream started the window's clock again here, which no
+        // specification asks for, and also for a document made by `createHTMLDocument()`:
+        // on a page with a script that writes in one now and then (cookie managers do)
+        // `document.timeline` went back each time, and no animation ever ended.
 
         // Step 8. If document's node navigable is non-null and document's node navigable's
         // ongoing navigation is a navigation ID, then stop loading document's node navigable.
@@ -7528,6 +7697,14 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
             &self.node,
             self.overlay_handler().fullscreen_element(),
         )
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-documentorshadowroot-getanimations>
+    fn GetAnimations(&self) -> Vec<DomRoot<Animation>> {
+        self.animation_manager.script_animations(|target| {
+            self.upcast::<Node>()
+                .is_inclusive_ancestor_of(target.upcast())
+        })
     }
 
     /// <https://fullscreen.spec.whatwg.org/#dom-document-exitfullscreen>

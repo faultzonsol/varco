@@ -65,7 +65,7 @@ use metrics::MAX_TASK_NS;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::fetch::fetch_controller::FetchController;
 use net_traits::image_cache::{ImageCacheFactory, ImageCacheResponseMessage};
-use net_traits::pub_domains::is_same_site;
+use net_traits::pub_domains::{Site, is_same_site};
 use net_traits::request::{Referrer, RequestId};
 use net_traits::response::ResponseInit;
 use net_traits::{
@@ -142,7 +142,9 @@ use crate::dom::document::focus::FocusableArea;
 use crate::dom::document::{AbortReason, Document, HasBrowsingContext, IsHTMLDocument};
 use crate::dom::element::Element;
 use crate::dom::globalscope::GlobalScope;
-use crate::dom::html::htmliframeelement::{HTMLIFrameElement, IframeContext, ProcessingMode};
+use crate::dom::html::htmliframeelement::{
+    HTMLIFrameElement, IframeContext, ProcessingMode, snapshot_self,
+};
 use crate::dom::node::focus::FocusTrigger;
 use crate::dom::node::{Node, NodeTraits};
 use crate::dom::servoparser::{ParserContext, ServoParser};
@@ -152,6 +154,7 @@ use crate::dom::types::SharedWorker;
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::identityhub::IdentityHub;
 use crate::dom::window::Window;
+use crate::dom::window::idledeadline::IdleWork;
 use crate::dom::windowproxy::{CreatorBrowsingContextInfo, WindowProxy};
 #[cfg(feature = "devtools")]
 use crate::event_loop::devtools::{self, DevtoolsState};
@@ -304,6 +307,11 @@ pub struct ScriptThread {
     /// A vector containing parser contexts which have not yet been fully processed
     incomplete_parser_contexts: IncompleteParserContexts,
 
+    /// local patch: what came for the document of a frame whose page has been left
+    /// meanwhile. It is parsed once that page is back.
+    #[no_trace]
+    held_frame_responses: RefCell<FxHashMap<PipelineId, Vec<FetchResponseMsg>>>,
+
     /// An [`ImageCacheFactory`] to use for creating [`ImageCache`]s for all of the
     /// child `Pipeline`s.
     #[no_trace]
@@ -338,6 +346,9 @@ pub struct ScriptThread {
     /// in the [`ScriptThread`] event loop.
     #[no_trace]
     timer_scheduler: RefCell<TimerScheduler>,
+
+    /// local patch: when a timer set only to run idle callbacks is due.
+    idle_wake_up: Cell<Option<Instant>>,
 
     /// A proxy to the `SystemFontService` to use for accessing system font lists.
     #[no_trace]
@@ -494,10 +505,6 @@ impl ScriptThreadFactory for ScriptThread {
         image_cache_factory: Arc<dyn ImageCacheFactory>,
         background_hang_monitor_register: Box<dyn BackgroundHangMonitorRegister>,
     ) -> JoinHandle<()> {
-        // Setup pipeline-namespace-installing for all threads in this process.
-        // Idempotent in single-process mode.
-        PipelineNamespace::set_installer_sender(state.namespace_request_sender.clone());
-
         let script_thread_id = state.id;
         thread::Builder::new()
             .name(format!("Script#{script_thread_id}"))
@@ -508,6 +515,14 @@ impl ScriptThreadFactory for ScriptThread {
                     script_thread_id = script_thread_id.to_string()
                 );
                 thread_state::initialize(ThreadState::SCRIPT);
+                // Setup pipeline-namespace-installing for all threads in this process.
+                // Idempotent in single-process mode.
+                //
+                // Done here and not in the constellation's thread, which called `create`
+                // (local patch): a worker that starts holds the installer's lock until the
+                // constellation gives it a namespace, so the constellation must never wait
+                // for that lock. This thread sets it before it can start any worker.
+                PipelineNamespace::set_installer_sender(state.namespace_request_sender.clone());
                 PipelineNamespace::install(state.pipeline_namespace_id);
                 ScriptEventLoopId::install(state.id);
                 let memory_profiler_sender = state.memory_profiler_sender.clone();
@@ -981,6 +996,7 @@ impl ScriptThread {
                     window_proxies: Default::default(),
                     incomplete_loads: DomRefCell::new(vec![]),
                     incomplete_parser_contexts: IncompleteParserContexts(RefCell::new(vec![])),
+                    held_frame_responses: Default::default(),
                     senders,
                     receivers,
                     image_cache_factory,
@@ -990,6 +1006,7 @@ impl ScriptThread {
                     background_hang_monitor,
                     closing,
                     timer_scheduler: Default::default(),
+                    idle_wake_up: Default::default(),
                     js_runtime: Rc::new(runtime),
                     mutation_observers: Default::default(),
                     system_font_service: SystemFontServiceProxy::new(&state.system_font_service),
@@ -1277,6 +1294,9 @@ impl ScriptThread {
 
             // > 23. For each doc of docs, process top layer removals given doc.
             document.overlay_handler().process_top_layer_removals(cx);
+
+            // local patch: what the page hears of how long its events took.
+            document.window().flush_event_timing(cx, false);
         }
 
         let should_generate_frame = !painters_generating_frames.is_empty();
@@ -1381,6 +1401,50 @@ impl ScriptThread {
         }
     }
 
+    /// local patch: run one of the callbacks that the pages gave to
+    /// `requestIdleCallback`, now that no message is waiting. Returns whether one has run.
+    /// <https://html.spec.whatwg.org/multipage/#event-loop-processing-model>
+    fn run_an_idle_callback(
+        &self,
+        cx: &mut JSContext,
+        documents: &[(PipelineId, DomRoot<Document>)],
+    ) -> bool {
+        let mut wake_up: Option<Instant> = None;
+        for (id, document) in documents {
+            let window = document.window();
+            let next_timer = self.timer_scheduler.borrow().next_deadline();
+            let mut realm = enter_auto_realm(cx, window);
+            let cx = &mut realm.current_realm();
+            match window.idle_callbacks().run_next(cx, window, next_timer) {
+                IdleWork::Done => {
+                    self.perform_a_microtask_checkpoint(cx);
+                    return true;
+                },
+                IdleWork::At(time) => {
+                    wake_up = Some(wake_up.map_or(time, |earlier| earlier.min(time)));
+                },
+                IdleWork::None => {},
+            }
+        }
+
+        if let Some(wake_up) = wake_up {
+            let now = Instant::now();
+            let already_set = self
+                .idle_wake_up
+                .get()
+                .is_some_and(|set| set > now && set <= wake_up);
+            if !already_set {
+                self.idle_wake_up.set(Some(wake_up));
+                // Waking up is all that it is for.
+                self.schedule_timer(TimerEventRequest {
+                    callback: Box::new(|| {}),
+                    duration: wake_up.saturating_duration_since(now),
+                });
+            }
+        }
+        false
+    }
+
     /// Handle incoming messages from other tasks and the task queue.
     fn handle_messages(&self, cx: &mut JSContext) -> ControlFlow<()> {
         // Prioritize rendering tasks and others, and gather all other events as `sequential`.
@@ -1389,16 +1453,46 @@ impl ScriptThread {
         // Notify the background-hang-monitor we are waiting for an event.
         self.background_hang_monitor.notify_wait();
 
+        let fully_active = self.get_fully_active_document_ids();
+
+        // local patch: with idle callbacks to run, see whether a message is waiting
+        // before stopping until one comes.
+        let idle_documents: Vec<_> = self
+            .documents
+            .borrow()
+            .iter()
+            .filter(|(id, document)| {
+                fully_active.contains(id) && !document.window().idle_callbacks().is_empty()
+            })
+            .collect();
+        let mut waiting = None;
+        let mut ran_an_idle_callback = false;
+        if !idle_documents.is_empty() && !self.closing.load(Ordering::SeqCst) {
+            waiting = self.receivers.try_recv(&self.task_queue, &fully_active);
+            if waiting.is_none() {
+                ran_an_idle_callback =
+                    self.profile_event(ScriptThreadEventCategory::ScriptEvent, None, || {
+                        self.run_an_idle_callback(cx, &idle_documents)
+                    });
+                self.background_hang_monitor.notify_wait();
+            }
+        }
+
         // Receive at least one message so we don't spinloop.
         debug!("Waiting for event.");
-        let fully_active = self.get_fully_active_document_ids();
-        let mut event = self.receivers.recv(
-            &self.task_queue,
-            &self.timer_scheduler.borrow(),
-            &fully_active,
-        );
+        let mut next_event = if ran_an_idle_callback {
+            None
+        } else {
+            Some(waiting.unwrap_or_else(|| {
+                self.receivers.recv(
+                    &self.task_queue,
+                    &self.timer_scheduler.borrow(),
+                    &fully_active,
+                )
+            }))
+        };
 
-        loop {
+        while let Some(event) = next_event {
             debug!("Handling event: {event:?}");
 
             // Dispatch any completed timers, so that their tasks can be run below.
@@ -1428,10 +1522,7 @@ impl ScriptThread {
             // If any of our input sources has an event pending, we'll perform another
             // iteration and check for events. If there are no events pending, we'll move
             // on and execute the sequential events.
-            match self.receivers.try_recv(&self.task_queue, &fully_active) {
-                Some(new_event) => event = new_event,
-                None => break,
-            }
+            next_event = self.receivers.try_recv(&self.task_queue, &fully_active);
         }
 
         debug!("Processing {} messages", sequential.len());
@@ -2927,6 +3018,13 @@ impl ScriptThread {
         let document = self.documents.borrow().find_document(id);
         if let Some(document) = document {
             document.set_activity(cx, activity);
+            if activity == DocumentActivity::FullyActive {
+                document.set_in_place();
+                let held = self.held_frame_responses.borrow_mut().remove(&id);
+                for message in held.into_iter().flatten() {
+                    self.handle_navigation_response(cx, id, message);
+                }
+            }
             return;
         }
         let mut loads = self.incomplete_loads.borrow_mut();
@@ -3275,6 +3373,8 @@ impl ScriptThread {
         // Abort the parser, if any,
         // to prevent any further incoming networking messages from being handled.
         let document = self.documents.borrow_mut().remove(pipeline_id);
+        // local patch: whether a whole page goes (see the end).
+        let mut page_gone = false;
         if let Some(document) = document {
             // We should never have a pipeline that's still an incomplete load, but also has a Document.
             debug_assert!(
@@ -3302,6 +3402,7 @@ impl ScriptThread {
                 // We discard the browsing context after requesting layout shut down,
                 // to avoid running layout on detached iframes.
                 let window = document.window();
+                page_gone = window.is_top_level();
                 if discard_browsing_context == DiscardBrowsingContext::Yes {
                     let browsing_context_id = window.window_proxy().browsing_context_id();
                     window.discard_browsing_context();
@@ -3319,6 +3420,14 @@ impl ScriptThread {
                 debug!("{pipeline_id}: Clearing JavaScript runtime");
                 window.clear_js_runtime();
             }
+        }
+
+        if self.held_frame_responses.borrow_mut().remove(&pipeline_id).is_some() {
+            // Its end may be among what was held, and no other comes.
+            self.incomplete_parser_contexts
+                .0
+                .borrow_mut()
+                .retain(|(id, _)| *id != pipeline_id);
         }
 
         // Prevent any further work for this Pipeline.
@@ -3345,6 +3454,15 @@ impl ScriptThread {
         // This prunes any promises that are now no longer active due to this pipeline going away
         // or that have been dropped on other threads.
         LivePromiseReferences::expensive_prune_dropped_promises();
+
+        // local patch: collect a page as it goes. Its scripts' memory waited
+        // for the next page on this thread to fill the heap.
+        if page_gone {
+            #[expect(unsafe_code)]
+            unsafe {
+                JS_GC(cx, GCReason::API)
+            };
+        }
 
         debug!("{pipeline_id}: Finished pipeline exit");
     }
@@ -3405,6 +3523,7 @@ impl ScriptThread {
 
         // TODO: This should only dirty nodes that are waiting for a web font to finish loading!
         document.dirty_all_nodes(no_gc);
+        crate::dom::svg::svgsvgelement::SVGSVGElement::web_font_loaded(&document, no_gc);
 
         document
             .window()
@@ -4020,13 +4139,16 @@ impl ScriptThread {
         browsing_context_id: BrowsingContextId,
         load_data: LoadData,
         history_handling: NavigationHistoryBehavior,
-        target_snapshot_params: TargetSnapshotParams,
+        _target_snapshot_params: TargetSnapshotParams,
     ) {
         let iframe = self
             .documents
             .borrow()
             .find_iframe(parent_pipeline_id, browsing_context_id);
         if let Some(iframe) = iframe {
+            // local patch: who sent the frame elsewhere may be of another origin, and
+            // not know its element's sandbox and referrer policy.
+            let target_snapshot_params = snapshot_self(&iframe);
             iframe.navigate_or_reload_child_browsing_context(
                 cx,
                 load_data,
@@ -4147,6 +4269,21 @@ impl ScriptThread {
         true
     }
 
+    /// The site of the page that holds the frame being loaded: from the document around it or, when
+    /// that is on another thread, from the one the frame shows now. A frame that goes to its own site
+    /// shows a document of this thread; when neither is here, who asks is of another site already.
+    ///
+    /// local patch
+    fn site_of_the_page_that_holds(&self, incomplete: &InProgressLoad) -> Option<Site> {
+        ScriptThread::find_document(incomplete.parent_info?)
+            .or_else(|| {
+                self.window_proxies
+                    .find_window_proxy(incomplete.browsing_context_id)?
+                    .document()
+            })?
+            .determine_the_network_partition_key()
+    }
+
     /// Instructs the constellation to fetch the document that will be loaded. Stores the InProgressLoad
     /// argument until a notification is received that the fetch is complete.
     #[servo_tracing::instrument(skip_all)]
@@ -4205,6 +4342,7 @@ impl ScriptThread {
             .borrow_mut()
             .push((incomplete.pipeline_id, context));
 
+        incomplete.site_of_page = self.site_of_the_page_that_holds(&incomplete);
         let request_builder = incomplete.request_builder();
         incomplete.controller = FetchController::new(
             request_builder.id,
@@ -4226,6 +4364,25 @@ impl ScriptThread {
             self.handle_navigation_redirect(pipeline_id, metadata);
             return;
         };
+
+        // local patch: the scripts of a document that is not fully active do not run,
+        // so a frame parsed after its page was left came back dead. It waits for its page.
+        if matches!(
+            message,
+            FetchResponseMsg::ProcessResponseChunk(..) | FetchResponseMsg::ProcessResponseEOF(..)
+        ) && self
+            .documents
+            .borrow()
+            .find_document(pipeline_id)
+            .is_some_and(|document| document.is_active() && !document.is_fully_active())
+        {
+            self.held_frame_responses
+                .borrow_mut()
+                .entry(pipeline_id)
+                .or_default()
+                .push(message);
+            return;
+        }
 
         match message {
             FetchResponseMsg::ProcessResponse(_request_id, metadata) => {

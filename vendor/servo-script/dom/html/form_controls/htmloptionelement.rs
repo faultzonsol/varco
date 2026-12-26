@@ -29,6 +29,7 @@ use crate::dom::characterdata::CharacterData;
 use crate::dom::document::Document;
 use crate::dom::element::attributes::storage::AttrRef;
 use crate::dom::element::{AttributeMutation, CustomElementCreationMode, Element, ElementCreator};
+use crate::dom::event::Event;
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::html::htmlformelement::HTMLFormElement;
 use crate::dom::html::htmlscriptelement::HTMLScriptElement;
@@ -325,6 +326,7 @@ impl HTMLOptionElement {
                 .validity_state(cx)
                 .perform_validation_and_update(cx, ValidationFlags::all());
             select.update_shadow_tree(cx);
+            select.labels_changed(cx.no_gc());
 
             // Step 6.3. If option's selectedness is true or hasChanged is true, then append select
             // to result.
@@ -540,6 +542,14 @@ impl VirtualMethods for HTMLOptionElement {
         Some(self.upcast::<HTMLElement>() as &dyn VirtualMethods)
     }
 
+    /// local patch: it can be in a list that is open in the page.
+    fn handle_event(&self, cx: &mut js::context::JSContext, event: &Event) {
+        self.super_type().unwrap().handle_event(cx, event);
+        if let Some(select) = self.cached_nearest_ancestor_select() {
+            select.handle_event_on_option(cx, self, event);
+        }
+    }
+
     fn attribute_mutated(
         &self,
         cx: &mut js::context::JSContext,
@@ -592,6 +602,7 @@ impl VirtualMethods for HTMLOptionElement {
                 // when it changes
                 if let Some(select_element) = self.cached_nearest_ancestor_select() {
                     select_element.update_shadow_tree(cx);
+                    select_element.labels_changed(cx.no_gc());
                 }
             },
             _ => {},
@@ -637,6 +648,11 @@ impl VirtualMethods for HTMLOptionElement {
     fn children_changed(&self, cx: &mut JSContext, mutation: &ChildrenMutation) {
         if let Some(super_type) = self.super_type() {
             super_type.children_changed(cx, mutation);
+        }
+
+        // local patch: a menu is as wide as its widest option, shown or not.
+        if let Some(select) = self.cached_nearest_ancestor_select() {
+            select.labels_changed(cx.no_gc());
         }
 
         // Changing the descendants of a selected option can change it's displayed label

@@ -279,10 +279,15 @@ impl AtRuleType {
             "font-face" => Self::FontFace,
             "font-feature-values" => Self::FontFeatureValues,
             "font-palette-values" if crate::pref!("layout.css.font-palette.enabled", gecko = true) => Self::FontPaletteValues,
-            "counter-style" if cfg!(feature = "gecko") => Self::CounterStyle,
+            // local patch: Servo numbers its lists now (servo-layout counters.rs).
+            "counter-style" => Self::CounterStyle,
             "media" => Self::Media,
             "custom-media" if crate::pref!("layout.css.custom-media.enabled") => Self::CustomMedia,
-            "container" if cfg!(feature = "gecko") => Self::Container,
+            // local patch: off in Servo, which could not answer the
+            // queries; now it does (`query_container_size`).
+            "container" if crate::pref!("layout.css.container-queries.enabled", gecko = true) => {
+                Self::Container
+            },
             "supports" => Self::Supports,
             "keyframes" => Self::Keyframes(None),
             "-webkit-keyframes" => Self::Keyframes(Some(VendorPrefix::WebKit)),

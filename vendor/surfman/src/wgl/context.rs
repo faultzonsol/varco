@@ -26,7 +26,7 @@ use winapi::um::wingdi::{wglCreateContext, wglDeleteContext, wglGetCurrentContex
 use winapi::um::wingdi::{wglGetCurrentDC, wglGetProcAddress, wglMakeCurrent};
 use winapi::um::wingdi::{PFD_SUPPORT_OPENGL, PFD_TYPE_RGBA, PIXELFORMATDESCRIPTOR};
 use winapi::um::winuser::{self, COLOR_BACKGROUND, CREATESTRUCTA, CS_OWNDC, WM_CREATE, WNDCLASSA};
-use winapi::um::winuser::{WS_OVERLAPPEDWINDOW, WS_VISIBLE};
+use winapi::um::winuser::WS_OVERLAPPEDWINDOW;
 
 type GLenum = c_uint;
 type GLint = c_int;
@@ -186,7 +186,10 @@ fn extension_loader_thread() -> WGLExtensionFunctions {
             0,
             lp_class_name,
             window_class_name,
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            // local patch: never shown. Upstream passed WS_VISIBLE, which
+            // flashed a 640x480 window on screen while the WGL extensions
+            // loaded; a pixel format and a context need no visible window.
+            WS_OVERLAPPEDWINDOW,
             0,
             0,
             640,

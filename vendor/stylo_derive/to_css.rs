@@ -201,7 +201,11 @@ fn derive_variant_fields_expr(
 
     let (first, attrs) = match iter.next() {
         Some(pair) => pair,
-        None => return quote! { Ok(()) },
+        // local patch: the error type spelled out. `Ok(())?` (a function's
+        // fields, here and below) left it to inference, which fails once another
+        // `From<_> for fmt::Error` is in the build (serde_fmt, through log's
+        // `kv_unstable_serde`, which GPUI turns on).
+        None => return quote! { Ok::<(), std::fmt::Error>(()) },
     };
     if attrs.field_bound {
         let ty = &first.ast().ty;
@@ -243,7 +247,8 @@ fn derive_variant_fields_expr(
     quote! {{
         let mut writer = style_traits::values::SequenceWriter::new(dest, #separator);
         #expr
-        Ok(())
+        // local patch: see below (`Ok::<(), std::fmt::Error>`).
+        Ok::<(), std::fmt::Error>(())
     }}
 }
 

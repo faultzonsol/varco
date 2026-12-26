@@ -7,7 +7,7 @@ use api::units::*;
 use euclid::{Point2D, Rect, Box2D, Size2D, Vector2D, point2, point3};
 use euclid::{default, Transform2D, Transform3D, Scale, approxeq::ApproxEq};
 use plane_split::{Clipper, Polygon};
-use std::{i32, f32, fmt, ptr};
+use std::{f32, fmt, ptr};
 use std::borrow::Cow;
 use std::num::NonZeroUsize;
 use std::sync::Arc;

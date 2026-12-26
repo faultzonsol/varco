@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::{OnceCell, RefCell};
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
 
@@ -10,10 +11,12 @@ use app_units::{AU_PER_PX, Au};
 use clip::Clip;
 pub(crate) use clip::ClipId;
 use euclid::{Box2D, Point2D, Rect, Scale, SideOffsets2D, Size2D, UnknownUnit, Vector2D};
-use fonts::{FontMetrics, ShapedTextSlice};
+use fonts::{FontMetrics, ShapedTextSlice, is_upright_in_vertical_text};
 use gradient::WebRenderGradient;
 use layout_api::ReflowStatistics;
-use paint_api::display_list::{PaintDisplayListInfo, SpatialTreeNodeInfo};
+use paint_api::display_list::{
+    PaintDisplayListInfo, SpatialTreeNodeInfo, moving_opacity_key, moving_transform_key,
+};
 use servo_arc::Arc as ServoArc;
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::id::{PipelineId, ScrollTreeNodeId};
@@ -22,47 +25,55 @@ use servo_config::{pref, prefs};
 use servo_url::ServoUrl;
 use style::Zero;
 use style::color::{AbsoluteColor, ColorSpace};
+use style::computed_value_flags::ComputedValueFlags;
 use style::computed_values::background_blend_mode::SingleComputedValue as BackgroundBlendMode;
+use style::computed_values::background_clip::single_value::T as BackgroundClip;
 use style::computed_values::border_image_outset::T as BorderImageOutset;
 use style::computed_values::mix_blend_mode::T as ComputedMixBlendMode;
 use style::computed_values::overflow_x::T as ComputedOverflow;
 use style::computed_values::text_decoration_style::T as ComputedTextDecorationStyle;
 use style::computed_values::text_decoration_thickness::T as TextDecorationThickness;
+use style::device::Device;
 use style::dom::OpaqueNode;
 use style::properties::ComputedValues;
 use style::properties::longhands::visibility::computed_value::T as Visibility;
 use style::properties::style_structs::Border;
 use style::values::computed::basic_shape::ClipPath as ComputedClipPath;
 use style::values::computed::{
-    BorderImageSideWidth, BorderImageWidth, BorderStyle, LengthPercentage,
+    Appearance, BorderImageSideWidth, BorderImageWidth, BorderStyle, Image as StyleImage, LengthPercentage,
     NonNegativeLengthOrNumber, NumberOrPercentage, OutlineStyle,
 };
 use style::values::generics::NonNegative;
 use style::values::generics::color::ColorOrAuto;
 use style::values::generics::rect::Rect as StyleRect;
-use style::values::specified::text::TextDecorationLine;
+use style::values::specified::color::SystemColor;
+use style::values::specified::text::{TextDecorationLine, TextDecorationSkipInk};
 use style_traits::{CSSPixel as StyloCSSPixel, DevicePixel as StyloDevicePixel};
+use unicode_script::Script;
 use webrender_api::units::{
     DeviceIntSize, DevicePixel, LayoutPixel, LayoutPoint, LayoutRect, LayoutSideOffsets, LayoutSize,
+    LayoutTransform,
 };
 use webrender_api::{
     self as wr, BorderDetails, BorderRadius, BorderSide, BoxShadowClipMode, BuiltDisplayList,
-    ClipChainId, ClipMode, ColorF, CommonItemProperties, ComplexClipRegion, GlyphInstance,
-    MixBlendMode, NinePatchBorder, NinePatchBorderSource, NormalBorder, PrimitiveFlags,
+    ClipChainId, ClipMode, ColorF, ColorU, CommonItemProperties, ComplexClipRegion,
+    GlyphInstance, MixBlendMode, NinePatchBorder, NinePatchBorderSource, NormalBorder, PrimitiveFlags,
     PropertyBinding, PropertyBindingKey, RasterSpace, SpatialId, StackingContextFlags,
     TransformStyle, units,
 };
 use wr::units::LayoutVector2D;
 
-use crate::context::{ImageResolver, ResolvedImage};
+use crate::context::{ImageResolver, ResolveImageError, ResolvedImage};
 use crate::display_list::background::BackgroundPainter;
 use crate::display_list::conversions::FilterToWebRender;
 pub(crate) use crate::display_list::conversions::ToWebRender;
-use crate::display_list::paint_traversal::{PaintTraversal, PaintTraversalHandler, TraversalState};
+use crate::display_list::paint_traversal::{
+    PaintTraversal, PaintTraversalHandler, TextFill, TraversalState,
+};
 use crate::fragment_tree::{
     BackgroundMode, BaseFragment, BoxFragment, BoxFragmentWithStyle,
     CumulativeContentRectCalculation, Fragment, FragmentFlags, FragmentStatus, FragmentTree,
-    IFrameFragment, ImageFragment, PositioningFragment, SpecificLayoutInfo, Tag, TextFragment,
+    IFrameFragment, ImageFragment, LineEllipsis, PositioningFragment, SpecificLayoutInfo, Tag, TextFragment,
 };
 use crate::geom::{
     AuOrAuto, LengthPercentageOrAuto, PhysicalPoint, PhysicalRect, PhysicalSides, PhysicalSize,
@@ -75,12 +86,20 @@ mod clip;
 mod conversions;
 mod gradient;
 mod hit_test;
+// local patch: CSS `mask-image`.
+mod mask;
+mod moves;
 mod paint_timing_handler;
 mod paint_traversal;
 mod painted_region;
+mod picture;
 mod stacking_context;
 
 pub(crate) use hit_test::{ClosestFragmentSearch, HitTest};
+pub(crate) use mask::DrawnMasks;
+use moves::MovingParts;
+pub(crate) use moves::RestyledBoxes;
+pub(crate) use picture::{Picture, adopt_movement};
 pub(crate) use paint_timing_handler::{
     ContainerTimingRootChain, ContainerTimingRoots, PaintTimingHandler,
 };
@@ -147,6 +166,12 @@ pub(crate) struct DisplayListBuilder<'a> {
     /// The background color used for the shell.
     shell_background_color: AbsoluteColor,
 
+    /// local patch: what the color of a dark page's canvas comes from.
+    device: &'a Device,
+
+    /// Whether the page is in a frame, whose canvas lets the page around it through.
+    is_iframe: bool,
+
     /// Whether or not the `WebView` this display list is being rendered for has system focus
     /// and is the focused frame in the frame tree.
     frame_focused: bool,
@@ -154,6 +179,12 @@ pub(crate) struct DisplayListBuilder<'a> {
     /// Glyphs of the text fragment being built, reused across fragments to avoid
     /// an allocation per fragment.
     glyph_buffer: Vec<GlyphInstance>,
+
+    /// local patch: the turned space of the vertical text being painted.
+    vertical_text_space: Option<SpatialId>,
+
+    /// local patch: the masks drawn for this page.
+    drawn_masks: &'a mut mask::DrawnMasks,
 }
 
 struct InspectorHighlight {
@@ -206,6 +237,9 @@ impl DisplayListBuilder<'_> {
         paint_timing_handler: &mut PaintTimingHandler,
         reflow_statistics: &mut ReflowStatistics,
         frame_focused: bool,
+        drawn_masks: &mut mask::DrawnMasks,
+        device: &Device,
+        is_iframe: bool,
     ) -> BuiltDisplayList {
         // Build the rest of the display list which inclues all of the WebRender primitives.
         let paint_info = &mut stacking_context_tree.paint_info;
@@ -243,6 +277,7 @@ impl DisplayListBuilder<'_> {
             inspector_highlight: highlighted_dom_node.map(InspectorHighlight::for_node),
             paint_body_background: true,
             clip_map: Default::default(),
+            drawn_masks,
             image_resolver,
             device_pixel_ratio,
             paint_timing_handler,
@@ -250,14 +285,17 @@ impl DisplayListBuilder<'_> {
             largest_contentful_paint_enabled: pref!(largest_contentful_paint_enabled),
             container_timing_enabled: pref!(container_timing_enabled),
             shell_background_color,
+            device,
+            is_iframe,
             frame_focused,
             glyph_buffer: Vec::new(),
+            vertical_text_space: None,
         };
 
         // Clear any caret color from previous display list constructions.
         builder.paint_info.caret_property_binding = None;
 
-        builder.add_all_spatial_nodes();
+        builder.add_all_spatial_nodes(&stacking_context_tree.moving);
 
         for clip in stacking_context_tree.clip_store.0.iter() {
             builder.add_clip_to_display_list(clip);
@@ -312,7 +350,7 @@ impl DisplayListBuilder<'_> {
         }
     }
 
-    pub(crate) fn add_all_spatial_nodes(&mut self) {
+    pub(crate) fn add_all_spatial_nodes(&mut self, moving: &MovingParts) {
         // A count of the number of SpatialTree nodes pushed to the WebRender display
         // list. This is merely to ensure that the currently-unused SpatialTreeItemKey
         // produced for every SpatialTree node is unique.
@@ -332,11 +370,24 @@ impl DisplayListBuilder<'_> {
 
             mapping.push(match &node.info {
                 SpatialTreeNodeInfo::ReferenceFrame(info) => {
+                    let transform = *info.transform.to_transform();
+                    // local patch: one that moves can be moved again ([`moves`]).
+                    let index = mapping.len();
+                    let transform = if moving.frames.contains_key(&index) {
+                        let key = moving_transform_key(
+                            self.pipeline_id(),
+                            moving.pending.tree,
+                            ScrollTreeNodeId { index },
+                        );
+                        PropertyBinding::Binding(key, transform)
+                    } else {
+                        PropertyBinding::Value(transform)
+                    };
                     let spatial_id = self.wr().push_reference_frame(
                         info.origin,
                         *parent_spatial_node_id,
                         info.transform_style,
-                        PropertyBinding::Value(*info.transform.to_transform()),
+                        transform,
                         info.kind,
                     );
                     self.wr().pop_reference_frame();
@@ -499,8 +550,14 @@ impl DisplayListBuilder<'_> {
         let mix_blend_mode;
         let mut filters: Vec<_>;
         let mut stacking_context_flags = StackingContextFlags::empty();
+        // local patch: `mask-image` ([`mask`]).
+        let mut mask_clip = None;
+        let mut shape_clip = None;
         match &stacking_context.fragment {
             StackingContextFragments::Fragment(fragment) => {
+                mask_clip = self.mask_image_clip(fragment, stacking_context);
+                let mask_missing = mask_clip.is_none() && self.mask_image_missing(fragment);
+                shape_clip = self.clip_path_mask(fragment, stacking_context);
                 let style = fragment.style();
                 let effects = style.get_effects();
 
@@ -521,7 +578,9 @@ impl DisplayListBuilder<'_> {
                     effects.backdrop_filter.0.is_empty() &&
                     effects.opacity == 1.0 &&
                     effects.mix_blend_mode == ComputedMixBlendMode::Normal &&
-                    style.get_svg().clip_path == ComputedClipPath::None
+                    style.get_svg().clip_path == ComputedClipPath::None &&
+                    mask_clip.is_none() &&
+                    !mask_missing
                 {
                     return false;
                 }
@@ -534,10 +593,17 @@ impl DisplayListBuilder<'_> {
                     .map(|filter| FilterToWebRender::to_webrender(filter, &style))
                     .collect();
                 if effects.opacity != 1.0 {
-                    filters.push(wr::FilterOp::Opacity(
-                        effects.opacity.into(),
-                        effects.opacity,
-                    ));
+                    let opacity = match fragment.moving_opacity() {
+                        Some(number) => PropertyBinding::Binding(
+                            moving_opacity_key(self.pipeline_id(), number),
+                            effects.opacity,
+                        ),
+                        None => effects.opacity.into(),
+                    };
+                    filters.push(wr::FilterOp::Opacity(opacity, effects.opacity));
+                }
+                if mask_missing {
+                    filters.push(wr::FilterOp::Opacity(0.0.into(), 0.0));
                 }
             },
             // WebRender only needs a stacking context at the root when the root stacking
@@ -562,6 +628,19 @@ impl DisplayListBuilder<'_> {
             clip_id => Some(self.clip_chain_id(clip_id)),
         };
         let spatial_id = self.spatial_id(stacking_context.scroll_tree_node_id);
+        // local patch: the mask joins the stacking context's clip chain, so
+        // everything the element paints (background, borders, children) is
+        // masked.
+        let mut clip_chain_id = clip_chain_id;
+        for (image, rect) in [mask_clip, shape_clip].into_iter().flatten() {
+            let mask = self.wr().define_clip_image_mask(
+                spatial_id,
+                wr::ImageMask { image, rect },
+                &[],
+                wr::FillRule::Nonzero,
+            );
+            clip_chain_id = Some(self.wr().define_clip_chain(clip_chain_id, [mask]));
+        }
 
         self.wr().push_stacking_context(
             spatial_id,
@@ -579,6 +658,109 @@ impl DisplayListBuilder<'_> {
         true
     }
 
+    /// local patch: the mask of a `clip-path` that WebRender has no
+    /// clip for ([`mask::shape_mask`]).
+    fn clip_path_mask(
+        &mut self,
+        fragment: &Arc<BoxFragment>,
+        stacking_context: &StackingContext,
+    ) -> Option<(wr::ImageKey, units::LayoutRect)> {
+        let style = fragment.style();
+        let with_style = fragment.with_style();
+        let fragment_builder =
+            BuilderForBoxFragment::new(&with_style, stacking_context.containing_block_origin);
+        let mask = mask::shape_mask(&style.get_svg().clip_path, &fragment_builder)?;
+        self.drawn_masks
+            .image(&mask, self.device_pixel_ratio.get())
+    }
+
+    /// local patch: whether the element's mask is a picture that is not there,
+    /// yet or at all. It counts as transparent, and the element is not painted: an icon
+    /// was a black square until its picture came.
+    /// <https://drafts.csswg.org/css-masking-1/#the-mask-image>
+    fn mask_image_missing(&mut self, fragment: &Arc<BoxFragment>) -> bool {
+        let style = fragment.style();
+        let [image] = &*style.get_svg().mask_image.0 else {
+            return false;
+        };
+        let node = fragment.base.tag.map(|tag| tag.node);
+        match self.image_resolver.resolve_image(node, image) {
+            Ok(ResolvedImage::Image { .. }) => true,
+            Err(ResolveImageError::ImagePending | ResolveImageError::OnlyMetadata) => true,
+            // `url(#id)` is a `<mask>` in the page, which is not drawn yet.
+            Err(ResolveImageError::LoadError) => {
+                !matches!(image, StyleImage::Url(url) if url.url().is_some_and(|url| url.fragment().is_some()))
+            },
+            _ => false,
+        }
+    }
+
+    /// local patch: the element's first `mask-image` layer, when it is an
+    /// image, as the WebRender image and the rectangle it masks
+    /// ([`mask::layer_rect`]).
+    fn mask_image_clip(
+        &mut self,
+        fragment: &Arc<BoxFragment>,
+        stacking_context: &StackingContext,
+    ) -> Option<(wr::ImageKey, units::LayoutRect)> {
+        let style = fragment.style();
+        let image = style.get_svg().mask_image.0.first()?;
+        // Layers put together.
+        let composed = {
+            let with_style = fragment.with_style();
+            let fragment_builder =
+                BuilderForBoxFragment::new(&with_style, stacking_context.containing_block_origin);
+            mask::composed_mask(&style, &fragment_builder)
+                .map(|mask| self.drawn_masks.image(&mask, self.device_pixel_ratio.get()))
+        };
+        if let Some(composed) = composed {
+            return composed;
+        }
+        let node = fragment.base.tag.map(|tag| tag.node);
+        let resolved = self.image_resolver.resolve_image(node, image);
+        // A gradient mask: drawn as an SVG image (`gradient::Plain::svg_data_url`)
+        // that loads like any other, the element unmasked until it has.
+        if let Ok(ResolvedImage::Gradient(gradient)) = resolved {
+            let with_style = fragment.with_style();
+            let fragment_builder =
+                BuilderForBoxFragment::new(&with_style, stacking_context.containing_block_origin);
+            let rect = mask::layer_rect(&style, &fragment_builder, NaturalSizes::empty(), 0)?;
+            let url = gradient::plain(&style, gradient, rect.size())?.svg_data_url()?;
+            let url = ServoUrl::parse(&url).ok()?;
+            let cached = self
+                .image_resolver
+                .get_cached_image_for_url(
+                    node?,
+                    url,
+                    layout_api::LayoutImageDestination::DisplayListBuilding,
+                    net_traits::request::InternalRequest::No,
+                )
+                .ok()?;
+            let scale = self.device_pixel_ratio.get();
+            let device_size: DeviceIntSize =
+                Size2D::new(rect.width() * scale, rect.height() * scale).to_i32();
+            let key = self
+                .image_resolver
+                .image_key_from_cached_image(&cached, device_size, node)?;
+            return Some((key, rect));
+        }
+        let Ok(ResolvedImage::Image { image, size, .. }) = resolved else {
+            return None;
+        };
+        let natural = NaturalSizes::from_width_and_height(size.width, size.height);
+        let with_style = fragment.with_style();
+        let fragment_builder =
+            BuilderForBoxFragment::new(&with_style, stacking_context.containing_block_origin);
+        let rect = mask::layer_rect(&style, &fragment_builder, natural, 0)?;
+        let scale = self.device_pixel_ratio.get();
+        let device_size: DeviceIntSize =
+            Size2D::new(rect.width() * scale, rect.height() * scale).to_i32();
+        let key = self
+            .image_resolver
+            .image_key_from_cached_image(&image, device_size, node)?;
+        Some((key, rect))
+    }
+
     fn common_properties(
         &self,
         state: &TraversalState,
@@ -590,7 +772,9 @@ impl DisplayListBuilder<'_> {
         // for fragments that paint their entire border rectangle.
         wr::CommonItemProperties {
             clip_rect,
-            spatial_id: self.spatial_id(state.spatial_id),
+            spatial_id: self
+                .vertical_text_space
+                .unwrap_or_else(|| self.spatial_id(state.spatial_id)),
             clip_chain_id: self.clip_chain_id(state.clip_id),
             flags: style.webrender_primitive_flags(),
         }
@@ -953,7 +1137,14 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
             .clip
             .translate(containing_block.origin.to_vector())
             .to_webrender();
-        let common = self.common_properties(state, clip, &style);
+        let mut common = self.common_properties(state, clip, &style);
+        // local patch: a canvas changes by itself, so it is laid over the page
+        // when the frame is put together, as Firefox does. Inside the page's tiles each
+        // of its frames painted again whatever was under and over it: gradients, shadows,
+        // blurs. WebRender paints it there anyway when it cannot (a mask, an opacity).
+        if fragment.is_canvas {
+            common.flags |= PrimitiveFlags::PREFER_COMPOSITOR_SURFACE;
+        }
 
         if let Some(image_key) = fragment.image_key {
             self.wr().push_image(
@@ -1048,6 +1239,45 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         fragment.base.visit_fragment(self);
     }
 
+    // local patch: in the block's own font and color.
+    fn visit_line_ellipsis(
+        &mut self,
+        state: &TraversalState,
+        line_box_rect: PhysicalRect<Au>,
+        line: &Arc<PositioningFragment>,
+        ellipsis: &LineEllipsis,
+        x: Au,
+    ) {
+        let style = line.style.borrow().clone();
+        if style.get_inherited_box().visibility != Visibility::Visible {
+            return;
+        }
+        let mut end = x;
+        let baseline = line_box_rect.origin.y + ellipsis.baseline;
+        let glyphs: Vec<GlyphInstance> = ellipsis
+            .glyphs
+            .iter()
+            .map(|(index, advance)| {
+                let point = LayoutPoint::new(end.to_f32_px(), baseline.to_f32_px());
+                end += *advance;
+                GlyphInstance {
+                    index: *index,
+                    point,
+                }
+            })
+            .collect();
+        let bounds = PhysicalRect::new(
+            PhysicalPoint::new(x, line_box_rect.origin.y),
+            PhysicalSize::new(end - x, line_box_rect.size.height),
+        )
+        .inflate(end - x, line_box_rect.size.height)
+        .to_webrender();
+        let common = self.common_properties(state, bounds, &style);
+        let color = rgba(style.resolve_color(style.get__webkit_text_fill_color()));
+        self.wr()
+            .push_text(&common, bounds, &glyphs, ellipsis.font_key, color, None);
+    }
+
     /// This is an implementation of step 3 from:
     /// <https://drafts.csswg.org/css-position-4/#paint-a-stacking-context>:
     ///
@@ -1076,6 +1306,21 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
                 root_fragment_style.clone()
             }
         };
+
+        // local patch: under everything is the canvas, dark when the page says it is
+        // drawn in dark colors (its text is then pale).
+        // <https://drafts.csswg.org/css-color-adjust-1/#color-scheme-effect>
+        let color_scheme = fragment.style().get_inherited_ui().color_scheme_bits();
+        if !self.is_iframe && self.device.is_dark_color_scheme(color_scheme) {
+            let painting_area = self
+                .fragment_tree
+                .initial_containing_block
+                .union(&self.fragment_tree.scrollable_overflow())
+                .to_webrender();
+            let common = self.common_properties(state, painting_area, &source_style);
+            let color = self.device.system_color(SystemColor::Canvas, color_scheme);
+            self.wr().push_rect(&common, painting_area, rgba(color));
+        }
 
         // This can happen if the root fragment does not have a `<body>` child (either because it is
         // `display: none` or `display: contents`) or if the `<body>`'s background is transparent.
@@ -1127,7 +1372,9 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         if fragment.style().get_inherited_box().visibility != Visibility::Visible {
             return;
         };
-        BuilderForBoxFragment::new(&fragment, state.origin).build_outline(self, state)
+        let builder = BuilderForBoxFragment::new(&fragment, state.origin);
+        builder.build_resize_handle(self, state);
+        builder.build_outline(self, state)
     }
 
     fn visit_box_for_collapsed_table_borders(
@@ -1183,15 +1430,244 @@ impl InspectorHighlight {
 }
 
 impl Fragment {
+    /// local patch: the background of a box with `background-clip: text`
+    /// painted in its text. WebRender can't clip a background to glyphs, so
+    /// the glyphs are drawn again in thin strips or cells across the gradient, each
+    /// in the gradient's color at its middle; with no gradient, in the
+    /// background color.
+    fn build_text_fill(
+        fill: &TextFill,
+        builder: &mut DisplayListBuilder,
+        common: &wr::CommonItemProperties,
+        glyph_bounds: units::LayoutRect,
+        font_key: wr::FontInstanceKey,
+        largest_advance: Au,
+    ) {
+        let style = &*fill.style;
+        let b = style.get_background();
+        let area = fill.area.to_webrender();
+        let mut gradient = None;
+        for (index, image) in b.background_image.0.iter().enumerate() {
+            if *background::get_cyclic(&b.background_clip.0, index) != BackgroundClip::Text {
+                continue;
+            }
+            if let Ok(ResolvedImage::Gradient(g)) = builder.image_resolver.resolve_image(fill.node, image) {
+                gradient = gradient::plain(style, g, area.size());
+                if gradient.is_some() {
+                    break;
+                }
+            }
+        }
+        let Some(gradient) = gradient else {
+            let last = b.background_image.0.len() - 1;
+            let color = style.resolve_color(&b.background_color);
+            if color.alpha > 0.0 &&
+                *background::get_cyclic(&b.background_clip.0, last) == BackgroundClip::Text
+            {
+                builder.webrender_display_list_builder.push_text(
+                    common,
+                    glyph_bounds,
+                    &builder.glyph_buffer,
+                    font_key,
+                    rgba(color),
+                    None,
+                );
+            }
+            return;
+        };
+
+        // Cells over the text, each in the color at its middle: columns where the
+        // gradient changes from left to right, rows where it does from top to bottom
+        //, two device pixels wide or high at the least.
+        let (width, height) = (glyph_bounds.width(), glyph_bounds.height());
+        if width <= 0. || height <= 0. {
+            return;
+        }
+        let color_at = |x: f32, y: f32| {
+            gradient.color_at(units::LayoutPoint::new(x - area.min.x, y - area.min.y))
+        };
+        const SAMPLES: [f32; 7] = [0.02, 0.18, 0.34, 0.5, 0.66, 0.82, 0.98];
+        let sample = |across: f32, down: f32| {
+            color_at(glyph_bounds.min.x + across * width, glyph_bounds.min.y + down * height)
+        };
+        let across = SAMPLES
+            .iter()
+            .any(|down| SAMPLES.windows(2).any(|x| sample(x[0], *down) != sample(x[1], *down)));
+        let down = SAMPLES
+            .iter()
+            .any(|across| SAMPLES.windows(2).any(|y| sample(*across, y[0]) != sample(*across, y[1])));
+        let dppx = builder.device_pixel_ratio.get().max(0.5);
+        let cells = |length: f32, most: f32| (length * dppx / 2.).min(most).ceil().max(1.) as usize;
+        let (columns, rows) = match (across, down) {
+            (true, true) => (cells(width, 64.), cells(height, 24.)),
+            (true, false) => (cells(width, 192.), 1),
+            (false, true) => (1, cells(height, 96.)),
+            (false, false) => (1, 1),
+        };
+        let reach = largest_advance.to_f32_px() * 2.;
+        let glyphs = std::mem::take(&mut builder.glyph_buffer);
+        let mut some = Vec::new();
+        for column in 0..columns {
+            let x = glyph_bounds.min.x + width * column as f32 / columns as f32;
+            let end = glyph_bounds.min.x + width * (column + 1) as f32 / columns as f32;
+            some.clear();
+            some.extend(
+                glyphs
+                    .iter()
+                    .filter(|g| g.point.x <= end && g.point.x + reach >= x)
+                    .copied(),
+            );
+            if some.is_empty() {
+                continue;
+            }
+            for row in 0..rows {
+                let y = glyph_bounds.min.y + height * row as f32 / rows as f32;
+                let bottom = glyph_bounds.min.y + height * (row + 1) as f32 / rows as f32;
+                let cell = units::LayoutRect::new(
+                    units::LayoutPoint::new(x, y),
+                    units::LayoutPoint::new(end, bottom),
+                );
+                let Some(clip_rect) = cell.intersection(&common.clip_rect) else {
+                    continue;
+                };
+                let color = color_at((x + end) / 2., (y + bottom) / 2.);
+                if color.a > 0. {
+                    let cell_common = wr::CommonItemProperties { clip_rect, ..*common };
+                    builder.webrender_display_list_builder.push_text(
+                        &cell_common,
+                        clip_rect,
+                        &some,
+                        font_key,
+                        color,
+                        None,
+                    );
+                }
+            }
+        }
+        builder.glyph_buffer = glyphs;
+    }
+
     fn build_display_list_for_text_fragment(
         fragment: &TextFragment,
         builder: &mut DisplayListBuilder,
         state: &TraversalState,
         line_box_rect: &PhysicalRect<Au>,
     ) {
+        let rect = fragment.base.rect().translate(state.origin.to_vector());
+        if fragment.style().writing_mode.is_vertical() {
+            Self::build_display_list_for_vertical_text(fragment, builder, state, line_box_rect, rect);
+        } else {
+            Self::build_display_list_for_line_of_text(
+                fragment,
+                builder,
+                state,
+                line_box_rect,
+                rect,
+                None,
+            );
+        }
+    }
+
+    /// local patch: a line of text that goes down the page is painted as if it went
+    /// across it, in a space turned by a quarter; what stays upright in it is painted after,
+    /// in the space of the page.
+    /// <https://drafts.csswg.org/css-writing-modes-4/#text-orientation>
+    fn build_display_list_for_vertical_text(
+        fragment: &TextFragment,
+        builder: &mut DisplayListBuilder,
+        state: &TraversalState,
+        line_box_rect: &PhysicalRect<Au>,
+        rect: PhysicalRect<Au>,
+    ) {
+        // The start of the line, at the top right of `rect`, is the origin of the lying one.
+        let lay = |area: &PhysicalRect<Au>| {
+            PhysicalRect::new(
+                PhysicalPoint::new(
+                    rect.min_x() + area.min_y() - rect.min_y(),
+                    rect.min_y() + rect.max_x() - area.max_x(),
+                ),
+                PhysicalSize::new(area.height(), area.width()),
+            )
+        };
+        let mut transform = LayoutTransform::identity();
+        (transform.m11, transform.m12) = (0., 1.);
+        (transform.m21, transform.m22) = (-1., 0.);
+        transform.m41 = (rect.max_x() + rect.min_y()).to_f32_px();
+        transform.m42 = (rect.min_y() - rect.min_x()).to_f32_px();
+        let parent = builder.spatial_id(state.spatial_id);
+        let space = builder.wr().push_reference_frame(
+            LayoutPoint::zero(),
+            parent,
+            wr::TransformStyle::Flat,
+            PropertyBinding::Value(transform),
+            wr::ReferenceFrameKind::Transform {
+                is_2d_scale_translation: false,
+                should_snap: false,
+                paired_with_perspective: false,
+            },
+        );
+        builder.wr().pop_reference_frame();
+
+        let mut lying_state = state.clone();
+        lying_state.line_cut = None;
+        if let Some(fill) = &state.text_fill {
+            lying_state.text_fill = Some(Rc::new(TextFill {
+                style: fill.style.clone(),
+                node: fill.node,
+                area: lay(&fill.area),
+            }));
+        }
+        let mut upright = Vec::new();
+        builder.vertical_text_space = Some(space);
+        Self::build_display_list_for_line_of_text(
+            fragment,
+            builder,
+            &lying_state,
+            &lay(line_box_rect),
+            lay(&rect),
+            Some(&mut upright),
+        );
+        builder.vertical_text_space = None;
+        if upright.is_empty() {
+            return;
+        }
+
+        for glyph in &mut upright {
+            glyph.point.x += rect.min_x().to_f32_px();
+            glyph.point.y += rect.min_y().to_f32_px();
+        }
+        let parent_style = fragment.style();
+        let em_size = fragment.font_metrics.em_size;
+        let bounds = rect.inflate(em_size, em_size).to_webrender();
+        let common = builder.common_properties(state, bounds, &parent_style);
+        let has_shadows = push_text_shadows(builder, &common, &parent_style, false);
+        let color = parent_style.resolve_color(parent_style.get__webkit_text_fill_color());
+        builder.wr().push_text(
+            &common,
+            bounds,
+            &upright,
+            fragment.font_key,
+            rgba(color),
+            None,
+        );
+        if has_shadows {
+            builder.wr().pop_all_shadows();
+        }
+    }
+
+    /// `upright`, for a line that goes down the page, is filled with what stays upright in it,
+    /// which is not painted here; its places are from the top left of the line.
+    fn build_display_list_for_line_of_text(
+        fragment: &TextFragment,
+        builder: &mut DisplayListBuilder,
+        state: &TraversalState,
+        line_box_rect: &PhysicalRect<Au>,
+        mut rect: PhysicalRect<Au>,
+        upright: Option<&mut Vec<GlyphInstance>>,
+    ) {
         // NB: The order of painting text components (CSS Text Decoration Module Level 3) is:
         // shadows, underline, overline, text, text-emphasis, and then line-through.
-        let rect = fragment.base.rect().translate(state.origin.to_vector());
+        let is_vertical = upright.is_some();
         let mut baseline_origin = rect.origin;
         baseline_origin.y += fragment.font_metrics.ascent;
 
@@ -1201,8 +1677,35 @@ impl Fragment {
             baseline_origin,
             fragment.justification_adjustment,
         );
+        if let Some(upright) = upright {
+            take_upright_glyphs(fragment, &mut builder.glyph_buffer, upright);
+        }
 
-        if builder.glyph_buffer.is_empty() && !fragment.is_empty_for_text_cursor {
+        // local patch: `text-overflow: ellipsis`: only the letters that fit.
+        if let Some(line_cut) = &state.line_cut {
+            if line_cut.cut.get() {
+                return;
+            }
+            let mut end = rect.origin.x;
+            let mut fitting = 0;
+            for glyph in fragment.glyphs.iter().flat_map(|slice| slice.glyphs()) {
+                let mut advance = glyph.advance();
+                if glyph.char_is_word_separator() {
+                    advance += fragment.justification_adjustment;
+                }
+                if end + advance > line_cut.limit {
+                    line_cut.cut.set(true);
+                    break;
+                }
+                end += advance;
+                fitting += 1;
+            }
+            line_cut.end.set(end);
+            builder.glyph_buffer.truncate(fitting);
+            rect.size.width = end - rect.origin.x;
+        }
+
+        if builder.glyph_buffer.is_empty() && !fragment.is_empty_for_text_cursor && !is_vertical {
             return;
         }
 
@@ -1214,27 +1717,23 @@ impl Fragment {
         // ascent are big enough and then just expand the advance-based boundaries by
         // twice the size of the biggest advance in the advance dimention.
         let glyph_bounds = rect.inflate(largest_advance * 2, Au::zero()).to_webrender();
-        let common = builder.common_properties(state, glyph_bounds, &parent_style);
+        // local patch: the ascent is not always big enough. Nimbus Sans, what Linux has for
+        // Helvetica, declares barely the height of a capital, and its letters came out with their
+        // tops cut (accents in many fonts). What is painted gets half an em more on each side.
+        let ink_bounds = rect
+            .inflate(largest_advance * 2, fragment.font_metrics.em_size / 2)
+            .to_webrender();
+        let common = builder.common_properties(state, ink_bounds, &parent_style);
 
-        // Shadows. According to CSS-BACKGROUNDS, text shadows render in *reverse* order (front to
-        // back).
-        let shadows = &parent_style.get_inherited_text().text_shadow;
-        for shadow in shadows.0.iter().rev() {
-            builder.wr().push_shadow(
-                &wr::SpaceAndClipInfo {
-                    spatial_id: common.spatial_id,
-                    clip_chain_id: common.clip_chain_id,
-                },
-                wr::Shadow {
-                    offset: LayoutVector2D::new(shadow.horizontal.px(), shadow.vertical.px()),
-                    color: rgba(parent_style.resolve_color(&shadow.color)),
-                    blur_radius: shadow.blur.px(),
-                },
-                true, /* should_inflate */
-            );
-        }
+        let has_shadows = push_text_shadows(builder, &common, &parent_style, is_vertical);
 
-        Self::build_display_list_for_text_selection(fragment, builder, state, line_box_rect);
+        Self::build_display_list_for_text_selection(
+            fragment,
+            builder,
+            state,
+            line_box_rect,
+            rect.origin,
+        );
 
         for decoration in [
             TextDecorationLine::UNDERLINE,
@@ -1247,11 +1746,15 @@ impl Fragment {
                 &parent_style,
                 builder,
                 rect,
-                &fragment.font_metrics,
+                fragment,
                 decoration,
             );
         }
 
+        // local patch: `background-clip: text`, under the text's own color.
+        if let Some(fill) = state.text_fill.clone() {
+            Self::build_text_fill(&fill, builder, &common, ink_bounds, fragment.font_key, largest_advance);
+        }
         // For glyphs, we use `-webkit-text-fill-color` resolved against `color`, rather than `color` directly.
         // See <https://compat.spec.whatwg.org/#the-webkit-text-fill-color>.
         let glyph_fill_color =
@@ -1259,7 +1762,7 @@ impl Fragment {
 
         builder.webrender_display_list_builder.push_text(
             &common,
-            glyph_bounds,
+            ink_bounds,
             &builder.glyph_buffer,
             fragment.font_key,
             rgba(glyph_fill_color),
@@ -1310,11 +1813,11 @@ impl Fragment {
             &parent_style,
             builder,
             rect,
-            &fragment.font_metrics,
+            fragment,
             TextDecorationLine::LINE_THROUGH,
         );
 
-        if !shadows.0.is_empty() {
+        if has_shadows {
             builder.wr().pop_all_shadows();
         }
     }
@@ -1324,12 +1827,13 @@ impl Fragment {
         parent_style: &ServoArc<ComputedValues>,
         builder: &mut DisplayListBuilder,
         rect: PhysicalRect<Au>,
-        font_metrics: &FontMetrics,
+        fragment: &TextFragment,
         text_decoration_line: TextDecorationLine,
     ) {
         if state.text_decorations.is_empty() {
             return;
         }
+        let font_metrics = &fragment.font_metrics;
 
         let font_size = parent_style.get_font().font_size;
         let dppx = builder.device_pixel_ratio.get();
@@ -1363,7 +1867,14 @@ impl Fragment {
                 TextDecorationLine::UNDERLINE => (
                     text_decoration.color,
                     text_decoration.style,
-                    underline_position(font_metrics, text_decoration.underline_offset),
+                    underline_position(
+                        font_metrics,
+                        text_decoration.underline_offset,
+                        parent_style
+                            .writing_mode
+                            .is_vertical()
+                            .then(|| Au::from(font_size.computed_size())),
+                    ),
                     resolve_thickness(&text_decoration.thickness),
                 ),
                 // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
@@ -1437,14 +1948,43 @@ impl Fragment {
                 rect.min.x = rect.min.x.min(0.0);
             }
 
-            builder.wr().push_line(
-                &common_properties,
-                &rect,
-                wavy_line_thickness,
-                wr::LineOrientation::Horizontal,
-                &rgba(color),
-                style.to_webrender(),
+            // local patch: underlines and overlines leave room for the letters they meet.
+            let skips_ink = matches!(
+                text_decoration_line,
+                TextDecorationLine::UNDERLINE | TextDecorationLine::OVERLINE
             );
+            let visible_parts = |builder: &DisplayListBuilder, clip_rect: units::LayoutRect| {
+                if skips_ink {
+                    // A wavy line swings above its place: it meets the letters from there down.
+                    let above = match style {
+                        ComputedTextDecorationStyle::Wavy => wavy_line_thickness,
+                        _ => 0.,
+                    };
+                    parts_without_ink(
+                        fragment,
+                        parent_style,
+                        &builder.glyph_buffer,
+                        clip_rect,
+                        clip_rect.min.y + above,
+                        height.to_f32_px(),
+                    )
+                } else {
+                    vec![clip_rect]
+                }
+            };
+            for clip_rect in visible_parts(builder, common_properties.clip_rect) {
+                builder.wr().push_line(
+                    &wr::CommonItemProperties {
+                        clip_rect,
+                        ..common_properties
+                    },
+                    &rect,
+                    wavy_line_thickness,
+                    wr::LineOrientation::Horizontal,
+                    &rgba(color),
+                    style.to_webrender(),
+                );
+            }
 
             if style == ComputedTextDecorationStyle::Double {
                 let half_height = (rect.height() / 2.0).floor().max(1.0);
@@ -1454,14 +1994,19 @@ impl Fragment {
                 };
                 let rect = rect.translate(Vector2D::new(0.0, y_offset));
                 let common_properties = builder.common_properties(state, rect, parent_style);
-                builder.wr().push_line(
-                    &common_properties,
-                    &rect,
-                    wavy_line_thickness,
-                    wr::LineOrientation::Horizontal,
-                    &rgba(color),
-                    style.to_webrender(),
-                );
+                for clip_rect in visible_parts(builder, rect) {
+                    builder.wr().push_line(
+                        &wr::CommonItemProperties {
+                            clip_rect,
+                            ..common_properties
+                        },
+                        &rect,
+                        wavy_line_thickness,
+                        wr::LineOrientation::Horizontal,
+                        &rgba(color),
+                        style.to_webrender(),
+                    );
+                }
             }
         }
     }
@@ -1497,6 +2042,7 @@ impl Fragment {
         builder: &mut DisplayListBuilder<'_>,
         state: &TraversalState,
         line_box_rect: &PhysicalRect<Au>,
+        origin: PhysicalPoint<Au>,
     ) {
         let run_data = &fragment.run_data;
         let Some(selection) = *run_data.selection.borrow() else {
@@ -1566,9 +2112,7 @@ impl Fragment {
         let start_x = start_advance.unwrap_or(current_advance);
         let end_x = end_advance.unwrap_or(current_advance);
 
-        let fragment_rect = fragment.base.rect();
-        let fragment_origin =
-            (state.origin + fragment_rect.origin.to_vector()) + Vector2D::new(start_x, Au::zero());
+        let fragment_origin = origin + Vector2D::new(start_x, Au::zero());
 
         let parent_style = fragment.style();
         if !selection_character_range.is_empty() {
@@ -1611,7 +2155,7 @@ impl Fragment {
             fragment_origin,
             Size2D::new(
                 INSERTION_POINT_LOGICAL_WIDTH,
-                fragment.font_metrics.line_gap,
+                fragment.font_metrics.content_height(),
             ),
         )
         .to_webrender();
@@ -1648,6 +2192,8 @@ struct BuilderForBoxFragment<'a> {
     fragment: &'a BoxFragmentWithStyle<'a>,
     containing_block_origin: PhysicalPoint<Au>,
     border_rect: units::LayoutRect,
+    /// The part of the border under the title of a `<fieldset>`, which is not painted.
+    legend_rect: Option<units::LayoutRect>,
     margin_rect: OnceCell<units::LayoutRect>,
     padding_rect: OnceCell<units::LayoutRect>,
     content_rect: OnceCell<units::LayoutRect>,
@@ -1662,10 +2208,26 @@ impl<'a> BuilderForBoxFragment<'a> {
         fragment: &'a BoxFragmentWithStyle<'a>,
         containing_block_origin: PhysicalPoint<Au>,
     ) -> Self {
-        let border_rect = fragment
+        let mut border_rect = fragment
             .border_rect()
             .translate(containing_block_origin.to_vector());
+        // local patch: the border of a `<fieldset>` goes through the middle of its title,
+        // and with the background starts there.
+        let legend_rect = fragment.legend_rect().map(|rect| {
+            let rect = rect.translate(containing_block_origin.to_vector());
+            let border = fragment.border().top;
+            let above = (rect.min_y() + (rect.size.height - border) / 2 - border_rect.min_y())
+                .max(Au::zero());
+            border_rect.origin.y += above;
+            border_rect.size.height -= above;
+            PhysicalRect::new(
+                PhysicalPoint::new(rect.origin.x, border_rect.origin.y),
+                PhysicalSize::new(rect.size.width, border),
+            )
+            .to_webrender()
+        });
         Self {
+            legend_rect,
             fragment,
             containing_block_origin,
             border_rect: border_rect.to_webrender(),
@@ -1785,6 +2347,7 @@ impl<'a> BuilderForBoxFragment<'a> {
         if !self.fragment.is_table_grid_with_collapsed_borders() {
             self.build_border(builder, state);
         }
+        self.build_column_rules(builder, state);
 
         let overflow = self
             .fragment
@@ -1842,7 +2405,11 @@ impl<'a> BuilderForBoxFragment<'a> {
     ) {
         let b = painter.style.get_background();
         let background_color = painter.style.resolve_color(&b.background_color);
-        if background_color.alpha > 0.0 {
+        // local patch: with `background-clip: text` its text paints it
+        // (`build_text_fill`).
+        let to_text = *background::get_cyclic(&b.background_clip.0, b.background_image.0.len() - 1) ==
+            BackgroundClip::Text;
+        if background_color.alpha > 0.0 && !to_text {
             // https://drafts.csswg.org/css-backgrounds/#background-color
             // “The background color is clipped according to the background-clip
             //  value associated with the bottom-most background image layer.”
@@ -1990,6 +2557,10 @@ impl<'a> BuilderForBoxFragment<'a> {
         let node = self.fragment.base.tag.map(|tag| tag.node);
         // Reverse because the property is top layer first, we want to paint bottom layer first.
         for (index, image) in b.background_image.0.iter().enumerate().rev() {
+            // local patch: painted in its text (`build_text_fill`).
+            if *background::get_cyclic(&b.background_clip.0, index) == BackgroundClip::Text {
+                continue;
+            }
             let Ok(resolved_image) = builder.image_resolver.resolve_image(node, image) else {
                 continue;
             };
@@ -2252,6 +2823,58 @@ impl<'a> BuilderForBoxFragment<'a> {
         }
     }
 
+    /// local patch: <https://drafts.csswg.org/css-multicol/#column-gaps-and-rules>
+    fn build_column_rules(&self, builder: &mut DisplayListBuilder, state: &TraversalState) {
+        let specific_layout_info = self.fragment.specific_layout_info();
+        let Some(SpecificLayoutInfo::Columns(gaps)) = specific_layout_info.as_deref() else {
+            return;
+        };
+        let style = self.fragment.style();
+        let column = style.get_column();
+        let width = column.column_rule_width.0;
+        if column.column_rule_style.none_or_hidden() || width.is_zero() {
+            return;
+        }
+        let side = self.build_border_side(BorderStyleColor {
+            style: column.column_rule_style,
+            color: style.resolve_color(&column.column_rule_color),
+        });
+        let none = wr::BorderSide {
+            color: wr::ColorF::TRANSPARENT,
+            style: wr::BorderStyle::None,
+        };
+        let origin = self.containing_block_origin + self.fragment.content_rect().origin.to_vector();
+        for gap in gaps {
+            let rect = PhysicalRect::new(
+                PhysicalPoint::new(
+                    gap.origin.x + (gap.size.width - width) / 2,
+                    gap.origin.y,
+                ),
+                // One pixel wider than its left border, the line: WebRender rounds both sides
+                // of a rectangle to whole CSS pixels, and a line thinner than one, as on a
+                // screen at 150%, would be left with no width in some places.
+                PhysicalSize::new(width + Au::from_px(1), gap.size.height),
+            )
+            .translate(origin.to_vector())
+            .to_webrender();
+            let common = builder.common_properties(state, rect, &style);
+            let details = wr::BorderDetails::Normal(wr::NormalBorder {
+                top: none,
+                right: none,
+                bottom: none,
+                left: side,
+                radius: BorderRadius::zero(),
+                do_aa: true,
+            });
+            builder.wr().push_border(
+                &common,
+                rect,
+                SideOffsets2D::new(0.0, 0.0, 0.0, width.to_f32_px()),
+                details,
+            );
+        }
+    }
+
     fn build_border(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
         if self.fragment.has_collapsed_borders() {
             // Avoid painting borders for tables and table parts in collapsed-borders mode,
@@ -2272,7 +2895,20 @@ impl<'a> BuilderForBoxFragment<'a> {
             return;
         }
 
-        let style_color = BorderStyleColor::from_style(style);
+        let mut style_color = BorderStyleColor::from_style(style);
+        // local patch: a thin line, in the room of the border that the page sees.
+        let mut border_widths = border_widths;
+        if is_native_control(style) {
+            border_widths = SideOffsets2D::new_all_same(1.0);
+            for side in [
+                &mut style_color.top,
+                &mut style_color.right,
+                &mut style_color.bottom,
+                &mut style_color.left,
+            ] {
+                side.style = BorderStyle::Solid;
+            }
+        }
         let details = wr::BorderDetails::Normal(wr::NormalBorder {
             top: self.build_border_side(style_color.top),
             right: self.build_border_side(style_color.right),
@@ -2281,7 +2917,22 @@ impl<'a> BuilderForBoxFragment<'a> {
             radius: self.border_radius(),
             do_aa: true,
         });
-        let common = builder.common_properties(state, self.border_rect, style);
+        let mut common = builder.common_properties(state, self.border_rect, style);
+        if let Some(rect) = self.legend_rect {
+            let clip_id = builder.wr().define_clip_rounded_rect(
+                common.spatial_id,
+                ComplexClipRegion {
+                    rect,
+                    radii: wr::BorderRadius::zero(),
+                    mode: ClipMode::ClipOut,
+                },
+            );
+            let parent = match common.clip_chain_id {
+                ClipChainId::INVALID => None,
+                parent => Some(parent),
+            };
+            common.clip_chain_id = builder.wr().define_clip_chain(parent, [clip_id]);
+        }
         builder
             .wr()
             .push_border(&common, self.border_rect, border_widths, details)
@@ -2404,6 +3055,27 @@ impl<'a> BuilderForBoxFragment<'a> {
         true
     }
 
+    /// local patch: the lines in the corner of a box with `resize`, over what is in it,
+    /// as Firefox draws them. servo-script's drag/resize_drag.rs lets one drag them.
+    fn build_resize_handle(&self, builder: &mut DisplayListBuilder, state: &TraversalState) {
+        if !self.fragment.has_resize_handle() {
+            return;
+        }
+        let corner = self.padding_rect().max;
+        for length in [10, 7, 4, 1] {
+            for step in 0..length {
+                let point = units::LayoutPoint::new(
+                    corner.x - 1.0 - (length - step) as f32,
+                    corner.y - 2.0 - step as f32,
+                );
+                let dot = units::LayoutRect::from_origin_and_size(point, LayoutSize::splat(1.0));
+                let common = builder.common_properties(state, dot, self.fragment.style());
+                let color = ColorF::new(0.4, 0.4, 0.4, 0.8);
+                builder.wr().push_rect(&common, dot, color);
+            }
+        }
+    }
+
     fn build_outline(&self, builder: &mut DisplayListBuilder, state: &TraversalState) {
         let style = self.fragment.style();
         let outline = style.get_outline();
@@ -2414,6 +3086,49 @@ impl<'a> BuilderForBoxFragment<'a> {
         if width == 0.0 {
             return;
         }
+        let offset = outline.outline_offset.to_f32_px();
+        let border_radius = self.border_radius();
+        let border_style = match outline.outline_style {
+            OutlineStyle::Auto => {
+                // local patch: the ring around what has the focus, as Firefox draws
+                // it: 2px of blue whatever the width and color, on corners that are never
+                // sharp, and around it a pixel of white, for dark pages.
+                let radii = offset_radii(border_radius, SideOffsets2D::new_all_same(offset));
+                for (color, inner, width) in [
+                    (ColorU::new(0, 96, 223, 255).into(), 0.0, 2.0),
+                    (ColorF::WHITE, 2.0, 1.0),
+                ] {
+                    let radius = |corner: LayoutSize| corner + LayoutSize::splat(inner + width);
+                    let radii = BorderRadius {
+                        top_left: radius(radii.top_left),
+                        top_right: radius(radii.top_right),
+                        bottom_left: radius(radii.bottom_left),
+                        bottom_right: radius(radii.bottom_right),
+                    };
+                    let side = wr::BorderSide { color, style: wr::BorderStyle::Solid };
+                    self.push_outline(builder, state, offset + inner, width, side, radii);
+                }
+                return;
+            },
+            OutlineStyle::BorderStyle(s) => s,
+        };
+        let side = self.build_border_side(BorderStyleColor {
+            style: border_style,
+            color: style.resolve_color(&outline.outline_color),
+        });
+        let radii = offset_radii(border_radius, SideOffsets2D::new_all_same(offset + width));
+        self.push_outline(builder, state, offset, width, side, radii);
+    }
+
+    fn push_outline(
+        &self,
+        builder: &mut DisplayListBuilder,
+        state: &TraversalState,
+        offset: f32,
+        width: f32,
+        side: wr::BorderSide,
+        radius: BorderRadius,
+    ) {
         // <https://drafts.csswg.org/css-ui-3/#outline-offset>
         // > Negative values must cause the outline to shrink into the border box. Both
         // > the height and the width of outside of the shape drawn by the outline should
@@ -2422,34 +3137,26 @@ impl<'a> BuilderForBoxFragment<'a> {
         // > negative values. User agents should apply this constraint independently in
         // > each dimension. If the outline is drawn as multiple disconnected shapes, this
         // > constraint applies to each shape separately.
-        let offset = outline.outline_offset.to_f32_px() + width;
+        let offset = offset + width;
         let outline_rect = self.border_rect.inflate(
             offset.max(-self.border_rect.width() / 2.0 + width),
             offset.max(-self.border_rect.height() / 2.0 + width),
         );
-        let common = builder.common_properties(state, outline_rect, style);
-        let widths = SideOffsets2D::new_all_same(width);
-        let border_style = match outline.outline_style {
-            // TODO: treating 'auto' as 'solid' is allowed by the spec,
-            // but we should do something better.
-            OutlineStyle::Auto => BorderStyle::Solid,
-            OutlineStyle::BorderStyle(s) => s,
-        };
-        let side = self.build_border_side(BorderStyleColor {
-            style: border_style,
-            color: style.resolve_color(&outline.outline_color),
-        });
+        let common = builder.common_properties(state, outline_rect, self.fragment.style());
         let details = wr::BorderDetails::Normal(wr::NormalBorder {
             top: side,
             right: side,
             bottom: side,
             left: side,
-            radius: offset_radii(self.border_radius(), SideOffsets2D::new_all_same(offset)),
+            radius,
             do_aa: true,
         });
-        builder
-            .wr()
-            .push_border(&common, outline_rect, widths, details)
+        builder.wr().push_border(
+            &common,
+            outline_rect,
+            SideOffsets2D::new_all_same(width),
+            details,
+        )
     }
 
     fn build_box_shadow(&self, builder: &mut DisplayListBuilder, state: &TraversalState) {
@@ -2568,10 +3275,161 @@ fn collect_glyphs(
     (largest_advance, entirely_white_space)
 }
 
+/// Pushes the shadows of a text, and says whether it has any. According to CSS-BACKGROUNDS,
+/// text shadows render in *reverse* order (front to back). In the turned space of a vertical
+/// text their offset is turned back.
+fn push_text_shadows(
+    builder: &mut DisplayListBuilder,
+    common: &wr::CommonItemProperties,
+    style: &ComputedValues,
+    is_turned: bool,
+) -> bool {
+    let shadows = &style.get_inherited_text().text_shadow;
+    for shadow in shadows.0.iter().rev() {
+        let (x, y) = (shadow.horizontal.px(), shadow.vertical.px());
+        builder.wr().push_shadow(
+            &wr::SpaceAndClipInfo {
+                spatial_id: common.spatial_id,
+                clip_chain_id: common.clip_chain_id,
+            },
+            wr::Shadow {
+                offset: if is_turned {
+                    LayoutVector2D::new(y, -x)
+                } else {
+                    LayoutVector2D::new(x, y)
+                },
+                color: rgba(style.resolve_color(&shadow.color)),
+                blur_radius: shadow.blur.px(),
+            },
+            true, /* should_inflate */
+        );
+    }
+    !shadows.0.is_empty()
+}
+
+/// local patch: moves to `upright` those of the `glyphs` of a vertical line that stay
+/// upright in it. Each is in the middle of the line, one em of it, with the baseline where
+/// the Asian fonts have it in their em.
+fn take_upright_glyphs(
+    fragment: &TextFragment,
+    glyphs: &mut Vec<GlyphInstance>,
+    upright: &mut Vec<GlyphInstance>,
+) {
+    const ASCENT_IN_EM: f32 = 0.88;
+    let Some(text) = fragment.run_data.text_content.get() else {
+        return;
+    };
+    let first_character = fragment.run_data.character_range_in_ifc_text.start +
+        fragment.character_range_in_dom_node.start;
+    let mut characters = text.chars().skip(first_character.0 as usize);
+    let em_size = fragment.font_metrics.em_size.to_f32_px();
+    let middle = fragment.base.rect().width().to_f32_px() / 2.;
+    let mut start = Au::zero();
+    let mut is_upright = Vec::with_capacity(glyphs.len());
+    for glyph in fragment.glyphs.iter().flat_map(|slice| slice.glyphs()) {
+        let character = characters.next();
+        for _ in 1..glyph.character_count().0 {
+            characters.next();
+        }
+        let stays_upright = character.is_some_and(is_upright_in_vertical_text);
+        is_upright.push(stays_upright);
+        if stays_upright {
+            upright.push(GlyphInstance {
+                index: glyph.id(),
+                point: LayoutPoint::new(
+                    middle - em_size / 2.,
+                    start.to_f32_px() + em_size * ASCENT_IN_EM,
+                ),
+            });
+        }
+        start += glyph.advance();
+        if glyph.char_is_word_separator() {
+            start += fragment.justification_adjustment;
+        }
+    }
+    let mut is_upright = is_upright.into_iter();
+    glyphs.retain(|_| !is_upright.next().unwrap_or(false));
+}
+
+/// local patch: what is left of `line`, which decorates `glyphs`, with the room that
+/// `text-decoration-skip-ink` gives to the letters that cross it: as much as the line is thick on
+/// each side, as in Firefox. Ideographs, which stand right on the line, are not skipped.
+fn parts_without_ink(
+    fragment: &TextFragment,
+    style: &ComputedValues,
+    glyphs: &[GlyphInstance],
+    line: units::LayoutRect,
+    top: f32,
+    thickness: f32,
+) -> Vec<units::LayoutRect> {
+    let skip_ink = style.slow_clone_text_decoration_skip_ink();
+    let is_ideographic = matches!(
+        fragment.info.script,
+        Script::Han |
+            Script::Hiragana |
+            Script::Katakana |
+            Script::Hangul |
+            Script::Bopomofo |
+            Script::Yi
+    );
+    if skip_ink == TextDecorationSkipInk::None ||
+        (skip_ink == TextDecorationSkipInk::Auto && is_ideographic)
+    {
+        return vec![line];
+    }
+
+    // Fonts remember where their glyphs are crossed: the same place must not come out different
+    // for a rounding.
+    let to_eighth = |length: f32| (length * 8.).round() / 8.;
+    let mut parts = Vec::new();
+    let mut start = line.min.x;
+    for glyph in glyphs {
+        let Some((ink_start, ink_end)) = fragment.info.font_info.font.glyph_crossing(
+            glyph.index,
+            to_eighth(top - 1. - glyph.point.y),
+            to_eighth(line.max.y + 1. - glyph.point.y),
+        ) else {
+            continue;
+        };
+        let end = (glyph.point.x + ink_start - thickness).min(line.max.x);
+        if end > start {
+            parts.push(units::LayoutRect::new(
+                LayoutPoint::new(start, line.min.y),
+                LayoutPoint::new(end, line.max.y),
+            ));
+        }
+        start = start.max(glyph.point.x + ink_end + thickness);
+    }
+    if line.max.x > start {
+        parts.push(units::LayoutRect::new(
+            LayoutPoint::new(start, line.min.y),
+            line.max,
+        ));
+    }
+    parts
+}
+
 /// The position of an underline relative to the top of the text fragment box.
 /// <https://drafts.csswg.org/css-text-decor-4/#text-underline-position-property>
 /// <https://drafts.csswg.org/css-text-decor-4/#underline-offset>
-fn underline_position(font_metrics: &FontMetrics, underline_offset: AuOrAuto) -> Au {
+///
+/// local patch: for vertical text, whose font size `vertical_font_size` is, the underline
+/// is under the text: as in Firefox half an em from the middle of the line, on its lower side.
+fn underline_position(
+    font_metrics: &FontMetrics,
+    underline_offset: AuOrAuto,
+    vertical_font_size: Option<Au>,
+) -> Au {
+    if let Some(font_size) = vertical_font_size {
+        let middle = (font_metrics.ascent + font_metrics.descent).scale_by(0.5);
+        return middle +
+            font_size.scale_by(0.5) +
+            match underline_offset {
+                AuOrAuto::Auto => Au::zero(),
+                AuOrAuto::LengthPercentage(offset) => offset,
+            };
+    }
+
     // `text-underline-offset` sets the offset of underlines from their "zero position".
     // TODO: Now we always set the "zero position" at the baseline, this will need refinement
     // once we support `text-underline-position`.
@@ -2772,9 +3630,23 @@ pub(super) fn compute_margin_box_radius(
     }
 }
 
+/// local patch: whether this is the style of a form control that the engine draws
+/// (`appearance`) and whose border and background the page has left alone. As in other
+/// browsers, a page that sets either gets a plain box.
+fn is_native_control(style: &ComputedValues) -> bool {
+    style.get_box().appearance != Appearance::None &&
+        !style
+            .flags
+            .contains(ComputedValueFlags::HAS_AUTHOR_OR_USER_SPECIFIED_BORDER_BACKGROUND) &&
+        style.get_border().border_top_style != BorderStyle::None
+}
+
 impl BoxFragment {
     fn border_radius(&self) -> BorderRadius {
         let style = self.style();
+        if is_native_control(&style) {
+            return BorderRadius::uniform(4.0);
+        }
         let border = style.get_border();
         if border.border_top_left_radius.0.is_zero() &&
             border.border_top_right_radius.0.is_zero() &&
@@ -2800,6 +3672,17 @@ impl BoxFragment {
             bottom_right: corner(&border.border_bottom_right_radius),
             bottom_left: corner(&border.border_bottom_left_radius),
         };
+
+        // local patch: a box that goes on in the next column is cut straight.
+        let (starts_here, ends_here) = self.starts_and_ends_here();
+        if !starts_here {
+            radius.top_left = Size2D::zero();
+            radius.top_right = Size2D::zero();
+        }
+        if !ends_here {
+            radius.bottom_left = Size2D::zero();
+            radius.bottom_right = Size2D::zero();
+        }
 
         normalize_radii(&border_rect.to_webrender(), &mut radius);
         radius

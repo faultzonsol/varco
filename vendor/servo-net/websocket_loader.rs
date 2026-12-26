@@ -39,9 +39,9 @@ use tungstenite::{ClientRequestBuilder, Message};
 
 use crate::async_runtime::spawn_task;
 use crate::connector::TlsConfig;
-use crate::cookie::ServoCookie;
+use crate::cookie::{RequestSite, ServoCookie};
 use crate::hosts::replace_host;
-use crate::http_loader::HttpState;
+use crate::http_loader::{HttpState, asked_by_the_same_site};
 
 /// Create a Request object for the initial HTTP request.
 /// This request contains `Origin`, `Sec-WebSocket-Protocol`, `Authorization`,
@@ -101,9 +101,17 @@ pub fn create_handshake_request(
         headers.insert("Sec-WebSocket-Protocol", HeaderValue::from_str(&protocols)?);
     }
 
+    // local patch
+    let from = if asked_by_the_same_site(request.client.as_ref(), &request.url) {
+        RequestSite::Same
+    } else {
+        RequestSite::Cross
+    };
     let mut cookie_jar = http_state.cookie_jar.write();
     cookie_jar.remove_expired_cookies_for_url(&request.url);
-    if let Some(cookie_list) = cookie_jar.cookies_for_url(&request.url, CookieSource::HTTP) {
+    if let Some(cookie_list) =
+        cookie_jar.cookies_for_url_from(&request.url, CookieSource::HTTP, from)
+    {
         headers.insert("Cookie", HeaderValue::from_str(&cookie_list)?);
     }
 

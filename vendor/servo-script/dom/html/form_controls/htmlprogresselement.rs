@@ -45,8 +45,16 @@ struct ShadowTree {
 
 impl UAShadowRoot<ShadowTree> for HTMLProgressElement {
     fn store_for_shadow_tree(&self, cx: &mut JSContext, shadow_root: DomRoot<ShadowRoot>) {
-        let progress_bar = self.create_element_in_ua_shadowroot(cx, local_name!("div"));
+        let track = self.create_element_in_ua_shadowroot(cx, local_name!("div"));
         shadow_root
+            .upcast::<Node>()
+            .AppendChild(cx, track.upcast::<Node>())
+            .unwrap();
+        track
+            .upcast::<Node>()
+            .set_implemented_pseudo_element(PseudoElement::ServoMeterTrack);
+        let progress_bar = self.create_element_in_ua_shadowroot(cx, local_name!("div"));
+        track
             .upcast::<Node>()
             .AppendChild(cx, progress_bar.upcast::<Node>())
             .unwrap();

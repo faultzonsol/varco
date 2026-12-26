@@ -6,16 +6,17 @@ input[type="hidden"] {
   display: none !important;
 }
 
+/* local patch: the borders, colors and paddings of form controls are Firefox's, so
+   they take as much room as there. While a page says nothing about its border or background,
+   a control is drawn with a thin round border instead (is_native_control() in
+   servo-layout's display_list/mod.rs). */
+
 /* Textual inputs */
-input:not([type="file"], [type="image"]),
+input:not([type="file"], [type="image"], [type="checkbox"], [type="radio"]),
 textarea {
   background-color: Field;
-  border: solid grey 1px;
+  border: 2px inset ButtonBorder;
   color: FieldText;
-}
-
-input[type="radio"] {
-  border: none;
 }
 
 textarea {
@@ -31,8 +32,9 @@ button,
 input,
 select,
 textarea {
-  font-family: sans-serif;
-  font-size: 0.8333em;
+  /* local patch: the same everywhere, as other browsers do; upstream only gave a
+     family and 0.8333em, so a field was bold in a heading and tiny in small text. */
+  font: 13.3333px sans-serif;
   appearance: auto;
   letter-spacing: initial;
   line-height: initial;
@@ -43,15 +45,33 @@ textarea {
   word-spacing: initial;
 }
 
+/* local patch */
+/* local patch: and in Firefox on Linux a textarea's text is smaller. Its line has no
+   room under it. */
+textarea {
+  font-family: monospace;
+  font-size: 12px;
+  vertical-align: text-bottom;
+}
+
+input:is([type="date"], [type="time"], [type="datetime-local"]) {
+  font-family: monospace;
+}
+
+input:is([type="date"], [type="time"], [type="datetime-local"]):is(:disabled, :read-only) {
+  color: GrayText;
+}
+
 input:disabled,
 textarea:disabled {
   cursor: unset;
-  color: grey;
-  border-color: lightgrey;
+  color: GrayText;
 }
 
-input[type="radio"]:disabled {
-  border: none;
+input:not([type="file"], [type="image"], [type="checkbox"], [type="radio"], [type="range"]):disabled,
+textarea:disabled {
+  background-color: light-dark(rgba(255, 255, 255, 0.5), rgb(34, 33, 40));
+  border-color: light-dark(rgb(227, 227, 229), rgb(54, 54, 59));
 }
 
 /* FIXME(#36982): Use `display: block; align-content: center` instead of flex. */
@@ -60,6 +80,18 @@ input::-servo-text-control-inner-container {
   height: stretch;
   pointer-events: none;
   position: relative;
+  text-overflow: inherit;
+  appearance: inherit;
+}
+
+/* local patch: a text longer than its field ends where the field's padding starts,
+   with the "…" the page asked for; upstream drew it up to the border. What one is writing
+   scrolls instead. */
+input::placeholder,
+input:not(:focus)::-servo-text-control-inner-editor {
+  max-width: 100%;
+  overflow-x: clip;
+  text-overflow: inherit;
 }
 
 input::-servo-text-control-inner-editor,
@@ -68,7 +100,10 @@ input::placeholder {
      it can be centered in the container. This is only necessary for <input>. */
   block-size: fit-content !important;
   inset-block: 0 !important;
-  margin-block: auto !important;
+  /* local patch: upstream centers it with auto margins, which are 0 when the line is
+     taller than the field, and the text sits lower than in Firefox. */
+  margin-block: 0 !important;
+  align-self: center !important;
   white-space: pre;
 }
 
@@ -90,9 +125,10 @@ textarea:placeholder-shown::-servo-text-control-inner-editor {
   display: none !important;
 }
 
+/* local patch: grey upstream, also where the text of the field is of another color. */
 input::placeholder,
 textarea::placeholder {
-  color: grey;
+  color: color-mix(in srgb, currentcolor 54%, transparent);
 }
 
 input::-servo-text-control-inner-editor {
@@ -109,6 +145,32 @@ textarea::selection {
   color: black;
 }
 
+/* local patch: the arrows of a number field, upstream not there. The text leaves them
+   their room. They are there while `appearance` is (stylo's style_adjuster.rs). */
+input[type="number"]::-servo-text-control-inner-editor,
+input[type="number"]::placeholder {
+  flex: 1 0 auto;
+  min-width: 0;
+}
+
+input[type="number"]:not(:focus)::-servo-text-control-inner-editor,
+input[type="number"]::placeholder {
+  flex-shrink: 1;
+}
+
+input::-servo-number-arrows {
+  appearance: inherit;
+  flex: none;
+  align-self: center;
+  width: 18px;
+  height: 18px;
+  /* Out of the height of the field, which is that of its text. */
+  margin-block: -2px;
+  background: ButtonFace;
+  cursor: default;
+  pointer-events: auto;
+}
+
 /* Button type inputs */
 button,
 select,
@@ -118,19 +180,89 @@ input[type="reset"],
 input[type="color"],
 input[type="file"]::file-selector-button {
   cursor: default;
+  appearance: auto;
   background: ButtonFace;
-  border-radius: 2px;
-  border: 1px solid ButtonBorder;
-  padding: 4px;
+  border: 2px outset ButtonBorder;
+  /* local patch: 4px on all sides upstream, and rounded corners: a button for
+     which the page only sets colours and border was taller than elsewhere. */
+  padding: 1px 4px;
   color: ButtonText;
 }
 
-input[type="text"],
-input[type="email"],
-input[type="date"],
-input[type="password"],
-input[type="number"] {
+/* A line as high as its font, whatever the page says, as in Firefox. */
+/* local patch: the lines of a menu have their normal height unless the page takes away
+   its `appearance` (style_adjuster.rs, which goes by `menulist`); upstream always. */
+select {
+  border-style: inset;
+  -moz-default-appearance: menulist;
+}
+
+/* local patch: with `multiple` or a `size` the options are open in the page, in a box
+   like that of a text field (upstream: "2 selected" on a button). */
+select:is([multiple], [size]:not([size="0"], [size="1"])) {
+  background: Field;
   color: FieldText;
+  padding: 1px 0;
+  -moz-default-appearance: listbox;
+  overflow: hidden auto;
+  vertical-align: text-bottom;
+}
+
+select:is([multiple], [size]:not([size="0"], [size="1"])):disabled {
+  background: light-dark(rgba(255, 255, 255, 0.5), rgb(34, 33, 40));
+}
+
+option,
+optgroup,
+optgroup::before {
+  display: block;
+  line-height: normal !important;
+  white-space: nowrap;
+}
+
+option {
+  min-height: 1em;
+  padding: 2px 4px;
+}
+
+optgroup > option {
+  padding-inline: 20px 0;
+}
+
+optgroup::before {
+  content: attr(label);
+  font-weight: bolder;
+  font-style: italic;
+}
+
+option:disabled,
+optgroup:disabled {
+  color: GrayText;
+}
+
+option:checked {
+  background: light-dark(rgb(225, 225, 225), rgb(15, 15, 15));
+  color: light-dark(black, white);
+}
+
+select:focus > option:checked,
+select:focus > optgroup > option:checked {
+  background: rgb(0, 97, 224);
+  color: white;
+}
+
+/* Of the color of the text. */
+select::-servo-select-arrow {
+  appearance: inherit;
+  flex: none;
+  width: 18px;
+  height: 17px;
+  background: currentcolor;
+  mask: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="18" height="17"><path d="M9.6 6.7 13 10.3 16.4 6.7" fill="none" stroke="black" stroke-width="1.6"/></svg>') no-repeat;
+}
+
+input[type="color"] {
+  padding: 4px;
 }
 
 button,
@@ -141,6 +273,13 @@ input[type="file"]::file-selector-button {
   text-align: center;
 }
 
+/* local patch: their text went on a second line. */
+input[type="button"],
+input[type="submit"],
+input[type="reset"] {
+  white-space: pre;
+}
+
 button:hover,
 select:hover,
 input[type="button"]:hover,
@@ -148,7 +287,7 @@ input[type="submit"]:hover,
 input[type="reset"]:hover,
 input[type="color"]:hover,
 input[type="file"]:hover::file-selector-button {
-  background: lightgrey;
+  background: light-dark(rgb(208, 208, 215), rgb(82, 82, 94));
 }
 
 button:active,
@@ -158,20 +297,7 @@ input[type="submit"]:active,
 input[type="reset"]:active,
 input[type="color"]:active,
 input[type="file"]:active::file-selector-button {
-  border-color: grey;
-  background: gainsboro;
-}
-
-button:focus,
-select:focus,
-input[type="button"]:focus,
-input[type="color"]:focus,
-input[type="range"]:focus,
-input[type="reset"]:focus,
-input[type="submit"]:focus,
-input[type="file"]:focus::file-selector-button,
-input[type="radio"]:focus {
-  outline: none;
+  background: light-dark(rgb(177, 177, 185), rgb(91, 91, 102));
 }
 
 button:disabled,
@@ -181,20 +307,23 @@ input[type="submit"]:disabled,
 input[type="reset"]:disabled,
 input[type="color"]:disabled,
 input[type="file"]:disabled::file-selector-button {
-  background: rgb(240, 240, 240);
-  border-color: lightgrey;
-  color: grey;
+  background: light-dark(rgba(233, 233, 237, 0.5), rgb(34, 33, 40));
+  border-color: light-dark(rgb(227, 227, 229), rgb(54, 54, 59));
+  color: GrayText;
 }
 
 input[type="file"]::file-selector-button {
   display: inline-block;
-  margin-inline-end: 0.25em;
+  margin-inline-end: 5px;
+  font: inherit;
 }
 
+/* One line, as in Firefox: what has no room beside the button is cut, not put under it. */
 input[type="file"] {
   cursor: default;
+  white-space: nowrap;
   display: inline-block;
-  padding-inline-end: 0.5em;
+  padding: 0;
 }
 
 input[type="color"] {
@@ -206,17 +335,19 @@ input::color-swatch {
   box-sizing: border-box;
   border: 1px solid grey;
   border-radius: 2px;
-  display: inline-block;
+  display: block;
   height: 100%;
   width: 100%;
 }
 
 /* Range inputs */
+/* local patch: the sizes and the parts are Firefox's, and so are the names a page
+   styles them by (`::-moz-range-thumb`, in stylo's selector_parser.rs). While the page leaves a
+   part alone it is drawn as Firefox draws it, in stylo's style_adjuster.rs. */
 input[type="range"] {
-  margin-inline: 8px;
-  width: 100px;
-  min-height: 16px;
-  padding: 0px;
+  margin: 2px;
+  width: 12em;
+  padding: 0;
   position: relative;
   background: initial;
   border: initial;
@@ -225,63 +356,57 @@ input[type="range"] {
 input[type="range"]::slider-track,
 input[type="range"]::slider-fill,
 input[type="range"]::slider-thumb {
+  appearance: inherit;
   /* All slider elements are centered vertically and use the default cursor. */
-  top: 50%;
-  transform: translateY(-50%);
   position: absolute;
+  inset-block: 0;
+  align-self: center;
   cursor: default;
-}
-
-input[type="range"]::slider-track,
-input[type="range"]::slider-fill {
-   border-radius: 5px;
-   border-width: 1px;
-   border-style: solid;
 }
 
 input[type="range"]::slider-track {
   width: 100%;
-  height: 4px;
-  background-color: ButtonFace;
-  border-color: ButtonBorder;
-}
-
-input[type="range"]:hover::slider-track {
-  background: lightgrey;
-}
-
-input[type="range"]:active::slider-track {
-  border-color: grey;
-  background: gainsboro;
+  height: 0.2em;
 }
 
 input[type="range"]::slider-fill {
-  height: 4px;
-  background-color: #007aff;
-  border-color: #007aff;
+  height: 0.2em;
 }
 
 input[type="range"]::slider-thumb {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: #007aff;
+  width: 1em;
+  height: 1em;
+  border: 0.1em solid #999;
+  border-radius: 0.5em;
+  background-color: #f0f0f0;
 
   /* The thumb is placed by setting `inset-inline-start` to the value's position within the
-     input's padding box. Adjust inline direction by width so thumb is centered on range value. */
-  margin-inline-start: -8px;
+     input's padding box; it goes back by as much of its own width, to be inside the input at
+     both ends. */
+  translate: calc(-1 * var(--servo-slider-way, 0%));
 }
 
-input[type="range"]:disabled::slider-fill,
+input[type="range"]:dir(rtl)::slider-thumb {
+  translate: var(--servo-slider-way, 0%);
+}
+
+input[type="range"]:disabled::slider-track {
+  opacity: 0.5;
+}
+
+input[type="range"]:disabled::slider-fill {
+  filter: grayscale(1);
+  opacity: 0.6;
+}
+
 input[type="range"]:disabled::slider-thumb {
-  background-color: rgba(180, 180, 180);
-  border-color: rgba(180, 180, 180);
+  opacity: 0.75;
 }
 
 /* Checkbox and radio button inputs */
 input[type="checkbox"],
 input[type="radio"] {
-  margin-inline: 4px 2px;
+  margin: 3px 3px 3px 4px;
 
   /* Offset the outline a bit so that it doesn't just make the rounded border thicker. */
   outline-offset: 0.4px;
@@ -290,85 +415,99 @@ input[type="radio"] {
   position: relative;
 }
 
-input[type="checkbox"] {
-  border: 1px solid grey;
+/* local patch: the box is drawn here, not on the input itself, where it stayed
+   on those with `appearance: none`; that takes these pseudo-elements away. In the colors
+   that other browsers give it. */
+input[type="checkbox"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: Field;
+  border: 1px solid ButtonBorder;
+  border-radius: 4px;
 }
 
-input[type="checkbox"]:disabled {
-  border-color: lightgrey;
+input[type="checkbox"]:is(:checked, :indeterminate)::before {
+  background: rgb(0, 97, 224);
+  border-color: rgb(0, 97, 224);
+}
+
+/* local patch: half as strong, as in Firefox; upstream light grey, on dark pages too. */
+input:is([type="checkbox"], [type="radio"]):disabled::before,
+input:is([type="checkbox"], [type="radio"]):disabled::after {
+  opacity: 0.5;
 }
 
 input[type="checkbox"] {
   display: inline-block;
   position: relative;
 
-  width: 14px;
-  height: 14px;
-  max-width: 14px;
-  max-height: 14px;
-  min-width: 14px;
-  min-height: 14px;
-
-  border-radius: 2px;
+  /* local patch: its own size (14px, stylo's style_adjuster.rs) only while the
+     engine draws it and the page gives no other, as toggles and custom boxes do;
+     upstream min- and max-width held it at 14px. In a tight flex row it does not
+     shrink away. */
+  flex-shrink: 0;
+  padding: 0;
 
   /* This prevents the baseline from escaping and changing the baseline of the containing line. */
   overflow: hidden;
 }
 
-input[type="checkbox"]::before {
+/* local patch: the marks are drawings; upstream they were letters, "✔" and "—", as
+   the font that has them draws them. Masks, so that their color can follow `accent-color`
+   (stylo's style_adjuster.rs). */
+input[type="checkbox"]::after {
   content: "";
-  font-size: 12px;
   position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
+  inset: 0;
+  mask: center / contain no-repeat;
 }
 
-input[type="checkbox"]:disabled::before {
-  color: grey;
+input[type="checkbox"]:is(:checked, :indeterminate)::after {
+  background: white;
 }
 
-input[type="checkbox"]:checked::before {
-  content: "✔";
+input[type="checkbox"]:checked::after {
+  mask-image: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14"><path d="M2.7 7 5.4 9.8 11.2 3.6" fill="none" stroke="white" stroke-width="2"/></svg>');
 }
 
-input[type="checkbox"]:indeterminate::before {
-  content: "—";
+input[type="checkbox"]:indeterminate::after {
+  mask-image: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14"><path d="M3 7H11" stroke="white" stroke-width="2"/></svg>');
 }
 
 input[type="radio"] {
   display: inline-block;
 
-  /* TODO: According to https://wpt.fyi/results/css/css-grid/stretch-grid-item-radio-input.html,
-     radio buttons should be able to grow / shrink depending of the width/height of the input
-     element. These values should probably be changed once `aspect-ratio` has been supported
-     for non-replaced elements.
-  */
-  min-height: 14px;
-  min-width: 14px;
-  height: 14px;
-  width: 14px;
+  /* local patch: as for the checkbox. */
+  flex-shrink: 0;
+  padding: 0;
+  margin: 3px 3px 0 5px;
 }
 
 /* This creates the ring of the radio input. TODO: It might be better to add a UA shadow tree instead of using pseudo elements. */
 input[type="radio"]::before {
   content: "";
-  background: transparent;
+  background: Field;
 
   /* TODO: The ring should be able to grow & shrink according to min(width, height).
     However, this is currently not possible to be implemented as `aspect-ratio` hasn't
     been supported for non-replaced elements.
   */
-  width: 10px;
-  height: 10px;
+  width: 12px;
+  height: 12px;
 
   /* Center the bullet in the containing block. */
   position: absolute;
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  border: 2px solid grey;
+  border: 1px solid ButtonBorder;
   border-radius: 50%;
+}
+
+input[type="radio"]:checked::before {
+  background: white;
+  border-color: rgb(0, 97, 224);
 }
 
 /* This creates the bullet of the radio input. TODO: It might be better to add a UA shadow tree instead of using pseudo elements.*/
@@ -378,8 +517,8 @@ input[type="radio"]::after {
 
   /* TODO:  The bullet should be able to grow & shrink according to min(width, height).
   However, this is currently not possible to be implemented as `aspect-ratio` hasn't been supported for non-replaced elements. */
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 
   /* Center the bullet in the containing block. */
   position: absolute;
@@ -390,11 +529,17 @@ input[type="radio"]::after {
 }
 
 input[type="radio"]:checked::after {
-  background: black;
+  background: rgb(0, 97, 224);
 }
 
+/* local patch: one that cannot be changed is grey in Firefox, whatever its color. */
+input[type="checkbox"]:is(:checked, :indeterminate):disabled::before,
 input[type="radio"]:checked:disabled::after {
-  background: grey;
+  background: light-dark(rgb(199, 199, 203), rgb(80, 81, 84));
+}
+
+input:is([type="checkbox"], [type="radio"]):is(:checked, :indeterminate):disabled::before {
+  border-color: light-dark(rgb(199, 199, 203), rgb(80, 81, 84));
 }
 
 center { text-align: -moz-center; }
@@ -419,6 +564,7 @@ input:is([type=submit i], [type=reset i], [type=button i], [type=checkbox i], [t
 textarea {
   cursor: text;
   overflow: auto;
+  resize: both;
 }
 
 /* https://html.spec.whatwg.org/multipage/rendering.html#the-details-and-summary-elements */
@@ -437,18 +583,49 @@ details[open]::details-content {
 }
 
 /*
- * Until servo supports svg properly, make sure to at least prevent svg
- * children from being layed out and rendered like usual html.
- * https://github.com/servo/servo/issues/10646
+ * local patch: upstream had `svg > * { display: none; }` here, to
+ * keep svg children from being laid out like html (servo#10646). An <svg> is
+ * now a replaced element, drawn whole by resvg from a copy, and layout never
+ * walks into its children; that rule only left everything under them
+ * unstyled, so the copy could not carry what CSS rules give them.
  */
-svg > * {
-  display: none;
-}
 
 *|*::-servo-anonymous-box {
   unicode-bidi: inherit;
   direction: inherit;
   writing-mode: inherit;
+}
+
+/* local patch: the dots of lists: as big as in Firefox, at the same height and
+   distance from the text whatever the page's font is. In whole pixels, or a small one
+   comes out wider than it is high. */
+*|*::-servo-bullet-circle,
+*|*::-servo-bullet-disc,
+*|*::-servo-bullet-square {
+  display: inline-block;
+  box-sizing: border-box;
+  width: round(0.34em, 1px);
+  height: round(0.34em, 1px);
+  margin-block-end: 0.14em;
+  margin-inline: 0.11em 0.51em;
+  border-radius: 50%;
+}
+
+*|*::-servo-bullet-circle {
+  border: 0.025em solid color-mix(in srgb, currentcolor 60%, transparent);
+}
+
+*|*::-servo-bullet-disc {
+  background: currentcolor;
+}
+
+*|*::-servo-bullet-square {
+  width: round(0.32em, 1px);
+  height: round(0.32em, 1px);
+  margin-block-end: 0.15em;
+  margin-inline: 0.12em 0.52em;
+  border-radius: 0;
+  background: currentcolor;
 }
 
 *|*::-servo-anonymous-table {
@@ -501,27 +678,67 @@ svg > * {
   display: table;
 }
 
-meter {
+/* local patch: <progress> and <meter> as in Firefox. This is how they are once the
+   page takes away their `appearance` or gives them a border or a background; until then the
+   box shows nothing of its own but the track and its bar (style_adjuster.rs). */
+progress, meter {
+  appearance: auto;
   display: inline-block;
-  width: 100px;
-  height: 12px;
-  border-radius: 6px;
+  height: 1em;
+  vertical-align: -0.2em;
+}
+progress {
+  width: 10em;
+  border: 1px solid #817f84;
+  background-color: #e6e6e6;
+}
+meter {
+  width: 5em;
   background: linear-gradient(#e6e6e6, #e6e6e6, #eeeeee 20%, #cccccc 45%, #cccccc 55%);
-  overflow: clip;
 }
 
-/* FIXME: These should use the ::-moz-meter-bar pseudo element */
-meter div {
+::-servo-meter-track {
+  appearance: inherit;
+  /* The line under the bar goes under the whole of it. */
+  contain: layout;
+  display: block;
+  position: relative;
+  top: 50%;
+  translate: 0 -50%;
+  height: 6px;
+  margin-inline: -1px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: #e9e9ed;
+  box-shadow: inset 0 0 0 1px #8f8f9d;
+}
+meter::-servo-meter-track {
+  height: 12px;
+  margin-inline: 0;
+  border-radius: 6px;
+}
+
+::-moz-progress-bar,
+::-moz-meter-bar {
+  appearance: inherit;
+  display: block;
+  box-sizing: border-box;
   height: 100%;
 }
-
-meter:-moz-meter-optimum div {
+::-moz-progress-bar {
+  color: #0061e0;
+  background-color: #0064b4;
+}
+meter:-moz-meter-optimum::-moz-meter-bar {
+  color: #00ab60;
   background: linear-gradient(#ad7, #ad7, #cea 20%, #7a3 45%, #7a3 55%);
 }
-meter:-moz-meter-sub-optimum div {
+meter:-moz-meter-sub-optimum::-moz-meter-bar {
+  color: #ffbd4f;
   background: linear-gradient(#fe7, #fe7, #ffc 20%, #db3 45%, #db3 55%);
 }
-meter:-moz-meter-sub-sub-optimum div {
+meter:-moz-meter-sub-sub-optimum::-moz-meter-bar {
+  color: #e22850;
   background: linear-gradient(#f77, #f77, #fcc 20%, #d44 45%, #d44 55%);
 }
 
@@ -538,21 +755,6 @@ details[open] > summary:first-of-type {
   list-style-type: disclosure-open;
 }
 
-/* Styles for the <progress> element */
-progress {
-  display: inline-block;
-  width: 200px;
-  height: 6px;
-  border-radius: 3px;
-  border: 1px solid rgba(0, 0, 0, 0.5);
-}
-
-progress::-moz-progress-bar {
-  display: block;
-  height: 100%;
-  background-color: #7a3;
-}
-
 slot {
   display: contents;
 }
@@ -561,18 +763,15 @@ slot {
   background: rgba(176, 214, 255, 1.0);
 }
 
-/* Ensure the entire document uses the same writing mode, until we support orthogonal flows. */
-:not(:root, html:root > body:first-of-type),
-::before,
-::after,
-::backdrop,
-::file-selector-button,
-::marker,
-::details-content,
-::color-swatch,
-::slider-fill,
-::slider-thumb,
-::slider-track,
-::-moz-progress-bar {
-  writing-mode: inherit !important;
+/* local patch: <https://svgwg.org/svg2-draft/styling.html#UAStyleSheet>
+   The corners an <svg> rounds cut its drawing, and in a tight flex row it shrinks. */
+svg:not(:root) {
+  overflow: hidden;
+  overflow-clip-margin: content-box;
+}
+
+/* local patch: <https://drafts.csswg.org/css-transforms/#transform-origin-property>
+   What is in a drawing turns around its origin. */
+svg :not(svg):not(foreignObject *) {
+  transform-origin: 0 0;
 }

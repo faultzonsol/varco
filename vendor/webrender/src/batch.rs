@@ -34,7 +34,7 @@ use crate::space::SpaceMapper;
 use crate::transform::{GpuTransformId, TransformPalette, TransformMetadata};
 use crate::visibility::{PrimitiveVisibilityFlags, DrawState};
 use smallvec::SmallVec;
-use std::{f32, i32, usize};
+use std::f32;
 use crate::util::{project_rect, MaxRect, ScaleOffset};
 use crate::segment::EdgeMask;
 

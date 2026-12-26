@@ -137,6 +137,7 @@ mod tile_cache;
 mod util;
 mod visibility;
 mod api_resources;
+mod image_reduce;
 mod image_tiling;
 mod image_source;
 mod rectangle_occlusion;

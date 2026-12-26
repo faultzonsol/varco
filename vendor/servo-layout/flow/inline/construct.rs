@@ -13,6 +13,7 @@ use icu_properties::props::BidiClass;
 use layout_api::LayoutNode;
 use servo_base::text::{AssumeUnder4GB, RangeAny, Utf8CodeUnits, Utf32CodeUnits};
 use style::computed_values::direction::T as Direction;
+use style::computed_values::text_wrap_mode::T as TextWrapMode;
 use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
 use style::dom::NodeInfo;
 use style::selector_parser::PseudoElement;
@@ -69,6 +70,9 @@ pub(crate) struct InlineFormattingContextBuilder {
     /// > within the same inline formatting context—is collapsed to have zero advance width.
     /// > (It is invisible, but retains its soft wrap opportunity, if any.)
     last_inline_box_ended_with_collapsible_white_space: bool,
+
+    /// local patch: see [`InlineFormattingContext::wrapping_collapsed_spaces`].
+    pub wrapping_collapsed_spaces: Vec<Utf8CodeUnits>,
 
     /// Whether or not the current state of the inline formatting context is on a word boundary
     /// for the purposes of `text-transform: capitalize`.
@@ -419,6 +423,13 @@ impl InlineFormattingContextBuilder {
 
         let bidi_class_map = CodePointMapData::<BidiClass>::new();
         let white_space_collapse = info.style.get_white_space_collapse();
+        // local patch: the space goes, the place to break at stays.
+        if self.last_inline_box_ended_with_collapsible_white_space &&
+            text.chars().next().is_some_and(Self::is_document_white_space) &&
+            info.style.get_text_wrap_mode() == &TextWrapMode::Wrap
+        {
+            self.wrapping_collapsed_spaces.push(self.current_text_offset);
+        }
         let mut character_count = Utf32CodeUnits(0);
         let mut new_text = String::with_capacity(text.len());
         for iteration in TextTransformationIterator::new(
@@ -468,8 +479,11 @@ impl InlineFormattingContextBuilder {
 
         if let Some(last_character) = new_text.chars().next_back() {
             self.on_word_boundary = last_character.is_whitespace();
+            // local patch: only these collapse: a space after a `&nbsp;` or a thin
+            // one that ended the text before was lost.
             self.last_inline_box_ended_with_collapsible_white_space =
-                self.on_word_boundary && white_space_collapse != &WhiteSpaceCollapse::Preserve;
+                Self::is_document_white_space(last_character) &&
+                    white_space_collapse != &WhiteSpaceCollapse::Preserve;
         }
 
         // TODO: ensure layout doesn’t handle more than 4 GiB at a time?

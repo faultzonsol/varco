@@ -63,3 +63,12 @@ partial interface Performance {
   [SameObject]
   readonly attribute PerformanceNavigation navigation;
 };
+
+// local patch
+// https://w3c.github.io/event-timing/#sec-extensions
+[Exposed=Window]
+partial interface Performance {
+  [SameObject]
+  readonly attribute EventCounts eventCounts;
+  readonly attribute unsigned long long interactionCount;
+};

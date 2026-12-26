@@ -7,8 +7,8 @@ use std::ptr;
 use js::JSCLASS_IS_GLOBAL;
 use js::context::JSContext;
 use js::gc::{HandleObject, MutableHandleObject};
-use js::glue::SetProxyReservedSlot;
-use js::jsapi::{JS_SetReservedSlot, JSAutoRealm, JSClass, JSObject};
+use js::glue::{GetWindowProxyClass, SetProxyReservedSlot};
+use js::jsapi::{JS_SetReservedSlot, JSAutoRealm, JSCLASS_EMULATES_UNDEFINED, JSClass, JSObject};
 use js::jsval::{PrivateValue, UndefinedValue};
 use js::rust::wrappers2::{
     JS_InitializePropertiesFromCompatibleNativeObject, JS_WrapObject, NewProxyObject,
@@ -34,6 +34,26 @@ pub(crate) struct WrapConfig {
     // this function has to be more general because we do not have the correct type for globalscope.
     pub(crate) proto_object_fn: ProtoObjectFn,
     pub(crate) has_legacy_unforgeable_members: bool,
+    /// local patch: it is `document.all`, which is an object that
+    /// scripts take for `undefined`.
+    pub(crate) emulates_undefined: bool,
+}
+
+/// The class of the proxies that are the [[IsHTMLDDA]] of
+/// <https://tc39.es/ecma262/#sec-IsHTMLDDA-internal-slot>.
+fn proxy_class_that_emulates_undefined() -> *const JSClass {
+    struct Class(JSClass);
+    // SAFETY: it only points to what is static in SpiderMonkey.
+    unsafe impl Send for Class {}
+    unsafe impl Sync for Class {}
+
+    static CLASS: std::sync::OnceLock<Class> = std::sync::OnceLock::new();
+    let class = CLASS.get_or_init(|| {
+        let mut class = unsafe { *GetWindowProxyClass() };
+        class.flags |= JSCLASS_EMULATES_UNDEFINED;
+        Class(class)
+    });
+    &class.0
 }
 
 #[cfg_attr(crown, allow(crown::unrooted_must_root))]
@@ -94,7 +114,10 @@ unsafe fn wrap_object(
                     handler,
                     Handle::undefined(),
                     canonical_proto.get(),
-                    ptr::null(),
+                    match config.emulates_undefined {
+                        true => proxy_class_that_emulates_undefined(),
+                        false => ptr::null(),
+                    },
                     false,
                 ));
             };

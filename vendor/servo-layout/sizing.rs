@@ -145,6 +145,7 @@ pub(crate) fn outer_inline(
     auto_minimum: &LogicalVec2<Au>,
     auto_block_size_stretches_to_containing_block: bool,
     is_replaced: bool,
+    is_compressible_form_control: bool,
     establishes_containing_block: bool,
     skippable_for_block_percentage_quirk: bool,
     get_preferred_aspect_ratio: impl FnOnce(&LogicalVec2<Au>) -> Option<AspectRatio>,
@@ -280,21 +281,33 @@ pub(crate) fn outer_inline(
     //
     // This means that e.g. the min-content contribution of `width: calc(100% + 100px)`
     // should be 100px, but it's just zero on other browsers, so we do the same.
-    if is_replaced {
+    //
+    // local patch: so it is for a field, a `<select>` or a `<textarea>` when its `width`
+    // has a percentage: <https://drafts.csswg.org/css-sizing-3/#min-content-zero>.
+    if is_replaced || is_compressible_form_control {
         let has_percentage = |size: Size<LengthPercentage>| {
             // We need a comment here to avoid breaking `./mach test-tidy`.
             matches!(size, Size::Numeric(numeric) if numeric.has_percentage())
         };
         let writing_mode = containing_block.style.writing_mode;
+        let mut is_compressible = false;
         if content_box_sizes.inline.preferred.is_initial() &&
             has_percentage(style.box_size(writing_mode).inline)
         {
             preferred_min_content = Au::zero();
+            is_compressible = true;
         }
-        if content_box_sizes.inline.max.is_initial() &&
+        if is_replaced &&
+            content_box_sizes.inline.max.is_initial() &&
             has_percentage(style.max_box_size(writing_mode).inline)
         {
             max_min_content = Some(Au::zero());
+            is_compressible = true;
+        }
+        // local patch: nor does the automatic minimum of a flex item, which is its own
+        // width, keep it from that zero: browsers leave it out here.
+        if is_compressible && content_box_sizes.inline.min.is_initial() {
+            min_min_content = Au::zero();
         }
     }
 
@@ -837,6 +850,9 @@ struct LazySizeData<'a> {
 pub(crate) struct LazySize<'a> {
     result: OnceCell<Au>,
     data: Option<LazySizeData<'a>>,
+    /// local patch: the size, when it was given from the start (what
+    /// a flex container gives to its items) instead of coming from the contents.
+    given: Option<Au>,
 }
 
 impl<'a> LazySize<'a> {
@@ -860,7 +876,12 @@ impl<'a> LazySize<'a> {
                 is_table,
                 ratio_dependent_block_size,
             }),
+            given: None,
         }
+    }
+
+    pub(crate) fn given(&self) -> Option<Au> {
+        self.given
     }
 
     /// Creates a [`LazySize`] that will resolve to the intrinsic size.
@@ -874,6 +895,7 @@ impl<'a> LazySize<'a> {
         Self {
             result: OnceCell::new(),
             data: None,
+            given: None,
         }
     }
 
@@ -905,6 +927,10 @@ impl From<Au> for LazySize<'_> {
     fn from(value: Au) -> Self {
         let result = OnceCell::new();
         result.set(value).unwrap();
-        LazySize { result, data: None }
+        LazySize {
+            result,
+            data: None,
+            given: Some(value),
+        }
     }
 }

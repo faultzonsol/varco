@@ -3,9 +3,10 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::borrow::ToOwned;
+use std::sync::Arc;
 use std::{f32, thread};
 
-use crossbeam_channel::{Sender, select, unbounded};
+use crossbeam_channel::{Receiver, Sender, select, unbounded};
 use euclid::default::{Rect, Size2D, Transform2D};
 use log::warn;
 use paint_api::CrossProcessPaintApi;
@@ -24,15 +25,20 @@ use crate::canvas_data::*;
 
 pub struct CanvasPaintThread {
     canvases: FxHashMap<CanvasId, Canvas>,
-    next_canvas_id: CanvasId,
+    /// local patch: the canvases whose number was given out, to be made when their
+    /// first command comes.
+    numbered_canvases: Receiver<(CanvasId, Size2D<u64>)>,
     paint_api: CrossProcessPaintApi,
 }
 
 impl CanvasPaintThread {
-    fn new(paint_api: CrossProcessPaintApi) -> CanvasPaintThread {
+    fn new(
+        paint_api: CrossProcessPaintApi,
+        numbered_canvases: Receiver<(CanvasId, Size2D<u64>)>,
+    ) -> CanvasPaintThread {
         CanvasPaintThread {
             canvases: FxHashMap::default(),
-            next_canvas_id: CanvasId(0),
+            numbered_canvases,
             paint_api,
         }
     }
@@ -46,6 +52,31 @@ impl CanvasPaintThread {
         let (ipc_sender, ipc_receiver) = generic_channel::channel::<CanvasMsg>().unwrap();
         let msg_receiver = ipc_receiver.route_preserving_errors();
         let (create_sender, create_receiver) = unbounded();
+        // local patch: the page waits for the number of a canvas it makes. Upstream
+        // gave it between two commands, which are a whole frame of another canvas: a page
+        // with a canvas for each thing it draws stood still for one frame each time.
+        let (numbered_sender, numbered_receiver) = unbounded();
+        let (forward_sender, forward_receiver) = unbounded();
+        thread::Builder::new()
+            .name("CanvasNumbers".to_owned())
+            .spawn(move || {
+                let mut next_canvas_id = CanvasId(0);
+                while let Ok(message) = create_receiver.recv() {
+                    let is_exit = matches!(message, ConstellationCanvasMsg::Exit(_));
+                    if let ConstellationCanvasMsg::Create { sender, size } = message {
+                        let canvas_id = next_canvas_id;
+                        next_canvas_id.0 += 1;
+                        // Before the answer, so that it is there when the first command comes.
+                        let is_there = numbered_sender.send((canvas_id, size)).is_ok();
+                        if let Err(error) = sender.send(is_there.then_some(canvas_id)) {
+                            warn!("Create canvas response failed ({error})");
+                        }
+                    } else if forward_sender.send(message).is_err() || is_exit {
+                        break;
+                    }
+                }
+            })
+            .expect("Thread spawning failed");
         let registration = mem_profiler_chan.prepare_memory_reporting(
             "canvas".into(),
             create_sender.clone(),
@@ -55,8 +86,8 @@ impl CanvasPaintThread {
             .name("Canvas".to_owned())
             .spawn(move || {
                 let _registration = registration;
-                let mut canvas_paint_thread = CanvasPaintThread::new(
-                    paint_api);
+                let mut canvas_paint_thread =
+                    CanvasPaintThread::new(paint_api, numbered_receiver);
                 loop {
                     select! {
                         recv(msg_receiver) -> msg => {
@@ -73,12 +104,10 @@ impl CanvasPaintThread {
                                 },
                             }
                         }
-                        recv(create_receiver) -> msg => {
+                        recv(forward_receiver) -> msg => {
                             match msg {
-                                Ok(ConstellationCanvasMsg::Create { sender: creator, size }) => {
-                                    if let Err(error) = creator.send(canvas_paint_thread.create_canvas(size)) {
-                                        warn!("Create canvas response failed ({error})");
-                                    }
+                                Ok(ConstellationCanvasMsg::Create { .. }) => {
+                                    unreachable!("Answered by the other thread");
                                 },
                                 Ok(ConstellationCanvasMsg::CollectMemoryReport(sender)) => {
                                     canvas_paint_thread.collect_memory_reports(sender);
@@ -102,14 +131,12 @@ impl CanvasPaintThread {
     }
 
     #[servo_tracing::instrument(skip_all)]
-    pub fn create_canvas(&mut self, size: Size2D<u64>) -> Option<CanvasId> {
-        let canvas_id = self.next_canvas_id;
-        self.next_canvas_id.0 += 1;
-
-        let canvas = Canvas::new(size, self.paint_api.clone())?;
-        self.canvases.insert(canvas_id, canvas);
-
-        Some(canvas_id)
+    fn make_numbered_canvases(&mut self) {
+        for (canvas_id, size) in self.numbered_canvases.try_iter() {
+            if let Some(canvas) = Canvas::new(size, self.paint_api.clone()) {
+                self.canvases.insert(canvas_id, canvas);
+            }
+        }
     }
 
     fn collect_memory_reports(&self, sender: ReportsChan) {
@@ -128,6 +155,7 @@ impl CanvasPaintThread {
         fields(message = message.to_string())
     )]
     fn process_command(&mut self, message: CanvasCommand, canvas_id: CanvasId) {
+        self.make_numbered_canvases();
         match message {
             CanvasCommand::Recreate(size) => self.canvas(canvas_id).recreate(size),
             CanvasCommand::Destroy => {
@@ -287,6 +315,18 @@ impl CanvasPaintThread {
                 composition_options,
                 transform,
             ) => {
+                if let Some((surface, size)) = self.canvas(canvas_id).whole_surface(source_rect) {
+                    self.canvas(other_canvas_id).draw_whole_surface(
+                        surface,
+                        size,
+                        dest_rect,
+                        smoothing,
+                        shadow_options,
+                        composition_options,
+                        transform,
+                    );
+                    return;
+                }
                 let snapshot = self
                     .canvas(canvas_id)
                     .read_pixels(Some(source_rect.to_u32()));
@@ -369,6 +409,45 @@ impl Canvas {
             #[cfg(feature = "vello")]
             Canvas::Vello(canvas_data) => canvas_data.set_image_key(image_key),
             Canvas::VelloCPU(canvas_data) => canvas_data.set_image_key(image_key),
+        }
+    }
+
+    /// local patch: see [`CanvasData::whole_surface`]. Between two canvases of the
+    /// GPU backend the pixels are copied, as upstream.
+    fn whole_surface(
+        &mut self,
+        source_rect: Rect<f64>,
+    ) -> Option<(Arc<vello_cpu::Pixmap>, Size2D<u32>)> {
+        match self {
+            #[cfg(feature = "vello")]
+            Canvas::Vello(_) => None,
+            Canvas::VelloCPU(canvas_data) => canvas_data.whole_surface(source_rect),
+        }
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn draw_whole_surface(
+        &mut self,
+        surface: Arc<vello_cpu::Pixmap>,
+        size: Size2D<u32>,
+        dest_rect: Rect<f64>,
+        smoothing_enabled: bool,
+        shadow_options: ShadowOptions,
+        composition_options: CompositionOptions,
+        transform: Transform2D<f64>,
+    ) {
+        match self {
+            #[cfg(feature = "vello")]
+            Canvas::Vello(_) => unreachable!("One backend for all the canvases"),
+            Canvas::VelloCPU(canvas_data) => canvas_data.draw_whole_surface(
+                surface,
+                size,
+                dest_rect,
+                smoothing_enabled,
+                shadow_options,
+                composition_options,
+                transform,
+            ),
         }
     }
 

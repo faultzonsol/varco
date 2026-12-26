@@ -19,10 +19,11 @@ mod system_font_service_proxy;
 pub use font::{
     Font, FontBaseline, FontFamilyDescriptor, FontGroup, FontMetrics, FontRef, FontSearchScope,
     LAST_RESORT_GLYPH_ADVANCE, PlatformFontMethods, ShapingFlags, ShapingOptions,
+    is_upright_in_vertical_text,
 };
 pub use font_context::{
-    CspViolationHandler, FontContext, FontContextWebFontMethods, NetworkTimingHandler,
-    WebFontDocumentContext,
+    CspViolationHandler, FontContext, FontContextWebFontMethods, FontFaceRuleProgress,
+    NetworkTimingHandler, WebFontDocumentContext,
 };
 pub use font_store::FontTemplates;
 pub use fonts_traits::*;

@@ -83,7 +83,7 @@ use servo_arc::Arc as ServoArc;
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::generic_channel::{self, GenericCallback, GenericSender};
 use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
-use servo_base::text::{Utf32CodeUnits, Utf32CodeUnitsOrNodeOffset};
+use servo_base::text::{RangeAny, Utf16CodeUnits, Utf32CodeUnits, Utf32CodeUnitsOrNodeOffset};
 #[cfg(feature = "bluetooth")]
 use servo_bluetooth_traits::BluetoothRequest;
 #[cfg(feature = "webgl")]
@@ -118,6 +118,9 @@ use crate::dom::bindings::codegen::Bindings::DocumentBinding::{
 };
 use crate::dom::bindings::codegen::Bindings::HTMLIFrameElementBinding::HTMLIFrameElementMethods;
 use crate::dom::bindings::codegen::Bindings::HistoryBinding::History_Binding::HistoryMethods;
+use crate::dom::bindings::codegen::Bindings::IdleDeadlineBinding::{
+    IdleRequestCallback, IdleRequestOptions,
+};
 use crate::dom::bindings::codegen::Bindings::ImageBitmapBinding::{
     ImageBitmapOptions, ImageBitmapSource,
 };
@@ -172,6 +175,7 @@ use crate::dom::location::Location;
 use crate::dom::medialist::MediaList;
 use crate::dom::mediaquerylist::{MediaQueryList, MediaQueryListMatchState};
 use crate::dom::mediaquerylistevent::MediaQueryListEvent;
+use crate::dom::mediasource::{MediaSource, MediaSourceUrl};
 use crate::dom::messageevent::MessageEvent;
 use crate::dom::navigator::Navigator;
 use crate::dom::node::focus::FocusTrigger;
@@ -193,6 +197,7 @@ use crate::dom::types::{FontFace, ImageBitmap, SVGSVGElement, UIEvent};
 use crate::dom::visualviewport::{VisualViewport, VisualViewportChanges};
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::identityhub::IdentityHub;
+use crate::dom::window::idledeadline::IdleCallbacks;
 use crate::dom::window::layout_image::fetch_image_for_layout;
 use crate::dom::window::screen::Screen;
 use crate::dom::window::scrolling_box::{ScrollingBox, ScrollingBoxSource};
@@ -324,6 +329,13 @@ pub(crate) struct Window {
     performance: MutNullableDom<Performance>,
     #[no_trace]
     navigation_start: Cell<CrossProcessInstant>,
+    /// local patch: where this frame's viewport sits in the
+    /// webview, from the last input event: what turns a mouse event's
+    /// client coordinates into screen ones.
+    frame_offset_x: Cell<i32>,
+    frame_offset_y: Cell<i32>,
+    /// local patch: the screen point of the last mousemove, for movementX/Y.
+    last_move_screen: Cell<Option<(i32, i32)>>,
     screen: MutNullableDom<Screen>,
     session_storage: MutNullableDom<Storage>,
     local_storage: MutNullableDom<Storage>,
@@ -395,6 +407,8 @@ pub(crate) struct Window {
 
     /// All the MediaQueryLists we need to update
     media_query_lists: DOMTracker<MediaQueryList>,
+    /// local patch: what URL.createObjectURL() made of MediaSources.
+    media_source_urls: DomRefCell<Vec<MediaSourceUrl>>,
 
     #[cfg(feature = "bluetooth")]
     test_runner: MutNullableDom<TestRunner>,
@@ -428,6 +442,10 @@ pub(crate) struct Window {
     pending_images_for_rasterization: DomRefCell<
         HashMapTracedValues<PendingImageRasterizationKey, Vec<Dom<Node>>, FxBuildHasher>,
     >,
+
+    /// local patch: the last reflow asked for the copy of an `<svg>`
+    /// and has it now: see [`Window::reflow`].
+    svg_copies_made: Cell<bool>,
 
     /// Directory to store unminified css for this window if unminify-css
     /// opt is enabled.
@@ -493,6 +511,9 @@ pub(crate) struct Window {
     /// <https://drafts.csswg.org/cssom-view/#dom-window-visualviewport>
     visual_viewport: MutNullableDom<VisualViewport>,
 
+    /// local patch: what `requestIdleCallback` has been asked to run.
+    idle_callbacks: IdleCallbacks,
+
     /// [`VisualViewport`] dimension changed and we need to process it on the next tick.
     has_changed_visual_viewport_dimension: Cell<bool>,
 
@@ -552,6 +573,14 @@ impl Window {
     }
 
     /// <https://wicg.github.io/event-timing/#has-dispatched-input-event>
+    /// local patch: the page's input events that are complete go to its timeline.
+    /// `reset` when the keys and buttons still down will be let go elsewhere.
+    pub(crate) fn flush_event_timing(&self, cx: &mut JSContext, reset: bool) {
+        if let Some(performance) = self.performance.get() {
+            performance.flush_events(cx, reset);
+        }
+    }
+
     pub(crate) fn mark_has_dispatched_input_event(&self) {
         self.has_dispatched_input_event.set(true);
     }
@@ -574,6 +603,8 @@ impl Window {
 
     fn clear_js_runtime_common(&self) {
         self.stop_geolocation_watches();
+        // local patch
+        crate::dom::lockmanager::give_back_all(self.as_global_scope());
         self.as_global_scope()
             .remove_web_messaging_and_dedicated_workers_infra();
         self.current_state.set(WindowState::Zombie);
@@ -1976,6 +2007,20 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
         Ok(())
     }
 
+    /// <https://w3c.github.io/requestidlecallback/#the-requestidlecallback-method>
+    fn RequestIdleCallback(
+        &self,
+        callback: RootedCallback<IdleRequestCallback>,
+        options: &IdleRequestOptions,
+    ) -> u32 {
+        self.idle_callbacks.request(self, callback, options)
+    }
+
+    /// <https://w3c.github.io/requestidlecallback/#the-cancelidlecallback-method>
+    fn CancelIdleCallback(&self, handle: u32) {
+        self.idle_callbacks.cancel(handle);
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#dom-window-postmessage>
     fn PostMessage(
         &self,
@@ -2029,41 +2074,6 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
     /// <https://html.spec.whatwg.org/multipage/#dom-window-releaseevents>
     fn ReleaseEvents(&self) {
         // This method intentionally does nothing
-    }
-
-    fn WebdriverElement(&self, id: DOMString) -> Option<DomRoot<Element>> {
-        find_node_by_unique_id_in_document(&self.Document(), id.into()).and_then(Root::downcast)
-    }
-
-    fn WebdriverFrame(&self, browsing_context_id: DOMString) -> Option<DomRoot<WindowProxy>> {
-        self.Document()
-            .iframes()
-            .iter()
-            .find(|iframe| {
-                iframe
-                    .browsing_context_id()
-                    .as_ref()
-                    .map(BrowsingContextId::to_string) ==
-                    Some(browsing_context_id.to_string())
-            })
-            .and_then(|iframe| iframe.GetContentWindow())
-    }
-
-    fn WebdriverWindow(&self, webview_id: DOMString) -> DomRoot<WindowProxy> {
-        let window_proxy = &self
-            .window_proxy
-            .get()
-            .expect("Should always have a WindowProxy when calling WebdriverWindow");
-        assert!(
-            self.is_top_level(),
-            "Window must be top level browsing context."
-        );
-        assert!(self.webview_id().to_string() == webview_id);
-        DomRoot::from_ref(window_proxy)
-    }
-
-    fn WebdriverShadowRoot(&self, id: DOMString) -> Option<DomRoot<ShadowRoot>> {
-        find_node_by_unique_id_in_document(&self.Document(), id.into()).and_then(Root::downcast)
     }
 
     /// <https://drafts.csswg.org/cssom/#dom-window-getcomputedstyle>
@@ -2137,7 +2147,9 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
 
     // https://drafts.csswg.org/cssom-view/#dom-window-innerheight
     // TODO Include Scrollbar
-    fn InnerHeight(&self) -> i32 {
+    fn InnerHeight(&self, cx: &mut JSContext) -> i32 {
+        // local patch: a frame is as big as its page lays it out now.
+        self.flush_ancestor_layouts_if_necessary(cx);
         self.viewport_details
             .get()
             .size
@@ -2148,7 +2160,8 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
 
     // https://drafts.csswg.org/cssom-view/#dom-window-innerwidth
     // TODO Include Scrollbar
-    fn InnerWidth(&self) -> i32 {
+    fn InnerWidth(&self, cx: &mut JSContext) -> i32 {
+        self.flush_ancestor_layouts_if_necessary(cx);
         self.viewport_details.get().size.width.to_i32().unwrap_or(0)
     }
 
@@ -2416,6 +2429,11 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
 
     fn IsSecureContext(&self) -> bool {
         self.as_global_scope().is_secure_context()
+    }
+
+    /// local patch: see WindowOrWorkerGlobalScope.webidl.
+    fn CrossOriginIsolated(&self) -> bool {
+        false
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-window-nameditem>
@@ -2769,6 +2787,34 @@ impl Window {
     /// NOTE: This method should almost never be called directly! Layout and rendering updates should
     /// happen as part of the HTML event loop via *update the rendering*.
     pub(crate) fn reflow(
+        &self,
+        cx: &mut JSContext,
+        reflow_goal: ReflowGoal,
+    ) -> (ReflowPhasesRun, ReflowStatistics) {
+        // local patch: once more for each level of query containers
+        // inside others that this layout gave another size, and for the
+        // `<svg>`s whose copy it asked for, so that the icons of a page are
+        // there as soon as its text is.
+        const MAX_MORE_PASSES: usize = 8;
+        self.Document().measure_selects(cx);
+        let (mut phases, mut statistics) = self.reflow_once(cx, reflow_goal.clone());
+        for _ in 0..MAX_MORE_PASSES {
+            if !phases.contains(ReflowPhasesRun::RanLayout) {
+                break;
+            }
+            let has_svg_copies = self.svg_copies_made.take();
+            let has_resized_containers = self.Document().restyle_for_container_queries(cx.no_gc());
+            if !has_svg_copies && !has_resized_containers {
+                break;
+            }
+            let (more_phases, more_statistics) = self.reflow_once(cx, reflow_goal.clone());
+            phases |= more_phases;
+            statistics = more_statistics;
+        }
+        (phases, statistics)
+    }
+
+    fn reflow_once(
         &self,
         cx: &mut JSContext,
         reflow_goal: ReflowGoal,
@@ -3204,6 +3250,27 @@ impl Window {
         )
     }
 
+    /// local patch: see [`Layout::query_layer_origin`], from the last layout.
+    pub(crate) fn layer_origin_query_without_reflow(
+        &self,
+        node: &Node,
+    ) -> Option<Point2D<Au, CSSPixel>> {
+        let layout = self.layout.borrow();
+        layout.ensure_stacking_context_tree(self.viewport_details.get());
+        layout.query_layer_origin(node.to_trusted_node_address())
+    }
+
+    /// local patch: see [`Layout::query_point_in_border_box`], from the last layout.
+    pub(crate) fn point_in_border_box_query_without_reflow(
+        &self,
+        node: &Node,
+        point: Point2D<f32, CSSPixel>,
+    ) -> Option<Point2D<f32, CSSPixel>> {
+        let layout = self.layout.borrow();
+        layout.ensure_stacking_context_tree(self.viewport_details.get());
+        layout.query_point_in_border_box(node.to_trusted_node_address(), point)
+    }
+
     pub(crate) fn box_area_query(
         &self,
         cx: &mut JSContext,
@@ -3225,6 +3292,28 @@ impl Window {
         self.layout
             .borrow()
             .query_box_areas(node.to_trusted_node_address(), area)
+    }
+
+    /// local patch: the rectangles of the characters of a text node between two UTF-16
+    /// offsets.
+    pub(crate) fn text_areas_query(
+        &self,
+        cx: &mut JSContext,
+        text: &crate::dom::characterdata::CharacterData,
+        start: u32,
+        end: u32,
+    ) -> CSSPixelRectVec {
+        self.layout_reflow(cx, QueryMsg::BoxAreas);
+        let range = {
+            let data = text.data();
+            RangeAny::new(
+                Some(Utf16CodeUnits(start).to_utf32_code_units_in(&data)),
+                Some(Utf16CodeUnits(end).to_utf32_code_units_in(&data)),
+            )
+        };
+        self.layout
+            .borrow()
+            .query_text_areas(text.upcast::<Node>().to_trusted_node_address(), range)
     }
 
     pub(crate) fn client_rect_query(&self, cx: &mut JSContext, node: &Node) -> Rect<i32, CSSPixel> {
@@ -3619,6 +3708,10 @@ impl Window {
         self.viewport_details.get()
     }
 
+    pub(crate) fn idle_callbacks(&self) -> &IdleCallbacks {
+        &self.idle_callbacks
+    }
+
     pub(crate) fn get_or_init_visual_viewport(
         &self,
         cx: &mut JSContext,
@@ -3660,12 +3753,10 @@ impl Window {
     pub(crate) fn refresh_theme(&self) {
         // The theme is chosen in this order of precedence:
         //  1. The devtools theme override
-        //  2. The Document theme
-        //  3. The theme set on the WebView
+        //  2. The theme set on the WebView
         let document = self.Document();
         let new_theme = document
             .theme_override()
-            .or(document.theme())
             .unwrap_or(self.webview_theme());
         if !self.layout_mut().set_theme(new_theme) {
             return;
@@ -3676,6 +3767,14 @@ impl Window {
         self.pending_media_query_evaluation.set(true);
     }
 
+    /// local patch: the color schemes `<meta name=color-scheme>` says the page has.
+    pub(crate) fn set_page_color_schemes(&self, light: bool, dark: bool) {
+        if self.layout_mut().set_page_color_schemes(light, dark) {
+            self.Document()
+                .add_restyle_reason(RestyleReason::ThemeChanged);
+        }
+    }
+
     /// Returns true and clears the flag if a media-feature change has
     /// occurred since the last call.
     pub(crate) fn take_pending_media_query_evaluation(&self) -> bool {
@@ -3684,6 +3783,29 @@ impl Window {
 
     pub(crate) fn has_pending_media_query_evaluation(&self) -> bool {
         self.pending_media_query_evaluation.get()
+    }
+
+    /// local patch
+    pub(crate) fn add_media_source_url(&self, url: String, source: &MediaSource) {
+        self.media_source_urls
+            .borrow_mut()
+            .push(MediaSourceUrl::new(url, source));
+    }
+
+    pub(crate) fn media_source_at(&self, url: &str) -> Option<DomRoot<MediaSource>> {
+        self.media_source_urls
+            .borrow()
+            .iter()
+            .find(|entry| entry.is(url))
+            .map(|entry| entry.source())
+    }
+
+    /// Whether there was one.
+    pub(crate) fn revoke_media_source_url(&self, url: &str) -> bool {
+        let mut urls = self.media_source_urls.borrow_mut();
+        let had = urls.len();
+        urls.retain(|entry| !entry.is(url));
+        urls.len() < had
     }
 
     pub(crate) fn get_url(&self) -> ServoUrl {
@@ -3803,6 +3925,11 @@ impl Window {
     pub(crate) fn run_the_resize_steps(&self, cx: &mut JSContext) -> bool {
         let layout_viewport_resized = self.run_resize_steps_for_layout_viewport(cx);
 
+        // local patch: a rotated screen resizes the window too.
+        if layout_viewport_resized && let Some(screen) = self.screen.get() {
+            screen.update_orientation(cx);
+        }
+
         if self.has_changed_visual_viewport_dimension.get() {
             let visual_viewport = self.get_or_init_visual_viewport(cx);
 
@@ -3876,12 +4003,27 @@ impl Window {
         &self.local_script_source
     }
 
-    pub(crate) fn set_navigation_start(&self) {
-        self.navigation_start.set(CrossProcessInstant::now());
-    }
-
     pub(crate) fn navigation_start(&self) -> CrossProcessInstant {
         self.navigation_start.get()
+    }
+
+    /// local patch: see `frame_offset_x`.
+    pub(crate) fn frame_offset(&self) -> (i32, i32) {
+        (self.frame_offset_x.get(), self.frame_offset_y.get())
+    }
+
+    /// local patch: records a mousemove's screen point and returns the move
+    /// since the previous one (0 for the first).
+    pub(crate) fn take_mouse_movement(&self, screen: (i32, i32)) -> (i32, i32) {
+        match self.last_move_screen.replace(Some(screen)) {
+            Some(last) => (screen.0 - last.0, screen.1 - last.1),
+            None => (0, 0),
+        }
+    }
+
+    pub(crate) fn set_frame_offset(&self, x: i32, y: i32) {
+        self.frame_offset_x.set(x);
+        self.frame_offset_y.set(y);
     }
 
     pub(crate) fn set_last_activation_timestamp(&self, time: UserActivationTimestamp) {
@@ -3929,11 +4071,15 @@ impl Window {
         cx: &mut JSContext,
         changed_web_fonts: WebFontSetDifference,
     ) {
+        let document = self.Document();
         if changed_web_fonts.is_empty() {
+            // local patch: this layout may have needed fonts it did not have.
+            if self.font_context().web_fonts_still_loading() != 0 {
+                document.Fonts(cx).update_css_font_faces(cx);
+            }
             return;
         }
 
-        let document = self.Document();
         let fonts = document.Fonts(cx);
         if !changed_web_fonts.removed_font_faces.is_empty() {
             fonts.notify_font_face_rules_removed(&changed_web_fonts.removed_font_faces);
@@ -3947,16 +4093,14 @@ impl Window {
             document.dirty_all_nodes(cx.no_gc());
         }
 
-        if !changed_web_fonts.added_font_faces.is_empty() {
-            fonts.switch_to_loading(cx);
-
-            for new_web_font in changed_web_fonts.added_font_faces {
-                if let Some(font_face) = FontFace::new_for_web_font(cx, self.upcast(), new_web_font)
-                {
-                    fonts.add(cx, font_face);
-                }
+        // local patch: in the order of the document; these are in that of the cascade.
+        for new_web_font in changed_web_fonts.added_font_faces.into_iter().rev() {
+            if let Some(font_face) = FontFace::new_for_web_font(cx, self.upcast(), new_web_font) {
+                fonts.add(cx, font_face);
             }
         }
+        // local patch: upstream had them all "loading" from here.
+        fonts.update_css_font_faces(cx);
     }
 
     /// Resolve the LCP candidate OpaqueNode to a DOM Element and store it on the document.
@@ -4080,8 +4224,13 @@ impl Window {
         for node in pending_svg_element_for_serialization.into_iter() {
             let node = unsafe { from_untrusted_node_address(node) };
             let svg = node.downcast::<SVGSVGElement>().unwrap();
-            svg.serialize_and_cache_subtree(cx);
-            node.dirty(cx.no_gc(), NodeDamage::Other);
+            // local patch: asked for restyled ones too, whose copy
+            // may be the same.
+            if svg.update_copy(cx) {
+                svg.load_copy();
+                self.svg_copies_made.set(true);
+                node.dirty(cx.no_gc(), NodeDamage::Other);
+            }
         }
     }
 
@@ -4270,6 +4419,9 @@ impl Window {
             document: Default::default(),
             performance: Default::default(),
             navigation_start: Cell::new(navigation_start),
+            frame_offset_x: Cell::new(0),
+            frame_offset_y: Cell::new(0),
+            last_move_screen: Cell::new(None),
             screen: Default::default(),
             session_storage: Default::default(),
             local_storage: Default::default(),
@@ -4293,6 +4445,7 @@ impl Window {
             devtools_markers: Default::default(),
             error_reporter,
             media_query_lists: DOMTracker::new(),
+            media_source_urls: Default::default(),
             #[cfg(feature = "bluetooth")]
             test_runner: Default::default(),
             #[cfg(feature = "webgl")]
@@ -4302,6 +4455,7 @@ impl Window {
             pending_image_callbacks: Default::default(),
             pending_layout_images: Default::default(),
             pending_images_for_rasterization: Default::default(),
+            svg_copies_made: Default::default(),
             unminified_css_dir: DomRefCell::new(if unminify_css {
                 Some(unminified_path("unminified-css"))
             } else {
@@ -4324,6 +4478,7 @@ impl Window {
             script_window_proxies: ScriptThread::window_proxies(),
             has_pending_screenshot_readiness_request: Default::default(),
             visual_viewport: Default::default(),
+            idle_callbacks: Default::default(),
             weak_script_thread,
             has_changed_visual_viewport_dimension: Default::default(),
             pending_media_query_evaluation: Default::default(),

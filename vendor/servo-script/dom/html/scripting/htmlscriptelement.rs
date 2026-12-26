@@ -502,6 +502,10 @@ impl ResourceTimingListener for ClassicContext {
             InitiatorType::LocalName(self.elem.root().upcast::<Element>().local_name().clone());
         (initiator_type, self.url.url())
     }
+
+    fn is_render_blocking(&self) -> bool {
+        self.fetch_options.render_blocking
+    }
 }
 
 /// Steps 1-2 of <https://html.spec.whatwg.org/multipage/#fetch-a-classic-script>

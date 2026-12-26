@@ -44,7 +44,7 @@ use style::properties::shorthands::font;
 use style::properties::style_structs::Font;
 use style::stylesheets::CssRuleType;
 use style::values::computed::color::Color as ComputedColor;
-use style::values::computed::font::{FontStyle, GenericFontFamily};
+use style::values::computed::font::{FontStyle, FontWeight, GenericFontFamily};
 use style::values::computed::{
     CSSPixelLength, FontFeatureSettings, FontVariantEastAsian, FontVariantLigatures,
     FontVariantNumeric, NonNegativeLength, font as computed_font,
@@ -1667,6 +1667,8 @@ impl CanvasState {
         let ascent = font.metrics().ascent.to_f64_px();
         let descent = font.metrics().descent.to_f64_px();
         let runs = self.build_unshaped_text_runs(font_context, &text, &font_group);
+        // local patch: nothing else asks for a font that only a canvas uses.
+        font_context.load_needed_web_fonts();
 
         let mut total_advance = 0.0;
         let shaped_runs: Vec<_> = runs
@@ -2227,8 +2229,7 @@ impl CanvasState {
         y: f64,
         fill_rule: CanvasFillRule,
     ) -> bool {
-        let mut path = self.current_default_path.borrow().clone();
-        path.transform(self.state.borrow().transform.cast());
+        let path = self.current_default_path.borrow().clone();
         self.is_point_in_path_(global, path, x, y, fill_rule)
     }
 
@@ -2236,16 +2237,40 @@ impl CanvasState {
     pub(super) fn is_point_in_path_(
         &self,
         _global: &GlobalScope,
-        path: Path,
+        mut path: Path,
         x: f64,
         y: f64,
         fill_rule: CanvasFillRule,
     ) -> bool {
+        // local patch: a Path2D follows the transformation too.
+        path.transform(self.state.borrow().transform.cast());
         let fill_rule = match fill_rule {
             CanvasFillRule::Nonzero => FillRule::Nonzero,
             CanvasFillRule::Evenodd => FillRule::Evenodd,
         };
         path.is_point_in_path(x, y, fill_rule)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-ispointinstroke>
+    /// local patch.
+    pub(super) fn is_point_in_stroke(&self, x: f64, y: f64) -> bool {
+        let path = self.current_default_path.borrow().clone();
+        self.is_point_in_stroke_(path, x, y)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-ispointinstroke>
+    /// local patch: the line is drawn before the transformation, so the point is
+    /// taken back to where the path is.
+    pub(super) fn is_point_in_stroke_(&self, path: Path, x: f64, y: f64) -> bool {
+        let state = self.state.borrow();
+        if !(x.is_finite() && y.is_finite()) {
+            return false;
+        }
+        let Some(inverse) = state.transform.inverse() else {
+            return false;
+        };
+        let point = inverse.transform_point(Point2D::new(x, y));
+        path.is_point_in_stroke(point.x, point.y, &state.line_options())
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-scale>
@@ -2482,6 +2507,8 @@ impl CanvasState {
         };
 
         let runs = self.build_unshaped_text_runs(font_context, &text, &font_group);
+        // local patch: nothing else asks for a font that only a canvas uses.
+        font_context.load_needed_web_fonts();
 
         // TODO: This doesn't do any kind of line layout at all. In particular, there needs
         // to be some alignment along a baseline and also support for bidi text.
@@ -2520,14 +2547,15 @@ impl CanvasState {
         // > from left to right (if any), adding to the array, for each glyph, the shape of the glyph
         // > as it is in the inline box, positioned on a coordinate space using CSS pixels with its
         // > origin is at the anchor point.
-        let mut bounds = None;
+        //
+        // local patch: the bounds are those of all the runs. Upstream kept the first
+        // run's, and a text with a shadow lost its end.
+        let mut bounds: Option<Rect<f64>> = None;
         for text_run in shaped_runs.iter_mut() {
             for glyph_and_position in text_run.glyphs_and_positions.iter_mut() {
                 glyph_and_position.point += Vector2D::new(start.x as f32, start.y as f32);
             }
-            bounds
-                .get_or_insert(text_run.bounds)
-                .union(&text_run.bounds);
+            bounds = Some(bounds.map_or(text_run.bounds, |bounds| bounds.union(&text_run.bounds)));
         }
 
         Some((
@@ -2736,6 +2764,7 @@ impl UnshapedTextRun<'_> {
         let canvas_font = CanvasFont {
             identifier: identifier.to_owned(),
             data: font_data,
+            normalized_coords: font.normalized_coords(),
         };
 
         Some(TextRun {
@@ -2856,10 +2885,12 @@ fn serialize_font<W>(style: &Font, dest: &mut W) -> fmt::Result
 where
     W: fmt::Write,
 {
-    if style.font_style == FontStyle::ITALIC {
+    // local patch: upstream left out "oblique" and every weight under 600, and a page
+    // that reads the font to change its size lost its 500.
+    if style.font_style != FontStyle::NORMAL {
         write!(dest, "{} ", style.font_style.to_css_string())?;
     }
-    if style.font_weight.is_bold() {
+    if style.font_weight != FontWeight::NORMAL {
         write!(dest, "{} ", style.font_weight.to_css_string())?;
     }
     if style.font_variant_caps == FontVariantCaps::SmallCaps {

@@ -15,18 +15,21 @@ use style::Zero;
 use style::computed_values::position::T as Position;
 use style::values::computed::BaselineShift;
 use style::values::generics::box_::BaselineShiftKeyword;
+use style::values::generics::image::Image;
 use style::values::specified::align::AlignFlags;
 use style::values::specified::box_::DisplayOutside;
 use unicode_bidi::{BidiInfo, Level};
 
 use super::inline_box::{InlineBoxContainerState, InlineBoxIdentifier, InlineBoxTreePathToken};
-use super::{InlineFormattingContextLayout, LineBlockSizes, line_height};
+use super::{
+    AlignedSubtree, InlineContainerState, InlineFormattingContextLayout, LineBlockSizes, line_height,
+};
 use crate::cell::ArcRefCell;
 use crate::containing_block::ContainingBlock;
 use crate::flow::inline::text_run::{FontAndScriptInfo, SharedTextRunData};
 use crate::fragment_tree::{
     BaseFragment, BaseFragmentInfo, BoxFragment, Fragment, FragmentAndLogicalRect,
-    FragmentChildren, FragmentFlags, PhysicalBoxSides, TextFragment, WithLogicalRect,
+    FragmentChildren, FragmentFlags, InlineSlice, PhysicalBoxSides, TextFragment, WithLogicalRect,
 };
 use crate::geom::{LogicalRect, LogicalSides, LogicalVec2, PhysicalRect};
 use crate::positioned::{
@@ -44,6 +47,23 @@ pub(super) struct LineMetrics {
 
     /// The block offset of this line's baseline from [`Self::block_offset`].
     pub baseline_block_offset: Au,
+
+    /// local patch: the baselines of the boxes that are aligned to the line, in the same
+    /// way.
+    aligned_subtree_baselines: Vec<(AlignedSubtree, Au)>,
+}
+
+impl LineMetrics {
+    /// The baseline that `baseline_offset` of the given container starts from, if it is on this line.
+    fn baseline_for_container(&self, container: &InlineContainerState) -> Option<Au> {
+        let Some(subtree) = container.aligned_subtree else {
+            return Some(self.baseline_block_offset);
+        };
+        self.aligned_subtree_baselines
+            .iter()
+            .find(|(other, _)| *other == subtree)
+            .map(|(_, baseline)| *baseline)
+    }
 }
 
 bitflags! {
@@ -189,6 +209,7 @@ impl LineItemLayout<'_, '_> {
                 block_offset: start_position.block,
                 block_size: effective_block_advance.resolve(),
                 baseline_block_offset: baseline_offset,
+                aligned_subtree_baselines: effective_block_advance.aligned_subtree_baselines(),
             },
             justification_adjustment,
             is_phantom_line,
@@ -459,7 +480,7 @@ impl LineItemLayout<'_, '_> {
                 block: if self.is_phantom_line {
                     Au::zero()
                 } else {
-                    inline_box_state.base.font_metrics.line_gap
+                    inline_box_state.base.font_metrics.content_height()
                 },
             },
         };
@@ -477,6 +498,21 @@ impl LineItemLayout<'_, '_> {
         );
         if self.for_block_level {
             fragment.base.flags.insert(FragmentFlags::DO_NOT_PAINT);
+        } else if !inline_box_state.should_clone_pbm() &&
+            inline_box.base.style.get_background().background_image.0.iter().any(|image| !matches!(image, Image::None))
+        {
+            // local patch: the background is laid out over all the lines.
+            let mut pieces = inline_box_state.slices.borrow_mut();
+            fragment.ensure_rare_data().inline_slice = Some(InlineSlice {
+                pieces: inline_box_state.slices.clone(),
+                index: pieces.len(),
+                writing_mode: containing_block_writing_mode,
+            });
+            pieces.push([
+                fragment.border_rect().size,
+                fragment.padding_rect().size,
+                fragment.content_rect().size,
+            ]);
         }
 
         match inner_state.positioning_context_or_start_offset_in_parent {
@@ -518,23 +554,31 @@ impl LineItemLayout<'_, '_> {
         if self.is_phantom_line {
             return Au::zero();
         };
+        if let Some(baseline) = self
+            .line_metrics
+            .baseline_for_container(&inline_box_state.base)
+        {
+            return baseline + inline_box_state.base.baseline_offset - space_above_baseline;
+        }
+
+        // Nothing of the box that is aligned to the line gave the line a size.
         let font_metrics = &inline_box_state.base.font_metrics;
         let style = &inline_box_state.base.style;
-        let line_gap = font_metrics.line_gap;
+        let content_height = font_metrics.content_height();
 
         // The baseline offset that we have in `Self::baseline_offset` is relative to the line
         // baseline, so we need to make it relative to the line block start.
         match inline_box_state.base.style.get_baseline_shift() {
             BaselineShift::Keyword(BaselineShiftKeyword::Top) => {
                 let line_height = line_height(style, font_metrics, &inline_box_state.base.flags);
-                (line_height - line_gap).scale_by(0.5)
+                (line_height - content_height).scale_by(0.5)
             },
             BaselineShift::Keyword(BaselineShiftKeyword::Center) => {
-                (self.line_metrics.block_size - line_gap).scale_by(0.5)
+                (self.line_metrics.block_size - content_height).scale_by(0.5)
             },
             BaselineShift::Keyword(BaselineShiftKeyword::Bottom) => {
                 let line_height = line_height(style, font_metrics, &inline_box_state.base.flags);
-                let half_leading = (line_height - line_gap).scale_by(0.5);
+                let half_leading = (line_height - content_height).scale_by(0.5);
                 self.line_metrics.block_size - line_height + half_leading
             },
             _ => {
@@ -578,7 +622,7 @@ impl LineItemLayout<'_, '_> {
         let content_rect = LogicalRect {
             start_corner,
             size: LogicalVec2 {
-                block: font_metrics.line_gap,
+                block: font_metrics.content_height(),
                 inline: inline_advance,
             },
         };
@@ -597,6 +641,7 @@ impl LineItemLayout<'_, '_> {
                     run_data: text_item.text_fragment_run_data,
                     font_metrics: font_metrics.clone(),
                     font_key,
+                    info: text_item.info,
                     glyphs: text_item.text,
                     justification_adjustment: self.justification_adjustment,
                     character_range_in_dom_node: text_item.character_range_in_dom_node,
@@ -615,7 +660,16 @@ impl LineItemLayout<'_, '_> {
         let ifc_writing_mode = containing_block.style.writing_mode;
         let content_rect = {
             let atomic_fragment = &atomic.fragment;
-            let block_start = atomic.calculate_block_start(&self.line_metrics);
+            let baseline = self
+                .current_state
+                .identifier
+                .and_then(|identifier| {
+                    let container =
+                        &self.layout.inline_box_states[identifier.index_in_inline_boxes as usize];
+                    self.line_metrics.baseline_for_container(&container.base)
+                })
+                .unwrap_or(self.line_metrics.baseline_block_offset);
+            let block_start = atomic.calculate_block_start(&self.line_metrics, baseline);
             let padding_border_margin_sides = LogicalSides::from_physical(
                 &atomic_fragment.padding_border_margin(),
                 ifc_writing_mode,
@@ -917,8 +971,9 @@ pub(super) struct AtomicLineItem {
 
 impl AtomicLineItem {
     /// Given the metrics for a line, our vertical alignment, and our block size, find a block start
-    /// position relative to the top of the line.
-    fn calculate_block_start(&self, line_metrics: &LineMetrics) -> Au {
+    /// position relative to the top of the line. `baseline` is the one that
+    /// [`Self::baseline_offset_in_parent`] starts from.
+    fn calculate_block_start(&self, line_metrics: &LineMetrics, baseline: Au) -> Au {
         match self.fragment.style().get_baseline_shift() {
             BaselineShift::Keyword(BaselineShiftKeyword::Top) => Au::zero(),
             BaselineShift::Keyword(BaselineShiftKeyword::Center) => {
@@ -930,8 +985,7 @@ impl AtomicLineItem {
 
             // This covers all baseline-relative vertical alignment.
             _ => {
-                let baseline = line_metrics.baseline_block_offset + self.baseline_offset_in_parent;
-                baseline - self.baseline_offset_in_item
+                baseline + self.baseline_offset_in_parent - self.baseline_offset_in_item
             },
         }
     }

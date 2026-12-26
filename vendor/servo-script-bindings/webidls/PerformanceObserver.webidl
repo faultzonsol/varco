@@ -10,6 +10,8 @@ dictionary PerformanceObserverInit {
   sequence<DOMString> entryTypes;
   DOMString type;
   boolean buffered;
+  // local patch: https://w3c.github.io/event-timing/#sec-modifications-perf-timeline
+  DOMHighResTimeStamp durationThreshold;
 };
 
 callback PerformanceObserverCallback = undefined (PerformanceObserverEntryList entries, PerformanceObserver observer);

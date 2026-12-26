@@ -11,16 +11,17 @@ use js::gc::MutableHandleValue;
 use js::jsapi::Heap;
 use js::jsval::{JSVal, NullValue};
 use js::rust::HandleValue;
+use profile_traits::generic_callback::GenericCallback;
 use script_bindings::cell::DomRefCell;
 use script_bindings::codegen::GenericBindings::IDBObjectStoreBinding::IDBIndexParameters;
 use script_bindings::codegen::GenericUnionTypes::StringOrStringSequence;
 use script_bindings::domstring::TracedDOMString;
 use script_bindings::error::ErrorResult;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
-use servo_base::generic_channel::{GenericSend, GenericSender};
+use servo_base::generic_channel::{GenericSend, GenericSender, SendError};
 use storage_traits::indexeddb::{
     self, AsyncOperation, AsyncReadOnlyOperation, AsyncReadWriteOperation, AsyncSchemaOperation,
-    IndexedDBKeyType, IndexedDBThreadMsg,
+    IndexPopulationRequest, IndexedDBKeyType, IndexedDBThreadMsg,
 };
 
 use crate::dom::bindings::codegen::Bindings::IDBCursorBinding::IDBCursorDirection;
@@ -46,8 +47,9 @@ use crate::dom::indexeddb::idbrequest::IDBRequest;
 use crate::dom::indexeddb::idbtransaction::IDBTransaction;
 use crate::dom::indexeddb::key::{
     ExtractionResult, can_inject_key_into_value, convert_value_to_key, convert_value_to_key_range,
-    extract_key, inject_key_into_value, is_valid_key_path,
+    extract_index_key, extract_key, inject_key_into_value, is_valid_key_path,
 };
+use crate::realms::enter_auto_realm;
 
 #[derive(Clone, JSTraceable, MallocSizeOf)]
 pub enum KeyPath {
@@ -322,6 +324,86 @@ impl IDBObjectStore {
         Some(next as i64)
     }
 
+    /// Extracts the key of `value` in each index of this object store, omitting indexes in which
+    /// it has no valid key.
+    pub(crate) fn index_keys(
+        &self,
+        cx: &mut JSContext,
+        value: HandleValue,
+    ) -> Vec<(String, IndexedDBKeyType)> {
+        let indexes: Vec<_> = self
+            .index_set
+            .borrow()
+            .iter()
+            .map(|(name, index)| (name.to_string(), index.as_rooted()))
+            .collect();
+        indexes
+            .into_iter()
+            .filter_map(|(name, index)| {
+                extract_index_key(cx, value, index.key_path(), index.multi_entry())
+                    .map(|key| (name, key))
+            })
+            .collect()
+    }
+
+    // local patch
+    /// Has the storage fill an index that is without its records.
+    pub(crate) fn fill_index(&self, index: &indexeddb::IndexedDBIndex) {
+        let operation = AsyncSchemaOperation::FillIndex {
+            populate_callback: self
+                .index_population_callback(index.key_path.clone(), index.multi_entry),
+            index_name: index.name.clone(),
+        };
+        let _ = self
+            .get_idb_thread()
+            .send(IndexedDBThreadMsg::AsyncSchemaOperation {
+                origin: self.global().origin().immutable().clone(),
+                database_name: self.db_name.to_string(),
+                store_name: self.name.borrow().clone().into(),
+                operation,
+                transaction_serial_number: self.transaction.get_serial_number(),
+            });
+    }
+
+    fn index_population_callback(
+        &self,
+        key_path: indexeddb::KeyPath,
+        multi_entry: bool,
+    ) -> GenericCallback<IndexPopulationRequest> {
+        let trusted_store = Trusted::new(self);
+        let task_source = self
+            .global()
+            .task_manager()
+            .database_access_task_source()
+            .to_sendable();
+        GenericCallback::new(move |request: Result<IndexPopulationRequest, SendError>| {
+            let Ok(request) = request else {
+                return;
+            };
+            let trusted_store = trusted_store.clone();
+            let key_path = key_path.clone();
+            task_source.queue(task!(populate_index: move |cx| {
+                let store = trusted_store.root();
+                let global = store.global();
+                let key_path = KeyPath::from(key_path);
+                let mut realm = enter_auto_realm(cx, &*store);
+                let cx: &mut JSContext = &mut realm;
+                let keys = request
+                    .values
+                    .into_iter()
+                    .map(|value| {
+                        rooted!(&in(cx) let mut value_js = NullValue());
+                        let data = postcard::from_bytes(&value).ok()?;
+                        structuredclone::read(cx, &global, data, value_js.handle_mut()).ok()?;
+                        extract_index_key(cx, value_js.handle(), &key_path, multi_entry)
+                    })
+                    .collect();
+                let _ = request.sender.send(keys);
+            }));
+        })
+        .expect("Could not create GenericCallback")
+    }
+
     /// <https://www.w3.org/TR/IndexedDB-3/#object-store-in-line-keys>
     pub(crate) fn uses_inline_keys(&self) -> bool {
         self.key_path.is_some()
@@ -472,6 +554,7 @@ impl IDBObjectStore {
             },
             None => structuredclone::write(cx, cloned_js_value.handle(), None)?,
         };
+        let index_keys = self.index_keys(cx, cloned_js_value.handle());
         let Ok(serialized_value) = postcard::to_stdvec(&cloned_value) else {
             return Err(Error::InvalidState(None));
         };
@@ -487,6 +570,7 @@ impl IDBObjectStore {
                     value: serialized_value,
                     should_overwrite: !no_overwrite,
                     key_generator_current_number: key_generator_current_number_for_put,
+                    index_keys,
                 })
             },
             None,
@@ -541,7 +625,7 @@ impl IDBObjectStore {
                 direction,
                 false,
                 ObjectStoreOrIndex::ObjectStore(Dom::from_ref(self)),
-                range.clone(),
+                range,
                 key_only,
             )
         } else {
@@ -552,7 +636,7 @@ impl IDBObjectStore {
                 direction,
                 false,
                 ObjectStoreOrIndex::ObjectStore(Dom::from_ref(self)),
-                range.clone(),
+                range,
                 key_only,
             ))
         };
@@ -568,13 +652,14 @@ impl IDBObjectStore {
             count: None,
         };
 
+        let iteration = cursor.iteration(&iteration_param);
         IDBRequest::execute_async(
             cx,
             self,
             |callback| {
                 AsyncOperation::ReadOnly(AsyncReadOnlyOperation::Iterate {
                     callback,
-                    key_range: range,
+                    iteration,
                 })
             },
             None,
@@ -1038,6 +1123,8 @@ impl IDBObjectStoreMethods<crate::DomTypeHolder> for IDBObjectStore {
         // If multiEntry is set, set index’s multiEntry flag.
         let operation = AsyncSchemaOperation::CreateIndex {
             callback: self.transaction.create_abort_callback(),
+            populate_callback: self
+                .index_population_callback(key_path.clone().into(), options.multiEntry),
             index_name: name.to_string(),
             key_path: key_path.clone().into(),
             unique: options.unique,

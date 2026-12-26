@@ -8,6 +8,7 @@ use embedder_traits::Cursor;
 use euclid::Point2D;
 use js::context::JSContext;
 use js::rust::HandleObject;
+use script_bindings::cell::DomRefCell;
 use script_bindings::domstring::TracedDOMString;
 use script_bindings::reflector::reflect_dom_object_with_proto;
 use style::Atom;
@@ -16,7 +17,7 @@ use style_traits::CSSPixel;
 use crate::dom::bindings::codegen::Bindings::InputEventBinding::{self, InputEventMethods};
 use crate::dom::bindings::codegen::Bindings::UIEventBinding::UIEvent_Binding::UIEventMethods;
 use crate::dom::bindings::error::Fallible;
-use crate::dom::bindings::root::DomRoot;
+use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::datatransfer::DataTransfer;
 use crate::dom::node::Node;
@@ -31,6 +32,10 @@ pub(crate) struct InputEvent {
     data: Option<TracedDOMString>,
     is_composing: bool,
     input_type: TracedDOMString,
+    /// local patch
+    target_ranges: DomRefCell<Vec<Dom<StaticRange>>>,
+    /// local patch
+    data_transfer: MutNullableDom<DataTransfer>,
 }
 
 impl InputEvent {
@@ -53,6 +58,8 @@ impl InputEvent {
                 data: data.map(|domstring| domstring.traced()),
                 is_composing: flags.intersects(InputEventFlags::COMPOSING),
                 input_type: input_type.traced(),
+                target_ranges: Default::default(),
+                data_transfer: Default::default(),
             }),
             window,
             proto,
@@ -65,6 +72,14 @@ impl InputEvent {
             detail,
         );
         event
+    }
+
+    pub(crate) fn set_data_transfer(&self, data_transfer: &DataTransfer) {
+        self.data_transfer.set(Some(data_transfer));
+    }
+
+    pub(crate) fn set_target_range(&self, range: &StaticRange) {
+        *self.target_ranges.borrow_mut() = vec![Dom::from_ref(range)];
     }
 }
 
@@ -98,6 +113,12 @@ impl InputEventMethods<crate::DomTypeHolder> for InputEvent {
             init.data.clone(),
             init.inputType.clone(),
         );
+        *event.target_ranges.borrow_mut() = init
+            .targetRanges
+            .iter()
+            .map(|range| Dom::from_ref(&**range))
+            .collect();
+        event.data_transfer.set(init.dataTransfer.as_deref());
         Ok(event)
     }
 
@@ -118,14 +139,16 @@ impl InputEventMethods<crate::DomTypeHolder> for InputEvent {
 
     /// <https://w3c.github.io/input-events/#dom-inputevent-datatransfer>
     fn GetDataTransfer(&self) -> Option<DomRoot<DataTransfer>> {
-        // TODO: Populate dataTransfer for contenteditable
-        None
+        self.data_transfer.get()
     }
 
     /// <https://w3c.github.io/input-events/#dom-inputevent-gettargetranges>
     fn GetTargetRanges(&self) -> Vec<DomRoot<StaticRange>> {
-        // TODO: Populate targetRanges for contenteditable
-        Vec::new()
+        self.target_ranges
+            .borrow()
+            .iter()
+            .map(|range| DomRoot::from_ref(&**range))
+            .collect()
     }
 
     /// <https://dom.spec.whatwg.org/#dom-event-istrusted>

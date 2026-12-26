@@ -51,7 +51,11 @@ pub(crate) struct VelloCPUDrawTarget {
     /// so it's cheaper to always reset it after use.
     ctx: vello_cpu::RenderContext,
     resources: vello_cpu::Resources,
-    pixmap: vello_cpu::Pixmap,
+    /// local patch: shared with who draws this canvas on another, and with
+    /// the scene that starts from it, instead of being copied for them.
+    pixmap: Arc<vello_cpu::Pixmap>,
+    /// The picture before `pixmap`, to draw the next one in.
+    spare: Option<vello_cpu::Pixmap>,
     clips: Vec<(Path, kurbo::Affine)>,
     state: State,
 }
@@ -93,7 +97,7 @@ impl VelloCPUDrawTarget {
                 self.ignore_clips(|self_| {
                     self_.ctx.set_transform(kurbo::Affine::IDENTITY);
                     self_.ctx.set_paint(vello_cpu::Image {
-                        image: vello_cpu::ImageSource::Pixmap(Arc::new(self_.pixmap.clone())),
+                        image: vello_cpu::ImageSource::Pixmap(self_.pixmap.clone()),
                         sampler: peniko::ImageSampler {
                             x_extend: peniko::Extend::Pad,
                             y_extend: peniko::Extend::Pad,
@@ -115,8 +119,14 @@ impl VelloCPUDrawTarget {
         if self.state == State::Drawing {
             self.ignore_clips(|self_| {
                 self_.ctx.flush();
-                self_.ctx.render(&mut self_.pixmap, &mut self_.resources);
+                let mut next = self_
+                    .spare
+                    .take()
+                    .unwrap_or_else(|| vello_cpu::Pixmap::new(self_.ctx.width(), self_.ctx.height()));
+                self_.ctx.render(&mut next, &mut self_.resources);
                 self_.ctx.reset();
+                let previous = std::mem::replace(&mut self_.pixmap, Arc::new(next));
+                self_.spare = Arc::try_unwrap(previous).ok();
                 self_.state = State::Rendered;
             });
         }
@@ -147,6 +157,109 @@ impl VelloCPUDrawTarget {
     }
 }
 
+/// local patch: the shadow of a picture, larger than it by the margin
+/// returned on each side.
+/// <https://html.spec.whatwg.org/multipage/#when-shadows-are-drawn>
+fn shadow_of(picture: &vello_cpu::Pixmap, options: &ShadowOptions) -> (vello_cpu::Pixmap, f64) {
+    // Three passes of a box this wide come close to a gaussian blur of half `shadowBlur`.
+    let sigma = options.blur / 2.;
+    let radius = ((sigma * 1.88 - 1.) / 2.).round().clamp(0., 10_000.) as usize;
+    let margin = 3 * radius;
+    let (width, height) = (picture.width() as usize, picture.height() as usize);
+    let (new_width, new_height) = (
+        (width + 2 * margin).min(u16::MAX as usize),
+        (height + 2 * margin).min(u16::MAX as usize),
+    );
+
+    // Alphas in 255ths of an alpha level, so that the three passes don't lose the faint edge.
+    let mut alphas = vec![0u16; new_width * new_height];
+    let pixels = picture.data_as_u8_slice();
+    let copied_width = width.min(new_width.saturating_sub(margin));
+    for y in 0..height.min(new_height.saturating_sub(margin)) {
+        let row = &pixels[y * width * 4..][..copied_width * 4];
+        let new_row = &mut alphas[(y + margin) * new_width + margin..][..copied_width];
+        for (alpha, pixel) in new_row.iter_mut().zip(row.chunks_exact(4)) {
+            *alpha = u16::from(pixel[3]) * 255;
+        }
+    }
+    if radius > 0 {
+        blur_rows(&mut alphas, new_width, radius);
+        blur_columns(&mut alphas, new_width, radius);
+    }
+
+    let color: peniko::Color = options.color.convert();
+    let [red, green, blue, opacity] = color.components;
+    let shades: [[u8; 4]; 256] = std::array::from_fn(|alpha| {
+        let alpha = alpha as f32 * opacity;
+        [red, green, blue, 1.].map(|channel| (channel * alpha).round() as u8)
+    });
+    let mut shadow = vello_cpu::Pixmap::new(new_width as u16, new_height as u16);
+    for (pixel, alpha) in shadow
+        .data_as_u8_slice_mut()
+        .chunks_exact_mut(4)
+        .zip(alphas)
+    {
+        pixel.copy_from_slice(&shades[usize::from((alpha + 127) / 255)]);
+    }
+    (shadow, margin as f64)
+}
+
+/// local patch: three passes of a box on each row.
+fn blur_rows(alphas: &mut [u16], width: usize, radius: usize) {
+    let share = 1. / (2 * radius + 1) as f32;
+    let mut line = vec![0u16; width];
+    for row in alphas.chunks_exact_mut(width) {
+        if row.iter().all(|alpha| *alpha == 0) {
+            continue;
+        }
+        for _ in 0..3 {
+            line.copy_from_slice(row);
+            let mut sum: i32 = line.iter().take(radius).map(|alpha| i32::from(*alpha)).sum();
+            for (index, alpha) in row.iter_mut().enumerate() {
+                sum += line.get(index + radius).map_or(0, |alpha| i32::from(*alpha));
+                *alpha = (sum as f32 * share + 0.5) as u16;
+                sum -= index
+                    .checked_sub(radius)
+                    .map_or(0, |index| i32::from(line[index]));
+            }
+        }
+    }
+}
+
+/// local patch: three passes of a box on each column, all the columns together:
+/// one at a time, each step would be a line of memory further.
+fn blur_columns(alphas: &mut [u16], width: usize, radius: usize) {
+    let share = 1. / (2 * radius + 1) as f32;
+    let height = alphas.len() / width;
+    let mut source = vec![0u16; alphas.len()];
+    let mut sums = vec![0i32; width];
+    for _ in 0..3 {
+        source.copy_from_slice(alphas);
+        let line = |y: usize| source.get(y * width..(y + 1) * width);
+        sums.fill(0);
+        for y in 0..radius.min(height) {
+            for (sum, alpha) in sums.iter_mut().zip(line(y).into_iter().flatten()) {
+                *sum += i32::from(*alpha);
+            }
+        }
+        for (y, row) in alphas.chunks_exact_mut(width).enumerate() {
+            if let Some(entering) = line(y + radius) {
+                for (sum, alpha) in sums.iter_mut().zip(entering) {
+                    *sum += i32::from(*alpha);
+                }
+            }
+            for (alpha, sum) in row.iter_mut().zip(&sums) {
+                *alpha = (*sum as f32 * share + 0.5) as u16;
+            }
+            if let Some(leaving) = y.checked_sub(radius).and_then(line) {
+                for (sum, alpha) in sums.iter_mut().zip(leaving) {
+                    *sum -= i32::from(*alpha);
+                }
+            }
+        }
+    }
+}
+
 fn worker_thread_count(size: &Size2D<u16>) -> u16 {
     // TODO: Somewhat arbitrary chosen, should be based on a benchmark,
     // measuring where we start to benefit from multithreading
@@ -173,7 +286,8 @@ impl GenericDrawTarget for VelloCPUDrawTarget {
         Self {
             ctx,
             resources: vello_cpu::Resources::new(),
-            pixmap: vello_cpu::Pixmap::new(size.width, size.height),
+            pixmap: Arc::new(vello_cpu::Pixmap::new(size.width, size.height)),
+            spare: None,
             clips: Vec::new(),
             state: State::Rendered,
         }
@@ -232,7 +346,7 @@ impl GenericDrawTarget for VelloCPUDrawTarget {
             surface.data_as_u8_slice(),
             self.size(),
             dest.to_u32(),
-            self.pixmap.data_as_u8_slice_mut(),
+            Arc::make_mut(&mut self.pixmap).data_as_u8_slice_mut(),
         );
     }
 
@@ -252,8 +366,7 @@ impl GenericDrawTarget for VelloCPUDrawTarget {
         self.ensure_drawing();
         let scale_up = dest.size.width > source.size.width || dest.size.height > source.size.height;
         if composition_options.alpha != 1.0 {
-            Arc::get_mut(&mut surface)
-                .expect("surface should be owned")
+            Arc::make_mut(&mut surface)
                 .multiply_alpha((composition_options.alpha * 255.0) as u8);
         }
         self.with_composition(composition_options.composition_operation, move |self_| {
@@ -284,19 +397,29 @@ impl GenericDrawTarget for VelloCPUDrawTarget {
     }
 
     fn draw_surface_with_shadow(
-        &self,
-        _surface: Self::SourceSurface,
-        _dest: &Point2D<f32>,
-        _shadow_options: ShadowOptions,
-        _composition_options: CompositionOptions,
+        &mut self,
+        surface: Self::SourceSurface,
+        dest: &Point2D<f64>,
+        shadow_options: ShadowOptions,
+        composition_options: CompositionOptions,
     ) {
-        log::warn!("no support for drawing shadows");
-        /*
-        We will need to do some changes to support drawing shadows with vello, as current abstraction is made for azure.
-        In vello we do not need new draw target (we will use layers) and we need to pass whole rect.
-        offsets will be applied to rect directly. shadow blur will be passed directly to let backend do transforms.
-        */
-        // self_.scene.draw_blurred_rounded_rect(self_.transform, rect, color, 0.0, sigma);
+        // local patch: upstream had no shadows here.
+        let (shadow, margin) = shadow_of(&surface, &shadow_options);
+        let shadow_dest = Point2D::new(
+            dest.x + shadow_options.offset_x - margin,
+            dest.y + shadow_options.offset_y - margin,
+        );
+        for (picture, dest) in [(Arc::new(shadow), shadow_dest), (surface, *dest)] {
+            let size = Size2D::new(picture.width().into(), picture.height().into());
+            self.draw_surface(
+                picture,
+                Rect::new(dest, size),
+                Rect::from_size(size),
+                Filter::Bilinear,
+                composition_options,
+                Transform2D::identity(),
+            );
+        }
     }
 
     fn fill(
@@ -347,6 +470,8 @@ impl GenericDrawTarget for VelloCPUDrawTarget {
                         .ctx
                         .glyph_run(&mut self_.resources, font)
                         .font_size(text_run.pt_size)
+                        // local patch
+                        .normalized_coords(&text_run.font.normalized_coords)
                         .fill_glyphs(text_run.glyphs_and_positions.iter().map(
                             |glyph_and_position| vello_cpu::Glyph {
                                 id: glyph_and_position.id,
@@ -454,6 +579,8 @@ impl GenericDrawTarget for VelloCPUDrawTarget {
                         .ctx
                         .glyph_run(&mut self_.resources, font)
                         .font_size(text_run.pt_size)
+                        // local patch
+                        .normalized_coords(&text_run.font.normalized_coords)
                         .stroke_glyphs(text_run.glyphs_and_positions.iter().map(
                             |glyph_and_position| vello_cpu::Glyph {
                                 id: glyph_and_position.id,
@@ -508,13 +635,21 @@ impl GenericDrawTarget for VelloCPUDrawTarget {
         )
     }
 
+    fn snapshot_rect(&mut self, rect: Rect<u32>) -> pixels::Snapshot {
+        let size = self.size();
+        Snapshot::from_vec(
+            rect.size,
+            SnapshotPixelFormat::RGBA,
+            SnapshotAlphaMode::Transparent {
+                premultiplied: true,
+            },
+            pixels::rgba8_get_rect(self.pixmap(), size, rect).to_vec(),
+        )
+    }
+
     fn surface(&mut self) -> Self::SourceSurface {
         self.pixmap(); // sync pixmap
-        Arc::new(vello_cpu::Pixmap::from_parts(
-            self.pixmap.clone().take(),
-            self.pixmap.width(),
-            self.pixmap.height(),
-        ))
+        self.pixmap.clone()
     }
 
     fn create_source_surface_from_data(&self, data: Snapshot) -> Option<Self::SourceSurface> {

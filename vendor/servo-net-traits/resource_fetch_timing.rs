@@ -32,6 +32,23 @@ pub struct ResourceFetchTiming {
     /// <https://fetch.spec.whatwg.org/#fetch-timing-info-final-service-worker-start-time>
     pub final_service_worker_start_time: Option<CrossProcessInstant>,
     pub preloaded: bool,
+    // local patch: what the page may know of the response besides the times.
+    /// 0 for what the page may not read.
+    pub response_status: u16,
+    /// The essence of its MIME type.
+    pub content_type: String,
+    /// The ALPN name of the protocol it came with, empty if it did not come from the network.
+    pub next_hop_protocol: String,
+    /// The bytes of its body as they came, and as the page reads them.
+    pub encoded_body_size: u64,
+    pub decoded_body_size: u64,
+    // local patch.
+    /// Whether the cache had it, or was told it still holds.
+    pub cached: bool,
+    /// Its `Server-Timing` headers.
+    pub server_timing: Vec<String>,
+    /// Whether the page waited for it before being drawn.
+    pub render_blocking: bool,
 }
 
 #[derive(Clone)]
@@ -100,21 +117,20 @@ impl ResourceFetchTiming {
             start_time: None,
             final_service_worker_start_time: None,
             preloaded: false,
+            response_status: 0,
+            content_type: String::new(),
+            next_hop_protocol: String::new(),
+            encoded_body_size: 0,
+            decoded_body_size: 0,
+            cached: false,
+            server_timing: Vec::new(),
+            render_blocking: false,
         }
     }
 
     // TODO currently this is being set with precise time ns when it should be time since
     // time origin (as described in Performance::now)
     pub fn set_attribute(&mut self, attribute: ResourceAttribute) {
-        let should_attribute_always_be_updated = matches!(
-            attribute,
-            ResourceAttribute::FetchStart |
-                ResourceAttribute::ResponseEnd |
-                ResourceAttribute::StartTime(_)
-        );
-        if !self.timing_check_passed && !should_attribute_always_be_updated {
-            return;
-        }
         let now = Some(CrossProcessInstant::now());
         match attribute {
             ResourceAttribute::DomainLookupStart => self.domain_lookup_start = now,
@@ -158,15 +174,30 @@ impl ResourceFetchTiming {
         }
     }
 
+    /// local patch: the times stay, because a document reads all of its own load
+    /// whatever this check says; [`Self::as_another_page_sees_it`] takes them out for the others.
     pub fn mark_timing_check_failed(&mut self) {
         self.timing_check_passed = false;
-        self.domain_lookup_start = None;
-        self.redirect_count = 0;
-        self.request_start = None;
-        self.response_start = None;
-        self.redirect_start = None;
-        self.connect_start = None;
-        self.connect_end = None;
+    }
+
+    /// <https://fetch.spec.whatwg.org/#create-an-opaque-timing-info>
+    /// local patch: what an entry of the resource timeline is made of.
+    pub fn as_another_page_sees_it(&self) -> ResourceFetchTiming {
+        let mut timing = self.clone();
+        if !timing.timing_check_passed {
+            timing.domain_lookup_start = None;
+            timing.redirect_count = 0;
+            timing.secure_connection_start = None;
+            timing.request_start = None;
+            timing.response_start = None;
+            timing.redirect_start = None;
+            timing.redirect_end = None;
+            timing.connect_start = None;
+            timing.connect_end = None;
+            timing.cached = false;
+            timing.server_timing.clear();
+        }
+        timing
     }
 }
 

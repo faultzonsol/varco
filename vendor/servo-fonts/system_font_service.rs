@@ -8,9 +8,10 @@ use std::collections::HashMap;
 use std::thread;
 
 use app_units::Au;
+use font_types::NameId;
 use fonts_traits::{
-    FontDescriptor, FontIdentifier, FontTemplate, FontTemplateRef, LowercaseFontFamilyName,
-    SystemFontServiceMessage, SystemFontServiceProxySender,
+    FontDescriptor, FontIdentifier, FontTemplate, FontTemplateRef, FontTemplateRefMethods,
+    LowercaseFontFamilyName, SystemFontServiceMessage, SystemFontServiceProxySender,
 };
 use malloc_size_of::MallocSizeOf as MallocSizeOfTrait;
 use malloc_size_of_derive::MallocSizeOf;
@@ -23,12 +24,15 @@ use rustc_hash::FxHashMap;
 use servo_base::generic_channel::{self, GenericReceiver};
 use servo_base::id::PainterId;
 use servo_config::pref;
+use style::values::computed::FontWeight;
 use style::values::computed::font::{GenericFontFamily, SingleFontFamily};
 use webrender_api::{
     FontInstanceFlags, FontInstanceKey, FontInstancePlatformOptions, FontKey, FontVariation,
 };
 
+use crate::font::PlatformFontMethods;
 use crate::font_store::FontStore;
+use crate::platform::font::PlatformFont;
 use crate::platform::font_list::{
     default_system_generic_font_family, for_each_available_family, for_each_variation,
 };
@@ -241,9 +245,24 @@ impl SystemFontService {
         descriptor_to_match: Option<&FontDescriptor>,
         family: &SingleFontFamily,
     ) -> Vec<FontTemplateRef> {
+        if descriptor_to_match.is_none() && let SingleFontFamily::FamilyName(name) = family {
+            return self.find_font_with_name(&name.name).into_iter().collect();
+        }
+
         // TODO(Issue #188): look up localized font family names if canonical name not found
         // look up canonical name
-        let family_name = self.family_name_for_single_font_family(family);
+        #[allow(unused_mut)]
+        let mut family_name = self.family_name_for_single_font_family(family);
+        // local patch: a family that is not installed gives way to its equivalent.
+        #[cfg(all(target_os = "linux", not(target_env = "ohos"), not(ohos_mock)))]
+        if !self.local_families.families.contains_key(&family_name) &&
+            let Some(equivalent) = crate::platform::font_list::equivalent_families(&family_name)
+                .into_iter()
+                .map(LowercaseFontFamilyName::from)
+                .find(|name| self.local_families.families.contains_key(name))
+        {
+            family_name = equivalent;
+        }
         self.local_families
             .families
             .get_mut(&family_name)
@@ -257,6 +276,47 @@ impl SystemFontService {
                 font_templates.find_for_descriptor(descriptor_to_match)
             })
             .unwrap_or_default()
+    }
+
+    /// local patch: the font of a `src: local(…)`, by its full name ("Roboto Bold") or its
+    /// PostScript name ("Roboto-Bold"). Upstream took the name for that of a family and gave any
+    /// font of it: a page's text was bold for no reason, and a font given by its own name was
+    /// never found.
+    fn find_font_with_name(&mut self, name: &str) -> Option<FontTemplateRef> {
+        let letters = |name: &str| -> String {
+            name.chars()
+                .filter(|character| !matches!(character, ' ' | '-'))
+                .flat_map(char::to_lowercase)
+                .collect()
+        };
+        // Both names begin with that of the family: only the fonts of those families are read.
+        let name_letters = letters(name);
+        let families: Vec<_> = self
+            .local_families
+            .families
+            .iter_mut()
+            .filter(|(family_name, _)| name_letters.starts_with(&letters(family_name)))
+            .collect();
+
+        let mut found: Vec<FontTemplateRef> = Vec::new();
+        for (family_name, font_templates) in families {
+            if font_templates.templates.is_empty() {
+                for_each_variation(family_name, |font_template| {
+                    font_templates.add_template(font_template);
+                });
+            }
+            found.extend(
+                font_templates
+                    .templates
+                    .iter()
+                    .filter(|template| has_name(template, name))
+                    .cloned(),
+            );
+        }
+        // The instances of a variable font all have the name of its default one.
+        found.into_iter().min_by_key(|template| {
+            (template.descriptor().weight.0.value() - FontWeight::NORMAL.value()).abs() as i32
+        })
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -356,4 +416,21 @@ impl SystemFontService {
             })
             .clone()
     }
+}
+
+/// Whether this is the full name or the PostScript name of the font.
+fn has_name(template: &FontTemplateRef, name: &str) -> bool {
+    let Some(font) = PlatformFont::new_from_template(template.clone(), None, &None)
+        .ok()
+        .and_then(|font| font.create_skrifa_font())
+    else {
+        return false;
+    };
+    [NameId::FULL_NAME, NameId::POSTSCRIPT_NAME]
+        .into_iter()
+        .filter_map(|id| font.names().get(id)?.english_or_first())
+        .any(|font_name| {
+            let font_name = font_name.name().to_string();
+            font_name.to_lowercase() == name.to_lowercase()
+        })
 }

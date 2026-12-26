@@ -162,10 +162,11 @@ impl Adapter {
 
 impl Drop for Device {
     fn drop(&mut self) {
-        let dx_interop_functions = WGL_EXTENSION_FUNCTIONS
-            .dx_interop_functions
-            .as_ref()
-            .unwrap();
+        // local patch: no handle where the driver has no interop.
+        let Some(dx_interop_functions) = WGL_EXTENSION_FUNCTIONS.dx_interop_functions.as_ref()
+        else {
+            return;
+        };
         unsafe {
             (dx_interop_functions.DXCloseDeviceNV)(self.gl_dx_interop_device);
         }
@@ -175,11 +176,6 @@ impl Drop for Device {
 impl Device {
     pub(crate) fn new(adapter: &Adapter) -> Result<Device, Error> {
         adapter.set_exported_variables();
-
-        let dx_interop_functions = match WGL_EXTENSION_FUNCTIONS.dx_interop_functions {
-            Some(ref dx_interop_functions) => dx_interop_functions,
-            None => return Err(Error::RequiredExtensionUnavailable),
-        };
 
         unsafe {
             let mut d3d11_device = ptr::null_mut();
@@ -203,9 +199,17 @@ impl Device {
             let d3d11_device = ComPtr::from_raw(d3d11_device);
             let d3d11_device_context = ComPtr::from_raw(d3d11_device_context);
 
-            let gl_dx_interop_device =
-                (dx_interop_functions.DXOpenDeviceNV)(d3d11_device.as_raw() as *mut c_void);
-            assert!(!gl_dx_interop_device.is_null());
+            // local patch: only generic surfaces (WebGL) share with Direct3D, and they say so
+            // themselves; a window's surface works on drivers without WGL_NV_DX_interop too.
+            let gl_dx_interop_device = match WGL_EXTENSION_FUNCTIONS.dx_interop_functions {
+                Some(ref dx_interop_functions) => {
+                    let device =
+                        (dx_interop_functions.DXOpenDeviceNV)(d3d11_device.as_raw() as *mut c_void);
+                    assert!(!device.is_null());
+                    device
+                }
+                None => ptr::null_mut(),
+            };
 
             let hidden_window = HiddenWindow::new();
 
@@ -959,11 +963,6 @@ impl Device {
         context: &mut Context,
         surface: &mut Surface,
     ) -> Result<(), Error> {
-        let dx_interop_functions = WGL_EXTENSION_FUNCTIONS
-            .dx_interop_functions
-            .as_ref()
-            .expect("How did you make a surface without DX interop?");
-
         if context.id != surface.context_id {
             return Err(Error::IncompatibleSurface);
         }
@@ -990,6 +989,10 @@ impl Device {
                         context.gl.delete_texture(texture);
                     }
 
+                    let dx_interop_functions = WGL_EXTENSION_FUNCTIONS
+                        .dx_interop_functions
+                        .as_ref()
+                        .expect("How did you make a surface without DX interop?");
                     let ok = (dx_interop_functions.DXUnregisterObjectNV)(
                         self.gl_dx_interop_device,
                         *gl_dx_interop_object,

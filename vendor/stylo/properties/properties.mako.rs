@@ -1673,6 +1673,68 @@ impl ComputedValues {
         self.visited_style().and_then(|s| s.rules.as_ref())
     }
 
+    /// local patch: whether the two are the same but for where the element
+    /// is put (`transform`, `translate`, `rotate`, `scale`) and for its `opacity`.
+    #[cfg(feature = "servo")]
+    pub fn same_but_for_place_and_opacity(&self, other: &Self) -> bool {
+        % for style_struct in data.active_style_structs():
+        % if style_struct.name in ("Box", "Effects"):
+        {
+            let (one, two) = (&*self.${style_struct.ident}, &*other.${style_struct.ident});
+            % for longhand in style_struct.longhands:
+            % if not longhand.logical and longhand.name not in ("transform", "translate", "rotate", "scale", "opacity"):
+            if one.${longhand.ident} != two.${longhand.ident} {
+                return false;
+            }
+            % endif
+            % endfor
+        }
+        % else:
+        if !Arc::ptr_eq(&self.${style_struct.ident}, &other.${style_struct.ident}) &&
+            *self.${style_struct.ident} != *other.${style_struct.ident}
+        {
+            return false;
+        }
+        % endif
+        % endfor
+        true
+    }
+
+    /// local patch: whether the two are the same but for the size and the
+    /// position the element asks for, which the layout turns into those it has.
+    #[cfg(feature = "servo")]
+    pub fn same_but_for_size(&self, other: &Self) -> bool {
+        <%
+            placing = {
+                "width", "height", "min_width", "min_height", "max_width", "max_height",
+                "top", "right", "bottom", "left",
+                "margin_top", "margin_right", "margin_bottom", "margin_left",
+                "padding_top", "padding_right", "padding_bottom", "padding_left",
+            }
+        %>
+        % for style_struct in data.active_style_structs():
+        % if any(longhand.ident in placing for longhand in style_struct.longhands):
+        if !Arc::ptr_eq(&self.${style_struct.ident}, &other.${style_struct.ident}) {
+            let (one, two) = (&*self.${style_struct.ident}, &*other.${style_struct.ident});
+            % for longhand in style_struct.longhands:
+            % if not longhand.logical and longhand.ident not in placing:
+            if one.${longhand.ident} != two.${longhand.ident} {
+                return false;
+            }
+            % endif
+            % endfor
+        }
+        % else:
+        if !Arc::ptr_eq(&self.${style_struct.ident}, &other.${style_struct.ident}) &&
+            *self.${style_struct.ident} != *other.${style_struct.ident}
+        {
+            return false;
+        }
+        % endif
+        % endfor
+        true
+    }
+
     /// Gets a reference to the custom properties map (if one exists).
     pub fn custom_properties(&self) -> &crate::custom_properties::ComputedCustomProperties {
         &self.custom_properties

@@ -10,6 +10,9 @@ use script_bindings::reflector::Reflector;
 use style::shared_lock::{SharedRwLock, SharedRwLockReadGuard};
 use style::stylesheets::{CssRule as StyleCssRule, CssRuleType};
 
+use super::csscontainerrule::CSSContainerRule;
+use super::cssscoperule::CSSScopeRule;
+use super::csscounterstylerule::CSSCounterStyleRule;
 use super::cssfontfacerule::CSSFontFaceRule;
 use super::cssfontfeaturevaluesrule::CSSFontFeatureValuesRule;
 use super::cssimportrule::CSSImportRule;
@@ -83,6 +86,12 @@ impl CSSRule {
             rule as &dyn SpecificCSSRule
         } else if let Some(rule) = self.downcast::<CSSFontFeatureValuesRule>() {
             rule as &dyn SpecificCSSRule
+        } else if let Some(rule) = self.downcast::<CSSContainerRule>() {
+            rule as &dyn SpecificCSSRule
+        } else if let Some(rule) = self.downcast::<CSSScopeRule>() {
+            rule as &dyn SpecificCSSRule
+        } else if let Some(rule) = self.downcast::<CSSCounterStyleRule>() {
+            rule as &dyn SpecificCSSRule
         } else {
             unreachable!()
         }
@@ -123,7 +132,13 @@ impl CSSRule {
             StyleCssRule::FontFeatureValues(rule) => DomRoot::upcast(
                 CSSFontFeatureValuesRule::new(cx, window, parent_rule, parent_stylesheet, rule),
             ),
-            StyleCssRule::CounterStyle(_) => unimplemented!(),
+            StyleCssRule::CounterStyle(rule) => DomRoot::upcast(CSSCounterStyleRule::new(
+                cx,
+                window,
+                parent_rule,
+                parent_stylesheet,
+                rule,
+            )),
             StyleCssRule::Keyframes(s) => DomRoot::upcast(CSSKeyframesRule::new(
                 cx,
                 window,
@@ -153,7 +168,13 @@ impl CSSRule {
                 s,
             )),
             StyleCssRule::Page(_) => unreachable!(),
-            StyleCssRule::Container(_) => unimplemented!(), // TODO
+            StyleCssRule::Container(rule) => DomRoot::upcast(CSSContainerRule::new(
+                cx,
+                window,
+                parent_rule,
+                parent_stylesheet,
+                rule,
+            )),
             StyleCssRule::Document(_) => unimplemented!(),  // TODO
             StyleCssRule::LayerBlock(s) => DomRoot::upcast(CSSLayerBlockRule::new(
                 cx,
@@ -178,7 +199,13 @@ impl CSSRule {
                 s,
             )),
             StyleCssRule::Margin(_) => unimplemented!(), // TODO
-            StyleCssRule::Scope(_) => unimplemented!(),  // TODO
+            StyleCssRule::Scope(rule) => DomRoot::upcast(CSSScopeRule::new(
+                cx,
+                window,
+                parent_rule,
+                parent_stylesheet,
+                rule,
+            )),
             StyleCssRule::StartingStyle(_) => unimplemented!(), // TODO
             StyleCssRule::PositionTry(_) => unimplemented!(), // TODO
             StyleCssRule::CustomMedia(_) => unimplemented!(), // TODO
@@ -242,8 +269,14 @@ impl CSSRule {
                     rule.update_rule(s.clone());
                 }
             },
-            StyleCssRule::FontFeatureValues(_) => unimplemented!(),
-            StyleCssRule::CounterStyle(_) => unimplemented!(),
+            // local patch: nothing of it can be changed, so the one it has still holds;
+            // it stopped the page's thread when a script added a rule to such a stylesheet.
+            StyleCssRule::FontFeatureValues(_) => {},
+            StyleCssRule::CounterStyle(s) => {
+                if let Some(rule) = self.downcast::<CSSCounterStyleRule>() {
+                    rule.update_rule(s.clone());
+                }
+            },
             StyleCssRule::Keyframes(s) => {
                 if let Some(rule) = self.downcast::<CSSKeyframesRule>() {
                     rule.update_rule(s.clone(), guard);
@@ -265,7 +298,11 @@ impl CSSRule {
                 }
             },
             StyleCssRule::Page(_) => unreachable!(),
-            StyleCssRule::Container(_) => unimplemented!(), // TODO
+            StyleCssRule::Container(s) => {
+                if let Some(rule) = self.downcast::<CSSContainerRule>() {
+                    rule.update_rule(s.clone(), guard);
+                }
+            },
             StyleCssRule::Document(_) => unimplemented!(),  // TODO
             StyleCssRule::LayerBlock(s) => {
                 if let Some(rule) = self.downcast::<CSSLayerBlockRule>() {
@@ -284,7 +321,11 @@ impl CSSRule {
                 }
             },
             StyleCssRule::Margin(_) => unimplemented!(), // TODO
-            StyleCssRule::Scope(_) => unimplemented!(),  // TODO
+            StyleCssRule::Scope(s) => {
+                if let Some(rule) = self.downcast::<CSSScopeRule>() {
+                    rule.update_rule(s.clone(), guard);
+                }
+            },
             StyleCssRule::StartingStyle(_) => unimplemented!(), // TODO
             StyleCssRule::PositionTry(_) => unimplemented!(), // TODO
             StyleCssRule::CustomMedia(_) => unimplemented!(), // TODO

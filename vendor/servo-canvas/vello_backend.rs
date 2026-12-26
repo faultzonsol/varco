@@ -373,9 +373,9 @@ impl GenericDrawTarget for VelloDrawTarget {
     }
 
     fn draw_surface_with_shadow(
-        &self,
+        &mut self,
         _surface: Vec<u8>,
-        _dest: &Point2D<f32>,
+        _dest: &Point2D<f64>,
         _shadow_options: ShadowOptions,
         _composition_options: CompositionOptions,
     ) {

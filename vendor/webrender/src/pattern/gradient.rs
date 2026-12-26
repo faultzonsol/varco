@@ -23,6 +23,8 @@ pub fn linear_gradient_pattern(
     _is_software: bool,
     gpu_buffer_builder: &mut GpuBufferBuilder
 ) -> Pattern {
+    // local patch: see `fit_stops`.
+    let stops = &*fit_stops(stops);
     let num_blocks = 2 + gpu_gradient_stops_blocks(stops.len());
     let mut writer = gpu_buffer_builder.f32.write_blocks(num_blocks);
     writer.push_one([
@@ -66,6 +68,8 @@ pub fn radial_gradient_pattern(
     _is_software: bool,
     gpu_buffer_builder: &mut GpuBufferBuilder
 ) -> Pattern {
+    // local patch: see `fit_stops`.
+    let stops = &*fit_stops(stops);
     let num_blocks = 2 + gpu_gradient_stops_blocks(stops.len());
     let mut writer = gpu_buffer_builder.f32.write_blocks(num_blocks);
     writer.push_one([
@@ -108,6 +112,8 @@ pub fn conic_gradient_pattern(
     stops: &[GradientStop],
     gpu_buffer_builder: &mut GpuBufferBuilder
 ) -> Pattern {
+    // local patch: see `fit_stops`.
+    let stops = &*fit_stops(stops);
     let num_blocks = 2 + gpu_gradient_stops_blocks(stops.len());
     let mut writer = gpu_buffer_builder.f32.write_blocks(num_blocks);
     writer.push_one([
@@ -294,4 +300,59 @@ fn gpu_gradient_stops_blocks(num_stops: usize) -> usize {
     offset_blocks += num_blocks_for_last_level;
 
     header_blocks + color_blocks + offset_blocks
+}
+
+/// local patch (webrender 0.70.1): `write_blocks` asserts that a whole
+/// gradient fits one row of the vertex texture (`MAX_VERTEX_TEXTURE_WIDTH`
+/// blocks), and a gradient with more stops than that — a repeating gradient
+/// expanded across a large box reaches it — panicked the render backend and
+/// took the whole engine down. Past the limit, keep the first and last stops
+/// and an even sample of the rest: the gradient comes out a little coarser
+/// instead of not at all.
+fn fit_stops(stops: &[GradientStop]) -> std::borrow::Cow<'_, [GradientStop]> {
+    let max = max_fitting_stops();
+    if stops.len() <= max {
+        return std::borrow::Cow::Borrowed(stops);
+    }
+    let last = stops.len() - 1;
+    let kept = (0..max)
+        .map(|i| stops[(i * last + (max - 1) / 2) / (max - 1)])
+        .collect();
+    std::borrow::Cow::Owned(kept)
+}
+
+/// The most stops whose blocks (plus the two pattern header blocks) fit the
+/// vertex texture's width.
+fn max_fitting_stops() -> usize {
+    let width = crate::renderer::MAX_VERTEX_TEXTURE_WIDTH;
+    let mut n = 2;
+    while 2 + gpu_gradient_stops_blocks(n + 1) <= width {
+        n += 1;
+    }
+    n
+}
+
+#[cfg(test)]
+mod fit_stops_tests {
+    use super::*;
+
+    fn stop(offset: f32) -> GradientStop {
+        GradientStop { offset, color: ColorF::WHITE }
+    }
+
+    #[test]
+    fn few_stops_pass_through_untouched() {
+        let stops: Vec<_> = (0..10).map(|i| stop(i as f32 / 9.0)).collect();
+        assert!(matches!(fit_stops(&stops), std::borrow::Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn too_many_stops_are_sampled_down_to_fit_keeping_the_ends() {
+        let stops: Vec<_> = (0..5000).map(|i| stop(i as f32 / 4999.0)).collect();
+        let fitted = fit_stops(&stops);
+        assert!(2 + gpu_gradient_stops_blocks(fitted.len()) <= crate::renderer::MAX_VERTEX_TEXTURE_WIDTH);
+        assert_eq!(fitted.first().unwrap().offset, 0.0);
+        assert_eq!(fitted.last().unwrap().offset, 1.0);
+        assert!(fitted.windows(2).all(|w| w[0].offset <= w[1].offset));
+    }
 }

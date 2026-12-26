@@ -58,6 +58,7 @@ use crate::dom::html::form_controls::input_type::time_input_type::TimeInputType;
 use crate::dom::html::form_controls::input_type::url_input_type::UrlInputType;
 use crate::dom::html::form_controls::input_type::week_input_type::WeekInputType;
 use crate::dom::htmlformelement::HTMLFormElement;
+use crate::dom::input_type::datetime_widget::DateTimeWidget;
 use crate::dom::input_type::text_input_widget::TextInputWidget;
 use crate::dom::node::UnbindContext;
 
@@ -66,6 +67,7 @@ pub(crate) mod checkbox_input_type;
 pub(crate) mod color_input_type;
 pub(crate) mod date_input_type;
 pub(crate) mod datetime_local_input_type;
+pub(crate) mod datetime_widget;
 pub(crate) mod email_input_type;
 pub(crate) mod file_input_type;
 pub(crate) mod hidden_input_type;
@@ -380,6 +382,11 @@ pub(crate) trait SpecificInputType {
     fn sanitize_value(&self, _input: &HTMLInputElement, _value: &mut DOMString) {}
 
     fn text_input_widget(&self) -> Option<&DomRefCell<TextInputWidget>>;
+
+    /// local patch: of a date, time or datetime-local field.
+    fn date_time_widget(&self) -> Option<&DateTimeWidget> {
+        None
+    }
 
     fn convert_string_to_number(&self, _value: &str) -> Option<f64> {
         None

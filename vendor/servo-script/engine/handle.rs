@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use js::rust::{JSEngine, JSEngineHandle};
 
+use crate::dom::types::SharedWorker;
+
 static JS_ENGINE: Mutex<Option<JSEngineHandle>> = Mutex::new(None);
 
 pub(crate) fn current_js_engine_handle() -> JSEngineHandle {
@@ -29,6 +31,7 @@ impl Drop for JSEngineSetup {
         *JS_ENGINE.lock().unwrap() = None;
 
         while !self.0.can_shutdown() {
+            SharedWorker::exit_all();
             thread::sleep(Duration::from_millis(50));
         }
     }

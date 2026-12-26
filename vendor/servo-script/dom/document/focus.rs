@@ -6,7 +6,9 @@ use std::cell::{Cell, Ref};
 use std::cmp::Ordering;
 
 use bitflags::bitflags;
-use embedder_traits::FocusSequenceNumber;
+use embedder_traits::{
+    EmbedderControlRequest, FocusSequenceNumber, InputMethodRequest, InputMethodType,
+};
 use js::context::{JSContext, NoGC};
 use js::gc::RootedGuard;
 use keyboard_types::{KeyboardEvent as KeyboardTypesEvent, Modifiers};
@@ -22,10 +24,11 @@ use servo_constellation_traits::{
 };
 
 use crate::dom::bindings::root::MutNullableDom;
+use crate::dom::document::document_embedder_controls::ControlElement;
 use crate::dom::focusevent::FocusEventType;
 use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
+use crate::dom::html::form_controls::text_control::TextControlElement;
 use crate::dom::html::htmltextareaelement::HTMLTextAreaElement;
-use crate::dom::input_type::ValueChangeEvents;
 use crate::dom::node::focus::{FocusNavigationScopeOwner, FocusTrigger};
 use crate::dom::types::{Element, EventTarget, FocusEvent, HTMLElement, HTMLIFrameElement, Window};
 use crate::dom::{Document, Event, EventBubbles, EventCancelable, Node, NodeTraits};
@@ -552,16 +555,17 @@ impl DocumentFocusHandler {
             // changed the element's value or its list of selected files while the control was
             // focused without committing that change (such that it is different to what it was
             // when the control was first focused), then:
-            if let Some(element) = entry.element() &&
-                let Some(input) = element.downcast::<HTMLInputElement>() &&
-                input.does_change_event_apply() &&
-                !input.has_defined_activation_behavior() &&
-                input.changed_by_user_while_focused()
-            {
-                // Step 2.1.1: Set entry's user validity to true.
-                input.set_user_validity(cx.no_gc(), true);
-                // Step 2.1.2: Fire an event named change at the element, with the bubbles attribute initialized to true.
-                input.fire_value_change_events(cx, ValueChangeEvents::Change);
+            //
+            // Step 2.1.1: Set entry's user validity to true.
+            // Step 2.1.2: Fire an event named change at the element, with the bubbles attribute initialized to true.
+            //
+            // local patch: textareas too.
+            if let Some(element) = entry.element() {
+                if let Some(input) = element.downcast::<HTMLInputElement>() {
+                    input.commit_user_change(cx);
+                } else if let Some(textarea) = element.downcast::<HTMLTextAreaElement>() {
+                    textarea.commit_user_change(cx);
+                }
             }
 
             // Step 2.2:
@@ -729,6 +733,43 @@ impl DocumentFocusHandler {
         event.set_trusted(true);
         event.set_composed(true);
         event.fire(cx, event_target);
+        self.tell_input_method(cx, focus_event_type, event_target);
+    }
+
+    /// local patch: an editable element takes text from an input method, as a field does
+    /// (`HTMLTextAreaElement::handle_focus_event`).
+    fn tell_input_method(
+        &self,
+        cx: &mut JSContext,
+        focus_event_type: FocusEventType,
+        event_target: &EventTarget,
+    ) {
+        let Some(element) = event_target
+            .downcast::<HTMLElement>()
+            .filter(|element| element.is_editing_host())
+        else {
+            return;
+        };
+        let document = element.owner_document();
+        let controls = document.embedder_controls();
+        match focus_event_type {
+            FocusEventType::Focus => {
+                controls.show_embedder_control(
+                    cx,
+                    ControlElement::Ime(Dom::from_ref(element)),
+                    EmbedderControlRequest::InputMethod(InputMethodRequest {
+                        input_method_type: InputMethodType::Text,
+                        text: String::new(),
+                        insertion_point: None,
+                        multiline: true,
+                        allow_virtual_keyboard: self.window.has_sticky_activation(),
+                    }),
+                    None,
+                );
+            },
+            FocusEventType::Blur => controls.hide_embedder_control_for_element(element.upcast()),
+            FocusEventType::FocusIn | FocusEventType::FocusOut => {},
+        }
     }
 
     /// <https://html.spec.whatwg.org/multipage/#focus-fixup-rule>
@@ -879,6 +920,14 @@ impl DocumentFocusHandler {
                     direction,
                 ),
                 None => event_handler.focus_and_scroll_to_element_for_key_event(cx, &candidate),
+            }
+            // local patch: a field of one line reached with Tab has its text selected,
+            // as in every browser.
+            if let Some(input) = candidate.downcast::<HTMLInputElement>() &&
+                input.has_selectable_text()
+            {
+                input.select_all();
+                input.queue_select_event();
             }
             return;
         }
@@ -1201,6 +1250,19 @@ impl SequentialFocusNavigationSearch {
             return Continue::Yes;
         };
         if !element.is_sequentially_focusable(cx) {
+            return Continue::Yes;
+        }
+
+        // local patch: a group of radio buttons is one stop.
+        if element
+            .downcast::<HTMLInputElement>()
+            .is_some_and(|input| {
+                !input.is_tab_stop_of_its_group(
+                    self.starting_point.as_deref(),
+                    self.direction == SequentialFocusDirection::Forward,
+                )
+            })
+        {
             return Continue::Yes;
         }
 

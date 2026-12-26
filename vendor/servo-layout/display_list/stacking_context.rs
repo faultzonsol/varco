@@ -40,6 +40,7 @@ use wr::StickyOffsetBounds;
 use wr::units::{LayoutPixel, LayoutSize};
 
 use super::ClipId;
+use super::moves::{MovingParts, is_2d_scale_translation};
 use super::clip::StackingContextTreeClipStore;
 use crate::display_list::conversions::ToWebRender;
 use crate::display_list::{
@@ -162,6 +163,11 @@ impl StackingContextParentInfo {
 
         let text_decorations = match style.get_text_decoration_line() {
             &TextDecorationLine::NONE => inherited_text_decorations,
+            // local patch: the lines of a box with `font-size: 0` have no thickness,
+            // also under bigger text inside it.
+            _ if style.get_font().font_size.computed_size.0.px() == 0.0 => {
+                inherited_text_decorations
+            },
             line => {
                 let mut new_vector = (*inherited_text_decorations).clone();
                 new_vector.push(FragmentTextDecoration {
@@ -221,6 +227,25 @@ pub(crate) struct StackingContextTree {
     /// for things like `overflow`. More clips may be created later during WebRender
     /// display list construction, but they are never added here.
     pub clip_store: StackingContextTreeClipStore,
+
+    /// local patch: what can move without another tree ([`super::moves`]).
+    pub moving: MovingParts,
+}
+
+/// The content of the root scroll frame.
+pub(super) fn root_scroll_area(fragment_tree: &FragmentTree) -> LayoutRect {
+    let scrollable_overflow = fragment_tree.scrollable_overflow();
+    let scroll_area = scrollable_overflow.union(&fragment_tree.initial_containing_block);
+    LayoutRect::from_origin_and_size(
+        Point2D::new(
+            scroll_area.origin.x.to_f32_px(),
+            scroll_area.origin.y.to_f32_px(),
+        ),
+        Size2D::new(
+            scroll_area.size.width.to_f32_px(),
+            scroll_area.size.height.to_f32_px(),
+        ),
+    )
 }
 
 impl StackingContextTree {
@@ -234,18 +259,7 @@ impl StackingContextTree {
         first_reflow: bool,
         debug: &DiagnosticsLogging,
     ) -> Self {
-        let scrollable_overflow = fragment_tree.scrollable_overflow();
-        let scroll_area = scrollable_overflow.union(&fragment_tree.initial_containing_block);
-        let scroll_area = LayoutRect::from_origin_and_size(
-            Point2D::new(
-                scroll_area.origin.x.to_f32_px(),
-                scroll_area.origin.y.to_f32_px(),
-            ),
-            Size2D::new(
-                scroll_area.size.width.to_f32_px(),
-                scroll_area.size.height.to_f32_px(),
-            ),
-        );
+        let scroll_area = root_scroll_area(fragment_tree);
 
         let viewport_size = viewport_details.layout_size();
         let paint_info = PaintDisplayListInfo::new(
@@ -294,6 +308,7 @@ impl StackingContextTree {
             root_stacking_context: StackingContext::root(root_scroll_node_id),
             paint_info,
             clip_store: Default::default(),
+            moving: Default::default(),
         };
 
         let mut root_stacking_context = StackingContext::root(root_scroll_node_id);
@@ -778,6 +793,13 @@ impl BoxFragment {
             reference_frame_data.transform,
             reference_frame_data.kind,
         );
+        if self.moves() {
+            self.ensure_rare_data().moving_frame = Some(new_spatial_id);
+            stacking_context_tree
+                .moving
+                .frames
+                .insert(new_spatial_id.index, self.clone());
+        }
 
         // WebRender reference frames establish a new coordinate system at their
         // origin (the border box of the fragment). We need to ensure that any
@@ -1220,6 +1242,10 @@ impl BoxFragmentWithStyle<'_> {
             sensitivity,
             touch_action,
         );
+        stacking_context_tree.moving.scroll_frames.insert(
+            scroll_tree_node_id.index,
+            (self.box_fragment.clone(), containing_block_rect.origin.to_vector()),
+        );
 
         Some(OverflowFrameData {
             clip_id,
@@ -1411,7 +1437,9 @@ impl BoxFragment {
             origin: border_rect.origin,
             transform,
             kind: wr::ReferenceFrameKind::Transform {
-                is_2d_scale_translation: false,
+                // local patch: WebRender sees by itself what a transform that
+                // stays the same is, and is told what one that has a key keeps to.
+                is_2d_scale_translation: self.moves() && is_2d_scale_translation(&transform),
                 should_snap: false,
                 // WebRender ignores this value, so it doesn't matter what it is set to.
                 paired_with_perspective: false,

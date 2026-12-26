@@ -505,6 +505,11 @@ impl Paint {
                     );
                 }
             },
+            PaintMessage::MoveInDisplayList(webview_id, pipeline_id, moves) => {
+                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                    painter.move_in_display_list(webview_id, pipeline_id, moves);
+                }
+            },
             PaintMessage::GenerateFrame(painter_ids) => {
                 for painter_id in painter_ids {
                     if let Some(mut painter) = self.maybe_painter_mut(painter_id) {
@@ -791,7 +796,7 @@ impl Paint {
         }
 
         for (painter_id, repaint_needed) in saw_webrender_frame_ready_for_painter.iter() {
-            if let Some(painter) = self.maybe_painter(*painter_id) {
+            if let Some(mut painter) = self.maybe_painter_mut(*painter_id) {
                 painter.handle_new_webrender_frame_ready(*repaint_needed);
             }
         }

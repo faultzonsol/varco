@@ -42,7 +42,7 @@ use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::fetch::headers::get_value_from_header_list;
 use net_traits::http_status::HttpStatus;
 use net_traits::policy_container::{EmbedderPolicyValue, RequestPolicyContainer};
-use net_traits::pub_domains::{is_same_site, reg_suffix};
+use net_traits::pub_domains::{Site, is_same_site, reg_suffix};
 use net_traits::request::{
     BodyChunkRequest, BodyChunkResponse, CacheMode, CredentialsMode, Destination, Initiator,
     Origin, RedirectMode, Referrer, Request, RequestBuilder, RequestClient, RequestMode,
@@ -65,7 +65,7 @@ use profile_traits::trace_span;
 use rustc_hash::FxHashMap;
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::generic_channel::GenericSharedMemory;
-use servo_base::id::HistoryStateId;
+use servo_base::id::{HistoryStateId, PipelineId};
 use servo_config::pref;
 use servo_url::{ImmutableOrigin, ServoUrl};
 use tokio::sync::mpsc::{
@@ -81,7 +81,7 @@ use crate::async_runtime::spawn_task;
 use crate::connector::{
     CertificateErrorOverrideManager, ServoClient, TlsHandshakeInfo, create_tls_config,
 };
-use crate::cookie::ServoCookie;
+use crate::cookie::{RequestSite, ServoCookie};
 use crate::cookie_storage::CookieStorage;
 use crate::decoder::Decoder;
 #[cfg(feature = "devtools")]
@@ -129,6 +129,9 @@ pub struct HttpState {
     pub auth_cache: RwLock<AuthCache>,
     pub cors_cache: RwLock<CorsCache>,
     pub history_states: RwLock<FxHashMap<HistoryStateId, Vec<u8>>>,
+    /// local patch: the timing of the files that a page's parser asked for ahead, until
+    /// the page itself asks for them.
+    pub prefetched: Mutex<FxHashMap<(Option<PipelineId>, ServoUrl), ResourceFetchTimingContainer>>,
     pub client: ServoClient,
     pub override_manager: CertificateErrorOverrideManager,
     pub embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
@@ -204,7 +207,8 @@ pub(crate) fn set_default_accept(request: &mut Request) {
                 DOCUMENT_ACCEPT_HEADER_VALUE
             },
             Destination::Image => {
-                HeaderValue::from_static("image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5")
+                // local patch: Servo decodes WebP, so it says so.
+                HeaderValue::from_static("image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5")
             },
             Destination::Json => HeaderValue::from_static("application/json,*/*;q=0.5"),
             Destination::Style => HeaderValue::from_static("text/css,*/*;q=0.1"),
@@ -358,31 +362,80 @@ pub fn determine_requests_referrer(
     }
 }
 
+/// Whether `url` is of the site that asks for it, and of the page's above it. The scheme does
+/// not count, as in Firefox.
+///
+/// local patch
+pub(crate) fn asked_by_the_same_site(client: Option<&RequestClient>, url: &ServoUrl) -> bool {
+    let host = |site: &Site| match site {
+        Site::Tuple { host, .. } => Some(host.clone()),
+        Site::Opaque(_) => None,
+    };
+    let Some(target) = host(&Site::from_origin(&url.origin())) else {
+        return false;
+    };
+    let Some(client) = client else {
+        return true;
+    };
+    let Origin::Origin(origin) = &client.origin else {
+        return true;
+    };
+    host(&Site::from_origin(origin)).as_ref() == Some(&target) &&
+        client
+            .network_partition_key
+            .as_ref()
+            .is_none_or(|page| host(page).as_ref() == Some(&target))
+}
+
+/// <https://www.ietf.org/archive/id/draft-ietf-httpbis-rfc6265bis-20.html#name-same-site-and-cross-site-re>
+///
+/// local patch
+fn site_of_request(request: &Request) -> RequestSite {
+    if user_initiated_navigation(request) ||
+        asked_by_the_same_site(request.client.as_ref(), &request.current_url())
+    {
+        RequestSite::Same
+    } else if request.destination == Destination::Document && request.method.is_safe() {
+        RequestSite::CrossOpening
+    } else {
+        RequestSite::Cross
+    }
+}
+
 fn set_request_cookies(
     url: &ServoUrl,
+    from: RequestSite,
     headers: &mut HeaderMap,
     cookie_jar: &RwLock<CookieStorage>,
 ) {
     let mut cookie_jar = cookie_jar.write();
     cookie_jar.remove_expired_cookies_for_url(url);
-    if let Some(cookie_list) = cookie_jar.cookies_for_url(url, CookieSource::HTTP) &&
+    if let Some(cookie_list) = cookie_jar.cookies_for_url_from(url, CookieSource::HTTP, from) &&
         let Ok(cookie_list_header_value) = HeaderValue::from_bytes(cookie_list.as_bytes())
     {
         headers.insert(header::COOKIE, cookie_list_header_value);
     }
 }
 
-fn set_cookie_for_url(cookie_jar: &RwLock<CookieStorage>, request: &ServoUrl, cookie_val: &str) {
+fn set_cookie_for_url(
+    cookie_jar: &RwLock<CookieStorage>,
+    request: &ServoUrl,
+    from: RequestSite,
+    cookie_val: &str,
+) {
     let mut cookie_jar = cookie_jar.write();
     let source = CookieSource::HTTP;
 
-    if let Some(cookie) = ServoCookie::from_cookie_string(cookie_val, request, source) {
+    if let Some(cookie) = ServoCookie::from_cookie_string(cookie_val, request, source) &&
+        cookie.goes_with(from)
+    {
         cookie_jar.push(cookie, request, source);
     }
 }
 
 fn set_cookies_from_headers(
     url: &ServoUrl,
+    from: RequestSite,
     headers: &HeaderMap,
     cookie_jar: &RwLock<CookieStorage>,
 ) {
@@ -392,9 +445,93 @@ fn set_cookies_from_headers(
             continue;
         }
         if let Ok(cookie_str) = std::str::from_utf8(cookie_bytes) {
-            set_cookie_for_url(cookie_jar, url, cookie_str);
+            set_cookie_for_url(cookie_jar, url, from, cookie_str);
         }
     }
+}
+
+/// local patch: one line per request at debug level (off unless `RUST_LOG`
+/// asks for `browser::net`): what was asked, the answer's status, and the names of the
+/// cookies sent and received. Never their values, nor the address's query.
+fn log_exchange<B>(request: &Request, response: &http::Response<B>, credentials: bool) {
+    let Some(address) = logged_address(&request.current_url()) else {
+        return;
+    };
+    let sent = request
+        .headers
+        .get(header::COOKIE)
+        .and_then(|cookies| cookies.to_str().ok())
+        .map(cookie_names)
+        .unwrap_or_default();
+    let received: Vec<&str> = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|cookie| cookie_names(cookie.to_str().ok()?.split(';').next()?).pop())
+        .collect();
+    debug!(
+        target: "browser::net",
+        "{}{} {address} -> {} {:?} sent={sent:?} received={received:?}{}{}",
+        if request.is_navigation_request() { "navigation " } else { "" },
+        request.method,
+        response.status().as_u16(),
+        response.version(),
+        if response.headers().contains_key("cf-mitigated") { " (a check)" } else { "" },
+        if credentials { "" } else { " (without cookies)" },
+    );
+}
+
+/// The sites `BROWSER_SITE_LOG` asks for (`example.com,example.net`), if any.
+static LOGGED_SITES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+    let sites = std::env::var("BROWSER_SITE_LOG").unwrap_or_default().to_lowercase();
+    sites.split(',').map(str::trim).filter(|site| !site.is_empty()).map(str::to_owned).collect()
+});
+
+/// local patch: the address a line for `browser::net` shows, or `None` when there is
+/// nothing to log: the log is off, or it is for some sites and this is another.
+pub(crate) fn logged_address(url: &ServoUrl) -> Option<String> {
+    if !log::log_enabled!(target: "browser::net", log::Level::Debug) {
+        return None;
+    }
+    let host = url.host_str().unwrap_or_default();
+    let within = |site: &str| host.strip_suffix(site).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'));
+    if !LOGGED_SITES.is_empty() && !LOGGED_SITES.iter().any(|site| within(site)) {
+        return None;
+    }
+    Some(match url.scheme() {
+        "http" | "https" | "ws" | "wss" => {
+            format!("{}://{host}{}", url.scheme(), without_tokens(url.path()))
+        },
+        // The rest of a `data:` or `blob:` address is the content, or its name.
+        scheme => format!("{scheme}:"),
+    })
+}
+
+/// A path without what may be a secret in it: the pieces longer than a word or two go.
+fn without_tokens(path: &str) -> String {
+    path.split('/')
+        .take(12)
+        .map(|piece| if piece.len() > 24 { "…" } else { piece })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// local patch: a header at debug level, a cookie's value left out: upstream
+/// printed it whole.
+fn log_header((name, value): (&HeaderName, &HeaderValue)) {
+    if name == header::COOKIE || name == header::SET_COOKIE {
+        debug!(" - ({name:?}, ...)");
+    } else {
+        debug!(" - {:?}", (name, value));
+    }
+}
+
+/// The names in a `Cookie` header, or in the first part of a `Set-Cookie` one.
+fn cookie_names(cookies: &str) -> Vec<&str> {
+    cookies
+        .split(';')
+        .filter_map(|cookie| Some(cookie.split_once('=')?.0.trim()))
+        .collect()
 }
 
 fn build_tls_security_info(handshake: &TlsHandshakeInfo, hsts_enabled: bool) -> TlsSecurityInfo {
@@ -678,10 +815,33 @@ async fn obtain_response(
         .timing_info
         .set_attribute(ResourceAttribute::RequestStart);
 
+    let timing = fetch_params.timing_info.clone();
     let client_future = client
         .request(request)
         .and_then(move |res| {
-            // TODO(#21271) response_start: immediately after receiving first byte of response
+            // local patch: the times and the numbers of the response, which upstream
+            // never fills in.
+            {
+                let mut timing = timing.inner();
+                timing.set_attribute(ResourceAttribute::ResponseStart);
+                timing.next_hop_protocol = match res.version() {
+                    http::Version::HTTP_10 => "http/1.0",
+                    http::Version::HTTP_2 => "h2",
+                    http::Version::HTTP_3 => "h3",
+                    _ => "http/1.1",
+                }
+                .to_owned();
+                timing.encoded_body_size = 0;
+                timing.decoded_body_size = 0;
+            }
+            let res = res.map(|body| {
+                body.map_frame(move |frame| {
+                    if let Some(data) = frame.data_ref() {
+                        timing.inner().encoded_body_size += data.len() as u64;
+                    }
+                    frame
+                })
+            });
             #[cfg(feature = "devtools")]
             let msg = if let Some(request_id) = request_id {
                 let send_end = CrossProcessInstant::now();
@@ -1002,6 +1162,7 @@ pub(crate) async fn http_fetch(
         // Step 4.4. If request’s response tainting is "cors" and a CORS check for request
         // and response returns failure, then return a network error.
         if cors_flag && cors_check(&fetch_params.request, &fetch_result).is_err() {
+            log_cors_failure(&fetch_params.request, &fetch_result, "check");
             return Response::network_error(NetworkError::CorsGeneral);
         }
 
@@ -1537,6 +1698,15 @@ async fn http_network_or_cache_fetch(
     // Step 8.13 Append the Fetch metadata headers for httpRequest.
     append_the_fetch_metadata_headers(http_request);
 
+    // local patch: navigations carry `Upgrade-Insecure-Requests: 1`
+    // (https://w3c.github.io/webappsec-upgrade-insecure-requests/#preference).
+    if http_request.is_navigation_request() {
+        http_request.headers.insert(
+            HeaderName::from_static("upgrade-insecure-requests"),
+            HeaderValue::from_static("1"),
+        );
+    }
+
     // Step 8.14: If httpRequest’s initiator is "prefetch", then set a structured field value given
     // (`Sec-Purpose`, the token "prefetch") in httpRequest’s header list.
     if http_request.initiator == Initiator::Prefetch &&
@@ -1581,6 +1751,7 @@ async fn http_network_or_cache_fetch(
         // XXXManishearth http_loader has block_cookies: support content blocking here too
         set_request_cookies(
             &current_url,
+            site_of_request(http_request),
             &mut http_request.headers,
             &context.state.cookie_jar,
         );
@@ -2208,7 +2379,7 @@ async fn http_network_fetch(
     if log_enabled!(log::Level::Info) {
         info!("{:?} request for {}", request.method, url);
         for header in request.headers.iter() {
-            debug!(" - {:?}", header);
+            log_header(header);
         }
     }
 
@@ -2304,7 +2475,7 @@ async fn http_network_fetch(
     if log_enabled!(log::Level::Info) {
         debug!("{:?} response for {}", response_stream.version(), url);
         for header in response_stream.headers().iter() {
-            debug!(" - {:?}", header);
+            log_header(header);
         }
     }
 
@@ -2354,6 +2525,7 @@ async fn http_network_fetch(
         response_stream.status(),
         request.url()
     );
+    log_exchange(request, &response_stream, credentials_flag);
     response.headers = response_stream.headers().clone();
     response.referrer = request.referrer.to_url().cloned();
     response.referrer_policy = request.referrer_policy;
@@ -2388,6 +2560,7 @@ async fn http_network_fetch(
     let done_sender3 = done_sender.clone();
     let timing_ptr2 = fetch_params.timing_info.clone();
     let timing_ptr3 = fetch_params.timing_info.clone();
+    let timing_ptr4 = fetch_params.timing_info.clone();
     let url1 = request.url();
     let url2 = url1.clone();
 
@@ -2429,6 +2602,7 @@ async fn http_network_fetch(
                 }
                 if let ResponseBody::Receiving(ref mut body) = *response_body_accumulator.lock() {
                     body.extend_from_slice(&chunk);
+                    timing_ptr4.inner().decoded_body_size += chunk.len() as u64;
                     let _ = done_sender.send(Data::Payload(chunk));
                 }
                 future::ready(Ok(response_body_accumulator))
@@ -2507,7 +2681,13 @@ async fn http_network_fetch(
     // TODO this step isn't possible yet
     // Step 15
     if credentials_flag {
-        set_cookies_from_headers(&url, &response.headers, &context.state.cookie_jar);
+        // local patch: a whole page sets its own cookies wherever it was opened from.
+        let from = if request.destination == Destination::Document {
+            RequestSite::Same
+        } else {
+            site_of_request(request)
+        };
+        set_cookies_from_headers(&url, from, &response.headers, &context.state.cookie_jar);
     }
     context
         .state
@@ -2737,7 +2917,45 @@ async fn cors_preflight_fetch(request: &Request, context: &FetchContext) -> Resp
     }
 
     // Step 8 Return a network error.
+    log_cors_failure(request, &response, "preflight");
     Response::network_error(NetworkError::CorsGeneral)
+}
+
+/// local patch: why a CORS check failed, at debug level for `browser::net`:
+/// the request's origin, mode and credentials mode, and the answer's status and
+/// `Access-Control-*` headers, names and values (none of them carries a cookie). With no
+/// answer at all (an address the network can't reach) it says that error, here alone:
+/// the page gets "CORS check failed" for both, so it can't tell which hosts answer.
+fn log_cors_failure(request: &Request, response: &Response, step: &str) {
+    let Some(address) = logged_address(&request.current_url()) else {
+        return;
+    };
+    let origin = match request.origin {
+        Origin::Origin(_) => serialize_request_origin(request).to_string(),
+        Origin::Client => "client".to_owned(),
+    };
+    let answer = match response.get_network_error() {
+        Some(error) => format!("no answer: {error:?}"),
+        None => {
+            let headers: Vec<String> = response
+                .headers
+                .iter()
+                .filter(|(name, _)| name.as_str().starts_with("access-control-"))
+                .map(|(name, value)| {
+                    let value = String::from_utf8_lossy(value.as_bytes());
+                    format!("{name}: {}", value.chars().take(200).collect::<String>())
+                })
+                .collect();
+            format!("{} {headers:?}", response.status.raw_code())
+        },
+    };
+    debug!(
+        target: "browser::net",
+        "CORS {step} failed: {} {address} origin={origin} mode={:?} credentials={:?} -> {answer}",
+        request.method,
+        request.mode,
+        request.credentials_mode,
+    );
 }
 
 /// [CORS check](https://fetch.spec.whatwg.org#concept-cors-check)
@@ -3007,8 +3225,13 @@ fn set_the_sec_fetch_site_header(r: &mut Request) {
     // Step 3. Set header’s value to same-origin.
     let mut header = SecFetchSite::SameOrigin;
 
-    // TODO: Step 3. If r is a navigation request that was explicitly caused by a
+    // Step 4. If r is a navigation request that was explicitly caused by a
     // user’s interaction with the user agent, then set header’s value to none.
+    // local patch: a top-level navigation with an opaque origin comes from the
+    // embedder (an address typed or opened by the user), not from a page.
+    if user_initiated_navigation(r) {
+        header = SecFetchSite::None;
+    }
 
     // Step 5. If header’s value is not none, then for each url in r’s url list:
     if header != SecFetchSite::None {
@@ -3035,13 +3258,25 @@ fn set_the_sec_fetch_site_header(r: &mut Request) {
     r.headers.typed_insert(header);
 }
 
+/// A top-level navigation whose origin is opaque was started by the embedder, i.e. by the
+/// user through the browser's interface, not by a page. A sandboxed page has an opaque
+/// origin too, and says so in its site.
+fn user_initiated_navigation(r: &Request) -> bool {
+    r.destination == Destination::Document &&
+        matches!(&r.origin, Origin::Origin(origin) if !origin.is_tuple()) &&
+        r.client
+            .as_ref()
+            .is_none_or(|client| client.network_partition_key.is_none())
+}
+
 /// <https://w3c.github.io/webappsec-fetch-metadata/#abstract-opdef-set-user>
 fn set_the_sec_fetch_user_header(r: &mut Request) {
     // Step 1. Assert: r’s current url is a potentially trustworthy URL.
     debug_assert!(r.current_url().is_potentially_trustworthy());
 
     // Step 2. If r is not a navigation request, or if r’s user-activation is false, return.
-    if !r.is_navigation_request() || !r.user_activation {
+    // local patch: an address opened by the embedder is the user's doing too.
+    if !r.is_navigation_request() || !(r.user_activation || user_initiated_navigation(r)) {
         return;
     }
 

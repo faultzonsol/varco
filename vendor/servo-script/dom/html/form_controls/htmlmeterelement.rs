@@ -11,6 +11,7 @@ use html5ever::{LocalName, Prefix, local_name};
 use js::context::JSContext;
 use js::rust::HandleObject;
 use script_bindings::cell::DomRefCell;
+use style::selector_parser::PseudoElement;
 use stylo_dom::ElementState;
 
 use crate::dom::bindings::codegen::Bindings::HTMLMeterElementBinding::HTMLMeterElementMethods;
@@ -45,12 +46,23 @@ struct ShadowTree {
 
 impl UAShadowRoot<ShadowTree> for HTMLMeterElement {
     fn store_for_shadow_tree(&self, cx: &mut JSContext, shadow_root: DomRoot<ShadowRoot>) {
-        let container = self.create_element_in_ua_shadowroot(cx, local_name!("div"));
-
+        let track = self.create_element_in_ua_shadowroot(cx, local_name!("div"));
         shadow_root
             .upcast::<Node>()
-            .AppendChild(cx, container.upcast::<Node>())
+            .AppendChild(cx, track.upcast::<Node>())
             .expect("Must always be able to append to shadow root");
+        track
+            .upcast::<Node>()
+            .set_implemented_pseudo_element(PseudoElement::ServoMeterTrack);
+
+        let container = self.create_element_in_ua_shadowroot(cx, local_name!("div"));
+        track
+            .upcast::<Node>()
+            .AppendChild(cx, container.upcast::<Node>())
+            .expect("Must always be able to append to the track");
+        container
+            .upcast::<Node>()
+            .set_implemented_pseudo_element(PseudoElement::MozMeterBar);
 
         let _ = self
             .shadow_tree

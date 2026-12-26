@@ -14,9 +14,11 @@
 interface SVGGraphicsElement : SVGElement {
   //[SameObject] readonly attribute SVGAnimatedTransformList transform;
 
-  //DOMRect getBBox(optional SVGBoundingBoxOptions options);
-  //DOMMatrix? getCTM();
-  //DOMMatrix? getScreenCTM();
+  // local patch: measured on the copy usvg lays out.
+  // The fill box, without SVG 2's options (stroke, markers, clipped).
+  DOMRect getBBox();
+  DOMMatrix? getCTM();
+  DOMMatrix? getScreenCTM();
 };
 
 //SVGGraphicsElement includes SVGTests;

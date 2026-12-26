@@ -62,6 +62,9 @@ struct PrimarySlice {
     iframe_clip: Option<ClipId>,
     /// Information about how to draw and composite this slice
     slice_flags: SliceFlags,
+    /// local patch: the first primitive that may become a compositor
+    /// surface (see `TileCacheParams::overlays_from`).
+    overlays_from: u32,
 }
 
 impl PrimarySlice {
@@ -75,6 +78,7 @@ impl PrimarySlice {
             background_color,
             iframe_clip,
             slice_flags,
+            overlays_from: 0,
         }
     }
 
@@ -87,6 +91,7 @@ impl PrimarySlice {
 
     fn merge(&mut self) {
         self.slice_flags |= SliceFlags::IS_ATOMIC;
+        self.overlays_from = u32::MAX;
 
         let old = mem::replace(
             &mut self.kind,
@@ -161,6 +166,19 @@ impl TileCacheBuilder {
             .last_mut()
             .unwrap()
             .merge();
+    }
+
+    /// local patch: the same, for a backdrop filter or a blend. It reads
+    /// what was painted before it, so only that has to stay in the slice: `next_prim`, the
+    /// index of the next primitive, and those after it may still be compositor
+    /// surfaces. One small blurred button kept every canvas of the page out.
+    pub fn make_current_slice_atomic_for_readback(&mut self, next_prim: u32) {
+        let slice = self.primary_slices.last_mut().unwrap();
+        let has_blend_container = slice.overlays_from == u32::MAX;
+        slice.merge();
+        if !has_blend_container {
+            slice.overlays_from = next_prim;
+        }
     }
 
     /// Returns true if the current slice has no primitives added yet
@@ -424,6 +442,7 @@ impl TileCacheBuilder {
                         create_tile_cache(
                             self.debug_flags,
                             primary_slice.slice_flags,
+                            primary_slice.overlays_from,
                             descriptor.scroll_root,
                             visibility_node,
                             primary_slice.iframe_clip,
@@ -445,6 +464,7 @@ impl TileCacheBuilder {
                         create_tile_cache(
                             self.debug_flags,
                             primary_slice.slice_flags,
+                            primary_slice.overlays_from,
                             descriptor.scroll_root,
                             visibility_node,
                             primary_slice.iframe_clip,
@@ -490,6 +510,7 @@ fn find_scroll_root(
 fn create_tile_cache(
     debug_flags: DebugFlags,
     slice_flags: SliceFlags,
+    overlays_from: u32,
     scroll_root: SpatialNodeIndex,
     visibility_node: SpatialNodeIndex,
     iframe_clip: Option<ClipId>,
@@ -678,6 +699,7 @@ fn create_tile_cache(
         debug_flags,
         slice,
         slice_flags,
+        overlays_from,
         spatial_node_index: scroll_root,
         visibility_node_index: visibility_node,
         background_color,

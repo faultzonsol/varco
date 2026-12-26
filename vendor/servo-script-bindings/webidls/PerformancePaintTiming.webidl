@@ -10,6 +10,8 @@
 interface mixin PaintTimingMixin {
     readonly attribute DOMHighResTimeStamp paintTime;
     readonly attribute DOMHighResTimeStamp? presentationTime;
+    // local patch.
+    readonly attribute DOMHighResTimeStamp renderTime;
 };
 
 

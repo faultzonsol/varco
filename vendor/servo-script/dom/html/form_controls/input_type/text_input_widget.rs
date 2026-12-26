@@ -53,6 +53,12 @@ impl TextInputWidget {
             .update_placeholder(cx, element);
     }
 
+    /// The box that has the text: a number field puts its arrows there (local patch).
+    pub(crate) fn inner_container(&self) -> Option<DomRoot<Element>> {
+        let shadow_tree = self.shadow_tree.borrow();
+        Some(shadow_tree.as_ref()?.inner_container.as_rooted())
+    }
+
     /// Returns whether `new_range` was successfully set on an existing text run.
     pub(crate) fn set_text_run_selection(
         &self,

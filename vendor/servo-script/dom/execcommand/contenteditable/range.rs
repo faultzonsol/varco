@@ -346,7 +346,11 @@ impl Range {
                             CommandName::CreateLink => {
                                 let value_override =
                                     context_object.value_override(&CommandName::CreateLink);
-                                if value_override != optional_string {
+                                // local patch: the second part, which upstream left out.
+                                let current = value_override.or_else(|| {
+                                    node.effective_command_value(cx, &CommandName::CreateLink)
+                                });
+                                if current != optional_string {
                                     CommandName::CreateLink.execute(
                                         cx,
                                         context_object,
@@ -362,7 +366,12 @@ impl Range {
                             CommandName::FontSize => {
                                 let value_override =
                                     context_object.value_override(&CommandName::FontSize);
-                                if value_override != optional_string ||
+                                // local patch: upstream took every size for a change when
+                                // there was no override, and as it did not read the "px" either,
+                                // what was typed over a selection was of the largest size.
+                                if value_override
+                                    .as_ref()
+                                    .is_some_and(|value| Some(value) != optional_string.as_ref()) ||
                                     (value_override.is_none() &&
                                         !CommandName::FontSize.are_loosely_equivalent_values(
                                             node.effective_command_value(
@@ -376,10 +385,10 @@ impl Range {
                                     // Step 2.5. Convert override to an integer number of pixels,
                                     // and set override to the legacy font size for the result.
                                     let pixels = optional_string
-                                        .and_then(|value| value.parse::<i32>().ok())
-                                        .map(|value| {
-                                            legacy_font_size_for(value as f32, context_object)
+                                        .and_then(|value| {
+                                            value.str().trim_end_matches("px").parse::<f32>().ok()
                                         })
+                                        .map(|value| legacy_font_size_for(value, context_object))
                                         .unwrap_or(DOMString::from_static("7"));
                                     // Step 2.6. Take the action for "fontSize", with value equal to override.
                                     CommandName::FontSize.execute(

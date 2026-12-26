@@ -43,6 +43,9 @@ use crate::flow::inline::{BidiLevels, LineBlockSizes, LineItem, SegmentContentFl
 use crate::fragment_tree::BaseFragmentInfo;
 use crate::style_ext::ComputedValuesExt;
 
+/// local patch: where a word may be broken, shown only if it is.
+const SOFT_HYPHEN: char = '\u{ad}';
+
 // There are two reasons why we might want to break at the start:
 //
 //  1. The line breaker told us that a break was necessary between two separate
@@ -116,6 +119,8 @@ pub(crate) struct FontInfo {
     ///
     /// Any alternate names are already resolved at this point.
     pub alternates: ResolvedFontVariantAlternates,
+    /// local patch: whether the lines of the text go down the page.
+    pub is_vertical: bool,
 }
 
 impl FontInfo {
@@ -135,6 +140,7 @@ impl FontInfo {
             feature_settings: FontFeatureSettings::normal(),
             position: FontVariantPosition::Normal,
             alternates: Default::default(),
+            is_vertical: false,
         }
     }
 }
@@ -145,6 +151,9 @@ impl From<&FontAndScriptInfo> for ShapingOptions {
         let mut flags = ShapingFlags::empty();
         if info.font_info.bidi_level.is_rtl() {
             flags.insert(ShapingFlags::RTL_FLAG);
+        }
+        if info.font_info.is_vertical {
+            flags.insert(ShapingFlags::VERTICAL_FLAG);
         }
 
         // From https://www.w3.org/TR/css-text-3/#cursive-script:
@@ -269,6 +278,16 @@ impl TextRunSegment {
         self.byte_range.end = next_byte_index;
     }
 
+    /// local patch: the hyphen for a word broken in this segment, as Firefox does it.
+    fn hyphen(&self) -> Arc<ShapedTextSlice> {
+        let font = &self.info.font_info.font;
+        let hyphen = match font.glyph_index('\u{2010}') {
+            Some(glyph) if glyph != 0 => "\u{2010}",
+            _ => "-",
+        };
+        ShapedTextSlice::for_no_characters(font.shape_text(hyphen, &(&self.info).into()))
+    }
+
     fn layout_into_line_items(
         &self,
         text_run: &TextRun,
@@ -280,23 +299,43 @@ impl TextRunSegment {
             soft_wrap_policy = SegmentStartSoftWrapPolicy::Force;
         }
 
+        // local patch: a line that ends at a soft hyphen shows one.
+        let formatting_context = ifc.ifc;
+        let text = &formatting_context.text_content()
+            [usize::from(self.byte_range.start)..usize::from(self.byte_range.end)];
+        let mut characters = text.contains(SOFT_HYPHEN).then(|| text.chars());
+
+        let text_wrap_mode_at_start = formatting_context.text_wrap_mode_between(
+            self.byte_range.start,
+            ifc.last_content_text_wrap_mode,
+            ifc.text_wrap_mode,
+        );
+
         let mut character_range_start = self.character_range.start;
         for (run_index, run) in self.runs.iter().enumerate() {
             let new_character_range_end = character_range_start + run.character_count();
 
             // Break before each unbreakable run in this TextRun, except the first unless the
             // linebreaker was set to break before the first run.
-            if run_index != 0 || soft_wrap_policy == SegmentStartSoftWrapPolicy::Force {
+            if run_index != 0 {
                 ifc.process_soft_wrap_opportunity();
+            } else if soft_wrap_policy == SegmentStartSoftWrapPolicy::Force {
+                ifc.process_soft_wrap_opportunity_with_mode(text_wrap_mode_at_start);
             }
 
             let run_start = text_run.run_data.character_range_in_ifc_text.start;
-            ifc.push_shaped_text_slice_to_unbreakable_segment(
+            ifc.push_shaped_text_slice_breaking_it_if_needed(
                 run.clone(),
                 text_run,
                 &self.info,
                 character_range_start - run_start..new_character_range_end - run_start,
             );
+
+            if let Some(characters) = &mut characters &&
+                characters.by_ref().take(run.character_count().0 as usize).last() == Some(SOFT_HYPHEN)
+            {
+                ifc.set_hyphen_of_current_segment(self.hyphen());
+            }
 
             character_range_start = new_character_range_end;
         }
@@ -669,6 +708,7 @@ impl TextRun {
                     feature_settings: feature_settings.clone(),
                     alternates,
                     position,
+                    is_vertical: parent_style.writing_mode.is_vertical(),
                 }),
             };
 

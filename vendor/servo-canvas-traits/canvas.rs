@@ -534,6 +534,34 @@ impl Path {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-ispointinpath>
+    /// local patch: whether the line drawn along the path covers the point.
+    pub fn is_point_in_stroke(&self, x: f64, y: f64, line: &LineOptions) -> bool {
+        let point = Point::new(x, y);
+        if !point.is_finite() || self.0.elements().is_empty() {
+            return false;
+        }
+        let cap = match line.cap_style {
+            LineCapStyle::Butt => kurbo::Cap::Butt,
+            LineCapStyle::Round => kurbo::Cap::Round,
+            LineCapStyle::Square => kurbo::Cap::Square,
+        };
+        let join = match line.join_style {
+            LineJoinStyle::Miter => kurbo::Join::Miter,
+            LineJoinStyle::Round => kurbo::Join::Round,
+            LineJoinStyle::Bevel => kurbo::Join::Bevel,
+        };
+        let style = kurbo::Stroke::new(line.width)
+            .with_caps(cap)
+            .with_join(join)
+            .with_miter_limit(line.miter_limit)
+            .with_dashes(line.dash_offset, line.dash.iter().map(|dash| f64::from(*dash)));
+        let outline = kurbo::stroke(self.0.iter(), &style, &kurbo::StrokeOpts::default(), 0.01);
+        outline.winding(point) != 0 ||
+            outline
+                .segments()
+                .any(|segment| segment.nearest(point, 1e-6).distance_sq < 1e-9)
+    }
+
     pub fn is_point_in_path(&self, x: f64, y: f64, fill_rule: FillRule) -> bool {
         let p = Point::new(x, y);
         // Step 1. If x or y are infinite or NaN, then return false.
@@ -962,6 +990,9 @@ pub struct CanvasFont {
     /// If this font is a web font, this field contains the data for the font. If
     /// the font is a local font, it will be `None`.
     pub data: Option<FontDataAndIndex>,
+    /// local patch: where on the axes of a variable font its glyphs are
+    /// (their weight), as 2.14 fixed point numbers. Empty for any other font.
+    pub normalized_coords: Vec<i16>,
 }
 
 impl CanvasFont {

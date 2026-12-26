@@ -10,6 +10,7 @@ use api::{ColorF, ImageData, ImageDescriptor, ImageKey, ImageRendering, TileSize
 use api::{BlobImageHandler, BlobImageKey, VoidPtrToSizeFn};
 use api::units::*;
 use euclid::size2;
+use crate::image_reduce;
 use crate::render_target::RenderTargetKind;
 use crate::render_task::{RenderTaskLocation, StaticRenderTaskSurface};
 use crate::{render_api::{ClearCache, AddFont, ResourceUpdate, MemoryReport}, util::WeakTable};
@@ -51,7 +52,6 @@ use std::os::raw::c_void;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::u32;
 use crate::texture_cache::{TextureCache, TextureCacheHandle, Eviction, TargetShader};
 use crate::picture_textures::PictureTextures;
 use peek_poke::PeekPoke;
@@ -338,6 +338,7 @@ where
 struct CachedImageKey {
     pub rendering: ImageRendering,
     pub tile: Option<TileOffset>,
+    pub reduced: Option<DeviceIntSize>,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
@@ -347,6 +348,8 @@ pub struct ImageRequest {
     pub key: ImageKey,
     pub rendering: ImageRendering,
     pub tile: Option<TileOffset>,
+    /// The size of the smaller copy to use, for an image shown smaller than it is.
+    pub reduced: Option<DeviceIntSize>,
 }
 
 impl ImageRequest {
@@ -355,11 +358,12 @@ impl ImageRequest {
             key: self.key,
             rendering: self.rendering,
             tile: Some(offset),
+            reduced: None,
         }
     }
 
     pub fn is_untiled_auto(&self) -> bool {
-        self.tile.is_none() && self.rendering == ImageRendering::Auto
+        self.tile.is_none() && self.reduced.is_none() && self.rendering == ImageRendering::Auto
     }
 }
 
@@ -377,6 +381,7 @@ impl Into<CachedImageKey> for ImageRequest {
         CachedImageKey {
             rendering: self.rendering,
             tile: self.tile,
+            reduced: self.reduced,
         }
     }
 }
@@ -922,6 +927,7 @@ impl ResourceCache {
                     let cached_key = CachedImageKey {
                         rendering: ImageRendering::Auto, // TODO(nical)
                         tile: Some(request.tile),
+                        reduced: None,
                     };
                     if let Some(entry) = entries.try_get_mut(&cached_key) {
                         entry.dirty_rect = DirtyRect::All;
@@ -1133,7 +1139,7 @@ impl ResourceCache {
 
         let size = match request.tile {
             Some(tile) => compute_tile_size(&template.visible_rect, template.tiling.unwrap(), tile),
-            None => template.descriptor.size,
+            None => request.reduced.unwrap_or(template.descriptor.size),
         };
 
         // Images that don't use the texture cache can early out.
@@ -1184,6 +1190,7 @@ impl ResourceCache {
                         let untiled_key = CachedImageKey {
                             rendering: ImageRendering::Auto,
                             tile: None,
+                            reduced: None,
                         };
                         entries.insert(untiled_key, untiled_entry);
                         *entry = ImageResult::Multi(entries);
@@ -1634,7 +1641,7 @@ impl ResourceCache {
                 }
             };
 
-            for (image_data, blob_rasterized_rect) in updates {
+            for (mut image_data, blob_rasterized_rect) in updates {
                 let entry = match *self.cached_images.get_mut(&request.key) {
                     ImageResult::UntiledAuto(ref mut entry) => entry,
                     ImageResult::Multi(ref mut entries) => entries.get_mut(&request.into()),
@@ -1671,6 +1678,16 @@ impl ResourceCache {
                 // overall dirty rect of the image.
                 if let Some(rect) = blob_rasterized_rect {
                     dirty_rect = DirtyRect::Partial(rect);
+                }
+
+                if let (Some(size), CachedImageData::Raw(data)) = (request.reduced, &image_data) {
+                    if let Some(reduced) = image_reduce::reduce(data, &descriptor, size) {
+                        image_data = CachedImageData::Raw(Arc::new(reduced));
+                        descriptor.size = size;
+                        descriptor.stride = None;
+                        descriptor.offset = 0;
+                        dirty_rect = DirtyRect::All;
+                    }
                 }
 
                 let filter = match request.rendering {

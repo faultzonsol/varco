@@ -294,6 +294,11 @@ pub trait FetchTaskTarget {
     /// Fired when a chunk of the request body is transmitted
     fn process_request_body(&mut self, request: &Request);
 
+    /// local patch: nobody waits for this response: it is for the cache.
+    fn is_prefetch(&self) -> bool {
+        false
+    }
+
     /// <https://fetch.spec.whatwg.org/#process-response>
     ///
     /// Fired when headers are received
@@ -565,6 +570,9 @@ impl FetchTaskTarget for ProfileGenericCallback<WebSocketNetworkEvent> {
 pub struct DiscardFetch;
 
 impl FetchTaskTarget for DiscardFetch {
+    fn is_prefetch(&self) -> bool {
+        true
+    }
     fn process_request_body(&mut self, _: &Request) {}
     fn process_response(&mut self, _: &Request, _: &Response) {}
     fn process_response_chunk(&mut self, _: &Request, _: bytes::Bytes) {}
@@ -817,7 +825,8 @@ pub enum CoreResourceMsg {
         CookieSource,
     ),
     /// Retrieve the stored cookies as a header string for a given URL.
-    GetCookieStringForUrl(ServoUrl, GenericSender<Option<String>>, CookieSource),
+    /// local patch: and whether a page of another site holds the one that asks.
+    GetCookieStringForUrl(ServoUrl, GenericSender<Option<String>>, CookieSource, bool),
     /// Retrieve the stored cookies as a vector for the given URL.
     /// The response is sent via the provided sender.
     GetCookiesForUrl(

@@ -25,6 +25,7 @@ use js::context::{JSContext, NoGC};
 use js::jsapi::JSObject;
 use js::rust::HandleObject;
 use keyboard_types::Modifiers;
+use layout_api::RelativeSelectorMutation;
 use layout_api::{
     AccessibilityDamage, AxesOverflow, BoxAreaType, CSSPixelRectVec, GenericLayoutData,
     NodeRenderingType, PhysicalSides, QueryMsg, TrustedNodeAddress, with_layout_state,
@@ -117,6 +118,7 @@ use crate::dom::node::iterators::{
 };
 use crate::dom::node::nodelist::NodeList;
 use crate::dom::node::virtualmethods::{VirtualMethods, vtable_for};
+use crate::dom::mouseevent::MouseEvent;
 use crate::dom::pointerevent::{PointerEvent, PointerId};
 use crate::dom::raredata::NodeRareData;
 use crate::dom::servoparser::html::HtmlSerialize;
@@ -636,6 +638,24 @@ impl Node {
         cx: &mut JSContext,
         event_type: Atom,
     ) {
+        self.fire_synthetic_pointer_event(cx, event_type, Modifiers::empty(), false);
+    }
+
+    /// The click of a key that a person really pressed: Enter, space, an access key.
+    ///
+    /// local patch: trusted, as the key is; upstream said it was a script's.
+    pub(crate) fn fire_click_from_the_keyboard(&self, cx: &mut JSContext, modifiers: Modifiers) {
+        self.fire_synthetic_pointer_event(cx, atom!("click"), modifiers, true);
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#fire-a-synthetic-pointer-event>
+    fn fire_synthetic_pointer_event(
+        &self,
+        cx: &mut JSContext,
+        event_type: Atom,
+        modifiers: Modifiers,
+        trusted: bool,
+    ) {
         // Spec says the choice of which global to create the pointer event
         // on is not well-defined,
         // and refers to heycam/webidl#135
@@ -653,7 +673,7 @@ impl Node {
             Point2D::zero(),                    // coordinates uninitialized
             Point2D::zero(),                    // coordinates uninitialized
             Point2D::zero(),                    // coordinates uninitialized
-            Modifiers::empty(),                 // empty modifiers
+            modifiers,                          // Step 6: modifiers
             MouseButton::Primary,               // button, primary mouse button
             MouseButtons::empty(),              // buttons
             None,                               // related_target
@@ -661,7 +681,7 @@ impl Node {
             PointerId::NonPointerDevice as i32, // pointer_id
             1,                                  // width
             1,                                  // height
-            0.5,                                // pressure
+            0.0,                                // pressure (local patch: no button is down)
             0.0,                                // tangential_pressure
             0,                                  // tilt_x
             0,                                  // tilt_y
@@ -678,9 +698,10 @@ impl Node {
         pointer_event.upcast::<Event>().set_composed(true);
 
         // Step 5. If the not trusted flag is set, initialize event's isTrusted attribute to false.
-        pointer_event.upcast::<Event>().set_trusted(false);
+        pointer_event.upcast::<Event>().set_trusted(trusted);
 
-        // Step 6,8. TODO keyboard modifiers
+        // local patch: no position, so offsetX/offsetY are 0.
+        pointer_event.upcast::<MouseEvent>().set_positionless();
 
         pointer_event
             .upcast::<Event>()
@@ -1204,6 +1225,38 @@ impl Node {
             .box_area_query(cx, self, BoxAreaType::Border, false)
     }
 
+    /// local patch: the elements a `:has()` makes depend on this
+    /// one are styled again, now that it came or before it goes.
+    #[expect(unsafe_code)]
+    fn note_relative_selectors(&self, no_gc: &NoGC, mutation: RelativeSelectorMutation) {
+        if !self.is::<Element>() || !self.is_connected() {
+            return;
+        }
+        // Nothing was styled around it yet: no `:has()` looked here.
+        let styled = self
+            .GetParentElement()
+            .is_some_and(|parent| parent.is_styled());
+        if !styled {
+            return;
+        }
+        let reached = self
+            .owner_window()
+            .layout()
+            .relative_selectors_reached(self.to_trusted_node_address(), mutation);
+        if reached.is_empty() {
+            return;
+        }
+        let reached: Vec<_> = reached
+            .into_iter()
+            .filter_map(|node| {
+                let node = unsafe { from_untrusted_node_address(node.into()) };
+                node.downcast::<Element>().map(DomRoot::from_ref)
+            })
+            .collect();
+        self.owner_doc()
+            .note_dirty_elements_from_root(no_gc, &reached);
+    }
+
     pub(crate) fn border_box_without_reflow(&self) -> Option<Rect<Au, CSSPixel>> {
         self.owner_window()
             .box_area_query_without_reflow(self, BoxAreaType::Border, false)
@@ -1242,7 +1295,7 @@ impl Node {
         // "3. Let viewport width/height be the width of the viewport excluding the width/height of the
         // scroll bar, if any, or zero if there is no viewport."
         let window = document.window();
-        let viewport = Size2D::new(window.InnerWidth(), window.InnerHeight()).cast_unit();
+        let viewport = Size2D::new(window.InnerWidth(cx), window.InnerHeight(cx)).cast_unit();
 
         let in_quirks_mode = document.quirks_mode() == QuirksMode::Quirks;
         let is_root = self.downcast::<Element>().is_some_and(|e| e.is_root());
@@ -3012,6 +3065,8 @@ impl Node {
             // Step 7.2. If child is null, then append node to parent’s children.
             // Step 7.3. Otherwise, insert node into parent’s children before child’s index.
             parent.add_child(cx, MoveOrInsert::Insert, kid, child);
+            // local patch: what `:has()` makes depend on it.
+            kid.note_relative_selectors(cx.no_gc(), RelativeSelectorMutation::Inserted);
 
             // Step 7.4 If parent is a shadow host whose shadow root’s slot assignment is "named"
             // and node is a slottable, then assign a slot for node.
@@ -3307,6 +3362,9 @@ impl Node {
         // Step 6.
         let old_next_sibling = node.GetNextSibling();
 
+        // local patch: what `:has()` made depend on it.
+        node.note_relative_selectors(cx.no_gc(), RelativeSelectorMutation::Removed);
+
         // Step 7. Remove node from its parent's children.
         // Step 11-14. Run removing steps and enqueue disconnected custom element reactions for the subtree.
         parent.remove_child(cx, node);
@@ -3339,7 +3397,10 @@ impl Node {
             node.assign_slottables_for_a_tree(cx, ForceSlottableNodeReconciliation::Force);
         }
 
-        // TODO: Step 15. transient registered observers
+        // Step 15. For each inclusive ancestor of parent, its registered observers with subtree go on
+        // observing node for now.
+        // local patch.
+        MutationObserver::observe_removed_node(cx, node, parent);
 
         // Step 16.
         if let SuppressObserver::Unsuppressed = suppress_observers {
@@ -4735,12 +4796,13 @@ impl VirtualMethods for Node {
             return;
         }
 
-        if event.type_() == atom!("keydown") &&
+        // local patch: a key made by a script presses nothing.
+        if event.IsTrusted() &&
             let Some(event) = event.downcast::<KeyboardEvent>()
         {
             self.owner_document()
                 .event_handler()
-                .maybe_dispatch_simulated_click(cx, self, event);
+                .handle_activation_key(cx, self, event);
         }
     }
 }

@@ -93,6 +93,10 @@ pub(crate) fn execute_delete_command(
                 .nth(offset as usize - 1)
                 .map(|node| node.as_rooted());
             if let Some(child) = child {
+                // local patch: what is not editable goes away whole.
+                if child.is_atom(cx) {
+                    break;
+                }
                 // Step 4.4. Otherwise, if node has a child with index offset − 1 and that child is an editable a,
                 // remove that child from node, preserving its descendants. Then return true.
                 if child.is_editable(cx) && child.is::<HTMLAnchorElement>() {
@@ -117,16 +121,17 @@ pub(crate) fn execute_delete_command(
 
     // Step 5. If node is a Text node and offset is not zero, or if node is
     // a block node that has a child with index offset − 1 and that child is a br or hr or img:
+    // local patch: in an inline node too, and what is not editable.
+    let child_before = offset
+        .checked_sub(1)
+        .and_then(|index| node.children().nth(index as usize));
     if (node.is::<Text>() && offset != 0) ||
-        (offset > 0 &&
-            node.is_block_node(cx) &&
-            node.children_unrooted(cx.no_gc())
-                .nth(offset as usize - 1)
-                .is_some_and(|child| {
-                    child.is::<HTMLBRElement>() ||
-                        child.is::<HTMLHRElement>() ||
-                        child.is::<HTMLImageElement>()
-                }))
+        child_before.is_some_and(|child| {
+            child.is::<HTMLBRElement>() ||
+                child.is::<HTMLHRElement>() ||
+                child.is::<HTMLImageElement>() ||
+                child.is_atom(cx)
+        })
     {
         // Step 5.1. Call collapse(node, offset) on the context object's selection.
         let _ = selection.Collapse(cx, Some(&node), offset);

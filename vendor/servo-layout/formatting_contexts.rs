@@ -11,7 +11,9 @@ use servo_arc::Arc;
 use style::context::SharedStyleContext;
 use style::logical_geometry::LogicalAxis;
 use style::properties::ComputedValues;
+use style::Zero;
 use style::selector_parser::PseudoElement;
+use style::values::specified::box_::Contain;
 
 use crate::containing_block::{
     ConstraintSpace, ContainingBlock, ContainingBlockSize, IndefiniteContainingBlock,
@@ -21,8 +23,9 @@ use crate::dom::{LayoutBox, NodeExt, WeakLayoutBox};
 use crate::dom_traversal::{Contents, NodeAndStyleInfo, NonReplacedContents};
 use crate::flexbox::FlexContainer;
 use crate::flow::inline::InlineFormattingContext;
+use crate::flow::multicol::BreakableContents;
 use crate::flow::{BlockFormattingContext, ContentAlignment};
-use crate::fragment_tree::{BaseFragmentInfo, FragmentFlags};
+use crate::fragment_tree::{BaseFragmentInfo, CollapsedBlockMargins, FragmentFlags};
 use crate::geom::LogicalVec2;
 use crate::layout_box_base::{IndependentFormattingContextLayoutResult, LayoutBoxBase};
 use crate::positioned::{LayoutRootLayoutInputs, PositioningContext};
@@ -31,7 +34,7 @@ use crate::sizing::{
     self, ComputeInlineContentSizes, ContentSizes, InlineContentSizesResult, LazySize,
     SizeConstraint,
 };
-use crate::style_ext::{AspectRatio, ComputedValuesExt, Display, DisplayInside, LayoutStyle};
+use crate::style_ext::{AspectRatio, Clamp, ComputedValuesExt, Display, DisplayInside, LayoutStyle};
 use crate::table::Table;
 use crate::taffy::TaffyContainer;
 use crate::{ArcRefCell, PropagatedBoxTreeData};
@@ -148,6 +151,13 @@ impl IndependentFormattingContext {
         // current layout and not the set that was calculated during previous layouts.
         self.base.base_fragment_info = node_and_style_info.into();
 
+        // local patch: a table cell stays one when only its contents are rebuilt. Without this
+        // it lost its `vertical-align` as soon as a script changed what was inside it.
+        let was_table_cell = matches!(
+            &self.contents,
+            IndependentFormattingContextContents::Flow(bfc) if bfc.is_table_cell
+        );
+
         self.contents = Self::construct_contents(
             layout_context,
             node_and_style_info,
@@ -156,6 +166,12 @@ impl IndependentFormattingContext {
             contents,
             self.propagated_data,
         );
+
+        if was_table_cell &&
+            let IndependentFormattingContextContents::Flow(bfc) = &mut self.contents
+        {
+            bfc.is_table_cell = true;
+        }
 
         self.base.clear_fragments_and_dirty_fragment_cache();
         *self.base.cached_inline_content_size.borrow_mut() = None;
@@ -305,13 +321,100 @@ impl IndependentFormattingContext {
         self.base.base_fragment_info
     }
 
+    /// The intrinsic sizes in the inline axis of `container`, the containing block, whose
+    /// block axis is also that of the `constraint_space`.
     pub(crate) fn inline_content_sizes(
         &self,
         layout_context: &LayoutContext,
         constraint_space: &ConstraintSpace,
+        container: &IndefiniteContainingBlock,
     ) -> InlineContentSizesResult {
+        // local patch: that axis is the block one of a box in an orthogonal flow,
+        // so its contents are laid out to know their size.
+        if self.is_orthogonal_to(container.style) {
+            let own_inline_size = self.inline_size_in_orthogonal_flow(
+                layout_context,
+                constraint_space.maybe_quirky_block_size,
+                constraint_space.has_quirky_block_size.0,
+                SizeConstraint::default(),
+                container,
+            );
+            let own_containing_block = ContainingBlock {
+                size: ContainingBlockSize::new(own_inline_size, SizeConstraint::default()),
+                style: self.style(),
+            };
+            let layout = self.layout(
+                layout_context,
+                &mut PositioningContext::default(),
+                &own_containing_block,
+                &own_containing_block,
+                None, /* preferred_aspect_ratio */
+                &LazySize::intrinsic(),
+            );
+            return InlineContentSizesResult {
+                sizes: layout.content_block_size.into(),
+                depends_on_block_constraints: true,
+            };
+        }
         self.base
             .inline_content_sizes(layout_context, constraint_space, &self.contents)
+    }
+
+    /// local patch: whether the inline axis of this box is the block axis of the
+    /// box with that style. What has a natural size has no lines to turn.
+    /// <https://drafts.csswg.org/css-writing-modes-4/#orthogonal-flows>
+    pub(crate) fn is_orthogonal_to(&self, container_style: &ComputedValues) -> bool {
+        self.style().writing_mode.is_horizontal() != container_style.writing_mode.is_horizontal() &&
+            !self.is_replaced()
+    }
+
+    /// local patch: the size of this box in its own inline axis, which is the block
+    /// axis of `container`. `size` is what its sizing properties say in that axis, and
+    /// `own_block_size` what they say in the other one.
+    /// <https://drafts.csswg.org/css-writing-modes-4/#orthogonal-auto>
+    fn inline_size_in_orthogonal_flow(
+        &self,
+        layout_context: &LayoutContext,
+        size: SizeConstraint,
+        is_quirky: bool,
+        own_block_size: SizeConstraint,
+        container: &IndefiniteContainingBlock,
+    ) -> Au {
+        let (min_size, max_size) = match size {
+            _ if is_quirky => (Au::zero(), None),
+            SizeConstraint::Definite(size) => return size,
+            SizeConstraint::MinMax(min_size, max_size) => (min_size, max_size),
+        };
+        let pbm = self
+            .layout_style()
+            .content_box_sizes_and_padding_border_margin(container)
+            .pbm;
+        let pbm_sum =
+            pbm.padding_border_sums.block + pbm.margin.map(|v| v.auto_is(Au::zero)).block_sum();
+        // Where the containing block has no size of its own in this axis, the lines are as
+        // long as the viewport at most.
+        let available_size = container.block_stretch_size(pbm_sum).unwrap_or_else(|| {
+            let viewport_size = layout_context
+                .style_context
+                .stylist
+                .device()
+                .au_viewport_size();
+            let viewport_size = if self.style().writing_mode.is_horizontal() {
+                viewport_size.width
+            } else {
+                viewport_size.height
+            };
+            Au::zero().max(viewport_size - pbm_sum)
+        });
+        self.base
+            .inline_content_sizes(
+                layout_context,
+                &ConstraintSpace::new(own_block_size, self.style(), None),
+                &self.contents,
+            )
+            .sizes
+            .shrink_to_fit(max_size.map_or(available_size, |max| available_size.min(max)))
+            .clamp_between_extremums(min_size, max_size)
     }
 
     /// Computes the tentative intrinsic block sizes that may be needed while computing
@@ -388,10 +491,14 @@ impl IndependentFormattingContext {
             auto_minimum,
             auto_block_size_stretches_to_containing_block,
             self.is_replaced(),
+            !self.is_replaced() &&
+                self.base.base_fragment_info.flags.is_compressible_replaced(),
             true, /* establishes_containing_block */
             skippable_for_block_percentage_quirk,
             |padding_border_sums| self.preferred_aspect_ratio(padding_border_sums),
-            |constraint_space| self.inline_content_sizes(layout_context, constraint_space),
+            |constraint_space| {
+                self.inline_content_sizes(layout_context, constraint_space, containing_block)
+            },
             |preferred_aspect_ratio| {
                 self.tentative_block_content_size(preferred_aspect_ratio, None)
             },
@@ -446,6 +553,14 @@ impl IndependentFormattingContext {
     }
 
     #[inline]
+    /// local patch: the grid it is, if it is one.
+    pub(crate) fn grid(&self) -> Option<&TaffyContainer> {
+        match &self.contents {
+            IndependentFormattingContextContents::Grid(grid) => Some(grid),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_grid(&self) -> bool {
         matches!(
             &self.contents,
@@ -536,11 +651,21 @@ impl IndependentFormattingContext {
         preferred_aspect_ratio: Option<AspectRatio>,
         lazy_block_size: &LazySize,
     ) -> (IndependentFormattingContextLayoutResult, bool) {
+        if self.is_orthogonal_to(containing_block.style) {
+            return self.layout_in_orthogonal_flow(
+                layout_context,
+                positioning_context,
+                containing_block_for_children,
+                containing_block,
+                lazy_block_size,
+            );
+        }
         let content_block_size_under_default_constraint = match self
             .base
             .cached_independent_formatting_context_layout_if_applicable(
                 positioning_context,
                 containing_block_for_children,
+                lazy_block_size,
             ) {
             Ok(cached_layout_result) => return (cached_layout_result, true),
             Err(v) => v,
@@ -552,7 +677,7 @@ impl IndependentFormattingContext {
             required = ?containing_block_for_children.size,
         );
         let mut child_positioning_context = PositioningContext::default();
-        let result = self.layout_without_caching(
+        let mut result = self.layout_without_caching(
             layout_context,
             &mut child_positioning_context,
             containing_block_for_children,
@@ -560,11 +685,21 @@ impl IndependentFormattingContext {
             preferred_aspect_ratio,
             lazy_block_size,
         );
+        // local patch: <https://drafts.csswg.org/css-contain/#containment-size>
+        // The intrinsic block size is that of the box with nothing in it.
+        if self
+            .style()
+            .containment(self.base.base_fragment_info.flags)
+            .intersects(Contain::BLOCK_SIZE)
+        {
+            result.content_block_size = Au::zero();
+        }
         self.base.cache_independent_formatting_context_layout(
             containing_block_for_children,
             &child_positioning_context,
             content_block_size_under_default_constraint,
             &result,
+            lazy_block_size,
         );
         positioning_context.append(child_positioning_context);
         (result, false)
@@ -590,6 +725,63 @@ impl IndependentFormattingContext {
         .0
     }
 
+    /// local patch: lays out a box whose lines go along the block axis of its
+    /// containing block. The sizes it is given are in the axes of the containing block, and
+    /// so are those of the result; the layout itself is done in its own axes.
+    /// <https://drafts.csswg.org/css-writing-modes-4/#orthogonal-flows>
+    fn layout_in_orthogonal_flow(
+        &self,
+        layout_context: &LayoutContext,
+        positioning_context: &mut PositioningContext,
+        containing_block_for_children: &ContainingBlock,
+        containing_block: &ContainingBlock,
+        lazy_block_size: &LazySize,
+    ) -> (IndependentFormattingContextLayoutResult, bool) {
+        let own_block_size = containing_block_for_children.inline_size();
+        let own_inline_size = lazy_block_size.given().unwrap_or_else(|| {
+            self.inline_size_in_orthogonal_flow(
+                layout_context,
+                containing_block_for_children.size.maybe_quirky_block_size,
+                containing_block_for_children.size.has_quirky_block_size.0,
+                SizeConstraint::Definite(own_block_size),
+                &containing_block.into(),
+            )
+        });
+        let own_style = self.style();
+        let own_containing_block = ContainingBlock {
+            size: ContainingBlockSize::new(
+                containing_block.block_size().unwrap_or(own_inline_size),
+                SizeConstraint::Definite(containing_block.inline_size()),
+            ),
+            style: own_style,
+        };
+        let own_containing_block_for_children = ContainingBlock {
+            size: ContainingBlockSize::new(
+                own_inline_size,
+                SizeConstraint::Definite(own_block_size),
+            ),
+            style: own_style,
+        };
+        let (mut result, is_cached) = self.layout_and_is_cached(
+            layout_context,
+            positioning_context,
+            &own_containing_block_for_children,
+            &own_containing_block,
+            None, /* preferred_aspect_ratio */
+            &own_block_size.into(),
+        );
+        let content_inline_size = result.content_inline_size_for_table.take();
+        if content_inline_size.is_some() {
+            result.content_inline_size_for_table =
+                Some(own_block_size.max(result.content_block_size));
+        }
+        result.content_block_size = content_inline_size.unwrap_or(own_inline_size);
+        // The baselines of its lines go along the other axis.
+        result.baselines = Default::default();
+        result.collapsible_margins_in_children = CollapsedBlockMargins::zero();
+        (result, is_cached)
+    }
+
     pub(crate) fn content_block_size_under_default_constraint(
         &self,
         layout_context: &LayoutContext,
@@ -599,9 +791,11 @@ impl IndependentFormattingContext {
         preferred_aspect_ratio: Option<AspectRatio>,
         lazy_block_size: &LazySize,
     ) -> Au {
-        if let Some(content_block_size) = self
-            .base
-            .cached_content_block_size_under_default_constraint_if_applicable(inline_size)
+        // What an orthogonal flow keeps is in its own axes.
+        if !self.is_orthogonal_to(containing_block.style) &&
+            let Some(content_block_size) = self
+                .base
+                .cached_content_block_size_under_default_constraint_if_applicable(inline_size)
         {
             return content_block_size;
         }
@@ -636,6 +830,29 @@ impl IndependentFormattingContext {
     }
 
     #[inline]
+    /// local patch: what is inside this box, when it can go on in the next column.
+    /// Tables are not cut, as in Firefox, nor is what scrolls or clips.
+    pub(crate) fn breakable_contents(&self) -> Option<BreakableContents<'_>> {
+        let style = self.style();
+        if style.establishes_scroll_container(self.base.base_fragment_info.flags) ||
+            style.get_column().is_multicol()
+        {
+            return None;
+        }
+        match &self.contents {
+            IndependentFormattingContextContents::Flow(bfc) if bfc.textarea_size.is_none() => {
+                Some(BreakableContents::Block(&bfc.contents))
+            },
+            IndependentFormattingContextContents::Flex(container) => {
+                Some(BreakableContents::Flex(container.children()))
+            },
+            IndependentFormattingContextContents::Grid(container) => {
+                Some(BreakableContents::Grid(container.children()))
+            },
+            _ => None,
+        }
+    }
+
     pub(crate) fn preferred_aspect_ratio(
         &self,
         padding_border_sums: &LogicalVec2<Au>,

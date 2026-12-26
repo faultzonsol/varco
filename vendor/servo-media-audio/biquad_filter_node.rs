@@ -7,7 +7,10 @@ use std::f64::consts::{PI, SQRT_2};
 use malloc_size_of_derive::MallocSizeOf;
 use smallvec::SmallVec;
 
-use crate::audio_node::{AudioNodeEngine, AudioNodeMessage, AudioNodeType, BlockInfo, ChannelInfo};
+use crate::audio_node::{
+    AudioNodeEngine, AudioNodeMessage, AudioNodeType, BlockInfo, ChannelCountMode, ChannelInfo,
+    ChannelInterpretation,
+};
 use crate::block::{Chunk, Tick};
 use crate::param::{Param, ParamType};
 
@@ -75,7 +78,7 @@ impl BiquadState {
 
 /// <https://webaudio.github.io/web-audio-api/#biquadfilternode>
 #[derive(AudioNodeCommon)]
-pub(crate) struct BiquadFilterNode {
+pub struct BiquadFilterNode {
     channel_info: ChannelInfo,
     filter: FilterType,
     frequency: Param,
@@ -130,6 +133,50 @@ impl BiquadFilterNode {
         };
         ret.update_coefficients(sample_rate);
         ret
+    }
+
+    /// <https://webaudio.github.io/web-audio-api/#dom-biquadfilternode-getfrequencyresponse>
+    /// local patch: the magnitude and the phase of the filter these options make, at
+    /// each frequency; NaN outside of what the sample rate can carry.
+    pub fn frequency_response(
+        options: BiquadFilterNodeOptions,
+        sample_rate: f32,
+        frequencies: &[f32],
+    ) -> Vec<(f32, f32)> {
+        let filter = Self::new(
+            options,
+            ChannelInfo {
+                count: 1,
+                mode: ChannelCountMode::Max,
+                interpretation: ChannelInterpretation::Speakers,
+                context_channel_count: 1,
+            },
+            sample_rate,
+        );
+        let nyquist = sample_rate / 2.;
+        frequencies
+            .iter()
+            .map(|frequency| {
+                if !(0. ..=nyquist).contains(frequency) {
+                    return (f32::NAN, f32::NAN);
+                }
+                // H(z) = (b0 + b1 z⁻¹ + b2 z⁻²) / (1 + a1 z⁻¹ + a2 z⁻²), with z = e^(iω).
+                let omega = PI * f64::from(*frequency) / f64::from(nyquist);
+                let (s1, c1) = (-omega).sin_cos();
+                let (s2, c2) = (-2. * omega).sin_cos();
+                let (nr, ni) = (
+                    filter.b0 + filter.b1 * c1 + filter.b2 * c2,
+                    filter.b1 * s1 + filter.b2 * s2,
+                );
+                let (dr, di) = (
+                    1. + filter.a1 * c1 + filter.a2 * c2,
+                    filter.a1 * s1 + filter.a2 * s2,
+                );
+                let length = dr * dr + di * di;
+                let (re, im) = ((nr * dr + ni * di) / length, (ni * dr - nr * di) / length);
+                (re.hypot(im) as f32, im.atan2(re) as f32)
+            })
+            .collect()
     }
 
     pub fn update_parameters(&mut self, info: &BlockInfo, tick: Tick) -> bool {

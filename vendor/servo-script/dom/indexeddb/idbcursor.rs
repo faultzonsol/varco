@@ -12,10 +12,11 @@ use js::jsapi::Heap;
 use js::jsval::{JSVal, NullValue, UndefinedValue};
 use js::rust::{HandleValue, MutableHandleValue};
 use script_bindings::cell::DomRefCell;
+use script_bindings::codegen::GenericBindings::IDBIndexBinding::IDBIndexMethods;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
 use storage_traits::indexeddb::{
-    AsyncOperation, AsyncReadOnlyOperation, AsyncReadWriteOperation, IndexedDBKeyRange,
-    IndexedDBKeyType, IndexedDBRecord,
+    AsyncOperation, AsyncReadOnlyOperation, AsyncReadWriteOperation, IndexedDBIteration,
+    IndexedDBIterationStart, IndexedDBKeyRange, IndexedDBKeyType, IndexedDBRecord,
 };
 
 use crate::dom::bindings::codegen::Bindings::IDBCursorBinding::{
@@ -159,6 +160,54 @@ impl IDBCursor {
         *self.object_store_position.borrow_mut() = object_store_position;
         if changed {
             *self.cached_primary_key.borrow_mut() = None;
+        }
+    }
+
+    // local patch: the storage is told where the cursor is, and in which index;
+    // it answers with the records of this step and not with all those in range.
+    pub(crate) fn iteration(&self, param: &IterationParam) -> IndexedDBIteration {
+        let (index_name, unique) = match &self.source {
+            ObjectStoreOrIndex::ObjectStore(_) => (None, false),
+            ObjectStoreOrIndex::Index(index) => (
+                Some(String::from(index.Name())),
+                matches!(
+                    self.direction,
+                    IDBCursorDirection::Nextunique | IDBCursorDirection::Prevunique
+                ),
+            ),
+        };
+        // A key given to continue() is beyond the cursor's position already.
+        let from = match &param.key {
+            Some(key) => Some(IndexedDBIterationStart {
+                key: key.clone(),
+                primary_key: param.primary_key.clone(),
+                included: true,
+            }),
+            None => self
+                .position
+                .borrow()
+                .as_ref()
+                .map(|position| IndexedDBIterationStart {
+                    key: position.clone(),
+                    primary_key: if unique {
+                        None
+                    } else {
+                        self.object_store_position.borrow().clone()
+                    },
+                    included: false,
+                }),
+        };
+        IndexedDBIteration {
+            index_name,
+            key_range: self.range.clone(),
+            from,
+            backwards: matches!(
+                self.direction,
+                IDBCursorDirection::Prev | IDBCursorDirection::Prevunique
+            ),
+            unique,
+            count: param.count.unwrap_or(1),
+            key_only: self.key_only,
         }
     }
 
@@ -328,17 +377,14 @@ impl IDBCursorMethods<crate::DomTypeHolder> for IDBCursor {
             count: Some(count),
         };
 
-        let range = self.range.clone();
-        // NOTE: According to the spec, execute_async should take the cursor's source
-        // (which may be an index). Using effective_object_store here is a temporary
-        // workaround until execute_async supports ObjectStoreOrIndex as source.
+        let iteration = self.iteration(&iteration_param);
         IDBRequest::execute_async(
             cx,
-            &self.effective_object_store(),
+            &*self.effective_object_store(),
             |callback| {
                 AsyncOperation::ReadOnly(AsyncReadOnlyOperation::Iterate {
                     callback,
-                    key_range: range,
+                    iteration,
                 })
             },
             Some(request),
@@ -422,17 +468,14 @@ impl IDBCursorMethods<crate::DomTypeHolder> for IDBCursor {
             count: None,
         };
 
-        let range = self.range.clone();
-        // NOTE: According to the spec, execute_async should take the cursor's source
-        // (which may be an index). Using effective_object_store here is a temporary
-        // workaround until execute_async supports ObjectStoreOrIndex as source.
+        let iteration = self.iteration(&iteration_param);
         IDBRequest::execute_async(
             cx,
-            &self.effective_object_store(),
+            &*self.effective_object_store(),
             |callback| {
                 AsyncOperation::ReadOnly(AsyncReadOnlyOperation::Iterate {
                     callback,
-                    key_range: range,
+                    iteration,
                 })
             },
             Some(request),
@@ -568,17 +611,14 @@ impl IDBCursorMethods<crate::DomTypeHolder> for IDBCursor {
             count: None,
         };
 
-        let range = self.range.clone();
-        // NOTE: According to the spec, execute_async should take the cursor's source
-        // (which may be an index). Using effective_object_store here is a temporary
-        // workaround until execute_async supports ObjectStoreOrIndex as source.
+        let iteration = self.iteration(&iteration_param);
         IDBRequest::execute_async(
             cx,
-            &self.effective_object_store(),
+            &*self.effective_object_store(),
             |callback| {
                 AsyncOperation::ReadOnly(AsyncReadOnlyOperation::Iterate {
                     callback,
-                    key_range: range,
+                    iteration,
                 })
             },
             Some(request),
@@ -659,6 +699,7 @@ impl IDBCursorMethods<crate::DomTypeHolder> for IDBCursor {
             }
         }
 
+        let index_keys = effective_object_store.index_keys(cx, cloned_js_value.handle());
         let cloned_value = structuredclone::write(cx, cloned_js_value.handle(), None)?;
         let Ok(serialized_value) = postcard::to_stdvec(&cloned_value) else {
             return Err(Error::InvalidState(Some(
@@ -672,7 +713,7 @@ impl IDBCursorMethods<crate::DomTypeHolder> for IDBCursor {
         // with this and operation.
         IDBRequest::execute_async(
             cx,
-            &effective_object_store,
+            self,
             |callback| {
                 AsyncOperation::ReadWrite(AsyncReadWriteOperation::PutItem {
                     callback,
@@ -680,6 +721,7 @@ impl IDBCursorMethods<crate::DomTypeHolder> for IDBCursor {
                     value: serialized_value,
                     should_overwrite: true,
                     key_generator_current_number: None,
+                    index_keys,
                 })
             },
             None,
@@ -728,7 +770,7 @@ impl IDBCursorMethods<crate::DomTypeHolder> for IDBCursor {
 
         IDBRequest::execute_async(
             cx,
-            &effective_object_store,
+            self,
             |callback| {
                 AsyncOperation::ReadWrite(AsyncReadWriteOperation::RemoveItem {
                     callback,

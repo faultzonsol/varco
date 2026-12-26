@@ -12,7 +12,7 @@ use style::values::computed::image::{EndingShape, Gradient, LineDirection};
 use style::values::computed::{Angle, AngleOrPercentage, Color, LengthPercentage, Position};
 use style::values::generics::color::ColorMixFlags;
 use style::values::generics::image::{
-    Circle, ColorStop, Ellipse, GradientFlags, GradientItem, ShapeExtent,
+    Circle, ColorStop, Ellipse, GradientCompatMode, GradientFlags, GradientItem, ShapeExtent,
 };
 use webrender_api::units::LayoutPixel;
 use webrender_api::{
@@ -38,11 +38,12 @@ pub(super) fn build(
             direction,
             color_interpolation_method,
             flags,
-            compat_mode: _,
+            compat_mode,
         } => build_linear(
             style,
             items,
             direction,
+            *compat_mode,
             color_interpolation_method,
             *flags,
             size,
@@ -85,15 +86,82 @@ pub(super) fn build(
 }
 
 /// <https://drafts.csswg.org/css-images-3/#linear-gradients>
+#[expect(clippy::too_many_arguments)]
 pub(super) fn build_linear(
     style: &ComputedValues,
     items: &[GradientItem<Color, LengthPercentage>],
     line_direction: &LineDirection,
+    compat_mode: GradientCompatMode,
     color_interpolation_method: &ColorInterpolationMethod,
     flags: GradientFlags,
     gradient_box: Size2D<f32, LayoutPixel>,
     builder: &mut super::DisplayListBuilder,
 ) -> WebRenderGradient {
+    let (start_point, end_point, gradient_line_length) =
+        linear_line(line_direction, compat_mode, gradient_box);
+
+    let extend_mode = if flags.contains(GradientFlags::REPEATING) {
+        wr::ExtendMode::Repeat
+    } else {
+        wr::ExtendMode::Clamp
+    };
+
+    let mut color_stops =
+        gradient_items_to_color_stops(style, items, Au::from_f32_px(gradient_line_length));
+    let stops = create_webrender_stops(&mut color_stops, color_interpolation_method, extend_mode);
+
+    WebRenderGradient::Linear(builder.wr().create_gradient(
+        start_point,
+        end_point,
+        stops,
+        extend_mode,
+    ))
+}
+
+/// <https://drafts.csswg.org/css-images-3/#radial-gradients>
+#[expect(clippy::too_many_arguments)]
+pub(super) fn build_radial(
+    style: &ComputedValues,
+    items: &[GradientItem<Color, LengthPercentage>],
+    shape: &EndingShape,
+    center: &Position,
+    color_interpolation_method: &ColorInterpolationMethod,
+    flags: GradientFlags,
+    gradient_box: Size2D<f32, LayoutPixel>,
+    builder: &mut super::DisplayListBuilder,
+) -> WebRenderGradient {
+    let (center, radii) = radial_shape(shape, center, gradient_box);
+
+    // “The gradient line’s starting point is at the center of the gradient,
+    //  and it extends toward the right, with the ending point on the point
+    //  where the gradient line intersects the ending shape.”
+    let gradient_line_length = radii.width;
+
+    let extend_mode = if flags.contains(GradientFlags::REPEATING) {
+        wr::ExtendMode::Repeat
+    } else {
+        wr::ExtendMode::Clamp
+    };
+
+    let mut color_stops =
+        gradient_items_to_color_stops(style, items, Au::from_f32_px(gradient_line_length));
+    let stops = create_webrender_stops(&mut color_stops, color_interpolation_method, extend_mode);
+
+    WebRenderGradient::Radial(builder.wr().create_radial_gradient(
+        center,
+        radii,
+        stops,
+        extend_mode,
+    ))
+}
+
+/// The start and end of a linear gradient's line in its box, and its length
+/// (local patch: out of [`build_linear`], for [`plain`] too).
+fn linear_line(
+    line_direction: &LineDirection,
+    compat_mode: GradientCompatMode,
+    gradient_box: Size2D<f32, LayoutPixel>,
+) -> (units::LayoutPoint, units::LayoutPoint, f32) {
     use style::values::specified::position::HorizontalPositionKeyword::*;
     use style::values::specified::position::VerticalPositionKeyword::*;
     use units::LayoutVector2D as Vec2;
@@ -104,6 +172,13 @@ pub(super) fn build_linear(
         LineDirection::Vertical(Top) => Vec2::new(0., -1.),
         LineDirection::Horizontal(Left) => Vec2::new(-1., 0.),
         LineDirection::Vertical(Bottom) => Vec2::new(0., 1.),
+
+        // local patch: in `-webkit-linear-gradient()` and `-moz-linear-gradient()`,
+        // 0deg points toward the right and positive angles go counterclockwise.
+        LineDirection::Angle(angle) if compat_mode != GradientCompatMode::Modern => {
+            let radians = angle.radians();
+            Vec2::new(radians.cos(), -radians.sin())
+        },
 
         LineDirection::Angle(angle) => {
             let radians = angle.radians();
@@ -150,6 +225,14 @@ pub(super) fn build_linear(
         },
     };
 
+    // local patch: and a side or a corner is where the line starts, not where it goes;
+    // no direction at all is `top` there. Upstream drew every such gradient backwards.
+    let direction = match line_direction {
+        LineDirection::Angle(_) => direction,
+        _ if compat_mode == GradientCompatMode::Modern => direction,
+        _ => -direction,
+    };
+
     // This formula is given as `abs(W * sin(A)) + abs(H * cos(A))` in a note in the spec, under
     // https://drafts.csswg.org/css-images-3/#linear-gradient-syntax
     //
@@ -170,37 +253,16 @@ pub(super) fn build_linear(
     let center = (gradient_box / 2.).to_vector().to_point();
     let start_point = center - half_gradient_line;
     let end_point = center + half_gradient_line;
-
-    let extend_mode = if flags.contains(GradientFlags::REPEATING) {
-        wr::ExtendMode::Repeat
-    } else {
-        wr::ExtendMode::Clamp
-    };
-
-    let mut color_stops =
-        gradient_items_to_color_stops(style, items, Au::from_f32_px(gradient_line_length));
-    let stops = create_webrender_stops(&mut color_stops, color_interpolation_method, extend_mode);
-
-    WebRenderGradient::Linear(builder.wr().create_gradient(
-        start_point,
-        end_point,
-        stops,
-        extend_mode,
-    ))
+    (start_point, end_point, gradient_line_length)
 }
 
-/// <https://drafts.csswg.org/css-images-3/#radial-gradients>
-#[expect(clippy::too_many_arguments)]
-pub(super) fn build_radial(
-    style: &ComputedValues,
-    items: &[GradientItem<Color, LengthPercentage>],
+/// A radial gradient's center and radii in its box (local patch: out of
+/// [`build_radial`], for [`plain`] too).
+fn radial_shape(
     shape: &EndingShape,
     center: &Position,
-    color_interpolation_method: &ColorInterpolationMethod,
-    flags: GradientFlags,
     gradient_box: Size2D<f32, LayoutPixel>,
-    builder: &mut super::DisplayListBuilder,
-) -> WebRenderGradient {
+) -> (units::LayoutPoint, units::LayoutSize) {
     let center = units::LayoutPoint::new(
         center
             .horizontal
@@ -272,27 +334,7 @@ pub(super) fn build_radial(
         units::LayoutVector2D::new(select(left, right), select(top, bottom))
     }
 
-    // “The gradient line’s starting point is at the center of the gradient,
-    //  and it extends toward the right, with the ending point on the point
-    //  where the gradient line intersects the ending shape.”
-    let gradient_line_length = radii.width;
-
-    let extend_mode = if flags.contains(GradientFlags::REPEATING) {
-        wr::ExtendMode::Repeat
-    } else {
-        wr::ExtendMode::Clamp
-    };
-
-    let mut color_stops =
-        gradient_items_to_color_stops(style, items, Au::from_f32_px(gradient_line_length));
-    let stops = create_webrender_stops(&mut color_stops, color_interpolation_method, extend_mode);
-
-    WebRenderGradient::Radial(builder.wr().create_radial_gradient(
-        center,
-        radii,
-        stops,
-        extend_mode,
-    ))
+    (center, radii)
 }
 
 /// <https://drafts.csswg.org/css-images-4/#conic-gradients>
@@ -610,4 +652,240 @@ fn interpolate_gradient_stop_colors(
     }
 
     output
+}
+
+/// local patch: a gradient flattened to its shape and stops, for where
+/// WebRender takes no gradient: text painted with `background-clip: text`
+/// (sampled with [`Plain::color_at`]) and gradient `mask-image`s (drawn as an
+/// SVG, [`Plain::svg_data_url`]). Conic gradients are left out.
+pub(super) struct Plain {
+    shape: PlainShape,
+    stops: Vec<wr::GradientStop>,
+    repeat: bool,
+    /// The box the shape is in.
+    size: Size2D<f32, LayoutPixel>,
+}
+
+enum PlainShape {
+    Linear {
+        start: units::LayoutPoint,
+        end: units::LayoutPoint,
+    },
+    Radial {
+        center: units::LayoutPoint,
+        radii: units::LayoutSize,
+    },
+}
+
+pub(super) fn plain(
+    style: &ComputedValues,
+    gradient: &Gradient,
+    size: Size2D<f32, LayoutPixel>,
+) -> Option<Plain> {
+    let (shape, items, method, flags, line_length) = match gradient {
+        Gradient::Linear {
+            items,
+            direction,
+            color_interpolation_method,
+            flags,
+            compat_mode,
+        } => {
+            let (start, end, length) = linear_line(direction, *compat_mode, size);
+            (
+                PlainShape::Linear { start, end },
+                items,
+                color_interpolation_method,
+                *flags,
+                length,
+            )
+        },
+        Gradient::Radial {
+            shape,
+            position,
+            color_interpolation_method,
+            items,
+            flags,
+            ..
+        } => {
+            let (center, radii) = radial_shape(shape, position, size);
+            if radii.width <= 0. || radii.height <= 0. {
+                return None;
+            }
+            (
+                PlainShape::Radial { center, radii },
+                items,
+                color_interpolation_method,
+                *flags,
+                radii.width,
+            )
+        },
+        Gradient::Conic { .. } => return None,
+    };
+    let repeat = flags.contains(GradientFlags::REPEATING);
+    let extend = if repeat {
+        ExtendMode::Repeat
+    } else {
+        ExtendMode::Clamp
+    };
+    let mut color_stops = gradient_items_to_color_stops(style, items, Au::from_f32_px(line_length));
+    if color_stops.is_empty() {
+        return None;
+    }
+    let stops = create_webrender_stops(&mut color_stops, method, extend);
+    Some(Plain {
+        shape,
+        stops,
+        repeat,
+        size,
+    })
+}
+
+impl Plain {
+    /// Where `point` (in the gradient's box) is along the gradient: 0 at its
+    /// start, 1 at its end.
+    fn position(&self, point: units::LayoutPoint) -> f32 {
+        match self.shape {
+            PlainShape::Linear { start, end } => {
+                let line = end - start;
+                let length = line.square_length();
+                if length <= 0. {
+                    return 0.;
+                }
+                (point - start).dot(line) / length
+            },
+            PlainShape::Radial { center, radii } => {
+                let d = point - center;
+                ((d.x / radii.width).powi(2) + (d.y / radii.height).powi(2)).sqrt()
+            },
+        }
+    }
+
+    /// The gradient's color, when it is the same all over (`#000 0 0`, as
+    /// masks write a full box).
+    pub(super) fn one_color(&self) -> Option<wr::ColorF> {
+        let first = self.stops.first()?.color;
+        self.stops
+            .iter()
+            .all(|stop| stop.color == first)
+            .then_some(first)
+    }
+
+    /// The gradient's color at `point`, in its box.
+    pub(super) fn color_at(&self, point: units::LayoutPoint) -> wr::ColorF {
+        let (first, last) = (self.stops[0], self.stops[self.stops.len() - 1]);
+        let mut t = self.position(point);
+        if self.repeat && last.offset > first.offset {
+            t = first.offset + (t - first.offset).rem_euclid(last.offset - first.offset);
+        }
+        if t <= first.offset {
+            return first.color;
+        }
+        for pair in self.stops.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if t <= b.offset {
+                let f = if b.offset > a.offset {
+                    (t - a.offset) / (b.offset - a.offset)
+                } else {
+                    1.
+                };
+                // Premultiplied, as gradients are drawn.
+                let alpha = a.color.a + (b.color.a - a.color.a) * f;
+                let mix = |x: f32, y: f32| {
+                    let v = x * a.color.a + (y * b.color.a - x * a.color.a) * f;
+                    if alpha > 0. { v / alpha } else { 0. }
+                };
+                return wr::ColorF::new(
+                    mix(a.color.r, b.color.r),
+                    mix(a.color.g, b.color.g),
+                    mix(a.color.b, b.color.b),
+                    alpha,
+                );
+            }
+        }
+        last.color
+    }
+
+    /// The gradient as an SVG image of 100×100 that the mask stretches over
+    /// its box: the same address for any size when the gradient is in
+    /// percentages, so a resize draws no new image.
+    pub(super) fn svg_data_url(&self) -> Option<String> {
+        let (w, h) = (self.size.width, self.size.height);
+        if w <= 0. || h <= 0. {
+            return None;
+        }
+        let (sx, sy) = (100. / w, 100. / h);
+        let (first, last) = (self.stops[0].offset, self.stops[self.stops.len() - 1].offset);
+        let span = last - first;
+        // SVG stops go from 0 to 1: the gradient's line is cut to its first
+        // and last stop.
+        let offset = |o: f32| {
+            if span > 0. {
+                ((o - first) / span).clamp(0., 1.)
+            } else {
+                0.
+            }
+        };
+        let spread = if self.repeat { "repeat" } else { "pad" };
+        let geometry = match self.shape {
+            PlainShape::Linear { start, end } => {
+                // The line in the 100×100 square: its points move with the
+                // squeeze, and its direction against it, so the stripes stay
+                // at right angles to the line on the page.
+                let e = end - start;
+                let len2 = e.square_length();
+                if len2 <= 0. {
+                    return None;
+                }
+                let g = units::LayoutVector2D::new(e.x / sx / len2, e.y / sy / len2);
+                let g2 = g.square_length();
+                if g2 <= 0. {
+                    return None;
+                }
+                let p0 = units::LayoutPoint::new(start.x * sx, start.y * sy);
+                let along = g / g2;
+                let p1 = p0 + along * first;
+                let p2 = p0 + along * last.max(first + 1e-4);
+                format!(
+                    "<linearGradient id='g' gradientUnits='userSpaceOnUse' spreadMethod='{spread}' x1='{:.3}' y1='{:.3}' x2='{:.3}' y2='{:.3}'>",
+                    p1.x, p1.y, p2.x, p2.y
+                )
+            },
+            PlainShape::Radial { center, radii } => {
+                // Its stops start at the center: past 1 the radii grow.
+                let scale = last.max(1e-4);
+                format!(
+                    "<radialGradient id='g' gradientUnits='userSpaceOnUse' spreadMethod='{spread}' cx='0' cy='0' r='1' gradientTransform='matrix({:.3} 0 0 {:.3} {:.3} {:.3})'>",
+                    radii.width * sx * scale,
+                    radii.height * sy * scale,
+                    center.x * sx,
+                    center.y * sy
+                )
+            },
+        };
+        let radial = matches!(self.shape, PlainShape::Radial { .. });
+        let mut stops = String::new();
+        for stop in &self.stops {
+            let o = if radial {
+                (stop.offset / last.max(1e-4)).clamp(0., 1.)
+            } else {
+                offset(stop.offset)
+            };
+            let c = stop.color;
+            stops.push_str(&format!(
+                "<stop offset='{o:.4}' stop-color='rgb({},{},{})' stop-opacity='{:.3}'/>",
+                (c.r * 255.).round(),
+                (c.g * 255.).round(),
+                (c.b * 255.).round(),
+                c.a
+            ));
+        }
+        let tag = if radial { "radialGradient" } else { "linearGradient" };
+        let svg = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100' viewBox='0 0 100 100' preserveAspectRatio='none'><defs>{geometry}{stops}</{tag}></defs><rect width='100' height='100' fill='url(%23g)'/></svg>"
+        );
+        Some(format!(
+            "data:image/svg+xml,{}",
+            svg.replace('<', "%3C").replace('>', "%3E").replace(' ', "%20")
+        ))
+    }
 }

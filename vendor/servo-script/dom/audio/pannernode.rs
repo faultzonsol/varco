@@ -147,7 +147,7 @@ impl PannerNodeMethods<crate::DomTypeHolder> for PannerNode {
             AudioNodeType::PannerNode,
             ParamType::Position(ParamDir::X),
             AutomationRate::A_rate,
-            options.position_x, // default value
+            options.position_x, // value
             f32::MIN,           // min value
             f32::MAX,           // max value
         );
@@ -160,7 +160,7 @@ impl PannerNodeMethods<crate::DomTypeHolder> for PannerNode {
             AudioNodeType::PannerNode,
             ParamType::Position(ParamDir::Y),
             AutomationRate::A_rate,
-            options.position_y, // default value
+            options.position_y, // value
             f32::MIN,           // min value
             f32::MAX,           // max value
         );
@@ -173,7 +173,7 @@ impl PannerNodeMethods<crate::DomTypeHolder> for PannerNode {
             AudioNodeType::PannerNode,
             ParamType::Position(ParamDir::Z),
             AutomationRate::A_rate,
-            options.position_z, // default value
+            options.position_z, // value
             f32::MIN,           // min value
             f32::MAX,           // max value
         );
@@ -186,7 +186,7 @@ impl PannerNodeMethods<crate::DomTypeHolder> for PannerNode {
             AudioNodeType::PannerNode,
             ParamType::Orientation(ParamDir::X),
             AutomationRate::A_rate,
-            options.orientation_x, // default value
+            options.orientation_x, // value
             f32::MIN,              // min value
             f32::MAX,              // max value
         );
@@ -199,7 +199,7 @@ impl PannerNodeMethods<crate::DomTypeHolder> for PannerNode {
             AudioNodeType::PannerNode,
             ParamType::Orientation(ParamDir::Y),
             AutomationRate::A_rate,
-            options.orientation_y, // default value
+            options.orientation_y, // value
             f32::MIN,              // min value
             f32::MAX,              // max value
         );
@@ -212,7 +212,7 @@ impl PannerNodeMethods<crate::DomTypeHolder> for PannerNode {
             AudioNodeType::PannerNode,
             ParamType::Orientation(ParamDir::Z),
             AutomationRate::A_rate,
-            options.orientation_z, // default value
+            options.orientation_z, // value
             f32::MIN,              // min value
             f32::MAX,              // max value
         );

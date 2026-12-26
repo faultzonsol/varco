@@ -427,7 +427,10 @@ void main() {
     vec4 output_color = pattern_fragment(base_color);
 
     if (v_flags_is_mask != 0) {
-        output_color = output_color.rrrr;
+        // local patch: coverage from alpha, not red. Rectangle and rounded
+        // clips are white (r == a); an image mask (CSS mask-image, a black
+        // SVG icon) has its coverage in alpha only.
+        output_color = output_color.aaaa;
     }
 
     oFragColor = output_color;

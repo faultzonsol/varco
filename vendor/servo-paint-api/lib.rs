@@ -29,7 +29,7 @@ pub mod viewport_description;
 use std::sync::{Arc, Mutex};
 
 use bitflags::bitflags;
-use display_list::PaintDisplayListInfo;
+use display_list::{Moves, PaintDisplayListInfo};
 use embedder_traits::ScreenGeometry;
 use euclid::default::Size2D as UntypedSize2D;
 use profile_traits::mem::{OpaqueSender, ReportsChan};
@@ -135,6 +135,9 @@ pub enum PaintMessage {
         /// A [`GenericReceiver`] used to send the serialized  version of `DisplayListPayload.
         display_list_data_receiver: GenericReceiver<SerializableDisplayListPayload>,
     },
+    /// local patch: what moved in a page since its last display list,
+    /// which is still good for everything else.
+    MoveInDisplayList(WebViewId, PipelineId, Moves),
     /// Ask the renderer to generate a frame for the current set of display lists
     /// from the given `PainterId`s that have been sent to the renderer.
     GenerateFrame(Vec<PainterId>),
@@ -358,6 +361,16 @@ impl CrossProcessPaintApi {
 
         if let Err(error) = display_list_data_sender.send(display_list_data) {
             warn!("Error sending display list: {error}");
+        }
+    }
+
+    /// local patch: see [`PaintMessage::MoveInDisplayList`].
+    pub fn send_moves(&self, webview_id: WebViewId, pipeline_id: PipelineId, moves: Moves) {
+        if let Err(error) = self
+            .0
+            .send(PaintMessage::MoveInDisplayList(webview_id, pipeline_id, moves))
+        {
+            warn!("Error sending what moved: {error}");
         }
     }
 

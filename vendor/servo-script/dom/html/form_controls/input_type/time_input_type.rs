@@ -7,18 +7,30 @@ use time::{OffsetDateTime, Time};
 
 use crate::dom::bindings::str::{DOMString, FromInputValueString, ToInputValueString};
 use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
-use crate::dom::html::form_controls::input_type::SpecificInputType;
+use crate::dom::event::Event;
+use crate::dom::html::form_controls::input_type::datetime_widget::DateTimeWidget;
 use crate::dom::html::form_controls::input_type::text_input_widget::TextInputWidget;
+use crate::dom::html::form_controls::input_type::{SpecificInputType, ValueChangeEvents};
 
-#[derive(Default, JSTraceable, MallocSizeOf, PartialEq)]
+/// local patch: made of parts, as in other browsers (datetime_widget.rs); a text field
+/// upstream.
+#[derive(JSTraceable, MallocSizeOf, PartialEq)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 pub(crate) struct TimeInputType {
-    text_input_widget: DomRefCell<TextInputWidget>,
+    widget: DateTimeWidget,
+}
+
+impl Default for TimeInputType {
+    fn default() -> Self {
+        Self {
+            widget: DateTimeWidget::new(false, true),
+        }
+    }
 }
 
 impl SpecificInputType for TimeInputType {
     fn text_input_widget(&self) -> Option<&DomRefCell<TextInputWidget>> {
-        Some(&self.text_input_widget)
+        None
     }
 
     fn sanitize_value(&self, _input: &HTMLInputElement, value: &mut DOMString) {
@@ -64,15 +76,24 @@ impl SpecificInputType for TimeInputType {
         !value.str().is_valid_time_string()
     }
 
-    fn update_shadow_tree(&self, cx: &mut JSContext, input: &HTMLInputElement) {
-        self.text_input_widget
-            .borrow()
-            .update_shadow_tree(cx, input)
+    fn date_time_widget(&self) -> Option<&DateTimeWidget> {
+        Some(&self.widget)
     }
 
-    fn update_placeholder_contents(&self, cx: &mut JSContext, input: &HTMLInputElement) {
-        self.text_input_widget
-            .borrow()
-            .update_placeholder_contents(cx, input)
+    fn update_shadow_tree(&self, cx: &mut JSContext, input: &HTMLInputElement) {
+        self.widget.update_shadow_tree(cx, input)
+    }
+
+    fn show_the_picker_if_applicable(&self, cx: &mut JSContext, input: &HTMLInputElement) {
+        self.widget.show_picker(cx, input)
+    }
+
+    fn handle_event(
+        &self,
+        cx: &mut JSContext,
+        input: &HTMLInputElement,
+        event: &Event,
+    ) -> ValueChangeEvents {
+        self.widget.handle_event(cx, input, event)
     }
 }

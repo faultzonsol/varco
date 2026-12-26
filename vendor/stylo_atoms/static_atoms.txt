@@ -44,6 +44,8 @@ click
 close
 closing
 color
+color-gamut
+color-index
 command
 complete
 compositionend
@@ -61,7 +63,9 @@ device-height
 device-pixel-ratio
 device-width
 dir
+display-mode
 durationchange
+dynamic-range
 email
 embed
 emptied
@@ -75,6 +79,7 @@ fetch
 file
 fill
 fill-opacity
+forced-colors
 foreignObject
 formdata
 frame
@@ -83,6 +88,7 @@ fullscreenchange
 fullscreenerror
 g
 gattserverdisconnected
+grid
 hairline
 hashchange
 height
@@ -98,6 +104,7 @@ inline-size
 input
 inputsourceschange
 invalid
+inverted-colors
 keydown
 keypress
 kind
@@ -111,9 +118,9 @@ loadstart
 ltr
 match-element
 message
-message
 messageerror
 meter
+monochrome
 monospace
 month
 mousedown
@@ -165,6 +172,7 @@ safe-area-inset-top
 sans-serif
 scan
 screen
+scripting
 scroll-position
 scrollbar-inline-size
 search
@@ -207,9 +215,11 @@ tspan
 uncapturederror
 unhandledrejection
 unload
+update
 url
 use
 video
+video-dynamic-range
 visibilitychange
 volumechange
 waiting

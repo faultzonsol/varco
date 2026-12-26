@@ -22,7 +22,7 @@ pub(crate) struct CanvasStoreSizesPerType {
 // This defines required methods for a DrawTarget. The prototypes are derived from the now-removed
 // Azure backend's methods.
 pub(crate) trait GenericDrawTarget {
-    type SourceSurface;
+    type SourceSurface: Clone;
 
     fn new(size: Size2D<u32>) -> Self;
     fn create_similar_draw_target(&self, size: &Size2D<i32>) -> Self;
@@ -49,9 +49,9 @@ pub(crate) trait GenericDrawTarget {
         transform: Transform2D<f64>,
     );
     fn draw_surface_with_shadow(
-        &self,
+        &mut self,
         surface: Self::SourceSurface,
-        dest: &Point2D<f32>,
+        dest: &Point2D<f64>,
         shadow_options: ShadowOptions,
         composition_options: CompositionOptions,
     );
@@ -110,6 +110,10 @@ pub(crate) trait GenericDrawTarget {
         &mut self,
     ) -> (ImageDescriptor, SerializableImageData);
     fn snapshot(&mut self) -> Snapshot;
+    /// local patch: a part of the picture, without a copy of all of it.
+    fn snapshot_rect(&mut self, rect: Rect<u32>) -> Snapshot {
+        self.snapshot().get_rect(rect)
+    }
 }
 
 /// A version of the `Into<T>` trait from the standard library that can be used

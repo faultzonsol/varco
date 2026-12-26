@@ -13,9 +13,11 @@ use layout_api::LayoutDamage;
 use malloc_size_of_derive::MallocSizeOf;
 use servo_arc::Arc as ServoArc;
 use style::computed_values::position::T as Position;
-use style::logical_geometry::WritingMode;
+use style::logical_geometry::{LogicalAxis, WritingMode};
 use style::properties::ComputedValues;
+use style::Zero;
 use style::values::specified::align::AlignFlags;
+use style::values::specified::box_::Contain;
 use style_traits::CSSPixel;
 
 use crate::containing_block::{
@@ -27,11 +29,14 @@ use crate::flow::CollapsibleWithParentStartMargin;
 use crate::formatting_contexts::Baselines;
 use crate::fragment_tree::{
     BaseFragmentInfo, BoxFragment, CollapsedBlockMargins, Fragment, FragmentChildren,
-    FragmentStatus, SpecificLayoutInfo, WithLogicalRect,
+    FragmentFlags, FragmentStatus, SpecificLayoutInfo, WithLogicalRect,
 };
 use crate::geom::{LogicalRect, LogicalSides1D};
 use crate::positioned::{PositioningContext, relative_adjustement};
-use crate::sizing::{ComputeInlineContentSizes, InlineContentSizesResult, SizeConstraint};
+use crate::sizing::{
+    ComputeInlineContentSizes, ContentSizes, InlineContentSizesResult, LazySize, SizeConstraint,
+};
+use crate::style_ext::{Clamp, ComputedValuesExt};
 use crate::traversal::ElementDamageSet;
 
 /// A box tree node that handles containing information about style and the original DOM
@@ -102,6 +107,19 @@ impl LayoutBoxBase {
         constraint_space: &ConstraintSpace,
         layout_box: &impl ComputeInlineContentSizes,
     ) -> InlineContentSizesResult {
+        // local patch: <https://drafts.csswg.org/css-contain/#containment-inline-size>
+        // The intrinsic inline sizes are those of the box with nothing in it.
+        if self
+            .style
+            .containment(self.base_fragment_info.flags)
+            .intersects(Contain::INLINE_SIZE)
+        {
+            return InlineContentSizesResult {
+                sizes: ContentSizes::zero(),
+                depends_on_block_constraints: false,
+            };
+        }
+
         let mut cache = self.cached_inline_content_size.borrow_mut();
         if let Some(cached_inline_content_size) = cache.as_ref() {
             let (previous_cb_maybe_quirky_block_size, had_quirky_block_size, result) =
@@ -115,14 +133,62 @@ impl LayoutBoxBase {
             // TODO: Should we keep multiple caches for various block sizes?
         }
 
-        let result =
+        let mut result =
             layout_box.compute_inline_content_sizes_with_fixup(layout_context, constraint_space);
+        self.transfer_block_size(constraint_space, &mut result);
         *cache = Some(Box::new((
             constraint_space.maybe_quirky_block_size,
             constraint_space.has_quirky_block_size,
             result,
         )));
         result
+    }
+
+    /// local patch: <https://drafts.csswg.org/css-sizing-4/#aspect-ratio>
+    /// The intrinsic inline sizes of a box with an `aspect-ratio` come from
+    /// its block size (`height: 40px; aspect-ratio: 1` is 40px wide). Those of
+    /// what is replaced already do.
+    fn transfer_block_size(
+        &self,
+        constraint_space: &ConstraintSpace,
+        result: &mut InlineContentSizesResult,
+    ) {
+        let flags = self.base_fragment_info.flags;
+        let Some(ratio) = constraint_space.preferred_aspect_ratio else {
+            return;
+        };
+        if flags.contains(FragmentFlags::IS_REPLACED) || constraint_space.has_quirky_block_size.0 {
+            return;
+        }
+        result.depends_on_block_constraints = true;
+
+        let inline_size = |block_size| ratio.compute_dependent_size(LogicalAxis::Inline, block_size);
+        let sizes = &mut result.sizes;
+        match constraint_space.maybe_quirky_block_size {
+            SizeConstraint::Definite(block_size) => {
+                // <https://drafts.csswg.org/css-sizing-4/#aspect-ratio-minimum>
+                let is_scroll_container = self.style.establishes_scroll_container(flags);
+                let has_automatic_minimum = !is_scroll_container &&
+                    self.style
+                        .min_box_size(self.style.writing_mode)
+                        .inline
+                        .is_initial();
+                let minimum = match has_automatic_minimum {
+                    true => sizes.min_content,
+                    false => Au::zero(),
+                };
+                *sizes = inline_size(block_size).max(minimum).into();
+            },
+            SizeConstraint::MinMax(min, max) => {
+                let min = match min > Au::zero() {
+                    true => inline_size(min),
+                    false => Au::zero(),
+                };
+                let max = max.map(inline_size);
+                sizes.min_content = sizes.min_content.clamp_between_extremums(min, max);
+                sizes.max_content = sizes.max_content.clamp_between_extremums(min, max);
+            },
+        }
     }
 
     pub(crate) fn fragments(&self) -> AtomicRef<'_, Vec<Fragment>> {
@@ -137,6 +203,11 @@ impl LayoutBoxBase {
         *self.fragments.borrow_mut() = vec![fragment];
     }
 
+    /// local patch: a box cut in columns has a fragment in each.
+    pub(crate) fn set_fragments(&self, fragments: Vec<Fragment>) {
+        *self.fragments.borrow_mut() = fragments;
+    }
+
     pub(crate) fn clear_fragments(&self) {
         self.fragments.borrow_mut().clear();
     }
@@ -145,6 +216,14 @@ impl LayoutBoxBase {
     /// used for layout queries and fragment caches are used for incremental layout.
     pub(crate) fn clear_fragments_and_dirty_fragment_cache(&self) {
         self.clear_fragments();
+        self.cached_layout_result_dirty
+            .store(true, Ordering::Relaxed);
+    }
+
+    /// local patch: the grid this box is a subgrid of gave it other
+    /// tracks: nothing measured or laid out with the old ones is good.
+    pub(crate) fn clear_caches_for_subgrid(&self) {
+        *self.cached_inline_content_size.borrow_mut() = None;
         self.cached_layout_result_dirty
             .store(true, Ordering::Relaxed);
     }
@@ -234,6 +313,7 @@ impl LayoutBoxBase {
         &self,
         positioning_context: &mut PositioningContext,
         containing_block_for_children: &ContainingBlock<'_>,
+        lazy_block_size: &LazySize,
     ) -> Result<IndependentFormattingContextLayoutResult, Option<Au>> {
         if self.cached_layout_result_dirty.load(Ordering::Relaxed) {
             return Err(None);
@@ -251,7 +331,8 @@ impl LayoutBoxBase {
         if !cache.applicable_for_block_size(
             containing_block_for_children.maybe_quirky_block_size(),
             containing_block_for_children.size.has_quirky_block_size,
-        ) {
+        ) || !cache.applicable_for_given_block_size(lazy_block_size.given())
+        {
             return Err(cache.content_block_size_under_default_constraint);
         }
 
@@ -265,6 +346,7 @@ impl LayoutBoxBase {
         child_positioning_context: &PositioningContext,
         content_block_size_under_default_constraint: Option<Au>,
         result: &IndependentFormattingContextLayoutResult,
+        lazy_block_size: &LazySize,
     ) {
         self.cached_layout_result_dirty
             .store(false, Ordering::Relaxed);
@@ -273,8 +355,11 @@ impl LayoutBoxBase {
             positioning_context: child_positioning_context.clone(),
             containing_block_for_children_size: containing_block_for_children.size.clone(),
             content_block_size_under_default_constraint,
+            given_block_size: lazy_block_size.given(),
+            used_block_size: lazy_block_size.resolve(|| result.content_block_size),
         };
         if content_block_size_under_default_constraint.is_none() &&
+            (lazy_block_size.given().is_none() || !result.depends_on_block_constraints) &&
             result_and_inputs.applicable_for_block_size(
                 SizeConstraint::default(),
                 HasQuirkyBlockSize::default(),
@@ -328,7 +413,12 @@ impl LayoutBoxBase {
         }
         // FIXME: this uses interior mutability through an `Arc` and modifies data
         // shared with the cache. Multiple cache hits probably overwrite each other here.
-        fragment.base.set_rect_origin(physical_origin);
+        if fragment.base.rect().origin != physical_origin {
+            fragment.base.set_rect_origin(physical_origin);
+            // local patch: its scrollable overflow was where the box was before. What
+            // came after something that got shorter kept its scroller as long as it had been.
+            fragment.clear_scrollable_overflow();
+        }
 
         Some(WithLogicalRect::new(fragment, logical_rect))
     }
@@ -452,9 +542,26 @@ pub(crate) struct IndependentFormattingContextLayoutResultAndInputs {
     /// direct output either. Also note it's not necessarily computed from
     /// the current inputs, can be reused from previous compatible ones.
     content_block_size_under_default_constraint: Option<Au>,
+
+    /// local patch: the block size the box was given from outside
+    /// ([`LazySize::given`]). Upstream left it out: a flex item that grows
+    /// kept the layout made to measure its contents, so nothing in it was
+    /// centered or grew (`min-height: 100vh` on the container).
+    given_block_size: Option<Au>,
+
+    /// local patch: the block size the box had in the end.
+    used_block_size: Au,
 }
 
 impl IndependentFormattingContextLayoutResultAndInputs {
+    fn applicable_for_given_block_size(&self, given: Option<Au>) -> bool {
+        !self.result.depends_on_block_constraints ||
+            match given {
+                Some(given) => self.used_block_size == given,
+                None => self.given_block_size.is_none(),
+            }
+    }
+
     #[inline]
     fn applicable_for_inline_size(&self, inline_size: Au) -> bool {
         self.containing_block_for_children_size.inline_size == inline_size

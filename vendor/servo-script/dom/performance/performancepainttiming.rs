@@ -74,10 +74,16 @@ impl PerformancePaintTimingMethods<crate::DomTypeHolder> for PerformancePaintTim
 
     /// <https://www.w3.org/TR/paint-timing/#dom-painttimingmixin-presentationtime>
     fn GetPresentationTime(&self, cx: &mut JSContext) -> Option<DOMHighResTimeStamp> {
-        Some(
-            self.global()
-                .performance(cx)
-                .maybe_to_dom_high_res_time_stamp(self.paint_timing_info.presentation_time()),
-        )
+        // local patch: null, not 0, when it is not known.
+        let time = self.paint_timing_info.presentation_time()?;
+        Some(self.global().performance(cx).to_dom_high_res_time_stamp(time))
+    }
+
+    /// <https://w3c.github.io/paint-timing/#dom-painttimingmixin-rendertime>
+    /// local patch.
+    fn RenderTime(&self, cx: &mut JSContext) -> DOMHighResTimeStamp {
+        self.global()
+            .performance(cx)
+            .to_dom_high_res_time_stamp(self.paint_timing_info.default_paint_timestamp())
     }
 }

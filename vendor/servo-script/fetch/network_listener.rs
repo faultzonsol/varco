@@ -24,6 +24,11 @@ use crate::tasks::task_source::SendableTaskSource;
 
 pub(crate) trait ResourceTimingListener {
     fn resource_timing_information(&self) -> (InitiatorType, ServoUrl);
+
+    /// local patch: whether the page is not drawn before this has come.
+    fn is_render_blocking(&self) -> bool {
+        false
+    }
 }
 
 pub(crate) fn submit_timing<T: ResourceTimingListener>(
@@ -63,13 +68,12 @@ pub(crate) fn submit_timing<T: ResourceTimingListener>(
         return;
     }
 
+    // local patch: "other" is an initiator type as any (a worker's script); the
+    // listeners of what a page must not hear of do not submit.
     let (initiator_type, url) = listener.resource_timing_information();
-    if initiator_type == InitiatorType::Other {
-        warn!("Ignoring InitiatorType::Other resource {:?}", url);
-        return;
-    }
-
-    submit_timing_data(cx, global, url, initiator_type, resource_timing);
+    let mut resource_timing = resource_timing.clone();
+    resource_timing.render_blocking = listener.is_render_blocking();
+    submit_timing_data(cx, global, url, initiator_type, &resource_timing);
 }
 
 pub(crate) fn submit_timing_data(
@@ -79,6 +83,11 @@ pub(crate) fn submit_timing_data(
     initiator_type: InitiatorType,
     resource_timing: &ResourceFetchTiming,
 ) {
+    // local patch, <https://fetch.spec.whatwg.org/#fetch-finale>:
+    // > If fetchParams's request's URL's scheme is not an HTTP(S) scheme, then return.
+    if !matches!(url.scheme(), "http" | "https") {
+        return;
+    }
     let performance_entry =
         PerformanceResourceTiming::new(cx, global, url, initiator_type, resource_timing);
     global

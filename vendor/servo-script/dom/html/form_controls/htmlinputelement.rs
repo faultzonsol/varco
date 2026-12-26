@@ -21,6 +21,7 @@ use js::rust::wrappers2::{
     NewDateObject, NewUCRegExpObject, ObjectIsDate, ObjectIsRegExp,
 };
 use js::rust::{HandleObject, MutableHandleObject, MutableHandleValue};
+use keyboard_types::Modifiers;
 use num_traits::ToPrimitive;
 use script_bindings::cell::{DomRefCell, Ref};
 use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethods;
@@ -61,11 +62,14 @@ use crate::dom::event::event::{EventBubbles, EventCancelable, EventComposed};
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::filelist::FileList;
 use crate::dom::filesystementry::FileSystemEntry;
-use crate::dom::html::form_controls::input_type::radio_input_type::perform_radio_group_validation;
+use crate::dom::html::form_controls::input_type::datetime_widget::DateTimeWidget;
+use crate::dom::html::form_controls::input_type::radio_input_type::{
+    perform_radio_group_validation, usable_radios_of_group,
+};
 use crate::dom::html::form_controls::input_type::{
     InputActivationType, InputType, ValueChangeEvents,
 };
-use crate::dom::html::form_controls::text_control::TextControlElement;
+use crate::dom::html::form_controls::text_control::{TextControlElement, fire_input_event};
 use crate::dom::html::form_controls::text_input::{KeyReaction, Lines, TextInput};
 use crate::dom::html::htmldatalistelement::HTMLDataListElement;
 use crate::dom::html::htmlelement::HTMLElement;
@@ -74,6 +78,7 @@ use crate::dom::html::htmlformelement::{
 };
 use crate::dom::input_type::radio_input_type::radio_group_iter_unrooted;
 use crate::dom::iterators::ShadowIncluding;
+use crate::dom::node::focus::FocusTrigger;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{
     BindContext, CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext,
@@ -668,6 +673,13 @@ impl HTMLInputElement {
         }
     }
 
+    /// local patch: whether `value` is some steps away from the step base. 0.3 is on a
+    /// step of 0.1, though not as two f64: upstream it was stepped up to 0.3 again, and invalid.
+    fn is_on_step(&self, value: f64, step: f64) -> bool {
+        let steps = (value - self.step_base()) / step;
+        (steps - steps.round()).abs() < 1e-11 * steps.abs().max(1.0)
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#dom-input-stepup>
     ///
     /// <https://html.spec.whatwg.org/multipage/#dom-input-stepdown>
@@ -713,7 +725,6 @@ impl HTMLInputElement {
         let mut value: f64 = self
             .convert_string_to_number(&self.Value().str())
             .unwrap_or(0.0);
-
         // Step 6. Let valueBeforeStepping be value.
         let valueBeforeStepping = value;
 
@@ -721,7 +732,7 @@ impl HTMLInputElement {
         // then set value to the nearest value that, when subtracted from the step base, is an integral multiple
         // of the allowed value step, and that is less than value if the method invoked was the stepDown() method,
         // and more than value otherwise.
-        if (value - step_base) % allowed_value_step != 0.0 {
+        if !self.is_on_step(value, allowed_value_step) {
             value = match dir {
                 StepDirection::Down =>
                 // step down a fractional step to be on a step multiple
@@ -782,6 +793,9 @@ impl HTMLInputElement {
                 }
             },
         }
+
+        // local patch: 0.4, not 0.4000000000000001.
+        let value = format!("{value:.14e}").parse().unwrap_or(value);
 
         // Step 11. Let value as string be the result of running the algorithm to convert a number to a string,
         // as defined for the input element's type attribute's current state, on value.
@@ -860,7 +874,12 @@ impl HTMLInputElement {
     /// <https://html.spec.whatwg.org/multipage/#suffering-from-bad-input>
     fn suffers_from_bad_input(&self, value: &DOMString) -> bool {
         if value.is_empty() {
-            return false;
+            // local patch: a date typed in part.
+            return self
+                .input_type()
+                .as_specific()
+                .date_time_widget()
+                .is_some_and(DateTimeWidget::is_incomplete);
         }
 
         self.input_type()
@@ -945,8 +964,7 @@ impl HTMLInputElement {
             // TODO: Spec has some issues here, see https://github.com/whatwg/html/issues/5207.
             // Chrome and Firefox parse values as decimals to get exact results,
             // we probably should too.
-            let diff = (self.step_base() - value_as_number) % step / value_as_number;
-            if diff.abs() > 1e-12 {
+            if !self.is_on_step(value_as_number, step) {
                 failed_flags.insert(ValidationFlags::STEP_MISMATCH);
             }
         }
@@ -1062,6 +1080,11 @@ impl HTMLInputElement {
                     }
                 }
 
+                // local patch
+                if let Some(widget) = self.input_type().as_specific().date_time_widget() {
+                    widget.value_was_set();
+                }
+
                 // Additionally, update the placeholder shown state in another
                 // scope to prevent the borrow checker issue. This is normally
                 // being done in the attributed mutated.
@@ -1094,6 +1117,65 @@ impl HTMLInputElement {
     pub(crate) fn set_checked(&self, cx: &mut JSContext, checked: bool, changed_by_user: bool) {
         self.update_checkedness(cx, checked, true);
         self.value_changed(cx, changed_by_user);
+    }
+
+    /// Whether it is a field made of parts: a date, a time or both (local patch).
+    pub(crate) fn is_date_or_time(&self) -> bool {
+        self.input_type().as_specific().date_time_widget().is_some()
+    }
+
+    /// The person gave it `value` in one go (local patch): the events that tell it.
+    pub(crate) fn set_value_by_user(&self, cx: &mut JSContext, value: DOMString) -> ValueChangeEvents {
+        let before = self.Value();
+        let _ = self.set_value(cx, value, false);
+        self.set_user_validity(cx.no_gc(), true);
+        if self.Value() == before {
+            ValueChangeEvents::empty()
+        } else {
+            ValueChangeEvents::Input | ValueChangeEvents::Change
+        }
+    }
+
+    /// The person stepped the number with the field's arrows or the keyboard (local patch):
+    /// by 1 where the page takes any step.
+    pub(crate) fn step_by_user(&self, cx: &mut JSContext, is_up: bool) -> ValueChangeEvents {
+        let before = self.Value();
+        if self.allowed_value_step().is_none() {
+            let number = self.convert_string_to_number(&before.str()).unwrap_or(0.0);
+            let number = number + if is_up { 1.0 } else { -1.0 };
+            let number = number.min(self.maximum().unwrap_or(number));
+            let number = number.max(self.minimum().unwrap_or(number));
+            let _ = self.SetValueAsNumber(cx, number);
+        } else {
+            let direction = if is_up { StepDirection::Up } else { StepDirection::Down };
+            let _ = self.step_up_or_down(cx, 1, direction);
+        }
+        if self.Value() == before {
+            return ValueChangeEvents::empty();
+        }
+        self.set_user_validity(cx.no_gc(), true);
+        ValueChangeEvents::Input | ValueChangeEvents::Change
+    }
+
+    /// An arrow of the number field was held long enough for one more step (local patch).
+    pub(crate) fn repeat_number_arrow(&self, cx: &mut JSContext, press: u32) {
+        let events = match &*self.input_type() {
+            InputType::Number(number) => number.repeat(cx, self, press),
+            _ => return,
+        };
+        self.fire_value_change_events(cx, events);
+    }
+
+    /// The person chose a date or a time in the app's calendar (local patch).
+    pub(crate) fn date_picked(&self, cx: &mut JSContext, value: &str) {
+        if !self.is_mutable() {
+            return;
+        }
+        let events = match self.input_type().as_specific().date_time_widget() {
+            Some(widget) => widget.picked(cx, self, value),
+            None => return,
+        };
+        self.fire_value_change_events(cx, events);
     }
 
     pub(crate) fn set_internal_value(&self, value: DOMString) {
@@ -1274,13 +1356,15 @@ impl TextControlElement for HTMLInputElement {
     fn handle_key_reaction(&self, cx: &mut JSContext, action: KeyReaction) {
         match action {
             KeyReaction::TriggerDefaultAction => {
+                // local patch: Enter commits what was written, then submits.
+                self.commit_user_change(cx);
                 self.implicit_submission(cx);
             },
             KeyReaction::DispatchInput(text, input_type) => {
-                self.queue_input_event(text, input_type);
                 self.value_dirty.set(true);
                 self.handle_text_content_changed(cx);
                 self.maybe_update_shared_selection();
+                fire_input_event(cx, self.upcast(), text, input_type);
             },
             KeyReaction::RedrawSelection => {
                 self.maybe_update_shared_selection();
@@ -1365,9 +1449,11 @@ impl HTMLInputElementMethods<crate::DomTypeHolder> for HTMLInputElement {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-input-files>
-    fn SetFiles(&self, _cx: &mut JSContext, files: Option<&FileList>) {
+    fn SetFiles(&self, cx: &mut JSContext, files: Option<&FileList>) {
         if let Some(files) = files {
-            self.input_type().as_specific().set_files(files)
+            self.input_type().as_specific().set_files(files);
+            // local patch: the field shows the name of its new file.
+            self.value_changed(cx, false);
         }
     }
 
@@ -2203,6 +2289,10 @@ impl HTMLInputElement {
         self.text_input
             .safe_borrow_mut(cx.no_gc())
             .set_content(value);
+        // local patch
+        if let Some(widget) = self.input_type().as_specific().date_time_widget() {
+            widget.value_was_set();
+        }
 
         let input_type = &*self.input_type();
         if matches!(input_type, InputType::Radio(_) | InputType::Checkbox(_)) {
@@ -2290,7 +2380,7 @@ impl HTMLInputElement {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#implicit-submission>
-    fn implicit_submission(&self, cx: &mut JSContext) {
+    pub(crate) fn implicit_submission(&self, cx: &mut JSContext) {
         let doc = self.owner_document();
         let node = doc.upcast::<Node>();
         let owner = self.form_owner();
@@ -2308,11 +2398,10 @@ impl HTMLInputElement {
                     .as_maybe_activatable()
                     .is_some_and(|button| button.is_instance_activatable())
                 {
-                    // spec does not actually say to set the not trusted flag,
-                    // but we can get here from synthetic keydown events
+                    // local patch: only a key really pressed gets here.
                     button
                         .upcast::<Node>()
-                        .fire_synthetic_pointer_event_not_trusted(cx, atom!("click"));
+                        .fire_click_from_the_keyboard(cx, Modifiers::empty());
                 }
             },
             None => {
@@ -2379,7 +2468,7 @@ impl HTMLInputElement {
         self.update_user_valid_state(cx.no_gc());
     }
 
-    fn value_changed(&self, cx: &mut JSContext, changed_by_user: bool) {
+    pub(crate) fn value_changed(&self, cx: &mut JSContext, changed_by_user: bool) {
         self.changed_by_user_while_focused
             .set(changed_by_user && self.upcast::<Element>().focus_state());
         self.maybe_update_shared_selection();
@@ -2387,6 +2476,73 @@ impl HTMLInputElement {
         if self.upcast::<Node>().is_connected() {
             self.input_type().as_specific().update_shadow_tree(cx, self);
         }
+    }
+
+    /// The person is done with a value they changed: they left the field or pressed Enter.
+    ///
+    /// local patch: upstream told it on leaving only, and again each time the field
+    /// was left afterwards.
+    /// <https://html.spec.whatwg.org/multipage/#focus-update-steps> step 2.1
+    pub(crate) fn commit_user_change(&self, cx: &mut JSContext) {
+        if self.does_change_event_apply() &&
+            !self.has_defined_activation_behavior() &&
+            self.changed_by_user_while_focused.replace(false)
+        {
+            self.set_user_validity(cx.no_gc(), true);
+            self.fire_value_change_events(cx, ValueChangeEvents::Change);
+        }
+    }
+
+    /// An arrow key on a radio button: the next one of its group that can be used takes the
+    /// focus and the choice, going round at the ends.
+    ///
+    /// local patch: missing upstream, where the arrows scrolled the page.
+    pub(crate) fn move_in_radio_group(&self, cx: &mut JSContext, forward: bool) {
+        let usable = usable_radios_of_group(self);
+        let Some(here) = usable.iter().position(|radio| &**radio == self) else {
+            return;
+        };
+        let next = if forward {
+            (here + 1) % usable.len()
+        } else {
+            (here + usable.len() - 1) % usable.len()
+        };
+        if next == here {
+            return;
+        }
+        let node = usable[next].upcast::<Node>();
+        node.run_the_focusing_steps(cx, None, FocusTrigger::Keyboard);
+        node.fire_click_from_the_keyboard(cx, Modifiers::empty());
+    }
+
+    /// Whether Tab stops here: a group of radio buttons is one stop, on the chosen one, or
+    /// with none chosen on the first the direction meets.
+    ///
+    /// local patch: upstream stopped on each.
+    pub(crate) fn is_tab_stop_of_its_group(
+        &self,
+        starting_point: Option<&Node>,
+        forward: bool,
+    ) -> bool {
+        if !matches!(*self.input_type(), InputType::Radio(_)) {
+            return true;
+        }
+        let usable = usable_radios_of_group(self);
+        if starting_point.is_some_and(|start| {
+            usable
+                .iter()
+                .any(|radio| &**radio != self && radio.upcast::<Node>() == start)
+        }) {
+            return false;
+        }
+        let stop = usable.iter().find(|radio| radio.Checked()).or_else(|| {
+            if forward {
+                usable.first()
+            } else {
+                usable.last()
+            }
+        });
+        stop.is_none_or(|radio| &**radio == self)
     }
 
     /// Fire the events a value change asks for, in spec order.
@@ -2453,9 +2609,23 @@ impl HTMLInputElement {
         cx: &mut JSContext,
         response: Option<RgbColor>,
     ) {
-        if let InputType::Color(ref color_input_type) = *self.input_type() {
-            color_input_type.handle_color_picker_response(cx, self, response)
+        // local patch
+        crate::date_picker::closed(self.owner_window().webview_id());
+        if let Some(color) = response {
+            self.color_picked(cx, color, true);
         }
+    }
+
+    /// The person goes over a colour in the app's panel, or is `done` (local patch).
+    pub(crate) fn color_picked(&self, cx: &mut JSContext, color: RgbColor, done: bool) {
+        if !self.is_mutable() {
+            return;
+        }
+        let events = match *self.input_type() {
+            InputType::Color(ref color_input_type) => color_input_type.picked(cx, self, color, done),
+            _ => return,
+        };
+        self.fire_value_change_events(cx, events);
     }
 
     pub(crate) fn handle_file_picker_response(
@@ -2538,7 +2708,8 @@ impl HTMLInputElement {
                 .set_read_write_state(cx.no_gc(), read_write);
         }
 
-        if matches!(*self.input_type(), InputType::File(_)) && self.upcast::<Node>().is_connected()
+        if (matches!(*self.input_type(), InputType::File(_)) || self.is_date_or_time()) &&
+            self.upcast::<Node>().is_connected()
         {
             self.input_type().as_specific().update_shadow_tree(cx, self);
         }
@@ -2710,6 +2881,10 @@ impl VirtualMethods for HTMLInputElement {
                 self.text_input
                     .safe_borrow_mut(cx.no_gc())
                     .set_content(value);
+                // local patch
+                if let Some(widget) = self.input_type().as_specific().date_time_widget() {
+                    widget.value_was_set();
+                }
                 self.update_placeholder_shown_state(cx.no_gc());
             },
             local_name!("maxlength") if self.does_minmaxlength_apply() => match *attr.value() {
@@ -2859,7 +3034,8 @@ impl VirtualMethods for HTMLInputElement {
             .as_specific()
             .handle_event(cx, self, event);
 
-        if event.is::<InputEvent>() {
+        // local patch: not at "beforeinput", when nothing has changed yet.
+        if event.is::<InputEvent>() && event.type_() == atom!("input") {
             self.value_changed(cx, event.IsTrusted());
         }
 

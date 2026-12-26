@@ -51,32 +51,73 @@ create table object_store_index (
 );"#;
     conn.execute(OBJECT_STORE_INDEX, [])?;
 
+    create_index_tables(conn)
+}
+
+// local patch: a database made before index records were kept has the same two
+// tables, always empty and with other names for the columns. They are made again, and its
+// indexes are filled when a page next opens their object store.
+pub(crate) fn update_tables(conn: &rusqlite::Connection) -> Result<(), rusqlite::Error> {
+    if conn.table_exists(None, "index_to_fill")? {
+        return Ok(());
+    }
+    let transaction = conn.unchecked_transaction()?;
+    transaction.execute_batch(
+        "DROP TABLE IF EXISTS index_data; DROP TABLE IF EXISTS unique_index_data;",
+    )?;
+    create_index_tables(&transaction)?;
+    transaction.execute(
+        "INSERT INTO index_to_fill (index_id) SELECT id FROM object_store_index",
+        [],
+    )?;
+    transaction.commit()
+}
+
+fn create_index_tables(conn: &rusqlite::Connection) -> Result<(), rusqlite::Error> {
+    // local patch: the indexes whose records are still to be made.
+    const INDEX_TO_FILL: &str = r#"
+create table index_to_fill (
+    index_id integer not null primary key
+        references object_store_index on delete cascade
+);"#;
+    conn.execute(INDEX_TO_FILL, [])?;
+
     const INDEX_DATA: &str = r#"
-CREATE TABLE index_data (
-    index_id INTEGER NOT NULL,
-    value BLOB NOT NULL,
-    object_data_key BLOB NOT NULL,
-    object_store_id INTEGER NOT NULL,
-    value_locale BLOB,
-    PRIMARY KEY (index_id, value, object_data_key)
-    FOREIGN KEY (index_id) REFERENCES object_store_index(id),
-    FOREIGN KEY (object_store_id, object_data_key)
-    REFERENCES object_data(object_store_id, key)
+create table index_data (
+    index_id        integer not null
+        references object_store_index,
+    key             blob    not null,
+    object_store_id integer not null,
+    object_key      blob    not null,
+    constraint "pk-index_data"
+        primary key (index_id, key, object_key),
+    foreign key (object_store_id, object_key)
+        references object_data (object_store_id, key)
 ) WITHOUT ROWID;"#;
     conn.execute(INDEX_DATA, [])?;
 
+    const INDEX_DATA_OBJECT_KEY_INDEX: &str = r#"
+create index index_data_object_key_index
+    on index_data (object_store_id, object_key);"#;
+    conn.execute(INDEX_DATA_OBJECT_KEY_INDEX, [])?;
+
     const UNIQUE_INDEX_DATA: &str = r#"
-CREATE TABLE unique_index_data (
-    index_id INTEGER NOT NULL,
-    value BLOB NOT NULL,
-    object_store_id INTEGER NOT NULL,
-    object_data_key BLOB NOT NULL,
-    value_locale BLOB,
-    PRIMARY KEY (index_id, value),
-    FOREIGN KEY (index_id) REFERENCES object_store_index(id),
-    FOREIGN KEY (object_store_id, object_data_key)
-    REFERENCES object_data(object_store_id, key)
+create table unique_index_data (
+    index_id        integer not null
+        references object_store_index,
+    key             blob    not null,
+    object_store_id integer not null,
+    object_key      blob    not null,
+    constraint "pk-unique_index_data"
+        primary key (index_id, key),
+    foreign key (object_store_id, object_key)
+        references object_data (object_store_id, key)
 ) WITHOUT ROWID;"#;
     conn.execute(UNIQUE_INDEX_DATA, [])?;
+
+    const UNIQUE_INDEX_DATA_OBJECT_KEY_INDEX: &str = r#"
+create index unique_index_data_object_key_index
+    on unique_index_data (object_store_id, object_key);"#;
+    conn.execute(UNIQUE_INDEX_DATA_OBJECT_KEY_INDEX, [])?;
     Ok(())
 }

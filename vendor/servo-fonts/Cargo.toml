@@ -43,14 +43,6 @@ path = "lib.rs"
 test = true
 doctest = false
 
-[[test]]
-name = "font_context"
-path = "tests/font_context.rs"
-
-[[test]]
-name = "font_template"
-path = "tests/font_template.rs"
-
 [dependencies.app_units]
 version = "0.7"
 

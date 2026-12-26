@@ -8,6 +8,7 @@ use script_traits::ConstellationInputEvent;
 use crate::dom::inputevent::HitTestResult;
 use crate::dom::text_input::TextInputSelectionDragHandler;
 use crate::drag::document_selection_drag::DocumentSelectionDragHandler;
+use crate::drag::resize_drag::ResizeDragHandler;
 
 #[derive(JSTraceable, MallocSizeOf)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
@@ -26,6 +27,7 @@ impl DragGesture {
             match &self.handler {
                 DragHandler::TextInputSelection(handler) => handler.still_connected(),
                 DragHandler::DocumentSelection(handler) => handler.still_connected(),
+                DragHandler::Resize(handler) => handler.still_connected(),
             }
     }
 
@@ -44,6 +46,7 @@ impl DragGesture {
         match &self.handler {
             DragHandler::TextInputSelection(handler) => handler.moved(cx, hit_test_result),
             DragHandler::DocumentSelection(handler) => handler.moved(cx, hit_test_result),
+            DragHandler::Resize(handler) => handler.moved(cx, hit_test_result),
         }
     }
 
@@ -57,4 +60,6 @@ impl DragGesture {
 pub(crate) enum DragHandler {
     TextInputSelection(TextInputSelectionDragHandler),
     DocumentSelection(DocumentSelectionDragHandler),
+    /// local patch
+    Resize(ResizeDragHandler),
 }

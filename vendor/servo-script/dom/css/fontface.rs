@@ -23,6 +23,7 @@ use style_traits::{ParsingMode, ToCss};
 
 use crate::css::css::{parser_context_for_document_with_reporter, parser_context_for_worker};
 use crate::dom::bindings::buffer_source::get_buffer_source_copy;
+use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::FontFaceBinding::{
     FontFaceDescriptors as FontFaceInputDescriptors, FontFaceLoadStatus, FontFaceMethods,
 };
@@ -209,18 +210,33 @@ impl From<&FontFaceInputDescriptors> for FontFaceDescriptors {
 
 /// Converts the descriptors of a `@font-face` rule (as defined by stylo) to
 /// the the IDL `FontFaceDescriptors` dictionary used by the JS interface.
+/// local patch: those that the rule leaves out have their initial value, as in other
+/// browsers; upstream gave an empty string, which is no value for them: a page that reads
+/// `style` or `weight` to tell its fonts apart did not find them.
 fn serialize_parsed_descriptors(descriptors: &Descriptors) -> FontFaceDescriptors {
+    let or_initial = |value: String, initial: &'static str| -> DOMString {
+        match value.is_empty() {
+            true => initial.into(),
+            false => value.into(),
+        }
+    };
     FontFaceDescriptors {
-        ascent_override: descriptors.ascent_override.to_css_string().into(),
-        descent_override: descriptors.descent_override.to_css_string().into(),
-        display: descriptors.font_display.to_css_string().into(),
-        feature_settings: descriptors.font_feature_settings.to_css_string().into(),
-        line_gap_override: descriptors.line_gap_override.to_css_string().into(),
-        style: descriptors.font_style.to_css_string().into(),
-        unicode_range: descriptors.unicode_range.to_css_string().into(),
-        variation_settings: descriptors.font_variation_settings.to_css_string().into(),
-        weight: descriptors.font_weight.to_css_string().into(),
-        width: descriptors.font_width.to_css_string().into(),
+        ascent_override: or_initial(descriptors.ascent_override.to_css_string(), "normal"),
+        descent_override: or_initial(descriptors.descent_override.to_css_string(), "normal"),
+        display: or_initial(descriptors.font_display.to_css_string(), "auto"),
+        feature_settings: or_initial(
+            descriptors.font_feature_settings.to_css_string(),
+            "normal",
+        ),
+        line_gap_override: or_initial(descriptors.line_gap_override.to_css_string(), "normal"),
+        style: or_initial(descriptors.font_style.to_css_string(), "normal"),
+        unicode_range: or_initial(descriptors.unicode_range.to_css_string(), "U+0-10FFFF"),
+        variation_settings: or_initial(
+            descriptors.font_variation_settings.to_css_string(),
+            "normal",
+        ),
+        weight: or_initial(descriptors.font_weight.to_css_string(), "normal"),
+        width: or_initial(descriptors.font_width.to_css_string(), "normal"),
     }
 }
 
@@ -342,7 +358,8 @@ impl FontFace {
     ) -> Self {
         Self {
             reflector: Reflector::new(),
-            status: Cell::new(FontFaceLoadStatus::Loading),
+            // local patch: its font is fetched when some text needs it.
+            status: Cell::new(FontFaceLoadStatus::Unloaded),
             descriptors: DomRefCell::new(descriptors),
             font_face_set: MutNullableDom::default(),
             family_name: DomRefCell::new(family_name.traced()),
@@ -471,6 +488,29 @@ impl FontFace {
                 // switch the FontFaceSet to loaded.
                 font_face_set.handle_font_face_status_changed(cx, self);
             }
+        }
+    }
+
+    /// local patch: the font of its `@font-face` rule is being fetched.
+    pub(super) fn css_font_load_started(&self) {
+        self.status.set(FontFaceLoadStatus::Loading);
+    }
+
+    /// local patch: the font of its `@font-face` rule came, or did not.
+    /// <https://drafts.csswg.org/css-font-loading/#font-face-load>
+    pub(super) fn css_font_load_finished(&self, cx: &mut JSContext, loaded: bool) {
+        if loaded {
+            self.status.set(FontFaceLoadStatus::Loaded);
+            self.font_status_promise.resolve_native(cx, &self);
+        } else {
+            self.status.set(FontFaceLoadStatus::Error);
+            let promise = self.font_status_promise.root(cx);
+            // The page did not ask for it: no `unhandledrejection`.
+            promise.set_promise_is_handled(cx);
+            promise.reject_error(
+                cx,
+                Error::Network(Some("Failed to load font data".into())),
+            );
         }
     }
 
@@ -659,6 +699,18 @@ impl FontFaceMethods<crate::DomTypeHolder> for FontFace {
     /// loaded, it does nothing.
     /// <https://drafts.csswg.org/css-font-loading/#font-face-load>
     fn Load(&self, cx: &mut JSContext) -> RootedPromise {
+        // local patch: the font of a `@font-face` rule, that no text needed yet.
+        let font_face_rule = self.css_font_face_rule().clone();
+        if let Some(font_face_rule) = font_face_rule {
+            if self.status.get() == FontFaceLoadStatus::Unloaded &&
+                let Some(window) = DomRoot::downcast::<Window>(self.global())
+            {
+                window.font_context().load_font_face_rule(&font_face_rule);
+                window.Document().Fonts(cx).update_css_font_faces(cx);
+            }
+            return self.font_status_promise.root(cx);
+        }
+
         // Step 2. If font face’s [[Urls]] slot is null, or its status attribute is anything
         // other than "unloaded", return font face’s [[FontStatusPromise]] and abort these
         // steps.

@@ -23,6 +23,7 @@ use crate::dom::bindings::codegen::Bindings::PerformanceNavigationTimingBinding:
 use crate::dom::bindings::codegen::Bindings::PerformanceResourceTimingBinding::PerformanceResourceTimingMethods;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::str::DOMString;
+use crate::dom::performance::performanceeventtiming::PerformanceEventTiming;
 use crate::dom::performance::performancenavigationtiming::PerformanceNavigationTiming;
 use crate::dom::performance::performanceresourcetiming::PerformanceResourceTiming;
 
@@ -30,6 +31,8 @@ use crate::dom::performance::performanceresourcetiming::PerformanceResourceTimin
 #[derive(Clone, Copy, JSTraceable, MallocSizeOf, PartialEq, VariantArray)]
 pub(crate) enum EntryType {
     ContainerTiming,
+    Event,
+    FirstInput,
     LargestContentfulPaint,
     Mark,
     Measure,
@@ -40,9 +43,25 @@ pub(crate) enum EntryType {
 }
 
 impl EntryType {
+    /// local patch: what `supportedEntryTypes` has in a worker.
+    pub(crate) fn is_for_workers(&self) -> bool {
+        matches!(self, EntryType::Mark | EntryType::Measure | EntryType::Resource)
+    }
+
+    /// Whether `getEntries()` and the others give it, or only an observer does:
+    /// <https://w3c.github.io/timing-entrytypes-registry/#registry> (local patch).
+    pub(crate) fn is_in_the_timeline(&self) -> bool {
+        !matches!(
+            self,
+            EntryType::ContainerTiming | EntryType::Event | EntryType::LargestContentfulPaint
+        )
+    }
+
     pub(crate) fn as_str(&self) -> &'static str {
         match self {
             EntryType::ContainerTiming => "container",
+            EntryType::Event => "event",
+            EntryType::FirstInput => "first-input",
             EntryType::Measure => "measure",
             EntryType::Mark => "mark",
             EntryType::LargestContentfulPaint => "largest-contentful-paint",
@@ -60,6 +79,8 @@ impl<'a> TryFrom<&'a str> for EntryType {
     fn try_from(value: &'a str) -> Result<EntryType, ()> {
         Ok(match value {
             "container" => EntryType::ContainerTiming,
+            "event" => EntryType::Event,
+            "first-input" => EntryType::FirstInput,
             "measure" => EntryType::Measure,
             "mark" => EntryType::Mark,
             "largest-contentful-paint" => EntryType::LargestContentfulPaint,
@@ -154,6 +175,10 @@ impl PerformanceEntry {
         self.entry_type
     }
 
+    pub(crate) fn name_as_dom_string(&self) -> DOMString {
+        self.Name()
+    }
+
     /// <https://www.w3.org/TR/performance-timeline/#dom-performanceentry-starttime>
     pub(crate) fn start_time(&self) -> Option<CrossProcessInstant> {
         self.start_time
@@ -204,6 +229,8 @@ impl PerformanceEntryMethods<crate::DomTypeHolder> for PerformanceEntry {
             // TODO: Needs Revisit after the issue is resolved and spec is updated.
             Finite::new(*resource_timing.ResponseEnd(cx) - *self.StartTime(cx))
                 .unwrap_or(Finite::default())
+        } else if let Some(event_timing) = self.downcast::<PerformanceEventTiming>() {
+            Finite::new(event_timing.duration()).unwrap_or(Finite::default())
         } else {
             self.duration.to_dom_high_res_time_stamp()
         }

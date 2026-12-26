@@ -231,7 +231,16 @@ impl HTMLStyleElement {
 
     pub(crate) fn will_modify_stylesheet(&self, no_gc: &NoGC) {
         if let Some(stylesheet_with_owned_contents) = self.create_owned_contents_stylesheet(no_gc) {
-            self.remove_stylesheet(no_gc);
+            // local patch: only the document's list changes sheet, the one that scripts
+            // hold is still this element's. Upstream let it go here (`remove_stylesheet()`), so
+            // the copy never reached it, and what a script did to the first of two identical
+            // `<style>` was done to the other one.
+            if let Some(shared) = self.stylesheet.safe_borrow_mut(no_gc).take() {
+                self.stylesheet_list_owner().remove_stylesheet(
+                    StylesheetSource::Element(Dom::from_ref(self.upcast())),
+                    &shared,
+                );
+            }
             if let Some(cssom_stylesheet) = self.cssom_stylesheet.get() {
                 let guard = stylesheet_with_owned_contents.shared_lock.read();
                 cssom_stylesheet.update_style_stylesheet(&stylesheet_with_owned_contents, &guard);

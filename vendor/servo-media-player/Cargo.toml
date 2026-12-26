@@ -32,6 +32,10 @@ resolver = "2"
 name = "servo_media_player"
 path = "lib.rs"
 
+# local patch
+[dependencies.media-source]
+path = "../../crates/media-source"
+
 [dependencies.malloc_size_of]
 version = "=0.9.0"
 package = "servo-malloc-size-of"

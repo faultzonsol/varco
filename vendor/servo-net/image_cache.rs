@@ -88,12 +88,115 @@ const MAX_SVG_PIXMAP_DIMENSION: u32 = 5000;
 fn parse_svg_document_in_memory(
     bytes: &[u8],
     usvg_options: Arc<usvg::Options>,
-) -> Result<usvg::Tree, &'static str> {
+) -> Result<(usvg::Tree, SvgFit), &'static str> {
     usvg::Tree::from_data(bytes, &usvg_options)
         .inspect_err(|error| {
             warn!("Error when parsing SVG data: {error}");
         })
+        .map(|tree| (tree, SvgFit::of(bytes)))
         .map_err(|_| "Not a valid SVG document")
+}
+
+/// local patch: how a drawing goes into a box of other proportions,
+/// from its `viewBox` and `preserveAspectRatio`. Upstream stretched every
+/// one: an icon in a wide box came out wide.
+/// <https://svgwg.org/svg2-draft/coords.html#PreserveAspectRatioAttribute>
+#[derive(Clone, Copy, Debug, MallocSizeOf, PartialEq)]
+enum SvgFit {
+    /// Without a `viewBox`, or with `preserveAspectRatio="none"`.
+    Stretch,
+    /// In its proportions: inside the box or, with `slice`, over all of it;
+    /// `x` and `y` are where the room left goes (0 to 1).
+    Keep { x: f32, y: f32, slice: bool },
+}
+
+impl SvgFit {
+    /// Read from the root's start tag alone.
+    fn of(bytes: &[u8]) -> Self {
+        let text = String::from_utf8_lossy(bytes);
+        let Some(tag) = text
+            .match_indices("<svg")
+            .map(|(at, _)| &text[at + 4..])
+            .find(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '>'))
+        else {
+            return Self::Stretch;
+        };
+        let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
+        let attribute = |name: &str| -> Option<&str> {
+            tag.match_indices(name).find_map(|(at, _)| {
+                let value = tag[at + name.len()..].trim_start().strip_prefix('=')?;
+                let value = value.trim_start();
+                let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+                (tag[..at].ends_with(char::is_whitespace)).then(|| value[1..].split(quote).next())?
+            })
+        };
+        let has_view_box = attribute("viewBox").is_some_and(|value| {
+            let numbers: Vec<f32> = value
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .filter_map(|number| number.parse().ok())
+                .collect();
+            numbers.len() == 4 && numbers[2] > 0. && numbers[3] > 0.
+        });
+        if !has_view_box {
+            return Self::Stretch;
+        }
+        let value = attribute("preserveAspectRatio").unwrap_or("");
+        let mut words = value.split_whitespace();
+        let align = words.next().unwrap_or("xMidYMid");
+        if align == "none" {
+            return Self::Stretch;
+        }
+        let share = |min: &str, max: &str| {
+            if align.contains(min) {
+                0.
+            } else if align.contains(max) {
+                1.
+            } else {
+                0.5
+            }
+        };
+        Self::Keep {
+            x: share("xMin", "xMax"),
+            y: share("YMin", "YMax"),
+            slice: words.next() == Some("slice"),
+        }
+    }
+
+    /// What takes a drawing of `width` by `height` to a picture of
+    /// `to_width` by `to_height`.
+    fn transform(self, width: f32, height: f32, to_width: f32, to_height: f32) -> tiny_skia::Transform {
+        let (sx, sy) = (to_width / width, to_height / height);
+        match self {
+            // Off by the rounding of the box to whole pixels: the same shape.
+            Self::Keep { x, y, slice } if (sx * height - to_height).abs() > 1. &&
+                (sy * width - to_width).abs() > 1. =>
+            {
+                let scale = if slice { sx.max(sy) } else { sx.min(sy) };
+                tiny_skia::Transform::from_row(
+                    scale,
+                    0.,
+                    0.,
+                    scale,
+                    (to_width - width * scale) * x,
+                    (to_height - height * scale) * y,
+                )
+            },
+            _ => tiny_skia::Transform::from_scale(sx, sy),
+        }
+    }
+}
+
+/// local patch: an icon is read and drawn at once, where it is asked
+/// for, in less time than it takes to hand it to a thread and to hear back
+/// from it. Upstream each of the two waits for the page to have a moment, and
+/// on a busy one the icons came many seconds after the text.
+const SMALL_SVG_BYTES: usize = 32 * 1024;
+const SMALL_SVG_AREA: u32 = 256 * 256;
+
+fn is_svg(content_type: &Option<Mime>) -> bool {
+    content_type.as_ref().is_some_and(|content_type| {
+        content_type.type_() == mime::IMAGE && content_type.subtype() == mime::SVG
+    })
 }
 
 fn decode_bytes_sync(
@@ -114,17 +217,91 @@ fn decode_bytes_sync(
     let image = if is_svg_document {
         parse_svg_document_in_memory(bytes, usvg_options)
             .ok()
-            .map(|svg_tree| {
+            .map(|(svg_tree, fit)| {
                 DecodedImage::Vector(VectorImageData {
                     svg_tree: Arc::new(svg_tree),
+                    fit,
                     cors_status: cors,
+                    is_small: bytes.len() <= SMALL_SVG_BYTES,
                 })
             })
     } else {
-        load_from_memory(bytes, cors).map(DecodedImage::Raster)
+        load_raster_image(bytes, cors).map(DecodedImage::Raster)
     };
 
     DecoderMsg { key, image }
+}
+
+/// local patch: the smallest GIFs, that pages put where an image is still to come, have no
+/// colors, or no pixels either. The decoder takes them for broken; in Firefox they are empty.
+fn load_raster_image(bytes: &[u8], cors: CorsStatus) -> Option<RasterImage> {
+    const GIF_HEADER_LENGTH: usize = 13;
+    const GIF_HAS_COLOR_TABLE: u8 = 0x80;
+    if !bytes.starts_with(b"GIF8") || bytes.len() < GIF_HEADER_LENGTH {
+        return load_from_memory(bytes, cors);
+    }
+    let (header, blocks) = bytes.split_at(GIF_HEADER_LENGTH);
+    if header[10] & GIF_HAS_COLOR_TABLE != 0 {
+        let blocks = blocks.get(gif_color_table_length(header[10])..)?;
+        return load_from_memory(bytes, cors).or_else(|| gif_without_pixels(header, blocks, cors));
+    }
+    let mut with_colors = header.to_vec();
+    with_colors[10] |= GIF_HAS_COLOR_TABLE | 7;
+    with_colors.resize(GIF_HEADER_LENGTH + gif_color_table_length(7), 0);
+    with_colors.extend_from_slice(blocks);
+    load_from_memory(&with_colors, cors).or_else(|| gif_without_pixels(header, blocks, cors))
+}
+
+fn gif_color_table_length(flags: u8) -> usize {
+    3 << ((flags & 7) + 1)
+}
+
+/// An empty image of the size that the header gives, if a frame starts in these blocks.
+fn gif_without_pixels(header: &[u8], mut blocks: &[u8], cors: CorsStatus) -> Option<RasterImage> {
+    // The extensions that come before the frame.
+    while let [0x21, _, extension @ ..] = blocks {
+        blocks = extension;
+        loop {
+            let (length, rest) = blocks.split_first()?;
+            blocks = rest.get(usize::from(*length)..)?;
+            if *length == 0 {
+                break;
+            }
+        }
+    }
+    let (frame, data) = blocks.split_at_checked(10)?;
+    let color_table = if frame[9] & 0x80 != 0 {
+        gif_color_table_length(frame[9])
+    } else {
+        0
+    };
+    if frame[0] != 0x2c || data.get(color_table).is_some_and(|code_size| *code_size > 8) {
+        return None;
+    }
+
+    let width = u32::from(u16::from_le_bytes([header[6], header[7]]));
+    let height = u32::from(u16::from_le_bytes([header[8], header[9]]));
+    let pixels = width * height;
+    if pixels == 0 || pixels > 1 << 24 {
+        return None;
+    }
+    let bytes = vec![0; pixels as usize * 4];
+    Some(RasterImage {
+        metadata: ImageMetadata { width, height },
+        format: PixelFormat::RGBA8,
+        frames: vec![ImageFrame {
+            delay: None,
+            byte_range: 0..bytes.len(),
+            width,
+            height,
+        }],
+        bytes: Arc::new(bytes),
+        id: None,
+        cors_status: cors,
+        load_time: None,
+        is_opaque: false,
+        loop_count: None,
+    })
 }
 
 fn set_webrender_image_key(
@@ -252,7 +429,10 @@ impl CompletedLoad {
 struct VectorImageData {
     #[conditional_malloc_size_of]
     svg_tree: Arc<usvg::Tree>,
+    fit: SvgFit,
     cors_status: CorsStatus,
+    /// local patch: see [`SMALL_SVG_BYTES`].
+    is_small: bool,
 }
 
 impl std::fmt::Debug for VectorImageData {
@@ -512,6 +692,10 @@ struct ImageCacheStore {
     /// contains the rasterized image.
     rasterized_vector_images: FxHashMap<(PendingImageId, DeviceIntSize), RasterizationTask>,
 
+    /// local patch: the images an inline `<svg>` had before this
+    /// one, whose pictures go once this one's is drawn.
+    superseded_svg_images: FxHashMap<PendingImageId, Vec<PendingImageId>>,
+
     /// Maps a pending image id to a set of sizes for which that image was requested
     svg_rasterization_task_store: SvgRasterizationTaskStore,
 
@@ -663,6 +847,14 @@ impl ImageCacheStore {
                 .unwrap_or_default()
         };
 
+        for old in self
+            .superseded_svg_images
+            .remove(&pending_image_id)
+            .unwrap_or_default()
+        {
+            self.remove_rasterized_vector_images(old);
+        }
+
         for (pipeline_id, callback) in listeners {
             callback(ImageCacheResponseMessage::VectorImageRasterizationComplete(
                 RasterizationCompleteResponse {
@@ -739,6 +931,19 @@ impl ImageCacheStore {
                 self.webview_id.into(),
                 vec![ImageUpdate::DeleteImage(id)].into(),
             );
+        }
+    }
+
+    /// The pictures of a vector image at every size.
+    fn remove_rasterized_vector_images(&mut self, image_id: PendingImageId) {
+        let sizes: Vec<_> = self
+            .rasterized_vector_images
+            .keys()
+            .filter(|(id, _size)| *id == image_id)
+            .map(|(_, size)| *size)
+            .collect();
+        for size in sizes {
+            self.remove_rasterized_vector_image(&image_id, &size);
         }
     }
 
@@ -868,9 +1073,10 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
                 pipeline_id,
                 webview_id,
                 key_cache: KeyCache::new(),
+                superseded_svg_images: FxHashMap::default(),
                 svg_rasterization_task_store: SvgRasterizationTaskStore::default(),
             })),
-            svg_id_image_id_map: Arc::new(Mutex::new(FxHashMap::default())),
+            svg_images: Default::default(),
             broken_image_icon_data: self.broken_image_icon_data.clone(),
             thread_pool: self.thread_pool.clone(),
             usvg_options: Arc::new(opt),
@@ -879,11 +1085,45 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
     }
 }
 
+/// local patch: the picture each inline `<svg>` shows. Those that are the same share
+/// one, and it goes with the last of them: upstream threw it away with the first that changed
+/// or left, and the others, the same icon elsewhere in the page, were gone.
+#[derive(Default, MallocSizeOf)]
+struct SvgImages {
+    by_svg: FxHashMap<Uuid, PendingImageId>,
+    users: FxHashMap<PendingImageId, usize>,
+}
+
+impl SvgImages {
+    /// Returns the picture that nobody shows any more, if there is one.
+    fn set(&mut self, svg_id: Uuid, image_id: PendingImageId) -> Option<PendingImageId> {
+        if self.by_svg.get(&svg_id) == Some(&image_id) {
+            return None;
+        }
+        let unused = self.remove(&svg_id);
+        self.by_svg.insert(svg_id, image_id);
+        *self.users.entry(image_id).or_default() += 1;
+        unused
+    }
+
+    /// As [`Self::set`], for an `<svg>` that left.
+    fn remove(&mut self, svg_id: &Uuid) -> Option<PendingImageId> {
+        let image_id = self.by_svg.remove(svg_id)?;
+        let users = self.users.get_mut(&image_id)?;
+        *users -= 1;
+        if *users > 0 {
+            return None;
+        }
+        self.users.remove(&image_id);
+        Some(image_id)
+    }
+}
+
 pub struct ImageCacheImpl {
     /// Per-[`ImageCache`] data.
     store: Arc<Mutex<ImageCacheStore>>,
     /// Maps an SVGElement uuid to a pending image id in the store
-    svg_id_image_id_map: Arc<Mutex<FxHashMap<Uuid, PendingImageId>>>,
+    svg_images: Arc<Mutex<SvgImages>>,
     /// The data to use for the broken image icon used when images cannot load.
     broken_image_icon_data: Arc<ResourceBytes>,
     /// Thread pool for image decoding. This is shared with other [`ImageCache`]s in the
@@ -902,7 +1142,7 @@ impl ImageCache for ImageCacheImpl {
         let store_size = self.store.lock().size_of(ops);
         let fontdb_size = self.usvg_options.conditional_size_of(ops);
         let broken_image_size = self.broken_image_icon_data.conditional_size_of(ops);
-        let svg_id_map = self.svg_id_image_id_map.conditional_size_of(ops);
+        let svg_id_map = self.svg_images.conditional_size_of(ops);
         let svg_font_resolver = self.usvg_font_resolver.size_of(ops);
         vec![
             Report {
@@ -1062,11 +1302,19 @@ impl ImageCache for ImageCacheImpl {
         requested_size: DeviceIntSize,
         svg_id: Option<Uuid>,
     ) -> RasterizationResult {
+        // local patch: the nil id asks for the pixels alone and at once, for
+        // a canvas. The key that WebRender wants for a picture comes through the very
+        // thread that is drawing on the canvas.
+        let pixels_now = svg_id.is_some_and(|svg_id| svg_id.is_nil());
+        let svg_id = svg_id.filter(|svg_id| !svg_id.is_nil());
+
         let mut store = self.store.lock();
         let Some(vector_image) = store.vector_images.get(&image_id).cloned() else {
             warn!("Unknown image id {image_id:?} requested for rasterization");
             return RasterizationResult::InvalidSvgParameters;
         };
+
+        let unused = svg_id.and_then(|svg_id| self.svg_images.lock().set(svg_id, image_id));
 
         // This early return relies on the fact that the result of image rasterization cannot
         // ever be `None`. If that were the case we would need to check whether the entry
@@ -1076,21 +1324,30 @@ impl ImageCache for ImageCacheImpl {
             .entry((image_id, requested_size))
             .or_default();
         if let Some(result) = entry.result.as_ref() {
-            return RasterizationResult::Image(result.clone());
+            let result = result.clone();
+            if let Some(unused) = unused {
+                store.vector_images.remove(&unused);
+                let superseded = store.superseded_svg_images.remove(&unused);
+                for id in superseded.into_iter().flatten().chain([unused]) {
+                    store.remove_rasterized_vector_images(id);
+                }
+            }
+            return RasterizationResult::Image(result);
         }
 
-        if let Some(svg_id) = svg_id &&
-            let Some(old_mapped_image_id) =
-                self.svg_id_image_id_map.lock().insert(svg_id, image_id) &&
-            old_mapped_image_id != image_id
-        {
+        if let Some(old_mapped_image_id) = unused {
             store.vector_images.remove(&old_mapped_image_id);
-            store
-                .rasterized_vector_images
-                .remove(&(old_mapped_image_id, requested_size));
             store
                 .svg_rasterization_task_store
                 .remove_all_for_id(old_mapped_image_id);
+            // local patch: the old pictures stay on the page until
+            // the new one is drawn (`complete_load_svg`).
+            let mut superseded = store
+                .superseded_svg_images
+                .remove(&old_mapped_image_id)
+                .unwrap_or_default();
+            superseded.push(old_mapped_image_id);
+            store.superseded_svg_images.insert(image_id, superseded);
         }
 
         let natural_size = vector_image.svg_tree.size().to_int_size();
@@ -1125,18 +1382,29 @@ impl ImageCache for ImageCacheImpl {
             return RasterizationResult::InvalidSvgParameters;
         }
 
-        if store
+        let being_rasterized = store
             .svg_rasterization_task_store
-            .is_or_set_being_rasterized(image_id, requested_size)
-        {
+            .is_or_set_being_rasterized(image_id, requested_size);
+        if being_rasterized && !pixels_now {
             return RasterizationResult::PendingRasterization;
         }
 
+        // local patch
+        let at_once = vector_image.is_small &&
+            tinyskia_requested_size
+                .width()
+                .saturating_mul(tinyskia_requested_size.height()) <=
+                SMALL_SVG_AREA;
+        drop(store);
+
         let store = self.store.clone();
-        self.thread_pool.spawn(move || {
-            let transform = tiny_skia::Transform::from_scale(
-                tinyskia_requested_size.width() as f32 / natural_size.width() as f32,
-                tinyskia_requested_size.height() as f32 / natural_size.height() as f32,
+        let rasterize = move || {
+            let size = vector_image.svg_tree.size();
+            let transform = vector_image.fit.transform(
+                size.width(),
+                size.height(),
+                tinyskia_requested_size.width() as f32,
+                tinyskia_requested_size.height() as f32,
             );
             let mut pixmap = tiny_skia::Pixmap::new(
                 tinyskia_requested_size.width(),
@@ -1187,12 +1455,14 @@ impl ImageCache for ImageCacheImpl {
 
             match resvg_result {
                 Ok(rasterized_image) => {
-                    let mut store = store.lock();
-                    store.load_image_with_keycache(PendingKey::Svg((
-                        image_id,
-                        rasterized_image,
-                        requested_size,
-                    )));
+                    if !being_rasterized {
+                        store.lock().load_image_with_keycache(PendingKey::Svg((
+                            image_id,
+                            rasterized_image.clone(),
+                            requested_size,
+                        )));
+                    }
+                    Some(rasterized_image)
                 },
                 Err(_) => {
                     warn!("resvg panicked while rasterizing SVG image {image_id:?} at {requested_size:?}");
@@ -1211,10 +1481,33 @@ impl ImageCache for ImageCacheImpl {
                     // a different `requested_size` will also fail, but the panics in resvg so far
                     // seem indepenent of the size, so this should be good enough.
                     store.vector_images.remove(&image_id);
+                    None
                 },
             }
-        });
-        RasterizationResult::PendingRasterization
+        };
+        if pixels_now {
+            return match rasterize() {
+                Some(image) => RasterizationResult::Image(image),
+                None => RasterizationResult::InvalidSvgParameters,
+            };
+        }
+        if !at_once {
+            self.thread_pool.spawn(move || {
+                rasterize();
+            });
+            return RasterizationResult::PendingRasterization;
+        }
+        rasterize();
+        // There is none yet when WebRender's keys for images ran out.
+        self.store
+            .lock()
+            .rasterized_vector_images
+            .get(&(image_id, requested_size))
+            .and_then(|task| task.result.clone())
+            .map_or(
+                RasterizationResult::PendingRasterization,
+                RasterizationResult::Image,
+            )
     }
 
     /// Add a new listener for the given pending image id. If the image is already present,
@@ -1236,17 +1529,12 @@ impl ImageCache for ImageCacheImpl {
 
     fn evict_rasterized_image(&self, svg_id: &Uuid) {
         let mut store = self.store.lock();
-        if let Some(mapped_image_id) = self.svg_id_image_id_map.lock().remove(svg_id) {
+        if let Some(mapped_image_id) = self.svg_images.lock().remove(svg_id) {
             store.pending_loads.remove(&mapped_image_id);
             store.vector_images.remove(&mapped_image_id);
-            let images_to_remove = store
-                .rasterized_vector_images
-                .keys()
-                .filter(|(id, _size)| *id == mapped_image_id)
-                .cloned()
-                .collect::<Vec<_>>();
-            for (id, requested_size) in images_to_remove {
-                store.remove_rasterized_vector_image(&id, &requested_size);
+            let superseded = store.superseded_svg_images.remove(&mapped_image_id);
+            for id in superseded.into_iter().flatten().chain([mapped_image_id]) {
+                store.remove_rasterized_vector_images(id);
             }
         }
     }
@@ -1330,7 +1618,9 @@ impl ImageCache for ImageCacheImpl {
 
                         let local_store = self.store.clone();
                         let usvg_options = self.usvg_options.clone();
-                        self.thread_pool.spawn(move || {
+                        // local patch
+                        let at_once = is_svg(&content_type) && bytes.len() <= SMALL_SVG_BYTES;
+                        let decode = move || {
                             let msg = decode_bytes_sync(
                                 key,
                                 &bytes,
@@ -1339,7 +1629,12 @@ impl ImageCache for ImageCacheImpl {
                                 usvg_options,
                             );
                             local_store.lock().handle_decoder(msg);
-                        });
+                        };
+                        if at_once {
+                            decode();
+                        } else {
+                            self.thread_pool.spawn(decode);
+                        }
                     },
                     Err(error) => {
                         debug!("Processing error for {key:?}: {error:?}");
@@ -1374,7 +1669,7 @@ impl ImageCache for ImageCacheImpl {
 
     fn clear(&self) {
         self.store.lock().clear();
-        *self.svg_id_image_id_map.lock() = Default::default();
+        *self.svg_images.lock() = Default::default();
     }
 
     fn get_broken_image_icon(&self) -> Option<Arc<RasterImage>> {

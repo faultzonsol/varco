@@ -703,8 +703,10 @@ impl ClientStorageThreadFactory for ClientStorageThreadHandle {
         thread::Builder::new()
             .name("ClientStorageThread".to_owned())
             .spawn(move || {
-                // Keep temp_dir alive while the thread runs.
-                let _ = temp_dir;
+                // Keep temp_dir alive while the thread runs. local patch: `let _ =` did
+                // not take it, the folder was gone before its first use, and what a page kept
+                // went in `bottles/` of the folder the program runs in.
+                let _temp_dir = temp_dir;
                 let engine = SqliteEngine::new(storage_dir).unwrap_or_else(|error| {
                     warn!("Failed to initialize ClientStorage engine into storage dir: {error:?}");
                     SqliteEngine::memory().unwrap()

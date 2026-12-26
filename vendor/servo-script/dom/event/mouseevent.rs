@@ -32,7 +32,7 @@ use crate::dom::document::FireMouseEventType;
 use crate::dom::event::{Event, EventBubbles, EventCancelable};
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::inputevent::HitTestResult;
-use crate::dom::node::Node;
+use crate::dom::node::{Node, NodeTraits};
 use crate::dom::pointerevent::{PointerEvent, PointerId};
 use crate::dom::uievent::UIEvent;
 use crate::dom::window::Window;
@@ -83,6 +83,17 @@ pub(crate) struct MouseEvent {
 
     #[no_trace]
     point_in_target: Cell<Option<Point2D<f32, CSSPixel>>>,
+
+    /// local patch: movementX/movementY, the move since the last mousemove.
+    #[no_trace]
+    movement: Cell<Point2D<i32, CSSPixel>>,
+
+    /// local patch: an event without a position (element.click()).
+    positionless: Cell<bool>,
+
+    /// local patch: layerX/layerY, once asked for.
+    #[no_trace]
+    point_in_layer: Cell<Option<Point2D<i32, CSSPixel>>>,
 }
 
 impl MouseEvent {
@@ -96,6 +107,9 @@ impl MouseEvent {
             button: Cell::new(MouseButton::Primary),
             buttons: Cell::new(MouseButtons::empty()),
             point_in_target: Cell::new(None),
+            movement: Cell::new(Default::default()),
+            positionless: Cell::new(false),
+            point_in_layer: Cell::new(None),
         }
     }
 
@@ -270,6 +284,7 @@ impl MouseEvent {
         let event = mouse_event.upcast::<Event>();
         event.set_composed(composed);
         event.set_trusted(true);
+        window.Document().event_handler().date_event(event);
 
         mouse_event
     }
@@ -313,6 +328,10 @@ impl MouseEvent {
 
         mouse_event.upcast::<Event>().set_trusted(true);
         mouse_event.upcast::<Event>().set_composed(true);
+        window
+            .Document()
+            .event_handler()
+            .date_event(mouse_event.upcast());
 
         mouse_event
     }
@@ -337,7 +356,10 @@ impl MouseEvent {
             0.0
         };
 
-        let button = if is_pointer_down || is_pointer_up {
+        // local patch: click and auxclick are PointerEvents too (as in
+        // Firefox and Chrome) and keep their button.
+        let is_click = matches!(&*event_type, "click" | "auxclick");
+        let button = if is_pointer_down || is_pointer_up || is_click {
             self.button.get()
         } else {
             MouseButton::None
@@ -358,7 +380,9 @@ impl MouseEvent {
             EventBubbles::from(self.upcast::<Event>().Bubbles()),
             EventCancelable::from(self.upcast::<Event>().Cancelable()),
             self.uievent.GetView().as_deref(),
-            self.uievent.Detail(),
+            // local patch: https://w3c.github.io/pointerevents/#attributes-and-default-actions
+            // `detail` is 0 except for click and auxclick.
+            if is_click { self.uievent.Detail() } else { 0 },
             self.screen_point.get(),
             self.client_point.get(),
             self.page_point.get(),
@@ -384,8 +408,98 @@ impl MouseEvent {
         );
 
         pointer_event.upcast::<Event>().set_composed(composed);
+        pointer_event
+            .upcast::<Event>()
+            .set_time_stamp(self.upcast::<Event>().time_stamp());
+        pointer_event
+            .upcast::<MouseEvent>()
+            .movement
+            .set(self.movement.get());
 
         pointer_event
+    }
+
+    /// local patch: the move since the window's previous mousemove, in screen
+    /// pixels: movementX/movementY.
+    /// local patch: `event`, a drag event, takes everything of this one but its name.
+    pub(crate) fn copy_into(
+        &self,
+        event: &MouseEvent,
+        event_type: Atom,
+        bubbles: EventBubbles,
+        cancelable: EventCancelable,
+        related_target: Option<&EventTarget>,
+    ) {
+        event.initialize_mouse_event(
+            event_type,
+            bubbles,
+            cancelable,
+            self.uievent.GetView().as_deref(),
+            self.uievent.Detail(),
+            self.screen_point.get(),
+            self.client_point.get(),
+            self.page_point.get(),
+            self.modifiers.get(),
+            self.button.get(),
+            self.buttons.get(),
+            related_target,
+            self.point_in_target.get(),
+        );
+        event.movement.set(self.movement.get());
+    }
+
+    pub(crate) fn set_movement(&self, movement: Point2D<i32, CSSPixel>) {
+        self.movement.set(movement);
+    }
+
+    /// local patch: the point from the padding edge of the target, in the target's own
+    /// space. Upstream took only the border off clientX/Y (client_rect is clientLeft/clientTop):
+    /// nearly clientX, a point outside the element; and a scaled or rotated element gave the
+    /// distance as seen on the screen.
+    fn offset_in_target(&self, cx: &mut JSContext) -> Point2D<i32, CSSPixel> {
+        let Some(target) = self.upcast::<Event>().GetTarget() else {
+            return Point2D::zero();
+        };
+        let Some(node) = target.downcast::<Node>() else {
+            return Point2D::zero();
+        };
+        let border = node.client_rect(cx).origin;
+        let client_point = self.client_point.get();
+        let point = node
+            .owner_window()
+            .point_in_border_box_query_without_reflow(node, client_point.to_f32())
+            .map_or(client_point, |point| point.round().to_i32());
+        point - border.to_vector()
+    }
+
+    /// local patch: layerX/layerY, for the browser's own events only: a made up one
+    /// says 0, as in Firefox. Worked out when first asked and kept, so that it stays the same
+    /// after the event has been dispatched.
+    fn point_in_layer(&self) -> Point2D<i32, CSSPixel> {
+        if let Some(point) = self.point_in_layer.get() {
+            return point;
+        }
+        let event = self.upcast::<Event>();
+        if !event.IsTrusted() || self.positionless.get() {
+            return Point2D::zero();
+        }
+        let Some(target) = event.first_target() else {
+            return Point2D::zero();
+        };
+        let client_point = self.client_point.get();
+        let origin = target.downcast::<Node>().and_then(|node| {
+            node.owner_window().layer_origin_query_without_reflow(node)
+        });
+        let point = origin.map_or(self.page_point.get(), |origin| {
+            let origin = Point2D::new(origin.x.to_f32_px(), origin.y.to_f32_px());
+            client_point - origin.round().to_i32().to_vector()
+        });
+        self.point_in_layer.set(Some(point));
+        point
+    }
+
+    pub(crate) fn set_positionless(&self) {
+        self.positionless.set(true);
     }
 
     /// Create a PointerEvent for hover events (pointerover, pointerenter, pointerout, pointerleave).
@@ -447,6 +561,9 @@ impl MouseEvent {
         // for all other pointer events in the table above, the attribute SHOULD be true.
         let composed = !matches!(event_type, "pointerenter" | "pointerleave");
         pointer_event.upcast::<Event>().set_composed(composed);
+        pointer_event
+            .upcast::<Event>()
+            .set_time_stamp(self.upcast::<Event>().time_stamp());
 
         // Set trusted to match the source mouse event
         pointer_event
@@ -506,16 +623,41 @@ impl MouseEventMethods<crate::DomTypeHolder> for MouseEvent {
         event
             .upcast::<Event>()
             .set_composed(init.parent.parent.parent.composed);
+        event.set_movement(Point2D::new(init.movementX, init.movementY));
         Ok(event)
+    }
+
+    /// local patch: <https://w3c.github.io/pointerlock/#dom-mouseevent-movementx>
+    fn MovementX(&self) -> i32 {
+        self.movement.get().x
+    }
+
+    /// local patch: <https://w3c.github.io/pointerlock/#dom-mouseevent-movementy>
+    fn MovementY(&self) -> i32 {
+        self.movement.get().y
     }
 
     /// <https://w3c.github.io/pointerevents/#dom-mouseevent-screenx>
     fn ScreenX(&self) -> i32 {
+        // local patch: Servo makes the browser's own events with
+        // the screen point equal to the client one; inside an iframe that is
+        // a point elsewhere on the screen. The frame's place on the screen
+        // makes it the true one.
+        if self.upcast::<Event>().IsTrusted() {
+            if let Some(window) = self.global().downcast::<Window>() {
+                return self.ClientX() + window.frame_offset().0;
+            }
+        }
         self.screen_point.get().x
     }
 
     /// <https://w3c.github.io/pointerevents/#dom-mouseevent-screeny>
     fn ScreenY(&self) -> i32 {
+        if self.upcast::<Event>().IsTrusted() {
+            if let Some(window) = self.global().downcast::<Window>() {
+                return self.ClientY() + window.frame_offset().1;
+            }
+        }
         self.screen_point.get().y
     }
 
@@ -578,15 +720,11 @@ impl MouseEventMethods<crate::DomTypeHolder> for MouseEvent {
         // >    where the event occurred relative to the origin of the padding edge of the
         // >    target node, ignoring the transforms that apply to the element and its
         // >    ancestors, and terminate these steps.
-        let event = self.upcast::<Event>();
-        if event.dispatching() {
-            let Some(target) = event.GetTarget() else {
-                return 0;
-            };
-            let Some(node) = target.downcast::<Node>() else {
-                return 0;
-            };
-            return self.ClientX() - node.client_rect(cx).origin.x;
+        if self.positionless.get() {
+            return 0;
+        }
+        if self.upcast::<Event>().dispatching() {
+            return self.offset_in_target(cx).x;
         }
 
         // > 2. Return the value of the event’s pageX attribute.
@@ -596,23 +734,29 @@ impl MouseEventMethods<crate::DomTypeHolder> for MouseEvent {
     /// <https://drafts.csswg.org/cssom-view/#dom-mouseevent-offsety>
     fn OffsetY(&self, cx: &mut JSContext) -> i32 {
         // > The offsetY attribute must follow these steps:
-        // > 1. If the event’s dispatch flag is set, return the y-coordinate of the
-        // >    position where the event occurred relative to the origin of the padding edge of
-        // >    the target node, ignoring the transforms that apply to the element and its
+        // > 1. If the event’s dispatch flag is set, return the y-coordinate of the position
+        // >    where the event occurred relative to the origin of the padding edge of the
+        // >    target node, ignoring the transforms that apply to the element and its
         // >    ancestors, and terminate these steps.
-        let event = self.upcast::<Event>();
-        if event.dispatching() {
-            let Some(target) = event.GetTarget() else {
-                return 0;
-            };
-            let Some(node) = target.downcast::<Node>() else {
-                return 0;
-            };
-            return self.ClientY() - node.client_rect(cx).origin.y;
+        if self.positionless.get() {
+            return 0;
+        }
+        if self.upcast::<Event>().dispatching() {
+            return self.offset_in_target(cx).y;
         }
 
-        // 2. Return the value of the event’s pageY attribute.
+        // > 2. Return the value of the event’s pageY attribute.
         self.PageY(cx)
+    }
+
+    /// local patch: <https://w3c.github.io/uievents/#dom-mouseevent-layerx>
+    fn LayerX(&self) -> i32 {
+        self.point_in_layer().x
+    }
+
+    /// local patch: <https://w3c.github.io/uievents/#dom-mouseevent-layery>
+    fn LayerY(&self) -> i32 {
+        self.point_in_layer().y
     }
 
     /// <https://w3c.github.io/pointerevents/#dom-mouseevent-ctrlkey>

@@ -334,7 +334,14 @@ impl<'a> TableLayout<'a> {
                     );
                     let inline_content_sizes = cell
                         .context
-                        .inline_content_sizes(layout_context, &constraint_space)
+                        .inline_content_sizes(
+                            layout_context,
+                            &constraint_space,
+                            &IndefiniteContainingBlock {
+                                size: Default::default(),
+                                style: &self.table.style,
+                            },
+                        )
                         .sizes +
                         padding_border_sums.inline.into();
                     assert!(
@@ -1112,12 +1119,24 @@ impl<'a> TableLayout<'a> {
             total_cell_width = total_cell_width.max(Au::zero());
 
             let preferred_aspect_ratio = cell.context.preferred_aspect_ratio(&padding_border_sums);
+            // local patch: in a cell with a height of its own, percentages
+            // are of that (<https://drafts.csswg.org/css-tables-3/#row-layout>).
+            let style = &cell.context.base.style;
+            let writing_mode = containing_block_for_table.style.writing_mode;
+            let block_size = match style.box_size(writing_mode).block {
+                Size::Numeric(size) if !size.has_percentage() => {
+                    let size = size.to_used_value(Au::zero());
+                    let size = match style.get_position().box_sizing {
+                        BoxSizing::BorderBox => size - padding_border_sums.block,
+                        BoxSizing::ContentBox => size,
+                    };
+                    SizeConstraint::Definite(size.max(Au::zero()))
+                },
+                _ => SizeConstraint::default(),
+            };
             let containing_block_for_children = ContainingBlock {
-                size: ContainingBlockSize::new(
-                    total_cell_width,          /* inline_size */
-                    SizeConstraint::default(), /* block_size */
-                ),
-                style: &cell.context.base.style,
+                size: ContainingBlockSize::new(total_cell_width, block_size),
+                style,
             };
 
             let mut positioning_context = PositioningContext::default();

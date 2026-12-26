@@ -9,7 +9,6 @@ use crate::device::{Device, Program, Texture, TextureSlot, VertexDescriptor, Sha
 use crate::device::{TextureFilter, VertexAttribute, VertexAttributeKind, VertexUsageHint};
 use euclid::{Point2D, Rect, Size2D, Transform3D, default};
 use crate::internal_types::Swizzle;
-use std::f32;
 
 #[derive(Debug, Copy, Clone)]
 enum DebugSampler {

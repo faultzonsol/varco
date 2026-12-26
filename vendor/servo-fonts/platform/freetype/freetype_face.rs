@@ -146,7 +146,8 @@ impl FreeTypeFace {
             if 0 != result {
                 return Err("FT_Set_Char_Size failed");
             }
-            return Ok(requested_size);
+            // local patch: FreeType makes no font smaller than a pixel.
+            return Ok(requested_size.max(Au::from_px(1)));
         }
 
         let face = self.as_ref();

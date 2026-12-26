@@ -10,6 +10,7 @@ use script_bindings::reflector::{Reflector, reflect_dom_object};
 use servo_constellation_traits::{LoadData, LoadOrigin, NavigationHistoryBehavior};
 use servo_url::ServoUrl;
 
+use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::LocationBinding::LocationMethods;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::Window_Binding::WindowMethods;
 use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
@@ -165,7 +166,18 @@ impl Location {
         };
         let source_document = source_window.Document();
 
-        let referrer = Referrer::ReferrerUrl(source_document.url());
+        // local patch: a reload asks again with the referrer the page
+        // was opened with (the document state's request referrer), not with
+        // the page itself; none if it had none.
+        let referrer = match navigation_type {
+            NavigationType::Normal => Referrer::ReferrerUrl(source_document.url()),
+            NavigationType::ReloadByScript | NavigationType::ReloadByConstellation => {
+                match ServoUrl::parse(&String::from(source_document.Referrer())) {
+                    Ok(url) => Referrer::ReferrerUrl(url),
+                    Err(_) => Referrer::NoReferrer,
+                }
+            },
+        };
         let referrer_policy = source_document.get_referrer_policy();
 
         // <https://html.spec.whatwg.org/multipage/#navigate>

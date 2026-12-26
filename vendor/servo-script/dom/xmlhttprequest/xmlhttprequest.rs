@@ -246,6 +246,9 @@ pub(crate) struct XMLHttpRequest {
 
     timeout_cancel: DomRefCell<Option<OneshotTimerHandle>>,
     fetch_time: Cell<Instant>,
+    /// local patch: when the page last heard of the body's bytes, and whether more came since.
+    last_progress: Cell<Option<Instant>>,
+    unreported_bytes: Cell<bool>,
     generation_id: Cell<GenerationId>,
     response_status: Cell<Result<(), ()>>,
     #[no_trace]
@@ -286,6 +289,8 @@ impl XMLHttpRequest {
 
             timeout_cancel: DomRefCell::new(None),
             fetch_time: Cell::new(Instant::now()),
+            last_progress: Cell::new(None),
+            unreported_bytes: Cell::new(false),
             generation_id: Cell::new(GenerationId(0)),
             response_status: Cell::new(Ok(())),
             referrer: global.get_referrer(),
@@ -832,6 +837,8 @@ impl XMLHttpRequestMethods<crate::DomTypeHolder> for XMLHttpRequest {
         }
 
         self.fetch_time.set(Instant::now());
+        self.last_progress.set(None);
+        self.unreported_bytes.set(false);
 
         let rv = self.fetch(cx, request, &self.global());
         // Step 10
@@ -918,8 +925,10 @@ impl XMLHttpRequestMethods<crate::DomTypeHolder> for XMLHttpRequest {
     /// <https://xhr.spec.whatwg.org/#the-getallresponseheaders()-method>
     fn GetAllResponseHeaders(&self) -> ByteString {
         let headers = self.filter_response_headers();
-        let keys = headers.keys();
-        let v = keys.fold(Vec::new(), |mut vec, k| {
+        // local patch: sorted by name, and the values of one name joined by commas.
+        let mut keys: Vec<_> = headers.keys().collect();
+        keys.sort_by_key(|name| name.as_str().to_ascii_uppercase());
+        let v = keys.into_iter().fold(Vec::new(), |mut vec, k| {
             let values = headers.get_all(k);
             vec.extend(k.as_str().as_bytes());
             vec.extend(": ".as_bytes());
@@ -927,8 +936,8 @@ impl XMLHttpRequestMethods<crate::DomTypeHolder> for XMLHttpRequest {
             for value in values {
                 if !first {
                     vec.extend(", ".as_bytes());
-                    first = false;
                 }
+                first = false;
                 vec.extend(value.as_bytes());
             }
             vec.extend("\r\n".as_bytes());
@@ -1218,6 +1227,18 @@ impl XMLHttpRequest {
                     .safe_borrow_mut(cx.no_gc())
                     .extend_from_slice(&partial_response);
                 if !self.sync.get() {
+                    // local patch: at most every 50 ms, as the standard and the other
+                    // browsers do, not at every piece of the body.
+                    if self
+                        .last_progress
+                        .get()
+                        .is_some_and(|last| last.elapsed() < Duration::from_millis(50))
+                    {
+                        self.unreported_bytes.set(true);
+                        return;
+                    }
+                    self.last_progress.set(Some(Instant::now()));
+                    self.unreported_bytes.set(false);
                     if self.ready_state.get() == XMLHttpRequestState::HeadersReceived {
                         self.ready_state.set(XMLHttpRequestState::Loading);
                     }
@@ -1242,6 +1263,12 @@ impl XMLHttpRequest {
 
                 self.cancel_timeout(cx.no_gc());
                 self.controller.safe_borrow_mut(cx.no_gc()).ignore();
+
+                // local patch: the bytes the page has not heard of yet.
+                if self.unreported_bytes.take() {
+                    self.dispatch_response_progress_event(cx, atom!("progress"));
+                    return_if_fetch_was_terminated!();
+                }
 
                 // Part of step 11, send() (processing response end of file)
                 // XXXManishearth handle errors, if any (substep 2)

@@ -198,6 +198,9 @@ impl CspReporting for Option<CspList> {
         };
 
         let mut window_proxy = window.window_proxy();
+        // local patch: the document that holds the frame, which the proxy no longer
+        // knows once its page has been left; without it `frame-ancestors` let everyone in.
+        let mut parent_info = window.parent_info();
         let mut parent_navigable_origins = vec![];
         loop {
             // Same-origin parents can go via their own script-thread (fast-path)
@@ -212,13 +215,15 @@ impl CspReporting for Option<CspList> {
                 )
                 .expect("Must always be able to parse document origin");
                 parent_navigable_origins.push(parent_origin);
+                parent_info = container_document.window().parent_info();
                 window_proxy = container_document.window().window_proxy();
                 continue;
             }
             // Cross-origin parents go via the constellation (slower)
             if let Some(parent_proxy) = window_proxy.parent() {
+                let holder = parent_info.take().or(parent_proxy.currently_active());
                 let Some((parent_origin, _)) =
-                    parent_proxy.document_origin_and_internal_ancestor_origin_objects_list()
+                    holder.and_then(|holder| window_proxy.origin_details_of(holder))
                 else {
                     break;
                 };

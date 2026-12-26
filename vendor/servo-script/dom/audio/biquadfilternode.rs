@@ -5,13 +5,15 @@
 use std::cell::Cell;
 
 use dom_struct::dom_struct;
-use js::context::JSContext;
-use js::rust::HandleObject;
+use js::context::{JSContext, NoGC};
+use js::rust::{CustomAutoRooterGuard, HandleObject};
+use js::typedarray::Float32Array;
 use script_bindings::codegen::GenericBindings::BaseAudioContextBinding::BaseAudioContextMethods;
 use script_bindings::reflector::reflect_dom_object_with_proto;
 use servo_media::audio::audio_node::{AudioNodeInit, AudioNodeMessage, AudioNodeType};
 use servo_media::audio::biquad_filter_node::{
-    BiquadFilterNodeMessage, BiquadFilterNodeOptions, FilterType,
+    BiquadFilterNode as BiquadFilterNodeEngine, BiquadFilterNodeMessage, BiquadFilterNodeOptions,
+    FilterType,
 };
 use servo_media::audio::graph::NodeId;
 use servo_media::audio::param::ParamType;
@@ -22,13 +24,13 @@ use crate::dom::audio::audioparam::AudioParam;
 use crate::dom::audio::baseaudiocontext::BaseAudioContext;
 use crate::dom::audionode::UnwrappedAudioNodeOptions;
 use crate::dom::bindings::codegen::Bindings::AudioNodeBinding::{
-    ChannelCountMode, ChannelInterpretation,
+    AudioNodeMethods, ChannelCountMode, ChannelInterpretation,
 };
-use crate::dom::bindings::codegen::Bindings::AudioParamBinding::AutomationRate;
+use crate::dom::bindings::codegen::Bindings::AudioParamBinding::{AudioParamMethods, AutomationRate};
 use crate::dom::bindings::codegen::Bindings::BiquadFilterNodeBinding::{
     BiquadFilterNodeMethods, BiquadFilterOptions, BiquadFilterType,
 };
-use crate::dom::bindings::error::{Error, Fallible};
+use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
 use crate::dom::bindings::root::{Dom, DomRoot};
 use crate::dom::window::Window;
 
@@ -99,7 +101,7 @@ impl BiquadFilterNodeMethods<crate::DomTypeHolder> for BiquadFilterNode {
             AudioNodeType::BiquadFilterNode,
             ParamType::Gain,
             AutomationRate::A_rate,
-            options.gain,           // default value
+            options.gain,           // value
             f32::MIN,               // min value
             40. * f32::MAX.log10(), // max value
         );
@@ -112,7 +114,7 @@ impl BiquadFilterNodeMethods<crate::DomTypeHolder> for BiquadFilterNode {
             AudioNodeType::BiquadFilterNode,
             ParamType::Q,
             AutomationRate::A_rate,
-            options.q, // default value
+            options.q, // value
             f32::MIN,  // min value
             f32::MAX,  // max value
         );
@@ -126,7 +128,7 @@ impl BiquadFilterNodeMethods<crate::DomTypeHolder> for BiquadFilterNode {
             AudioNodeType::BiquadFilterNode,
             ParamType::Frequency,
             AutomationRate::A_rate,
-            options.frequency, // default value
+            options.frequency, // value
             0.,                // min value
             nyquist,           // max value
         );
@@ -140,7 +142,7 @@ impl BiquadFilterNodeMethods<crate::DomTypeHolder> for BiquadFilterNode {
             AudioNodeType::BiquadFilterNode,
             ParamType::Detune,
             AutomationRate::A_rate,
-            options.detune, // default value
+            options.detune, // value
             -detune_max,    // min value
             detune_max,     // max value
         );
@@ -156,6 +158,48 @@ impl BiquadFilterNodeMethods<crate::DomTypeHolder> for BiquadFilterNode {
             window,
             proto,
         ))
+    }
+
+    /// <https://webaudio.github.io/web-audio-api/#dom-biquadfilternode-getfrequencyresponse>
+    /// local patch.
+    fn GetFrequencyResponse(
+        &self,
+        no_gc: &NoGC,
+        mut frequency_hz: CustomAutoRooterGuard<Float32Array>,
+        mut mag_response: CustomAutoRooterGuard<Float32Array>,
+        mut phase_response: CustomAutoRooterGuard<Float32Array>,
+    ) -> ErrorResult {
+        if mag_response.len() != frequency_hz.len() || phase_response.len() != frequency_hz.len() {
+            return Err(Error::InvalidAccess(Some(
+                "The three arrays must have the same length".into(),
+            )));
+        }
+        let Some(frequencies) = frequency_hz.as_mut_slice_safe(no_gc) else {
+            return Ok(());
+        };
+        let frequencies = frequencies.to_vec();
+        let answers = BiquadFilterNodeEngine::frequency_response(
+            BiquadFilterNodeOptions {
+                filter: self.filter.get().convert(),
+                frequency: *self.frequency.Value(),
+                detune: *self.detune.Value(),
+                q: *self.q.Value(),
+                gain: *self.gain.Value(),
+            },
+            *self.node.Context().SampleRate(),
+            &frequencies,
+        );
+        if let Some(slice) = mag_response.as_mut_slice_safe(no_gc) {
+            for (place, (magnitude, _)) in slice.iter_mut().zip(&answers) {
+                *place = *magnitude;
+            }
+        }
+        if let Some(slice) = phase_response.as_mut_slice_safe(no_gc) {
+            for (place, (_, phase)) in slice.iter_mut().zip(&answers) {
+                *place = *phase;
+            }
+        }
+        Ok(())
     }
 
     /// <https://webaudio.github.io/web-audio-api/#dom-biquadfilternode-gain>

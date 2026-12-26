@@ -627,8 +627,13 @@ fn resolve_intrinsic_track_sizes<Tree: LayoutPartialTree>(
                             // However, in practice browsers only seem to apply this rule if the item is not a scroll container
                             // (note that overflow:hidden counts as a scroll container), giving the automatic minimum size of scroll
                             // containers (zero) precedence over the min-content contributions.
+                            //
+                            // local patch: nor if the item has a `min-width` of its own, as in Firefox:
+                            // that is its minimum. Upstream made the column as wide as a long line of code
+                            // in it, whose box says `min-width: 1px` to keep it from that.
                             AvailableSpace::MinContent | AvailableSpace::MaxContent
-                                if !item.overflow.get(axis).is_scroll_container() =>
+                                if !item.overflow.get(axis).is_scroll_container()
+                                    && item.min_size.get(axis).is_auto() =>
                             {
                                 let axis_minimum_size = item_sizer.minimum_contribution(item, axis_tracks);
                                 let axis_min_content_size = item_sizer.min_content_contribution(item, axis_tracks);
@@ -723,8 +728,11 @@ fn resolve_intrinsic_track_sizes<Tree: LayoutPartialTree>(
             // However, in practice browsers only seem to apply this rule if the item is not a scroll container (note that overflow:hidden counts as
             // a scroll container), giving the automatic minimum size of scroll containers (zero) precedence over the min-content contributions.
             let space = match axis_available_grid_space {
+                // local patch: on flexible tracks as on a single one, a minimum size of
+                // its own is what an item asks for, as in Firefox.
                 AvailableSpace::MinContent | AvailableSpace::MaxContent
-                    if !item.overflow.get(axis).is_scroll_container() =>
+                    if !item.overflow.get(axis).is_scroll_container()
+                        && (!is_flex || item.min_size.get(axis).is_auto()) =>
                 {
                     let axis_minimum_size = item_sizer.minimum_contribution(item, axis_tracks);
                     let axis_min_content_size = item_sizer.min_content_contribution(item, axis_tracks);

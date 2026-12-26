@@ -18,6 +18,7 @@ use webrender_api::{self as wr, units};
 use wr::ClipChainId;
 
 use crate::display_list::{DisplayListBuilder, TraversalState};
+use crate::geom::PhysicalSize;
 use crate::replaced::NaturalSizes;
 
 pub(super) struct BackgroundLayer {
@@ -107,7 +108,10 @@ impl<'a> BackgroundPainter<'a> {
             Clip::BorderBox => {
                 fragment_builder.border_edge_clip(builder, state, force_clip_creation)
             },
-            Clip::BorderArea | Clip::Text => unreachable!("Should be disabled behind a pref"),
+            // local patch: its text paints it (`build_text_fill`), nothing
+            // here does; kept from panicking all the same.
+            Clip::Text => fragment_builder.border_edge_clip(builder, state, force_clip_creation),
+            Clip::BorderArea => unreachable!("Should be disabled behind a pref"),
         }
     }
 
@@ -157,13 +161,51 @@ impl<'a> BackgroundPainter<'a> {
                 &self.style.get_background().background_origin.0,
                 layer_index,
             ) {
-                Origin::ContentBox => *fragment_builder.content_rect(),
-                Origin::PaddingBox => *fragment_builder.padding_rect(),
-                Origin::BorderBox => fragment_builder.border_rect,
+                Origin::ContentBox => whole_inline_box(fragment_builder, 2, *fragment_builder.content_rect()),
+                Origin::PaddingBox => whole_inline_box(fragment_builder, 1, *fragment_builder.padding_rect()),
+                Origin::BorderBox => whole_inline_box(fragment_builder, 0, fragment_builder.border_rect),
             },
             BackgroundAttachment::Fixed => builder.paint_info.viewport_details.layout_size().into(),
         }
     }
+}
+
+/// local patch: for a piece of an inline box broken over lines, the area
+/// of the whole box as if its lines were one after the other, this piece at `rect`
+/// (<https://drafts.csswg.org/css-break/#break-decoration>). Otherwise `rect`.
+fn whole_inline_box(
+    fragment_builder: &super::BuilderForBoxFragment,
+    which: usize,
+    mut rect: units::LayoutRect,
+) -> units::LayoutRect {
+    let Some(rare_data) = fragment_builder.fragment.rare_data.get() else {
+        return rect;
+    };
+    let rare_data = rare_data.borrow();
+    let Some(slice) = rare_data.inline_slice.as_ref() else {
+        return rect;
+    };
+    let pieces = slice.pieces.borrow();
+    let horizontal = slice.writing_mode.is_horizontal();
+    let length = |pieces: &[[PhysicalSize<Au>; 3]]| {
+        pieces
+            .iter()
+            .map(|piece| if horizontal { piece[which].width } else { piece[which].height })
+            .sum::<Au>()
+            .to_f32_px()
+    };
+    let (mut before, mut after) = (length(&pieces[..slice.index]), length(&pieces[slice.index + 1..]));
+    if !slice.writing_mode.is_bidi_ltr() {
+        std::mem::swap(&mut before, &mut after);
+    }
+    if horizontal {
+        rect.min.x -= before;
+        rect.max.x += after;
+    } else {
+        rect.min.y -= before;
+        rect.max.y += after;
+    }
+    rect
 }
 
 pub(super) fn layout_layer(
@@ -258,6 +300,18 @@ pub(super) fn layout_layer(
     }
 
     let RepeatXY(repeat_x, repeat_y) = *get_cyclic(&b.background_repeat.0, layer_index);
+    // local patch: repeated tiles of whole device pixels, as Chrome draws
+    // them. A tile of 56px at a zoom of 110% is 61.6 pixels, and a one-pixel
+    // line in it came out one or two pixels thick by where it fell (the grid
+    // behind a page's heading looked uneven).
+    let dppx = builder.device_pixel_ratio.get();
+    let snap = |size: &mut f32| *size = (*size * dppx).round().max(1.0) / dppx;
+    if matches!(repeat_x, Repeat::Repeat) {
+        snap(&mut tile_size.width);
+    }
+    if matches!(repeat_y, Repeat::Repeat) {
+        snap(&mut tile_size.height);
+    }
     let result_x = layout_1d(
         &mut tile_size.width,
         repeat_x,
@@ -278,6 +332,16 @@ pub(super) fn layout_layer(
         positioning_area.min + Vector2D::new(result_x.bounds_origin, result_y.bounds_origin),
         Size2D::new(result_x.bounds_size, result_y.bounds_size),
     );
+    // The first tile on a whole pixel too, the end kept where it was.
+    let bounds = if result_x.repeat || result_y.repeat {
+        let min = units::LayoutPoint::new(
+            if matches!(repeat_x, Repeat::Repeat) { (bounds.min.x * dppx).floor() / dppx } else { bounds.min.x },
+            if matches!(repeat_y, Repeat::Repeat) { (bounds.min.y * dppx).floor() / dppx } else { bounds.min.y },
+        );
+        units::LayoutRect::new(min, bounds.max)
+    } else {
+        bounds
+    };
     let tile_spacing = units::LayoutSize::new(result_x.tile_spacing, result_y.tile_spacing);
 
     let blend_mode = *get_cyclic(&b.background_blend_mode.0, layer_index);

@@ -3,9 +3,11 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::Cell;
+use std::sync::Arc;
 use std::vec::IntoIter;
 
 use app_units::Au;
+use atomic_refcell::AtomicRefCell;
 use fonts::FontRef;
 use layout_api::LayoutNode;
 use malloc_size_of_derive::MallocSizeOf;
@@ -28,6 +30,7 @@ use crate::containing_block::ContainingBlock;
 use crate::context::LayoutContext;
 use crate::dom_traversal::NodeAndStyleInfo;
 use crate::fragment_tree::BaseFragmentInfo;
+use crate::geom::PhysicalSize;
 use crate::layout_box_base::LayoutBoxBase;
 use crate::style_ext::{ComputedValuesExt, LayoutStyle, PaddingBorderMargin};
 
@@ -237,6 +240,10 @@ pub(super) struct InlineBoxContainerState {
     /// True if the writing direction of this inline box is reversed from that of
     /// the containing inline formatting context.
     pub writing_direction_reversed: bool,
+
+    /// local patch: the sizes of the fragments of this box so far, see
+    /// [`crate::fragment_tree::InlineSlice`].
+    pub slices: Arc<AtomicRefCell<Vec<[PhysicalSize<Au>; 3]>>>,
 }
 
 impl InlineBoxContainerState {
@@ -260,24 +267,24 @@ impl InlineBoxContainerState {
             style.writing_mode.is_bidi_ltr() != containing_block.style.writing_mode.is_bidi_ltr();
 
         Self {
-            base: InlineContainerState::new(style, flags, Some(parent_container), default_font),
+            base: InlineContainerState::new(
+                style,
+                flags,
+                Some(inline_box.identifier),
+                Some(parent_container),
+                default_font,
+            ),
             identifier: inline_box.identifier,
             base_fragment_info: inline_box.base.base_fragment_info,
             pbm,
             leading_edge_on_current_line: Cell::new(false),
             writing_direction_reversed,
+            slices: Default::default(),
         }
     }
 
     pub(super) fn calculate_space_above_baseline(&self) -> Au {
-        let font_metrics = &self.base.font_metrics;
-        let (ascent, descent, line_gap) = (
-            font_metrics.ascent,
-            font_metrics.descent,
-            font_metrics.line_gap,
-        );
-        let leading = line_gap - (ascent + descent);
-        leading.scale_by(0.5) + ascent
+        self.base.font_metrics.ascent
     }
 
     pub(super) fn should_clone_pbm(&self) -> bool {

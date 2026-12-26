@@ -66,6 +66,9 @@ pub(super) struct ExtraDeviceData {
     font_metrics_provider: Box<dyn FontMetricsProvider>,
     /// Document-scoped key for hashing the inputs of CSS `random()` functions.
     document_random_hasher_key: (u64, u64),
+    /// The color schemes the page as a whole supports (local patch).
+    #[ignore_malloc_size_of = "Pure stack type"]
+    page_color_schemes: ColorSchemeFlags,
 }
 
 #[derive(Debug, MallocSizeOf, Clone, PartialEq)]
@@ -134,6 +137,7 @@ impl Device {
                 media_data,
                 font_metrics_provider,
                 document_random_hasher_key,
+                page_color_schemes: ColorSchemeFlags::empty(),
             },
         }
     }
@@ -148,8 +152,17 @@ impl Device {
         _element: Option<()>,
     ) -> NonNegativeLength {
         (match font.line_height {
-            // TODO: compute `normal` from the font metrics
-            LineHeight::Normal => CSSPixelLength::new(0.),
+            // local patch: from the font; upstream 0, and so was `1lh`.
+            LineHeight::Normal => {
+                self.query_font_metrics(
+                    false,
+                    font,
+                    font.font_size.computed_size(),
+                    QueryFontMetricsFlags::empty(),
+                    true,
+                )
+                .normal_line_height
+            },
             LineHeight::Number(number) => font.font_size.computed_size() * number.0,
             LineHeight::Length(length) => length.0,
         })
@@ -422,7 +435,29 @@ impl Device {
         self.extra.media_data.all_pointer_capabilities
     }
 
-    pub(crate) fn is_dark_color_scheme(&self, color_scheme_flags: ColorSchemeFlags) -> bool {
+    /// local patch: the color schemes the page as a whole supports, as its
+    /// `<meta name=color-scheme>` says. Returns whether they changed.
+    pub fn set_page_color_schemes(&mut self, schemes: ColorSchemeFlags) -> bool {
+        std::mem::replace(&mut self.extra.page_color_schemes, schemes) != schemes
+    }
+
+    /// Whether an element with this `color-scheme` is drawn in the dark one.
+    ///
+    /// local patch: one that says nothing follows the page, and a page that says
+    /// nothing is light, whatever the user prefers: its text without a color of its own was
+    /// pale on white.
+    /// <https://drafts.csswg.org/css-color-adjust-1/#color-scheme-prop>
+    pub fn is_dark_color_scheme(&self, color_scheme_flags: ColorSchemeFlags) -> bool {
+        let either = ColorSchemeFlags::LIGHT | ColorSchemeFlags::DARK;
+        let color_scheme_flags = if color_scheme_flags.intersects(either) {
+            color_scheme_flags
+        } else {
+            self.extra.page_color_schemes
+        };
+        if !color_scheme_flags.intersects(either) {
+            return false;
+        }
+
         // Inspired by
         // https://searchfox.org/firefox-main/rev/0a7f146ccac85b8f413264042dcd764028d419ec/widget/nsXPLookAndFeel.cpp#1296
         let supports_dark_mode = color_scheme_flags.contains(ColorSchemeFlags::DARK);
@@ -433,12 +468,13 @@ impl Device {
             return supports_dark_mode;
         }
 
-        // If either both or none are supported, then use the preferred color scheme
+        // If both are supported, then use the preferred color scheme
         // to determine whether the user wants dark mode.
         return self.color_scheme() == PrefersColorScheme::Dark;
     }
 
-    pub(crate) fn system_color(
+    /// The color a [`SystemColor`] stands for with this `color-scheme`.
+    pub fn system_color(
         &self,
         system_color: SystemColor,
         color_scheme_flags: ColorSchemeFlags,
@@ -449,6 +485,7 @@ impl Device {
 
         // Refer to spec
         // <https://www.w3.org/TR/css-color-4/#css-system-colors>
+        // local patch: those of the form controls are Firefox's own.
         if self.is_dark_color_scheme(color_scheme_flags) {
             match system_color {
                 SystemColor::Accentcolor => srgb(10, 132, 255),
@@ -462,15 +499,15 @@ impl Device {
                 | SystemColor::Inactiveborder
                 | SystemColor::Threeddarkshadow
                 | SystemColor::Threedshadow
-                | SystemColor::Windowframe => srgb(255, 255, 255),
+                | SystemColor::Windowframe => srgb(148, 146, 151),
                 SystemColor::Buttonface
                 // Deprecated system colors (CSS Color 4) mapped to Buttonface.
                 | SystemColor::Buttonhighlight
                 | SystemColor::Buttonshadow
                 | SystemColor::Threedface
                 | SystemColor::Threedhighlight
-                | SystemColor::Threedlightshadow => srgb(107, 107, 107),
-                SystemColor::Buttontext => srgb(245, 245, 245),
+                | SystemColor::Threedlightshadow => srgb(43, 42, 51),
+                SystemColor::Buttontext => srgb(251, 251, 254),
                 SystemColor::Canvas
                 // Deprecated system colors (CSS Color 4) mapped to Canvas.
                 | SystemColor::Activecaption
@@ -487,11 +524,11 @@ impl Device {
                 | SystemColor::Infotext
                 | SystemColor::Menutext
                 | SystemColor::Windowtext => srgb(232, 232, 232),
-                SystemColor::Field => srgb(45, 45, 45),
-                SystemColor::Fieldtext => srgb(240, 240, 240),
+                SystemColor::Field => srgb(43, 42, 51),
+                SystemColor::Fieldtext => srgb(251, 251, 254),
                 SystemColor::Graytext
                 // Deprecated system colors (CSS Color 4) mapped to Graytext.
-                | SystemColor::Inactivecaptiontext => srgb(155, 155, 155),
+                | SystemColor::Inactivecaptiontext => srgb(117, 116, 122),
                 SystemColor::Highlight => srgb(38, 79, 120),
                 SystemColor::Highlighttext => srgb(255, 255, 255),
                 SystemColor::Mark => srgb(102, 92, 0),
@@ -512,14 +549,14 @@ impl Device {
                 | SystemColor::Inactiveborder
                 | SystemColor::Threeddarkshadow
                 | SystemColor::Threedshadow
-                | SystemColor::Windowframe => srgb(169, 169, 169),
+                | SystemColor::Windowframe => srgb(129, 127, 132),
                 SystemColor::Buttonface
                 // Deprecated system colors (CSS Color 4) mapped to Buttonface.
                 | SystemColor::Buttonhighlight
                 | SystemColor::Buttonshadow
                 | SystemColor::Threedface
                 | SystemColor::Threedhighlight
-                | SystemColor::Threedlightshadow => srgb(220, 220, 220),
+                | SystemColor::Threedlightshadow => srgb(233, 233, 237),
                 SystemColor::Buttontext => srgb(0, 0, 0),
                 SystemColor::Canvas
                 // Deprecated system colors (CSS Color 4) mapped to Canvas.

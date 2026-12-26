@@ -29,8 +29,10 @@ interface _ReadableStream {
   [Throws]
   sequence<ReadableStream> tee();
 
-  // [GenerateReturnMethod]
-  // async iterable<any>(optional ReadableStreamIteratorOptions options = {});
+  // local patch: `async iterable<any>(optional ReadableStreamIteratorOptions options = {})`,
+  // written out: the code generator has no async iterables.
+  [Throws, Alias="@@asyncIterator"]
+  ReadableStreamAsyncIterator values(optional ReadableStreamIteratorOptions options = {});
 };
 
 enum ReadableStreamType { "bytes" };
@@ -41,11 +43,19 @@ dictionary ReadableStreamGetReaderOptions {
   ReadableStreamReaderMode mode;
 };
 
-/*
 dictionary ReadableStreamIteratorOptions {
   boolean preventCancel = false;
 };
-*/
+
+// local patch: https://webidl.spec.whatwg.org/#es-asynchronous-iterator-prototype-object
+[Exposed=*, LegacyNoInterfaceObject]
+interface ReadableStreamAsyncIterator {
+  [NewObject]
+  Promise<any> next();
+
+  [NewObject]
+  Promise<any> return(optional any value);
+};
 
 dictionary ReadableWritablePair {
   required ReadableStream readable;

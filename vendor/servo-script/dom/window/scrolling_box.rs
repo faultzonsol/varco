@@ -5,17 +5,18 @@
 use std::cell::Cell;
 
 use app_units::Au;
-use euclid::{Rect, Vector2D};
+use euclid::{Rect, SideOffsets2D, Vector2D};
 use js::context::JSContext;
 use layout_api::{AxesOverflow, ScrollContainerQueryFlags, WritingModeExt};
 use script_bindings::codegen::GenericBindings::WindowBinding::ScrollBehavior;
 use script_bindings::inheritance::Castable;
 use script_bindings::root::DomRoot;
 use style::logical_geometry::WritingMode;
-use style::values::computed::Overflow;
+use style::values::computed::{Length, NonNegativeLengthPercentageOrAuto, Overflow};
 use style_traits::CSSPixel;
 use webrender_api::units::{LayoutSize, LayoutVector2D};
 
+use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::ElementBinding::ScrollLogicalPosition;
 use crate::dom::node::{Node, NodeTraits};
 use crate::dom::types::{Document, Element};
@@ -253,6 +254,17 @@ impl ScrollingBox {
 
         let size = self.size(cx);
         let current_scroll_position = self.scroll_position(cx);
+        // local patch: what `scroll-padding` keeps free (for a bar over the page) is not
+        // room for the element.
+        let padding = self.scroll_padding(size);
+        let adjusted_element_top_left =
+            adjusted_element_top_left - Vector2D::new(padding.left, padding.top);
+        let adjusted_element_bottom_right =
+            adjusted_element_bottom_right - Vector2D::new(padding.left, padding.top);
+        let size = LayoutSize::new(
+            (size.width - padding.horizontal()).max(0.),
+            (size.height - padding.vertical()).max(0.),
+        );
         Vector2D::new(
             Self::calculate_scroll_position_one_axis(
                 x_scroll_axis_state,
@@ -270,6 +282,32 @@ impl ScrollingBox {
                 current_scroll_position.y,
                 y_flipped,
             ),
+        )
+    }
+
+    /// local patch: <https://drafts.csswg.org/css-scroll-snap-1/#scroll-padding>. The
+    /// one of the viewport is the root element's.
+    fn scroll_padding(&self, size: LayoutSize) -> SideOffsets2D<f32, ()> {
+        let style = match &self.target {
+            ScrollingBoxSource::Element(element) => element.style_without_reflow(),
+            ScrollingBoxSource::Viewport(document) => document
+                .GetDocumentElement()
+                .and_then(|root| root.style_without_reflow()),
+        };
+        let Some(style) = style else {
+            return SideOffsets2D::zero();
+        };
+        let resolve = |padding: NonNegativeLengthPercentageOrAuto, size: f32| match padding {
+            NonNegativeLengthPercentageOrAuto::Auto => 0.,
+            NonNegativeLengthPercentageOrAuto::LengthPercentage(padding) => {
+                padding.0.resolve(Length::new(size)).px()
+            },
+        };
+        SideOffsets2D::new(
+            resolve(style.slow_clone_scroll_padding_top(), size.height),
+            resolve(style.slow_clone_scroll_padding_right(), size.width),
+            resolve(style.slow_clone_scroll_padding_bottom(), size.height),
+            resolve(style.slow_clone_scroll_padding_left(), size.width),
         )
     }
 

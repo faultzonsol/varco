@@ -26,6 +26,8 @@ pub(crate) mod base {
         CustomTrace, HandleObject, HandleValue, MutableHandle, MutableHandleObject,
         MutableHandleValue,
     };
+    // Used by the generated code of some features only (local patch).
+    #[allow(unused_imports)]
     pub(crate) use js::typedarray;
     pub(crate) use js::typedarray::{
         HeapArrayBuffer, HeapArrayBufferView, HeapFloat32Array, HeapFloat64Array, HeapUint8Array,

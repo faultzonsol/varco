@@ -31,6 +31,7 @@ use servo_base::id::PainterId;
 use servo_base::text::{UnicodeBlock, UnicodeBlockMethod};
 use skrifa::font::Variation;
 use skrifa::font::attribute::Weight;
+use skrifa::font::glyph::outline::{DrawMemory, DrawOptions, PathSink};
 use smallvec::SmallVec;
 use style::Atom;
 use style::computed_values::font_optical_sizing::T as FontOpticalSizing;
@@ -41,9 +42,10 @@ use style::values::computed::font::{
     FamilyName, FontFamilyNameSyntax, GenericFontFamily, SingleFontFamily,
 };
 use style::values::computed::{
-    FontFeatureSettings, FontStyle, FontSynthesis, FontVariantEastAsian, FontVariantLigatures,
+    Percentage as ComputedPercentage, FontFeatureSettings, FontStyle, FontSynthesis, FontVariantEastAsian, FontVariantLigatures,
     FontVariantNumeric, FontWeight,
 };
+use style::values::specified::font::MetricsOverride;
 use unicode_script::Script;
 use webrender_api::{
     FontInstanceFlags, FontInstanceKey, FontInstancePlatformOptions, FontVariation,
@@ -185,6 +187,12 @@ impl FontMetrics {
         EMPTY.get_or_init(Default::default).clone()
     }
 
+    /// local patch: how high the letters are, and so an inline box with its background.
+    /// Upstream it had the font's line gap too, which is only between the lines.
+    pub fn content_height(&self) -> Au {
+        self.ascent + self.descent
+    }
+
     /// Whether or not the block metrics of the two `FontMetrics` instances differ in a way
     /// that requires the resulting block size of a containing inline box to change.
     pub fn block_metrics_meaningfully_differ(&self, other: &Self) -> bool {
@@ -194,10 +202,174 @@ impl FontMetrics {
     }
 }
 
+/// local patch: what a `@font-face` rule changes of its font's measures: `size-adjust`,
+/// `ascent-override`, `descent-override` and `line-gap-override`. Sites give them to the font that
+/// stands in while theirs loads, and to one that is wider than the text beside it.
+///
+/// The numbers are kept as their bits, so that this can be part of a cache's key.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, MallocSizeOf, PartialEq)]
+pub(crate) struct FontMetricsOverrides {
+    size_adjust: Option<u32>,
+    ascent: Option<u32>,
+    descent: Option<u32>,
+    line_gap: Option<u32>,
+}
+
+impl FontMetricsOverrides {
+    pub(crate) fn for_template(template: &FontTemplateRef) -> Self {
+        let Some(rule) = template.font_face_rule() else {
+            return Default::default();
+        };
+        let bits = |percentage: Option<ComputedPercentage>| {
+            // `normal` is computed as a negative number.
+            percentage
+                .filter(|percentage| percentage.0 >= 0.0)
+                .map(|percentage| percentage.0.to_bits())
+        };
+        let metric = |value: &Option<MetricsOverride>| {
+            bits(value.as_ref().and_then(|value| value.compute()))
+        };
+        let descriptors = &rule.descriptors;
+        Self {
+            size_adjust: bits(
+                descriptors
+                    .size_adjust
+                    .as_ref()
+                    .and_then(|size_adjust| size_adjust.compute()),
+            ),
+            ascent: metric(&descriptors.ascent_override),
+            descent: metric(&descriptors.descent_override),
+            line_gap: metric(&descriptors.line_gap_override),
+        }
+    }
+
+    fn size_adjust(&self) -> Option<f32> {
+        self.size_adjust.map(f32::from_bits)
+    }
+
+    /// The given metrics, of a font of the given size, with these overrides.
+    fn apply(&self, mut metrics: FontMetrics, size: Au) -> FontMetrics {
+        if self.ascent.is_none() && self.descent.is_none() && self.line_gap.is_none() {
+            return metrics;
+        }
+        let part_of_size =
+            |bits: Option<u32>| bits.map(|bits| f32::from_bits(bits) as f64 * size.0 as f64);
+        let ascent = part_of_size(self.ascent).map_or(metrics.ascent, |v| Au(v.ceil() as i32));
+        let descent = part_of_size(self.descent).map_or(metrics.descent, |v| Au(v.ceil() as i32));
+        let line_gap = part_of_size(self.line_gap).map_or_else(
+            || (metrics.line_gap - metrics.ascent - metrics.descent).max(Au(0)),
+            |v| Au(v as i32),
+        );
+
+        // As in Firefox: the letters take whole pixels, and a line has room for the measures
+        // both before and after the rounding.
+        let whole = |length: Au| Au::from_f32_px(length.to_f32_px().round());
+        metrics.ascent = whole(ascent);
+        metrics.descent = whole(descent);
+        let content = metrics.ascent + metrics.descent;
+        let half_leading = (ascent + descent + line_gap - content)
+            .max(Au(0))
+            .scale_by(0.5);
+        metrics.line_gap =
+            ascent.max(metrics.ascent + half_leading) + descent.max(metrics.descent + half_leading);
+        metrics.leading = metrics.line_gap - content;
+        metrics
+    }
+}
+
+/// local patch: finds where an outline crosses a horizontal band.
+struct CrossingSink {
+    bottom: f32,
+    top: f32,
+    first: (f32, f32),
+    current: (f32, f32),
+    start: f32,
+    end: f32,
+}
+
+impl CrossingSink {
+    /// How many straight pieces a curve is taken as.
+    const PIECES: u8 = 8;
+
+    fn new(bottom: f32, top: f32) -> Self {
+        Self {
+            bottom,
+            top,
+            first: (0., 0.),
+            current: (0., 0.),
+            start: f32::INFINITY,
+            end: f32::NEG_INFINITY,
+        }
+    }
+
+    fn curve(&mut self, point: impl Fn(f32) -> (f32, f32)) {
+        for piece in 1..=Self::PIECES {
+            let (x, y) = point(f32::from(piece) / f32::from(Self::PIECES));
+            self.line_to(x, y);
+        }
+    }
+}
+
+impl PathSink for CrossingSink {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.first = (x, y);
+        self.current = (x, y);
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        let (from, to) = (std::mem::replace(&mut self.current, (x, y)), (x, y));
+        let (low, high) = if from.1 <= to.1 { (from, to) } else { (to, from) };
+        if high.1 <= self.bottom || low.1 >= self.top {
+            return;
+        }
+        let x_at = |y: f32| match high.1 - low.1 {
+            0. => low.0,
+            height => low.0 + (high.0 - low.0) * (y - low.1) / height,
+        };
+        let mut ends = [x_at(low.1.max(self.bottom)), x_at(high.1.min(self.top))];
+        if low.1 == high.1 {
+            ends = [low.0, high.0];
+        }
+        for x in ends {
+            self.start = self.start.min(x);
+            self.end = self.end.max(x);
+        }
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        let from = self.current;
+        self.curve(|t| {
+            let (a, b, c) = ((1. - t) * (1. - t), 2. * t * (1. - t), t * t);
+            (
+                a * from.0 + b * cx0 + c * x,
+                a * from.1 + b * cy0 + c * y,
+            )
+        });
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        let from = self.current;
+        self.curve(|t| {
+            let s = 1. - t;
+            let (a, b, c, d) = (s * s * s, 3. * s * s * t, 3. * s * t * t, t * t * t);
+            (
+                a * from.0 + b * cx0 + c * cx1 + d * x,
+                a * from.1 + b * cy0 + c * cy1 + d * y,
+            )
+        });
+    }
+
+    fn close(&mut self) {
+        let (x, y) = self.first;
+        self.line_to(x, y);
+    }
+}
+
 #[derive(Debug)]
 struct CachedShapeData {
     glyph_advances: FxHashMap<GlyphId, FractionalPixel>,
     glyph_bounds: FxHashMap<GlyphId, Rect<f32>>,
+    glyph_crossings: FxHashMap<(GlyphId, u32, u32), Option<(f32, f32)>>,
     glyph_indices: FxHashMap<char, Option<GlyphId>>,
     shaped_text: LruCache<ShapeCacheEntry, Arc<ShapedText>>,
 }
@@ -207,6 +379,7 @@ impl Default for CachedShapeData {
         Self {
             glyph_advances: Default::default(),
             glyph_bounds: Default::default(),
+            glyph_crossings: Default::default(),
             glyph_indices: Default::default(),
             shaped_text: LruCache::new(MAXIMUM_SHAPE_CACHE_ENTRIES),
         }
@@ -224,6 +397,7 @@ impl malloc_size_of::MallocSizeOf for CachedShapeData {
             .sum::<usize>();
         self.glyph_advances.size_of(ops) +
             self.glyph_bounds.size_of(ops) +
+            self.glyph_crossings.size_of(ops) +
             self.glyph_indices.size_of(ops) +
             shaped_text_size
     }
@@ -233,6 +407,8 @@ pub struct Font {
     pub(crate) handle: PlatformFont,
     pub(crate) template: FontTemplateRef,
     pub metrics: OnceLock<Arc<FontMetrics>>,
+    metrics_overrides: FontMetricsOverrides,
+    /// The size in this descriptor is the one the font is used at, with `size-adjust` applied.
     pub descriptor: FontDescriptor,
 
     /// The data for this font. And the index of the font within the data (in case it's a TTC)
@@ -303,11 +479,17 @@ impl malloc_size_of::MallocSizeOf for Font {
 impl Font {
     pub fn new(
         template: FontTemplateRef,
-        descriptor: FontDescriptor,
+        mut descriptor: FontDescriptor,
         data: Option<FontData>,
         synthesized_small_caps: Option<FontRef>,
         skrifa_font_cache: &SkrifaFontCache,
     ) -> Result<Font, &'static str> {
+        // local patch: from here on, letters and measures are of the adjusted size.
+        let metrics_overrides = FontMetricsOverrides::for_template(&template);
+        if let Some(size_adjust) = metrics_overrides.size_adjust() {
+            descriptor.pt_size = descriptor.pt_size.scale_by(size_adjust);
+        }
+
         let mut handle =
             PlatformFont::new_from_template(template.clone(), Some(descriptor.pt_size), &data)?;
 
@@ -357,6 +539,7 @@ impl Font {
             handle,
             template,
             metrics: OnceLock::new(),
+            metrics_overrides,
             descriptor,
             data_and_index,
             skrifa_font,
@@ -376,7 +559,12 @@ impl Font {
     }
 
     pub fn metrics(&self) -> &Arc<FontMetrics> {
-        self.metrics.get_or_init(|| Arc::new(self.handle.metrics()))
+        self.metrics.get_or_init(|| {
+            Arc::new(
+                self.metrics_overrides
+                    .apply(self.handle.metrics(), self.descriptor.pt_size),
+            )
+        })
     }
 
     /// Return a reference to the [`SkrifaFont`] for this [`Font`].
@@ -432,6 +620,16 @@ impl Font {
     pub(crate) fn variations(&self) -> &[FontVariation] {
         self.handle.variations()
     }
+
+    /// local patch: where this font is on the axes of a variable one, for a
+    /// canvas, which draws its glyphs itself.
+    pub fn normalized_coords(&self) -> Vec<i16> {
+        self.skrifa_font
+            .normalized_coords()
+            .iter()
+            .map(|coord| coord.to_bits())
+            .collect()
+    }
 }
 
 bitflags! {
@@ -443,7 +641,28 @@ bitflags! {
         const RTL_FLAG = 1 << 4;
         /// Set if word-break is set to keep-all.
         const KEEP_ALL_FLAG = 1 << 5;
+        /// local patch: the lines of the text go down the page.
+        const VERTICAL_FLAG = 1 << 6;
     }
+}
+
+/// local patch: whether a character stays upright in a line that goes down the page:
+/// those of the Asian scripts that are written that way, and symbols as wide as them. The rest
+/// is turned with the line.
+/// <https://www.unicode.org/reports/tr50/>
+pub fn is_upright_in_vertical_text(character: char) -> bool {
+    matches!(character as u32,
+        0x1100..=0x11FF | // Hangul Jamo
+        0x2E80..=0xA4CF | // From the CJK radicals to Yi
+        0xA960..=0xA97F | // Hangul Jamo Extended-A
+        0xAC00..=0xD7FF | // Hangul
+        0xF900..=0xFAFF | // CJK compatibility ideographs
+        0xFE10..=0xFE1F | // Vertical forms
+        0xFE30..=0xFE6F | // CJK compatibility forms
+        0xFF01..=0xFF60 | // Fullwidth forms
+        0xFFE0..=0xFFE7 | // Fullwidth signs
+        0x1F000..=0x1FAFF | // Emoji
+        0x20000..=0x3FFFD) // The rest of the ideographs
 }
 
 /// Various options that control text shaping.
@@ -624,6 +843,28 @@ impl Font {
     }
 
     /// Get the [`FontBaseline`] for this font.
+    /// local patch: from where to where, along the line, the ink of a glyph crosses the
+    /// band between `top` and `bottom`, which go down from the baseline. All in pixels.
+    pub fn glyph_crossing(&self, glyph_id: GlyphId, top: f32, bottom: f32) -> Option<(f32, f32)> {
+        let key = (glyph_id, top.to_bits(), bottom.to_bits());
+        if let Some(crossing) = self.cached_shape_data.read().glyph_crossings.get(&key) {
+            return *crossing;
+        }
+
+        let mut sink = CrossingSink::new(-bottom, -top);
+        let options = DrawOptions::new().with_ppem(Some(self.descriptor.pt_size.to_f32_px()));
+        let drawn = self
+            .skrifa_font
+            .outline_glyphs()
+            .get(glyph_id.into())
+            .is_some_and(|glyph| glyph.draw(&options, DrawMemory::Scratch, &mut sink).is_ok());
+        let crossing = (drawn && sink.start <= sink.end).then_some((sink.start, sink.end));
+
+        let mut cache = self.cached_shape_data.write();
+        cache.glyph_crossings.insert(key, crossing);
+        crossing
+    }
+
     pub fn baseline(&self) -> Option<FontBaseline> {
         // Load the horizontal axis of the BASE table
         let base_table = self.skrifa_font().tables().base().ok()?;
@@ -691,8 +932,12 @@ impl Font {
     #[cfg(not(target_os = "macos"))]
     pub(crate) fn find_fallback_using_system_font_api(
         &self,
-        _: &FallbackFontSelectionOptions,
+        _options: &FallbackFontSelectionOptions,
     ) -> Option<FontTemplateRef> {
+        // local patch
+        #[cfg(all(any(target_os = "linux", target_os = "freebsd"), not(target_env = "ohos")))]
+        return crate::platform::font_list::font_template_for_character(_options, &self.descriptor);
+        #[cfg(not(all(any(target_os = "linux", target_os = "freebsd"), not(target_env = "ohos"))))]
         None
     }
 
@@ -916,17 +1161,21 @@ impl FontGroup {
         template_predicate: &impl Fn(FontTemplateRef) -> bool,
         font_predicate: &impl Fn(&FontRef) -> bool,
     ) -> Option<FontRef> {
-        self.families
-            .iter()
-            .flat_map(|family| family.templates(font_context, &self.descriptor))
-            .find_map(|template| {
-                template.font_if_matches(
-                    font_context,
-                    &self.descriptor,
-                    template_predicate,
-                    font_predicate,
-                )
-            })
+        // local patch: a face whose font is still to come stands for its family:
+        // the next family is used meanwhile, and the other faces of this one are not needed.
+        self.families.iter().find_map(|family| {
+            for template in family.templates(font_context, &self.descriptor) {
+                if !template_predicate(template.template.clone()) {
+                    continue;
+                }
+                match template.font(font_context, &self.descriptor) {
+                    Some(font) if font_predicate(&font) => return Some(font),
+                    None if font_context.need_web_font(&template.template) => return None,
+                    _ => {},
+                }
+            }
+            None
+        })
     }
 
     /// Attempts to find a suitable fallback font which matches the given `template_predicate` and

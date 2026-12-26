@@ -28,6 +28,7 @@ use servo_url::ServoUrl;
 use style::attr::{AttrValue, LengthOrPercentageOrAuto};
 use stylo_atoms::Atom;
 
+use crate::automation::set_frame_sandboxing_flag_set;
 use crate::dom::bindings::codegen::Bindings::HTMLIFrameElementBinding::HTMLIFrameElementMethods;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::Window_Binding::WindowMethods;
 use crate::dom::bindings::codegen::UnionTypes::TrustedHTMLOrString;
@@ -665,6 +666,7 @@ impl HTMLIFrameElement {
         self.pending_pipeline_id.set(None);
         self.webview_id.set(Some(webview_id));
         self.browsing_context_id.set(Some(browsing_context_id));
+        self.tell_sandboxing_flag_set();
         // Step 8. Initialize the navigable navigable given documentState and parentNavigable.
         self.start_new_pipeline(
             cx,
@@ -689,6 +691,7 @@ impl HTMLIFrameElement {
         self.about_blank_pipeline_id.set(None);
         self.webview_id.set(None);
         if let Some(browsing_context_id) = self.browsing_context_id.take() {
+            set_frame_sandboxing_flag_set(browsing_context_id, SandboxingFlagSet::empty());
             self.script_window_proxies.remove(browsing_context_id)
         }
     }
@@ -885,6 +888,18 @@ impl HTMLIFrameElement {
                     parse_a_sandboxing_directive(&tokens)
                 });
         self.sandboxing_flag_set.set(sandbox_value);
+        self.tell_sandboxing_flag_set();
+    }
+
+    /// local patch: the flags of this frame's next page, for the pages the constellation
+    /// loads again from the history.
+    fn tell_sandboxing_flag_set(&self) {
+        if let Some(frame) = self.browsing_context_id.get() {
+            set_frame_sandboxing_flag_set(
+                frame,
+                determine_creation_sandboxing_flags(None, Some(self.upcast())),
+            );
+        }
     }
 
     /// Step 4.2. of <https://html.spec.whatwg.org/multipage/#destroy-a-document-and-its-descendants>
@@ -1316,7 +1331,7 @@ impl ResourceTimingListener for IframeContext {
     }
 }
 
-fn snapshot_self(iframe: &HTMLIFrameElement) -> TargetSnapshotParams {
+pub(crate) fn snapshot_self(iframe: &HTMLIFrameElement) -> TargetSnapshotParams {
     let child_navigable = iframe.GetContentWindow();
     TargetSnapshotParams {
         sandboxing_flags: determine_creation_sandboxing_flags(

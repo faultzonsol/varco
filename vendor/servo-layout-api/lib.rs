@@ -107,7 +107,15 @@ pub trait GenericLayoutDataTrait: Any + MallocSizeOfTrait + Send + Sync + 'stati
     /// Get the text rendered by this node, if it is a `CharacterData` node and produces
     /// a `TextRun` in the box tree.
     fn rendered_text(&self, range: RangeAny<Utf32CodeUnits>) -> Option<String>;
+
+    /// local patch: what the last layout made of this node as a query container:
+    /// the size of its content box, in the axes in which `container-type` contains it.
+    /// <https://drafts.csswg.org/css-conditional-5/#container-size>
+    fn container_size(&self) -> ContainerSize;
 }
+
+/// The size of a query container, with no value for an axis that cannot be queried.
+pub type ContainerSize = euclid::default::Size2D<Option<Au>>;
 
 pub trait LayoutDataTrait: GenericLayoutDataTrait + Default {}
 pub type GenericLayoutData = dyn GenericLayoutDataTrait;
@@ -293,6 +301,10 @@ pub trait Layout {
     /// [`Theme`] actually changed or `false` otherwise.
     fn set_theme(&mut self, theme: Theme) -> bool;
 
+    /// local patch: the color schemes the page says it supports, whose system
+    /// colors it gets. Returns whether they changed, as above.
+    fn set_page_color_schemes(&mut self, light: bool, dark: bool) -> bool;
+
     /// Set the [`ViewportDetails`] on this [`Layout`]'s [`Device`]. The caller should also
     /// trigger a new layout when this happens, though it can happen later. Returns `true`
     /// if the [`ViewportDetails`] actually changed or `false` otherwise.
@@ -352,6 +364,13 @@ pub trait Layout {
     /// Returns true if this layout needs to produce a new display list for rendering updates.
     fn needs_new_display_list(&self) -> bool;
 
+    /// local patch: whether something moves in the display list there is,
+    /// without another each time.
+    fn has_moving_parts(&self) -> bool;
+
+    /// What came to rest is painted there with the next rendering update.
+    fn settle_moving_parts(&self);
+
     /// Marks that this layout needs to produce a new display list for rendering updates.
     fn set_needs_new_display_list(&self);
 
@@ -377,10 +396,27 @@ pub trait Layout {
         exclude_transform_and_inline: bool,
     ) -> Option<Rect<Au, CSSPixel>>;
     fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec;
+    /// local patch: the rectangles of the characters of a text node that are in `range`,
+    /// one for each line and font they take. An empty range gives the caret's place, with no width.
+    fn query_text_areas(
+        &self,
+        node: TrustedNodeAddress,
+        range: RangeAny<Utf32CodeUnits>,
+    ) -> CSSPixelRectVec;
     fn query_client_rect(&self, node: TrustedNodeAddress) -> Rect<i32, CSSPixel>;
     fn query_current_css_zoom(&self, node: TrustedNodeAddress) -> f32;
     fn query_element_inner_outer_text(&self, node: TrustedNodeAddress) -> String;
     fn query_offset_parent(&self, node: TrustedNodeAddress) -> OffsetParentResponse;
+    /// local patch: where the layer a node is painted in starts, in the viewport: the
+    /// corner of the nearest element, itself or above, that is positioned or a stacking context.
+    fn query_layer_origin(&self, node: TrustedNodeAddress) -> Option<Point2D<Au, CSSPixel>>;
+    /// local patch: a point of the viewport from the corner of a node's border box, in
+    /// the node's own space, before its transforms and those of its ancestors.
+    fn query_point_in_border_box(
+        &self,
+        node: TrustedNodeAddress,
+        point: Point2D<f32, CSSPixel>,
+    ) -> Option<Point2D<f32, CSSPixel>>;
     /// Query the scroll container for the given node. If node is `None`, the scroll container for
     /// the viewport is returned.
     fn query_scroll_container(
@@ -430,6 +466,14 @@ pub trait Layout {
     fn query_effective_overflow(&self, node: TrustedNodeAddress) -> Option<AxesOverflow>;
     fn stylist_mut(&mut self) -> &mut Stylist;
 
+    /// local patch: the elements that must be styled again because
+    /// of a `:has()` now that `element` was inserted, or is about to go.
+    fn relative_selectors_reached(
+        &self,
+        element: TrustedNodeAddress,
+        mutation: RelativeSelectorMutation,
+    ) -> Vec<OpaqueNode>;
+
     /// Set whether the accessibility tree should be constructed for this Layout.
     /// This should be called by the embedder when accessibility is requested by the user.
     fn set_accessibility_active(&self, enabled: bool, epoch: Epoch);
@@ -457,6 +501,14 @@ pub trait Layout {
     fn handle_accessibility_action(&self, action_request: ActionRequest);
 
     fn font_context(&self) -> &Arc<FontContext>;
+}
+
+/// local patch: see [`Layout::relative_selectors_reached`].
+#[derive(Clone, Copy, Debug)]
+pub enum RelativeSelectorMutation {
+    Inserted,
+    /// Told while the element is still in its place.
+    Removed,
 }
 
 /// The granularity of the text boundaries to find.
@@ -570,7 +622,7 @@ pub enum ScrollContainerResponse {
     Element(UntrustedNodeAddress, AxesOverflow, WritingMode),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum QueryMsg {
     BoxArea,
     BoxAreas,
@@ -600,7 +652,7 @@ pub enum QueryMsg {
 /// Please do not add any other types of reflows. In general, all reflow should
 /// go through the *update the rendering* step of the HTML specification. Exceptions
 /// should have careful review.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ReflowGoal {
     /// A reflow has been requesting by the *update the rendering* step of the HTML
     /// event loop. This nominally driven by the display's VSync.
@@ -692,13 +744,18 @@ bitflags! {
         /// progressing to a new animated image frame.
         const UpdatedImageData = 1 << 5;
         const UpdatedAccessibilityTree = 1 << 6;
+        /// local patch: elements only moved, in the display list there was.
+        const Moved = 1 << 7;
     }
 }
 
 impl ReflowPhasesRun {
     pub fn needs_frame(&self) -> bool {
         self.intersects(
-            Self::BuiltDisplayList | Self::UpdatedScrollNodeOffset | Self::UpdatedImageData,
+            Self::BuiltDisplayList |
+                Self::UpdatedScrollNodeOffset |
+                Self::UpdatedImageData |
+                Self::Moved,
         )
     }
 }
@@ -1076,6 +1133,9 @@ pub fn with_layout_state<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// local patch: also for the `<input>`s one writes in, with `rows` as `None`:
+/// their own width was a presentational hint, which `width: auto` took away.
+///
 /// Helps format textareas according to their effective size as dictated by the
 /// spec. This is used to determine the intrinsic sizes of the textarea, but only
 /// when it has `field-sizing: fixed`.
@@ -1086,7 +1146,7 @@ pub struct TextAreaSize {
     /// The number of rows in this `<textarea>`, which is used to determine
     /// its intrinsic block size.
     /// <https://html.spec.whatwg.org/multipage/#textarea-effective-height>
-    pub rows: u32,
+    pub rows: Option<u32>,
     /// The number of columns in this `<textarea>`, which is used to determine
     /// its intrinsic inline size.
     /// <https://html.spec.whatwg.org/multipage/#textarea-effective-width>

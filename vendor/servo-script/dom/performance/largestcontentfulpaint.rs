@@ -145,10 +145,8 @@ impl LargestContentfulPaintMethods<crate::DomTypeHolder> for LargestContentfulPa
 
     /// <https://www.w3.org/TR/paint-timing/#dom-painttimingmixin-presentationtime>
     fn GetPresentationTime(&self, cx: &mut JSContext) -> Option<DOMHighResTimeStamp> {
-        Some(
-            self.global()
-                .performance(cx)
-                .maybe_to_dom_high_res_time_stamp(self.paint_timing_info.presentation_time()),
-        )
+        // local patch: null, not 0, when it is not known.
+        let time = self.paint_timing_info.presentation_time()?;
+        Some(self.global().performance(cx).to_dom_high_res_time_stamp(time))
     }
 }

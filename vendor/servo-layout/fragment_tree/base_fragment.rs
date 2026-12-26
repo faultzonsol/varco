@@ -177,7 +177,10 @@ impl From<ServoLayoutNode<'_>> for BaseFragmentInfo {
                 PseudoElement::ServoAnonymousBox |
                 PseudoElement::ServoAnonymousTable |
                 PseudoElement::ServoAnonymousTableCell |
-                PseudoElement::ServoAnonymousTableRow => return Self::anonymous(),
+                PseudoElement::ServoAnonymousTableRow |
+                PseudoElement::ServoBulletCircle |
+                PseudoElement::ServoBulletDisc |
+                PseudoElement::ServoBulletSquare => return Self::anonymous(),
                 // A `<br>` forces a new line using a `::before` pseudo-element. Both of them need to get
                 // this flag.
                 PseudoElement::Before if node.is_html_br_element() => {
@@ -219,9 +222,37 @@ impl From<ServoLayoutNode<'_>> for BaseFragmentInfo {
                     {
                         flags.insert(FragmentFlags::IS_BUTTON);
                     }
+                    if element
+                        .attribute(&ns!(), &local_name!("type"))
+                        .is_some_and(|attr| {
+                            matches!(
+                                attr.as_atom().to_ascii_lowercase(),
+                                atom!("checkbox") | atom!("radio")
+                            )
+                        })
+                    {
+                        flags.insert(FragmentFlags::IS_CHECKBOX_OR_RADIO);
+                    }
                 },
                 &local_name!("button") => {
                     flags.insert(FragmentFlags::IS_BUTTON);
+                },
+                &local_name!("select") => {
+                    flags.insert(FragmentFlags::IS_SELECT_ELEMENT);
+                },
+                &local_name!("fieldset") => {
+                    flags.insert(FragmentFlags::IS_FIELDSET);
+                },
+                &local_name!("legend") => {
+                    // SAFETY: only the name of the parent is read, which no layout thread changes.
+                    #[expect(unsafe_code)]
+                    let parent = unsafe { node.dangerous_dom_parent() };
+                    if parent
+                        .and_then(|parent| parent.as_html_element())
+                        .is_some_and(|parent| parent.local_name() == &local_name!("fieldset"))
+                    {
+                        flags.insert(FragmentFlags::IS_LEGEND_OF_FIELDSET);
+                    }
                 },
                 _ => {},
             }
@@ -250,7 +281,7 @@ impl From<ServoLayoutNode<'_>> for BaseFragmentInfo {
 bitflags! {
     /// Flags used to track various information about a DOM node during layout.
     #[derive(Clone, Copy, Debug)]
-    pub(crate) struct FragmentFlags: u16 {
+    pub(crate) struct FragmentFlags: u32 {
         /// Whether or not the node that created this fragment is a `<body>` element on an HTML document.
         const IS_BODY_ELEMENT_OF_HTML_ELEMENT_ROOT = 1 << 0;
         /// Whether or not the node that created this Fragment is a `<br>` element, or a `::before`
@@ -299,6 +330,13 @@ bitflags! {
         /// `containertimingignore` attribute, so that it and its descendants do not
         /// contribute to any enclosing container root.
         const IS_CONTAINER_TIMING_IGNORE = 1 << 15;
+        /// local patch: an `<input>` that is a checkbox or a radio button.
+        const IS_CHECKBOX_OR_RADIO = 1 << 16;
+        /// local patch: a `<fieldset>`, and a `<legend>` right in it.
+        const IS_FIELDSET = 1 << 17;
+        const IS_LEGEND_OF_FIELDSET = 1 << 18;
+        /// local patch: a `<select>`.
+        const IS_SELECT_ELEMENT = 1 << 19;
     }
 }
 

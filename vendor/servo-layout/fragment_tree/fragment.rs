@@ -16,7 +16,7 @@ use servo_arc::Arc as ServoArc;
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::id::{PipelineId, ScrollTreeNodeId};
 use servo_base::print_tree::PrintTree;
-use servo_base::text::Utf32CodeUnits;
+use servo_base::text::{RangeAny, Utf32CodeUnits};
 use servo_url::ServoUrl;
 use style::Zero;
 use style::logical_geometry::WritingMode;
@@ -27,7 +27,7 @@ use webrender_api::{FontInstanceKey, ImageKey};
 use super::{BaseFragment, BoxFragment, HoistedSharedFragment, PositioningFragment, Tag};
 use crate::SharedStyle;
 use crate::cell::{ArcRefCell, RefOrAtomicRef};
-use crate::flow::inline::text_run::SharedTextRunData;
+use crate::flow::inline::text_run::{FontAndScriptInfo, SharedTextRunData};
 use crate::fragment_tree::FragmentStatus;
 use crate::geom::{LogicalRect, LogicalSides, LogicalVec2, PhysicalPoint, PhysicalRect};
 use crate::layout_impl::LayoutThread;
@@ -128,6 +128,8 @@ pub(crate) struct TextFragment {
     #[conditional_malloc_size_of]
     pub font_metrics: Arc<FontMetrics>,
     pub font_key: FontInstanceKey,
+    /// local patch: for the lines that skip the ink of the letters.
+    pub info: FontAndScriptInfo,
     #[conditional_malloc_size_of]
     pub glyphs: Vec<Arc<ShapedTextSlice>>,
     /// Extra space to add for each justification opportunity.
@@ -149,6 +151,8 @@ pub(crate) struct ImageFragment {
     pub selected_style: SharedStyle,
     pub clip: PhysicalRect<Au>,
     pub image_key: Option<ImageKey>,
+    /// local patch: whether this is the picture of a `<canvas>`.
+    pub is_canvas: bool,
     pub showing_broken_image_icon: bool,
     pub url: Option<ServoUrl>,
     pub load_time: Option<CrossProcessInstant>,
@@ -444,6 +448,18 @@ impl Fragment {
             Fragment::Float(fragment) => &fragment.style,
         };
         *shared_style.borrow_mut() = new_style.clone();
+
+        // local patch: the "…" of a line is painted in the block's color,
+        // which a change of theme repaints without a new layout.
+        if let Some(fragment) = self.retrieve_box_fragment() {
+            for child in &fragment.children {
+                if let Fragment::Positioning(line) = child &&
+                    line.ellipsis.is_some()
+                {
+                    *line.style.borrow_mut() = new_style.clone();
+                }
+            }
+        }
     }
 
     pub(crate) fn retrieve_box_fragment(&self) -> Option<RefOrAtomicRef<'_, Arc<BoxFragment>>> {
@@ -498,7 +514,27 @@ impl TextFragment {
         point_in_fragment: Point2D<Au, CSSPixel>,
     ) -> bool {
         let rect = &self.base.rect();
+        if self.style().writing_mode.is_vertical() {
+            return rect.min_x() <= point_in_fragment.x && rect.max_x() >= point_in_fragment.x;
+        }
         rect.min_y() <= point_in_fragment.y && rect.max_y() >= point_in_fragment.y
+    }
+
+    /// local patch: a point of a line that goes down the page, and the height of that
+    /// line, as if it went across it.
+    fn lying_point_and_height(
+        &self,
+        point_in_fragment: Point2D<Au, CSSPixel>,
+    ) -> (Point2D<Au, CSSPixel>, Au) {
+        let size = self.base.rect().size;
+        if self.style().writing_mode.is_vertical() {
+            (
+                Point2D::new(point_in_fragment.y, size.width - point_in_fragment.x),
+                size.width,
+            )
+        } else {
+            (point_in_fragment, size.height)
+        }
     }
 
     /// Find the distance between for point relative to a [`TextFragment`] for the
@@ -547,8 +583,9 @@ impl TextFragment {
         &self,
         point_in_fragment: Point2D<Au, CSSPixel>,
     ) -> Option<Utf32CodeUnits> {
+        let (point_in_fragment, height) = self.lying_point_and_height(point_in_fragment);
         // If the click was far enough above the top of the fragment, then pick the first index.
-        let max_vertical_offset = self.base.rect().height().scale_by(0.25);
+        let max_vertical_offset = height.scale_by(0.25);
         if point_in_fragment.y < -max_vertical_offset {
             return Some(self.character_range_in_dom_node.start);
         }
@@ -558,7 +595,12 @@ impl TextFragment {
         //
         // TODO: It would be nice to just return the last offset here, but <textarea>
         // does not currently make a fragment for all selection indices.
-        if point_in_fragment.y > self.base.rect().max_y() + max_vertical_offset {
+        let bottom = if self.style().writing_mode.is_vertical() {
+            height
+        } else {
+            self.base.rect().max_y()
+        };
+        if point_in_fragment.y > bottom + max_vertical_offset {
             return None;
         }
 
@@ -579,6 +621,63 @@ impl TextFragment {
         }
 
         Some(current_character)
+    }
+
+    /// local patch: the part of this fragment's rectangle that the characters of its DOM
+    /// node in `range` take, or `None` if there are none. An empty range gives a rectangle with no
+    /// width at its place. Like the painting of the selection, a part of a line is measured from
+    /// its left, or from its top if it is vertical, so it is only right for left-to-right text.
+    pub(crate) fn rect_for_dom_range(
+        &self,
+        range: RangeAny<Utf32CodeUnits>,
+    ) -> Option<PhysicalRect<Au>> {
+        let is_caret = range.start().is_some() && range.start() == range.end();
+        let range = self.run_data.map_dom_range_to_transformed_range(range);
+        let own = &self.character_range_in_dom_node;
+        let rect = self.base.rect();
+        if is_caret {
+            if range.start < own.start || range.start > own.end {
+                return None;
+            }
+        } else {
+            if range.start >= own.end || range.end <= own.start {
+                return None;
+            }
+            if range.start <= own.start && range.end >= own.end {
+                return Some(rect);
+            }
+        }
+
+        let mut character = own.start;
+        let mut advance = Au::zero();
+        let mut start = None;
+        let mut end = None;
+        for glyph in self.glyphs.iter().flat_map(|slice| slice.glyphs()) {
+            if character >= range.start {
+                start.get_or_insert(advance);
+            }
+            if character >= range.end {
+                end.get_or_insert(advance);
+                break;
+            }
+            character += glyph.character_count();
+            advance += glyph.advance();
+            if glyph.char_is_word_separator() {
+                advance += self.justification_adjustment;
+            }
+        }
+        let start = start.unwrap_or(advance);
+        let end = end.unwrap_or(advance);
+        if self.style().writing_mode.is_vertical() {
+            return Some(Rect::new(
+                Point2D::new(rect.origin.x, rect.origin.y + start),
+                Size2D::new(rect.size.width, end - start),
+            ));
+        }
+        Some(Rect::new(
+            Point2D::new(rect.origin.x + start, rect.origin.y),
+            Size2D::new(end - start, rect.size.height),
+        ))
     }
 
     fn scrollable_overflow_for_parent(&self) -> PhysicalRect<Au> {

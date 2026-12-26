@@ -37,26 +37,6 @@ path = "lib.rs"
 test = false
 doctest = false
 
-[[test]]
-name = "cors_safelisted_request_header"
-path = "tests/cors_safelisted_request_header.rs"
-
-[[test]]
-name = "lib"
-path = "tests/lib.rs"
-
-[[test]]
-name = "mime_classifier"
-path = "tests/mime_classifier.rs"
-
-[[test]]
-name = "pub_domains"
-path = "tests/pub_domains.rs"
-
-[[test]]
-name = "whitespace"
-path = "tests/whitespace.rs"
-
 [dependencies.bytes]
 version = "1.0"
 features = ["serde"]

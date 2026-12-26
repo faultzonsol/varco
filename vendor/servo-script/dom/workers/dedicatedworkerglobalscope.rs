@@ -19,6 +19,7 @@ use js::context::JSContext;
 use js::jsapi::JSObject;
 use js::jsval::UndefinedValue;
 use js::rust::{CustomAutoRooterGuard, HandleValue};
+use net_traits::ResourceFetchTiming;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::image_cache::ImageCache;
 use net_traits::policy_container::PolicyContainer;
@@ -72,6 +73,8 @@ use crate::dom::workerglobalscope::{
 };
 use crate::messaging::{CommonScriptMsg, ScriptEventLoopReceiver, ScriptEventLoopSender};
 use crate::realms::enter_auto_realm;
+use crate::dom::performance::performanceresourcetiming::InitiatorType;
+use crate::fetch::network_listener::submit_timing_data;
 use crate::runtime::script_runtime::ScriptThreadEventCategory::WorkerEvent;
 use crate::runtime::script_runtime::{IntroductionType, Runtime, ThreadSafeJSContext};
 use crate::scripting::script_module::fetch_a_module_script_graph;
@@ -932,6 +935,10 @@ impl DedicatedWorkerGlobalScope {
         if let Ok(ports) =
             structuredclone::read(cx, scope.upcast(), *msg.data, message.handle_mut())
         {
+            // local patch: a message from the worker's owner comes
+            // through the worker's implicit MessagePort, whose events have an
+            // empty origin (as in Chrome and Firefox); upstream gave the
+            // owner's origin, and a worker that checks it dropped every message.
             MessageEvent::dispatch_jsval(
                 cx,
                 target,
@@ -1070,6 +1077,23 @@ impl DedicatedWorkerGlobalScope {
 
     pub(crate) fn browsing_context(&self) -> Option<BrowsingContextId> {
         self.browsing_context
+    }
+
+    /// local patch: the entry of this worker's script, in the timeline of its owner.
+    pub(crate) fn submit_script_timing_to_parent(&self, url: ServoUrl, timing: ResourceFetchTiming) {
+        let pipeline_id = self.upcast::<GlobalScope>().pipeline_id();
+        let Some(worker) = self.worker.borrow().clone() else {
+            return;
+        };
+        let _ = self.parent_event_loop_sender.send(CommonScriptMsg::Task(
+            WorkerEvent,
+            Box::new(task!(submit_worker_script_timing: move |cx| {
+                let global = worker.root().global();
+                submit_timing_data(cx, &global, url, InitiatorType::Other, &timing);
+            })),
+            Some(pipeline_id),
+            TaskSourceName::Networking,
+        ));
     }
 
     pub(crate) fn report_csp_violations(&self, violations: Vec<Violation>) {

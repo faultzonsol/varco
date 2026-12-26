@@ -173,6 +173,10 @@ pub struct TileCacheParams {
     pub slice: usize,
     // Flags describing content of this cache (e.g. scrollbars)
     pub slice_flags: SliceFlags,
+    /// local patch: the index of the first primitive that may become a
+    /// compositor surface. 0 in a common slice, none in an atomic one, and in one
+    /// that is atomic for a backdrop filter or a blend those painted after the last one.
+    pub overlays_from: u32,
     // The anchoring spatial node / scroll root
     pub spatial_node_index: SpatialNodeIndex,
     // The space in which visibility/invalidation/clipping computations are done.
@@ -724,6 +728,8 @@ pub struct TileCacheInstance {
     pub slice: usize,
     /// Propagated information about the slice
     pub slice_flags: SliceFlags,
+    /// local patch: see `TileCacheParams::overlays_from`.
+    pub overlays_from: u32,
     /// The currently selected tile size to use for this cache
     pub current_tile_size: DeviceIntSize,
     /// The list of sub-slices in this tile cache
@@ -842,6 +848,7 @@ impl TileCacheInstance {
             debug_flags: params.debug_flags,
             slice: params.slice,
             slice_flags: params.slice_flags,
+            overlays_from: params.overlays_from,
             spatial_node_index: params.spatial_node_index,
             visibility_node_index: params.visibility_node_index,
             sub_slices,
@@ -962,6 +969,7 @@ impl TileCacheInstance {
         // params in the tile cache are retained and reused, or are always
         // updated during pre/post_update.
         self.slice_flags = params.slice_flags;
+        self.overlays_from = params.overlays_from;
         self.spatial_node_index = params.spatial_node_index;
         self.background_color = params.background_color;
         self.shared_clip_leaf_id = params.shared_clip_leaf_id;
@@ -1516,6 +1524,7 @@ impl TileCacheInstance {
 
     fn can_promote_to_surface(
         &mut self,
+        prim_instance_index: PrimitiveInstanceIndex,
         prim_clip_chain: &ClipChainInstance,
         prim_spatial_node_index: SpatialNodeIndex,
         is_root_tile_cache: bool,
@@ -1643,7 +1652,7 @@ impl TileCacheInstance {
         }
 
         if surface_kind != CompositorSurfaceKind::Underlay {
-            if self.slice_flags.contains(SliceFlags::IS_ATOMIC) {
+            if prim_instance_index.0 < self.overlays_from {
                 return Err(SliceAtomic);
             }
         }
@@ -1682,6 +1691,7 @@ impl TileCacheInstance {
                         key,
                         rendering: image_rendering,
                         tile: None,
+                        reduced: None,
                     },
                     gpu_buffer,
                 );
@@ -1750,6 +1760,7 @@ impl TileCacheInstance {
                 key: api_key,
                 rendering: image_rendering,
                 tile: None,
+                reduced: None,
             },
             gpu_buffer,
         );
@@ -2360,7 +2371,8 @@ impl TileCacheInstance {
                     if self.yuv_images_remaining > 0 {
                         promotion_result = Err(ImageWaitingOnYuvImage);
                     } else {
-                        promotion_result = self.can_promote_to_surface(prim_clip_chain,
+                        promotion_result = self.can_promote_to_surface(prim_instance_index,
+                                                          prim_clip_chain,
                                                           prim_spatial_node_index,
                                                           is_root_tile_cache,
                                                           sub_slice_index,
@@ -2457,6 +2469,7 @@ impl TileCacheInstance {
                         // Since this might be an attempt after an earlier error, clear the flag
                         // so that we are allowed to report another error.
                         promotion_result = self.can_promote_to_surface(
+                                                    prim_instance_index,
                                                     prim_clip_chain,
                                                     prim_spatial_node_index,
                                                     is_root_tile_cache,

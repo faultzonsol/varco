@@ -70,10 +70,38 @@ pub(crate) fn UserAgent(user_agent: &str) -> DOMString {
 
 #[expect(non_snake_case)]
 pub(crate) fn AppVersion() -> DOMString {
-    DOMString::from_static("4.0")
+    // local patch: with the "Gecko" compatibility mode that `productSub` declares, the
+    // standard asks for "5.0 (Windows)" there and "5.0 (X11)" or the like elsewhere, not "4.0".
+    // <https://html.spec.whatwg.org/multipage/#dom-navigator-appversion>
+    DOMString::from_static(if cfg!(target_os = "windows") {
+        "5.0 (Windows)"
+    } else if cfg!(target_os = "macos") {
+        "5.0 (Macintosh)"
+    } else {
+        "5.0 (X11)"
+    })
 }
 
 #[expect(non_snake_case)]
 pub(crate) fn Language() -> DOMString {
-    DOMString::from(net_traits::get_current_locale().0.clone())
+    // local patch: the "C" or "POSIX" locale is no language tag.
+    let locale = net_traits::get_current_locale().0.as_str();
+    match locale {
+        "" | "C" | "POSIX" => DOMString::from("en-US"),
+        _ => DOMString::from(locale),
+    }
+}
+
+/// local patch: the language and, for a regional one, its base
+/// (["en-GB", "en"]).
+#[allow(non_snake_case)]
+pub(crate) fn Languages() -> Vec<DOMString> {
+    let language = Language().to_string();
+    match language.split_once('-') {
+        Some((base, _)) if !base.is_empty() => vec![
+            DOMString::from(language.clone()),
+            DOMString::from(base.to_owned()),
+        ],
+        _ => vec![DOMString::from(language)],
+    }
 }

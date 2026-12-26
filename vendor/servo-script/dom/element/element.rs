@@ -19,7 +19,7 @@ use atomic_refcell::{AtomicRef, AtomicRefCell};
 use cssparser::match_ignore_ascii_case;
 use dom_struct::dom_struct;
 use embedder_traits::EmbedderMsg;
-use euclid::Rect;
+use euclid::{Rect, SideOffsets2D};
 use hashlink::LruCache;
 use html5ever::serialize::TraversalScope;
 use html5ever::serialize::TraversalScope::{ChildrenOnly, IncludeNode};
@@ -49,7 +49,8 @@ use selectors::parser::SelectorList;
 use selectors::sink::Push;
 use servo_arc::{Arc as ServoArc, ArcBorrow as ServoArcBorrow};
 use style::applicable_declarations::ApplicableDeclarationBlock;
-use style::attr::{AttrValue, LengthOrPercentageOrAuto};
+use style::attr::{AttrValue, LengthOrPercentageOrAuto, parse_integer};
+use style::computed_values::visibility::T as Visibility;
 use style::context::QuirksMode;
 use style::invalidation::element::restyle_hints::RestyleHint;
 use style::properties::longhands::{
@@ -67,9 +68,10 @@ use style::stylesheets::layer_rule::LayerOrder;
 use style::stylesheets::{CssRuleType, UrlExtraData};
 use style::values::computed::{Overflow, UserSelect};
 use style::values::generics::NonNegative;
+use style::values::generics::counters::CounterPair;
 use style::values::generics::position::PreferredRatio;
 use style::values::generics::ratio::Ratio;
-use style::values::{AtomIdent, AtomString, computed, specified};
+use style::values::{AtomIdent, AtomString, CustomIdent, computed, specified};
 use style::{ArcSlice, CaseSensitivityExt, dom_apis, thread_state};
 use style_traits::CSSPixel;
 use stylo_atoms::Atom;
@@ -86,11 +88,12 @@ use crate::dom::animation::Animation;
 use crate::dom::animations::keyframeeffect::KeyframeEffect;
 use crate::dom::attr::{Attr, is_relevant_attribute};
 use crate::dom::bindings::cell::AtomicSafeBorrowMut;
+use crate::dom::bindings::codegen::Bindings::AnimatableBinding::GetAnimationsOptions;
 use crate::dom::bindings::codegen::Bindings::AttrBinding::AttrMethods;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::ElementBinding::{
-    ElementMethods, FullscreenOptions, GetHTMLOptions, ScrollIntoViewContainer,
-    ScrollLogicalPosition, ShadowRootInit,
+    CheckVisibilityOptions, ElementMethods, FullscreenOptions, GetHTMLOptions,
+    ScrollIntoViewContainer, ScrollLogicalPosition, ShadowRootInit,
 };
 use crate::dom::bindings::codegen::Bindings::EventHandlerBinding::EventHandlerNonNull;
 use crate::dom::bindings::codegen::Bindings::FunctionBinding::Function;
@@ -945,7 +948,19 @@ impl Element {
         inner_target_rect: Option<Rect<Au, CSSPixel>>,
     ) {
         let get_target_rect = |cx: &mut JSContext| match inner_target_rect {
-            None => self.upcast::<Node>().border_box(cx).unwrap_or_default(),
+            // local patch: with the room `scroll-margin` asks for around the element.
+            None => {
+                let border_box = self.upcast::<Node>().border_box(cx).unwrap_or_default();
+                match self.style_without_reflow() {
+                    Some(style) => border_box.outer_rect(SideOffsets2D::new(
+                        style.slow_clone_scroll_margin_top().into(),
+                        style.slow_clone_scroll_margin_right().into(),
+                        style.slow_clone_scroll_margin_bottom().into(),
+                        style.slow_clone_scroll_margin_left().into(),
+                    )),
+                    None => border_box,
+                }
+            },
             Some(inner_target_rect) => inner_target_rect.translate(
                 self.upcast::<Node>()
                     .content_box(cx)
@@ -1427,36 +1442,6 @@ impl<'dom> LayoutDom<'dom, Element> {
             ));
         }
 
-        // Textual input, specifically text entry and domain specific input has
-        // a default preferred size.
-        //
-        // <https://html.spec.whatwg.org/multipage/#the-input-element-as-a-text-entry-widget>
-        // <https://html.spec.whatwg.org/multipage/#the-input-element-as-domain-specific-widgets>
-        let size = self
-            .downcast::<HTMLInputElement>()
-            .and_then(|input_element| {
-                // FIXME(pcwalton): More use of atoms, please!
-                match self.get_attr_val_for_layout(&ns!(), &local_name!("type")) {
-                    Some("hidden") | Some("range") | Some("color") | Some("checkbox") |
-                    Some("radio") | Some("file") | Some("submit") | Some("image") |
-                    Some("reset") | Some("button") => None,
-                    // Others
-                    _ => match input_element.size_for_layout() {
-                        0 => None,
-                        s => Some(s as i32),
-                    },
-                }
-            });
-
-        if let Some(size) = size {
-            let value = specified::NoCalcLength::from_servo_character_width(size);
-            push(PropertyDeclaration::Width(
-                specified::Size::LengthPercentage(NonNegative(
-                    specified::LengthPercentage::Length(value),
-                )),
-            ));
-        }
-
         let width = if let Some(this) = self.downcast::<HTMLEmbedElement>() {
             this.width()
         } else if let Some(this) = self.downcast::<HTMLIFrameElement>() {
@@ -1585,6 +1570,45 @@ impl<'dom> LayoutDom<'dom, Element> {
             push(PropertyDeclaration::AspectRatio(Box::new(aspect_ratio)));
         }
 
+        // local patch: the numbers of lists.
+        // <https://html.spec.whatwg.org/multipage/#the-ol-element>
+        // <https://html.spec.whatwg.org/multipage/#the-li-element>
+        if self.is_html_element() {
+            let integer = |name: &LocalName| {
+                let value = self.get_attr_val_for_layout(&ns!(), name)?;
+                parse_integer(value.chars()).ok()
+            };
+            let list_item = |value: i32, is_reversed: bool| {
+                vec![CounterPair {
+                    name: CustomIdent(Atom::from("list-item")),
+                    value: specified::Integer::new(value),
+                    is_reversed,
+                }]
+            };
+            if *self.local_name() == local_name!("ol") {
+                let is_reversed = self
+                    .get_attr_val_for_layout(&ns!(), &local_name!("reversed"))
+                    .is_some();
+                let start = integer(&local_name!("start")).map(|start| match is_reversed {
+                    true => start.saturating_add(1),
+                    false => start.saturating_sub(1),
+                });
+                if is_reversed || start.is_some() {
+                    // For a reversed counter `i32::MIN` is no value: it is counted.
+                    let start = start.unwrap_or(i32::MIN);
+                    push(PropertyDeclaration::CounterReset(
+                        specified::CounterReset::new(list_item(start, is_reversed)),
+                    ));
+                }
+            } else if *self.local_name() == local_name!("li") &&
+                let Some(value) = integer(&local_name!("value"))
+            {
+                push(PropertyDeclaration::CounterSet(specified::CounterSet::new(
+                    list_item(value, false),
+                )));
+            }
+        }
+
         if let Some(table) = self.downcast::<HTMLTableElement>() {
             if let Some(cellspacing) = table.get_cellspacing() {
                 let width_value = specified::Length::from_px(cellspacing as f32);
@@ -1691,9 +1715,29 @@ impl<'dom> LayoutDom<'dom, Element> {
     }
 
     pub(crate) fn get_textarea_size(self) -> Option<TextAreaSize> {
+        // local patch: the inputs one writes in have a size of their own too.
+        // <https://html.spec.whatwg.org/multipage/#the-input-element-as-a-text-entry-widget>
+        // <https://html.spec.whatwg.org/multipage/#the-input-element-as-domain-specific-widgets>
+        if let Some(input_element) = self.downcast::<HTMLInputElement>() {
+            return match self.get_attr_val_for_layout(&ns!(), &local_name!("type")) {
+                Some("hidden") | Some("range") | Some("color") | Some("checkbox") |
+                Some("radio") | Some("file") | Some("submit") | Some("image") |
+                Some("reset") | Some("button") => None,
+                // local patch: as wide as what they show (datetime_widget.rs).
+                Some("date") | Some("time") | Some("datetime-local") => None,
+                // Others
+                _ => match input_element.size_for_layout() {
+                    0 => None,
+                    columns => Some(TextAreaSize {
+                        rows: None,
+                        columns,
+                    }),
+                },
+            };
+        }
         self.downcast::<HTMLTextAreaElement>()
             .map(|element| TextAreaSize {
-                rows: element.get_rows(),
+                rows: Some(element.get_rows()),
                 columns: element.get_cols(),
             })
     }
@@ -2962,7 +3006,8 @@ impl Element {
         // the behavior dictionary member of options. Let scrollPromise be the Promise
         // returned from this step.
         // TODO: Implement the promise and smooth scroll behavior.
-        window.scroll_an_element(cx, self, x, y, behavior);
+        let zoom = self.css_zoom(cx);
+        window.scroll_an_element(cx, self, x * zoom, y * zoom, behavior);
 
         // Step 12. Return scrollPromise.
         // TODO: Implement the promise and smooth scroll behavior.
@@ -3674,6 +3719,37 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         DOMRectList::new(cx, &win, rects)
     }
 
+    /// <https://drafts.csswg.org/cssom-view/#dom-element-checkvisibility>
+    /// local patch: pages ask it before they close a menu, or a search box.
+    fn CheckVisibility(&self, cx: &mut JSContext, options: &CheckVisibilityOptions) -> bool {
+        // Step 1. If this does not have an associated box, return false.
+        self.owner_window().layout_reflow(cx, QueryMsg::BoxArea);
+        // What is inside an <svg> has no box of its own here, though it is drawn.
+        let drawn_in_svg = || self.namespace == ns!(svg) && !self.is_display_none();
+        if !self.has_css_layout_box() && !drawn_in_svg() {
+            return false;
+        }
+        // Steps 2 and 5 are about `content-visibility`, which Servo does not have.
+        // Step 3. Whether this or an ancestor in the flat tree has an opacity of 0.
+        if (options.checkOpacity || options.opacityProperty) &&
+            self.upcast::<Node>()
+                .inclusive_ancestors_in_flat_tree_unrooted(cx.no_gc())
+                .filter_map(|node| node.downcast::<Element>()?.style_without_reflow())
+                .any(|style| style.get_effects().opacity == 0.0)
+        {
+            return false;
+        }
+        // Step 4. Whether this is invisible.
+        if (options.checkVisibilityCSS || options.visibilityProperty) &&
+            self.style_without_reflow()
+                .is_none_or(|style| style.get_inherited_box().visibility != Visibility::Visible)
+        {
+            return false;
+        }
+        // Step 6.
+        true
+    }
+
     /// <https://drafts.csswg.org/cssom-view/#dom-element-getboundingclientrect>
     fn GetBoundingClientRect(&self, cx: &mut JSContext) -> DomRoot<DOMRect> {
         let win = self.owner_window();
@@ -3784,7 +3860,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         // Step 9. Return the y-coordinate of the scrolling area at the alignment point
         // with the top of the padding edge of the element.
         let point = window.scroll_offset_query(cx, node);
-        point.y as f64
+        (point.y / self.css_zoom(cx)) as f64
     }
 
     // https://drafts.csswg.org/cssom-view/#dom-element-scrolltop
@@ -3849,7 +3925,8 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         // Step 11. Scroll the element to scrollLeft,y, with the scroll behavior being
         // "auto".
         let element_scroll_left = self.ScrollLeft(cx) as f32;
-        window.scroll_an_element(cx, self, element_scroll_left, y, behavior);
+        let zoom = self.css_zoom(cx);
+        window.scroll_an_element(cx, self, element_scroll_left * zoom, y * zoom, behavior);
     }
 
     /// <https://drafts.csswg.org/cssom-view/#dom-element-scrollleft>
@@ -3901,7 +3978,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         // Step 9. Return the x-coordinate of the scrolling area at the alignment point
         // with the left of the padding edge of the element.
         let point = window.scroll_offset_query(cx, node);
-        point.x as f64
+        (point.x / self.css_zoom(cx)) as f64
     }
 
     /// <https://drafts.csswg.org/cssom-view/#dom-element-scrollleft>
@@ -3965,7 +4042,8 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         // Step 11. Scroll the element to x,scrollTop, with the scroll behavior being
         // "auto".
         let element_scroll_top = self.ScrollTop(cx) as f32;
-        window.scroll_an_element(cx, self, x, element_scroll_top, behavior);
+        let zoom = self.css_zoom(cx);
+        window.scroll_an_element(cx, self, x * zoom, element_scroll_top * zoom, behavior);
     }
 
     /// <https://drafts.csswg.org/cssom-view/#dom-element-scrollintoview>
@@ -4023,32 +4101,38 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
 
     /// <https://drafts.csswg.org/cssom-view/#dom-element-scrollwidth>
     fn ScrollWidth(&self, cx: &mut JSContext) -> i32 {
-        self.upcast::<Node>().scroll_area(cx).size.width
+        let width = self.upcast::<Node>().scroll_area(cx).size.width;
+        self.without_zoom(cx, width)
     }
 
     /// <https://drafts.csswg.org/cssom-view/#dom-element-scrollheight>
     fn ScrollHeight(&self, cx: &mut JSContext) -> i32 {
-        self.upcast::<Node>().scroll_area(cx).size.height
+        let height = self.upcast::<Node>().scroll_area(cx).size.height;
+        self.without_zoom(cx, height)
     }
 
     /// <https://drafts.csswg.org/cssom-view/#dom-element-clienttop>
     fn ClientTop(&self, cx: &mut JSContext) -> i32 {
-        self.client_rect(cx).origin.y
+        let value = self.client_rect(cx).origin.y;
+        self.without_zoom(cx, value)
     }
 
     /// <https://drafts.csswg.org/cssom-view/#dom-element-clientleft>
     fn ClientLeft(&self, cx: &mut JSContext) -> i32 {
-        self.client_rect(cx).origin.x
+        let value = self.client_rect(cx).origin.x;
+        self.without_zoom(cx, value)
     }
 
     /// <https://drafts.csswg.org/cssom-view/#dom-element-clientwidth>
     fn ClientWidth(&self, cx: &mut JSContext) -> i32 {
-        self.client_rect(cx).size.width
+        let value = self.client_rect(cx).size.width;
+        self.without_zoom(cx, value)
     }
 
     /// <https://drafts.csswg.org/cssom-view/#dom-element-clientheight>
     fn ClientHeight(&self, cx: &mut JSContext) -> i32 {
-        self.client_rect(cx).size.height
+        let value = self.client_rect(cx).size.height;
+        self.without_zoom(cx, value)
     }
 
     // https://drafts.csswg.org/cssom-view/#dom-element-currentcsszoom
@@ -5202,7 +5286,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         cx: &mut JSContext,
         keyframes: *mut JSObject,
         options: UnrestrictedDoubleOrKeyframeAnimationOptions,
-    ) -> DomRoot<Animation> {
+    ) -> Fallible<DomRoot<Animation>> {
         let window = self.owner_window();
 
         // Step 1. Let target be the object on which this method was called.
@@ -5230,6 +5314,12 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         //
         // If the above procedure causes an exception to be thrown, propagate the exception and
         // abort this procedure.
+        let id = match &options {
+            UnrestrictedDoubleOrKeyframeAnimationOptions::KeyframeAnimationOptions(options) => {
+                options.id.clone()
+            },
+            _ => DOMString::new(),
+        };
         let parent_options = match options {
             UnrestrictedDoubleOrKeyframeAnimationOptions::UnrestrictedDouble(value) => {
                 UnrestrictedDoubleOrKeyframeEffectOptions::UnrestrictedDouble(value)
@@ -5241,7 +5331,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
             },
         };
         let effect =
-            KeyframeEffect::Constructor(cx, &window, None, Some(target), keyframes, parent_options);
+            KeyframeEffect::Constructor(cx, &window, None, Some(target), keyframes, parent_options)?;
 
         // Step 4. Construct a new Animation object, animation, in the relevant Realm of target by using
         // the same procedure as the Animation() constructor, passing effect and timeline as arguments of
@@ -5254,13 +5344,30 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
             Some(Some(&timeline)),
         );
 
-        // TODO: Step 5. If options is a KeyframeAnimationOptions object, assign the value of the id member of options
+        // local patch: steps 5 and 6 were missing.
+        // Step 5. If options is a KeyframeAnimationOptions object, assign the value of the id member of options
         // to animation’s id attribute.
+        animation.SetId(id);
 
-        // TODO: Step 6. Run the procedure to play an animation for animation with the auto-rewind flag set to true.
+        // Step 6. Run the procedure to play an animation for animation with the auto-rewind flag set to true.
+        animation.Play(cx)?;
 
         // Step 7. Return animation.
-        animation
+        Ok(animation)
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-getanimations>
+    ///
+    /// local patch: those that scripts started; CSS ones have no object.
+    fn GetAnimations(&self, options: &GetAnimationsOptions) -> Vec<DomRoot<Animation>> {
+        self.owner_document()
+            .animation_manager()
+            .script_animations(|target| {
+                target == self ||
+                    (options.subtree &&
+                        self.upcast::<Node>()
+                            .is_inclusive_ancestor_of(target.upcast()))
+            })
     }
 }
 
@@ -5272,6 +5379,20 @@ impl VirtualMethods for Element {
     fn attribute_affects_presentational_hints(&self, attr: AttrRef<'_>) -> bool {
         // FIXME: This should be more fine-grained, not all elements care about these.
         if attr.local_name() == &local_name!("lang") {
+            return true;
+        }
+
+        // local patch: the numbers of lists.
+        if self.is_html_element() &&
+            match *self.local_name() {
+                local_name!("ol") => matches!(
+                    *attr.local_name(),
+                    local_name!("start") | local_name!("reversed")
+                ),
+                local_name!("li") => *attr.local_name() == local_name!("value"),
+                _ => false,
+            }
+        {
             return true;
         }
 
@@ -5302,6 +5423,26 @@ impl VirtualMethods for Element {
         }
 
         let node = self.upcast::<Node>();
+        // local patch: a theme set on `<html>` or `<body>` changes
+        // what the page's CSS gives inline SVGs; their copies for resvg took
+        // those values, so they are made again.
+        let same = match mutation {
+            AttributeMutation::Set(Some(old)) => **old == **attr.value(),
+            _ => false,
+        };
+        if !same && node.is_in_a_document_tree() {
+            let document = node.owner_doc();
+            if document.GetDocumentElement().as_deref() == Some(self) ||
+                document
+                    .GetBody()
+                    .is_some_and(|body| body.upcast::<Element>() == self)
+            {
+                crate::dom::svg::svgsvgelement::SVGSVGElement::page_styles_changed(
+                    &document,
+                    cx.no_gc(),
+                );
+            }
+        }
         match *attr.local_name() {
             // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
             // Event handler content attributes are defined on `Element` rather than `HTMLElement`
@@ -5645,6 +5786,31 @@ impl VirtualMethods for Element {
     }
 }
 impl Element {
+    /// local patch: the sizes and the scroll positions a page reads are in the pixels of
+    /// the element itself, before `zoom` makes them bigger, as in Firefox:
+    /// <https://drafts.csswg.org/css-viewport/#zoom-om>.
+    fn css_zoom(&self, cx: &mut JSContext) -> f32 {
+        // The root speaks for the window, which isn't zoomed.
+        if self.is_document_element() {
+            return 1.0;
+        }
+        let zoom = self
+            .owner_window()
+            .current_css_zoom_query(cx, self.upcast::<Node>());
+        if zoom > 0.0 { zoom } else { 1.0 }
+    }
+
+    fn without_zoom(&self, cx: &mut JSContext, value: i32) -> i32 {
+        if value == 0 {
+            return 0;
+        }
+        let zoom = self.css_zoom(cx);
+        if zoom == 1.0 {
+            return value;
+        }
+        (value as f32 / zoom).round() as i32
+    }
+
     pub(crate) fn client_rect(&self, cx: &mut JSContext) -> Rect<i32, CSSPixel> {
         let doc = self.node.owner_doc();
 

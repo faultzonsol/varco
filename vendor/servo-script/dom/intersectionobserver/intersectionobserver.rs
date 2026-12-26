@@ -412,7 +412,8 @@ impl IntersectionObserver {
             self.owner_doc.window(),
             None,
             time,
-            Some(&root_bounds),
+            // local patch: null for a cross-origin target, as the spec says.
+            (!self.root_is_remote()).then_some(&*root_bounds),
             &bounding_client_rect,
             &intersection_rect,
             is_intersecting,
@@ -566,12 +567,24 @@ impl IntersectionObserver {
     fn concrete_root(&self) -> Option<ElementOrDocument> {
         match &self.root {
             Some(root) => Some(root.into()),
-            None => self
-                .owner_doc
-                .window()
-                .top_level_document_if_local()
-                .map(ElementOrDocument::Document),
+            // local patch: in a cross-origin iframe the top-level document is
+            // in another ScriptThread; the frame's own viewport stands in for it, so a
+            // target in a visible frame is visible. Upstream skipped every observation,
+            // and every target there was reported invisible.
+            None => Some(ElementOrDocument::Document(
+                self.owner_doc
+                    .window()
+                    .top_level_document_if_local()
+                    .unwrap_or_else(|| self.owner_doc.as_rooted()),
+            )),
         }
+    }
+
+    /// local patch: whether the implicit root is the frame's own viewport
+    /// standing in for a top-level document in another ScriptThread (see concrete_root);
+    /// the target is then cross-origin to it and its entries have no rootBounds.
+    fn root_is_remote(&self) -> bool {
+        self.root.is_none() && self.owner_doc.window().top_level_document_if_local().is_none()
     }
 
     /// Step 2.2.4-2.2.21 of <https://w3c.github.io/IntersectionObserver/#update-intersection-observations-algo>

@@ -22,14 +22,16 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::dom::bindings::codegen::Bindings::URLBinding::URLMethods;
+use crate::dom::bindings::codegen::UnionTypes::BlobOrMediaSource;
 use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
+use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{DomRoot, MutNullableDom};
 use crate::dom::bindings::str::{DOMString, USVString};
-use crate::dom::blob::Blob;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::url::urlhelper::UrlHelper;
 use crate::dom::url::urlsearchparams::URLSearchParams;
+use crate::dom::window::Window;
 
 /// <https://url.spec.whatwg.org/#url>
 #[dom_struct]
@@ -193,7 +195,21 @@ impl URLMethods<crate::DomTypeHolder> for URL {
     }
 
     /// <https://w3c.github.io/FileAPI/#dfn-createObjectURL>
-    fn CreateObjectURL(global: &GlobalScope, blob: &Blob) -> DOMString {
+    fn CreateObjectURL(global: &GlobalScope, object: BlobOrMediaSource) -> DOMString {
+        // local patch
+        let blob = match object {
+            BlobOrMediaSource::Blob(blob) => blob,
+            BlobOrMediaSource::MediaSource(source) => {
+                let url = URL::unicode_serialization_blob_url(
+                    global.origin().immutable(),
+                    &Uuid::new_v4(),
+                );
+                if let Some(window) = global.downcast::<Window>() {
+                    window.add_media_source_url(url.clone(), &source);
+                }
+                return DOMString::from(url);
+            },
+        };
         // XXX: Second field is an unicode-serialized Origin, it is a temporary workaround
         //      and should not be trusted. See issue https://github.com/servo/servo/issues/11722
         let origin = global.origin();
@@ -209,6 +225,13 @@ impl URLMethods<crate::DomTypeHolder> for URL {
         // if the value provided for the url argument does not have an entry in the Blob URL Store,
         // this method call does nothing. User agents may display a message on the error console.
         let origin = global.origin().immutable().clone();
+
+        // local patch
+        if let Some(window) = global.downcast::<Window>() &&
+            window.revoke_media_source_url(&url.str())
+        {
+            return;
+        }
 
         if let Ok(url) = ServoUrl::parse(&url.str()) &&
             url.fragment().is_none() &&

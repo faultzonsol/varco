@@ -300,6 +300,23 @@ where
         })
 }
 
+/// local patch: the radio buttons of this one's group, this one too, that are not
+/// disabled, in tree order.
+pub(crate) fn usable_radios_of_group(radio: &HTMLInputElement) -> Vec<DomRoot<HTMLInputElement>> {
+    let root = radio
+        .upcast::<Node>()
+        .GetRootNode(&GetRootNodeOptions::empty());
+    let form = radio.form_owner();
+    radio_group_iter(
+        radio,
+        radio.radio_group_name().as_ref(),
+        form.as_deref(),
+        &root,
+    )
+    .filter(|radio| !radio.is_form_element_disabled())
+    .collect()
+}
+
 pub(crate) fn broadcast_radio_checked(
     cx: &mut JSContext,
     broadcaster: &HTMLInputElement,

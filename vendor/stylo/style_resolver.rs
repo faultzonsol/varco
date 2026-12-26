@@ -601,6 +601,21 @@ where
             &mut matching_context,
         );
 
+        // local patch: Servo draws checkboxes and radio buttons with the
+        // `::before` and `::after` of its own style sheet. With `appearance: none`
+        // the page draws its own, often with the same pseudo-elements: nothing of
+        // Servo's may be left on those.
+        #[cfg(feature = "servo")]
+        if originating_element_style.get_box().appearance
+            == crate::values::computed::Appearance::None
+            && self.element.is_html_element()
+            && self.element.local_name() == &*web_atoms::local_name!("input")
+        {
+            applicable_declarations.retain(|block| {
+                block.level().origin().origin() != crate::stylesheets::Origin::UserAgent
+            });
+        }
+
         if applicable_declarations.is_empty() {
             return None;
         }
@@ -631,6 +646,42 @@ where
             included_cascade_flags: RuleCascadeFlags::STARTING_STYLE,
         };
         Some(self.cascade_style_and_visited_with_default_parents(inputs))
+    }
+
+    /// local patch: the style without what animations and transitions put in it, or
+    /// None if they put nothing. `pseudo` comes with the style of its element.
+    pub fn style_without_animations(
+        &mut self,
+        style: &Arc<ComputedValues>,
+        pseudo: Option<(&PseudoElement, &PrimaryStyle)>,
+    ) -> Option<Arc<ComputedValues>> {
+        let rule_node = style.rules();
+        let without_animation_rules = self
+            .context
+            .shared
+            .stylist
+            .rule_tree()
+            .remove_animation_rules(rule_node);
+        if without_animation_rules == *rule_node {
+            return None;
+        }
+
+        let inputs = CascadeInputs {
+            rules: Some(without_animation_rules),
+            visited_rules: style.visited_rules().cloned(),
+            flags: style.flags.for_cascade_inputs(),
+            included_cascade_flags: RuleCascadeFlags::empty(),
+        };
+        let style = match pseudo {
+            Some((pseudo, primary_style)) => self
+                .cascade_style_and_visited_for_pseudo_with_default_parents(
+                    inputs,
+                    pseudo,
+                    primary_style,
+                ),
+            None => self.cascade_style_and_visited_with_default_parents(inputs),
+        };
+        Some(style.0)
     }
 
     /// If there is no transition rule in the ComputedValues, it returns None.

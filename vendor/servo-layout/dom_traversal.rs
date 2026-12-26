@@ -15,16 +15,18 @@ use style::dom::NodeInfo;
 use style::properties::ComputedValues;
 use style::selector_parser::PseudoElement;
 use style::values::generics::counters::{Content, ContentItem};
-use style::values::specified::Quotes;
+use style::values::specified::{ContentVisibility, Quotes};
 
 use crate::context::LayoutContext;
+use crate::counter_styles::represent;
+use crate::counters::counter_values;
 use crate::dom::{BoxSlot, LayoutBox, NodeExt};
 use crate::flow::inline::SharedInlineStyles;
-use crate::lists::generate_counter_representation;
 use crate::quotes::quotes_for_lang;
 use crate::replaced::ReplacedContents;
 use crate::style_ext::{
-    ComputedValuesExt, Display, DisplayGeneratingBox, DisplayInside, DisplayOutside,
+    ComputedValuesExt, Display, DisplayGeneratingBox, DisplayInside, DisplayLayoutInternal,
+    DisplayOutside,
 };
 
 /// A data structure used to pass and store related layout information together to
@@ -112,6 +114,8 @@ pub(super) enum NonReplacedContents {
 pub(super) enum PseudoElementContentItem {
     Text(String),
     Replaced(ReplacedContents),
+    /// local patch: the dot of a list, in the style of this pseudo-element.
+    Bullet(PseudoElement),
 }
 
 /// A reference to a string encountered during box tree construction. This
@@ -230,7 +234,41 @@ fn traverse_element<'dom>(
             }
 
             let contents = Contents::for_element(element, context);
-            let display = display.used_value_for_contents(&contents, &info);
+            let mut display = display.used_value_for_contents(&contents, &info);
+            // local patch: a `<br>` is a line break whatever box
+            // `display` asks of it; `br { display: block }`, which pages use
+            // for more room, added an empty line.
+            // <https://html.spec.whatwg.org/multipage/#phrasing-content-3>
+            if element.is_html_br_element() {
+                display = DisplayGeneratingBox::OutsideInside {
+                    outside: DisplayOutside::Inline,
+                    inside: DisplayInside::Flow {
+                        is_list_item: false,
+                    },
+                };
+            }
+            // local patch: the contents of `content-visibility: hidden` are skipped, as if
+            // it had none. The other effects are in `containment()`.
+            // <https://drafts.csswg.org/css-contain/#skips-its-contents>
+            let skips_contents = info.style.get_box().content_visibility ==
+                ContentVisibility::Hidden &&
+                match display {
+                    DisplayGeneratingBox::OutsideInside { outside, inside } => {
+                        outside != DisplayOutside::Inline ||
+                            !matches!(inside, DisplayInside::Flow { .. })
+                    },
+                    DisplayGeneratingBox::LayoutInternal(internal) => matches!(
+                        internal,
+                        DisplayLayoutInternal::TableCell | DisplayLayoutInternal::TableCaption
+                    ),
+                };
+            let contents = match contents {
+                Contents::NonReplaced(_) if skips_contents => Contents::for_pseudo_element(vec![]),
+                Contents::Widget(_) if skips_contents => {
+                    Contents::Widget(NonReplacedContents::OfPseudoElement(vec![]))
+                },
+                contents => contents,
+            };
             let box_slot = element.box_slot();
             handler.handle_element(&info, display, contents, box_slot);
         },
@@ -287,6 +325,16 @@ fn traverse_pseudo_element_contents<'dom>(
     for item in items {
         match item {
             PseudoElementContentItem::Text(text) => handler.handle_text(info, text.into()),
+            PseudoElementContentItem::Bullet(pseudo_element) => {
+                let Some(bullet) = info.with_pseudo_element(context, pseudo_element) else {
+                    continue;
+                };
+                let Display::GeneratingBox(display) = bullet.style.get_box().display.into() else {
+                    continue;
+                };
+                let contents = Contents::for_pseudo_element(Vec::new());
+                handler.handle_element(&bullet, display, contents, bullet.node.box_slot());
+            },
             PseudoElementContentItem::Replaced(contents) => {
                 let anonymous_info = anonymous_info.get_or_insert_with(|| {
                     info.with_pseudo_element(context, PseudoElement::ServoAnonymousBox)
@@ -385,6 +433,8 @@ pub(crate) fn generate_pseudo_element_content(
             items
                 .items
                 .iter()
+                // local patch: what is after the `/` is read, not shown.
+                .take(items.alt_start)
                 .filter_map(|item| {
                     match item {
                         ContentItem::String(s) => {
@@ -418,11 +468,21 @@ pub(crate) fn generate_pseudo_element_content(
                             };
                             maybe_quote.map(PseudoElementContentItem::Text)
                         },
-                        ContentItem::Counter(_, style) | ContentItem::Counters(_, _, style) => {
-                            // TODO: Add support for counters, this assumes a value of 0.
+                        // local patch: counters.
+                        ContentItem::Counter(name, style) => {
+                            let values = counter_values(pseudo_element_info.node, &name.0);
+                            let value = values.last().copied().unwrap_or(0);
                             Some(PseudoElementContentItem::Text(
-                                generate_counter_representation(style).to_string(),
+                                represent(context, style, value).text(),
                             ))
+                        },
+                        ContentItem::Counters(name, separator, style) => {
+                            let values = counter_values(pseudo_element_info.node, &name.0);
+                            let written: Vec<_> = values
+                                .iter()
+                                .map(|value| represent(context, style, *value).text())
+                                .collect();
+                            Some(PseudoElementContentItem::Text(written.join(separator)))
                         },
                         ContentItem::NoOpenQuote | ContentItem::NoCloseQuote => None,
                     }

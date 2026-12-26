@@ -27,7 +27,8 @@ use servo_constellation_traits::MessagePortImpl;
 
 use crate::dom::bindings::codegen::Bindings::QueuingStrategyBinding::QueuingStrategy;
 use crate::dom::bindings::codegen::Bindings::ReadableStreamBinding::{
-    ReadableStreamGetReaderOptions, ReadableStreamMethods, ReadableStreamReaderMode,
+    ReadableStreamGetReaderOptions, ReadableStreamIteratorOptions, ReadableStreamMethods,
+    ReadableStreamReaderMode,
     ReadableWritablePair, StreamPipeOptions,
 };
 use script_bindings::str::DOMString;
@@ -57,6 +58,7 @@ use crate::dom::globalscope::GlobalScope;
 use crate::dom::promise::{wait_for_all_promise, Promise, RootedPromise, TracedPromise};
 use crate::dom::stream::readablebytestreamcontroller::ReadableByteStreamController;
 use crate::dom::stream::readablestreambyobreader::ReadableStreamBYOBReader;
+use crate::dom::stream::readablestreamasynciterator::ReadableStreamAsyncIterator;
 use crate::dom::stream::readablestreamdefaultcontroller::ReadableStreamDefaultController;
 use crate::dom::stream::readablestreamdefaultreader::{ReadRequest, ReadableStreamDefaultReader};
 use crate::dom::stream::defaultteeunderlyingsource::DefaultTeeCancelAlgorithm;
@@ -2215,6 +2217,21 @@ impl ReadableStreamMethods<crate::DomTypeHolder> for ReadableStream {
             // Return ! ReadableStreamCancel(this, reason).
             self.cancel(cx, &global, reason)
         }
+    }
+
+    /// local patch: <https://streams.spec.whatwg.org/#rs-asynciterator>
+    fn Values(
+        &self,
+        cx: &mut JSContext,
+        options: &ReadableStreamIteratorOptions,
+    ) -> Fallible<DomRoot<ReadableStreamAsyncIterator>> {
+        let reader = self.acquire_default_reader(cx)?;
+        Ok(ReadableStreamAsyncIterator::new(
+            cx,
+            &self.global(),
+            &reader,
+            options.preventCancel,
+        ))
     }
 
     /// <https://streams.spec.whatwg.org/#rs-get-reader>

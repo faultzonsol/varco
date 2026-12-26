@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use crate::display_list::{
 };
 use crate::fragment_tree::{
     BoxFragment, BoxFragmentWithStyle, Fragment, FragmentFlags, IFrameFragment, ImageFragment,
-    PositioningFragment, Tag, TextFragment,
+    LineClampPosition, LineEllipsis, PositioningFragment, Tag, TextFragment,
 };
 use crate::geom::{PhysicalPoint, PhysicalRect};
 use crate::style_ext::ComputedValuesExt;
@@ -373,11 +374,33 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                 );
             },
             Fragment::Positioning(positioning_fragment) if positioning_fragment.is_line_box() => {
-                let state = state.push_positioning_fragment(positioning_fragment);
+                let mut state = state.push_positioning_fragment(positioning_fragment);
                 let line_box_rect =
                     PhysicalRect::new(state.origin, positioning_fragment.base.rect().size);
+                // local patch: `text-overflow: ellipsis`.
+                if let Some(ellipsis) = &positioning_fragment.ellipsis {
+                    let width: Au = ellipsis.glyphs.iter().map(|(_, advance)| *advance).sum();
+                    state.line_cut = Some(Rc::new(LineCut {
+                        limit: line_box_rect.max_x() - width,
+                        end: Cell::new(line_box_rect.min_x()),
+                        cut: Cell::new(matches!(ellipsis.clamp, LineClampPosition::After)),
+                    }));
+                }
                 for child in &positioning_fragment.children {
                     self.traverse_fragment_in_a_line_box(&state, child, line_box_rect);
+                }
+                if let (Some(ellipsis), Some(line_cut)) =
+                    (&positioning_fragment.ellipsis, &state.line_cut) &&
+                    (line_cut.cut.get() || ellipsis.clamp.is_last()) &&
+                    !matches!(ellipsis.clamp, LineClampPosition::After)
+                {
+                    self.handler.visit_line_ellipsis(
+                        &state,
+                        line_box_rect,
+                        positioning_fragment,
+                        ellipsis,
+                        line_cut.end.get(),
+                    );
                 }
             },
             Fragment::Positioning(positioning_fragment) => {
@@ -455,6 +478,22 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
             return;
         }
 
+        // local patch: past the "…" nothing of the line is painted, and an
+        // atomic box is painted whole or not at all.
+        if let Some(line_cut) = &state.line_cut {
+            let end = state.origin.x + box_fragment.border_rect().max_x();
+            if line_cut.cut.get() {
+                return;
+            }
+            if is_atomic_inline_level {
+                if end > line_cut.limit {
+                    line_cut.cut.set(true);
+                    return;
+                }
+                line_cut.end.set(end);
+            }
+        }
+
         // > Step 1: Paint the backgrounds of root’s fragments that are in line box into canvas.
         // > Step 2: Paint the borders of root’s fragments that are in line box into canvas.
         self.handle_box(state, box_fragment);
@@ -521,7 +560,8 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
     }
 
     fn handle_box(&mut self, state: &TraversalState, fragment: &BoxFragmentWithStyle<'_>) {
-        if fragment.has_outline() {
+        // local patch: the handle is over what is in the box, as its outline is.
+        if fragment.has_outline() || fragment.has_resize_handle() {
             self.outlines
                 .push((state.clone(), fragment.box_fragment.clone()));
         }
@@ -559,6 +599,16 @@ pub(crate) trait PaintTraversalHandler {
     );
     fn visit_positioning(&mut self, _state: &TraversalState, _fragment: &Arc<PositioningFragment>) {
     }
+    /// local patch: the "…" of a line, at `x`.
+    fn visit_line_ellipsis(
+        &mut self,
+        _state: &TraversalState,
+        _line_box_rect: PhysicalRect<Au>,
+        _line: &Arc<PositioningFragment>,
+        _ellipsis: &LineEllipsis,
+        _x: Au,
+    ) {
+    }
 
     fn visit_box_for_root_background(&mut self, _state: &TraversalState) {}
     fn visit_box_for_outline(&mut self, _state: &TraversalState, _fragment: &Arc<BoxFragment>) {}
@@ -587,6 +637,31 @@ pub(crate) struct TraversalState {
     /// Note that this does not include the box currently being visited, see
     /// [`Self::container_timing_roots_including`].
     pub container_timing_roots: ContainerTimingRoots,
+    /// local patch: the nearest box with `background-clip: text` around this
+    /// point, its text painted with its background ([`TextFill`]).
+    pub text_fill: Option<Rc<TextFill>>,
+    /// local patch: where the line being painted is cut for its "…".
+    pub line_cut: Option<Rc<LineCut>>,
+}
+
+/// local patch: a line with `text-overflow: ellipsis`: its text stops
+/// before `limit`; `end` is where what was painted ends, `cut` says something
+/// was left out.
+#[derive(Debug)]
+pub(crate) struct LineCut {
+    pub limit: Au,
+    pub end: Cell<Au>,
+    pub cut: Cell<bool>,
+}
+
+/// local patch: a box whose background shows through its text
+/// (`background-clip: text`), with the rectangle its background is laid in,
+/// in the coordinates of its text.
+#[derive(Debug)]
+pub(crate) struct TextFill {
+    pub style: servo_arc::Arc<style::properties::ComputedValues>,
+    pub node: Option<style::dom::OpaqueNode>,
+    pub area: PhysicalRect<Au>,
 }
 
 impl Default for TraversalState {
@@ -599,6 +674,8 @@ impl Default for TraversalState {
             accumulated_opacity: 1.0,
             containing_element_tag: Default::default(),
             container_timing_roots: Default::default(),
+            text_fill: None,
+            line_cut: None,
         }
     }
 }
@@ -639,6 +716,25 @@ impl TraversalState {
             },
         };
 
+        // local patch: `background-clip: text` ([`TextFill`]).
+        let clips_to_text = style
+            .get_background()
+            .background_clip
+            .0
+            .iter()
+            .any(|clip| *clip == style::computed_values::background_clip::single_value::T::Text);
+        let text_fill = if clips_to_text {
+            Some(Rc::new(TextFill {
+                style: style.clone(),
+                node: box_fragment.base.tag.map(|tag| tag.node),
+                area: box_fragment.padding_rect().translate(self.origin.to_vector()),
+            }))
+        } else if box_fragment.is_atomic_inline_level() {
+            None
+        } else {
+            self.text_fill.clone()
+        };
+
         Self {
             origin: self.origin + box_fragment.content_rect().origin.to_vector(),
             spatial_id: box_fragment
@@ -664,6 +760,9 @@ impl TraversalState {
             } else {
                 self.containing_element_tag
             },
+            text_fill,
+            // Only for the inline boxes of the line itself.
+            line_cut: self.line_cut.clone().filter(|_| box_fragment.is_inline_box()),
         }
     }
 
@@ -680,6 +779,8 @@ impl TraversalState {
         Self {
             text_decorations: Default::default(),
             container_timing_roots: self.container_timing_roots.clone(),
+            text_fill: self.text_fill.clone(),
+            line_cut: None,
             ..*self
         }
     }
@@ -697,6 +798,8 @@ impl TraversalState {
                 positioning_fragment.style.borrow().slow_clone_opacity(),
             containing_element_tag: self.containing_element_tag,
             container_timing_roots: self.container_timing_roots.clone(),
+            text_fill: self.text_fill.clone(),
+            line_cut: None,
         }
     }
 
@@ -712,6 +815,9 @@ impl TraversalState {
                     .map_or(1.0, |fragment| fragment.style().slow_clone_opacity()),
             containing_element_tag: self.containing_element_tag,
             container_timing_roots: stacking_context.container_timing_roots.clone(),
+            // local patch: its own coordinates; the text inside paints in its color.
+            text_fill: None,
+            line_cut: None,
         }
     }
 }

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use cssparser::ToCss;
 use embedder_traits::{AnimationState as AnimationsPresentState, UntrustedNodeAddress};
-use js::context::NoGC;
+use js::context::{JSContext, NoGC};
 use layout_api::AnimatingImages;
 use libc::c_void;
 use paint_api::ImageUpdate;
@@ -35,6 +35,7 @@ use stylo_atoms::Atom;
 use timers::TimerId;
 
 use crate::dom::NodeFlags;
+use crate::dom::animation::Animation as ScriptedAnimation;
 use crate::dom::animationevent::AnimationEvent;
 use crate::dom::bindings::codegen::Bindings::AnimationEventBinding::AnimationEventInit;
 use crate::dom::bindings::codegen::Bindings::EventBinding::EventInit;
@@ -44,7 +45,9 @@ use crate::dom::bindings::num::Finite;
 use crate::dom::bindings::root::{Dom, DomRoot};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::bindings::trace::NoTrace;
+use crate::dom::element::Element;
 use crate::dom::event::Event;
+use crate::dom::eventtarget::EventTarget;
 use crate::dom::node::{Node, NodeDamage, NodeTraits, from_untrusted_node_address};
 use crate::dom::transitionevent::TransitionEvent;
 use crate::dom::window::Window;
@@ -77,6 +80,13 @@ pub(crate) struct AnimationManager {
     /// A list of pending animation-related events.
     pending_events: DomRefCell<Vec<TransitionOrAnimationEvent>>,
 
+    /// local patch: the animations scripts started that are moving or have an effect.
+    script_animations: DomRefCell<Vec<Dom<ScriptedAnimation>>>,
+
+    /// local patch: the events to send to these.
+    #[no_trace]
+    script_animation_events: DomRefCell<Vec<(Trusted<ScriptedAnimation>, Atom)>>,
+
     /// The timeline value at the last time all animations were marked dirty.
     /// This is used to prevent marking animations dirty when the timeline
     /// has not changed.
@@ -85,6 +95,11 @@ pub(crate) struct AnimationManager {
     /// The [`TimerId`] of the currently scheduled animated image update callback.
     #[no_trace]
     image_callback_timer_id: Cell<Option<TimerId>>,
+
+    /// local patch: whether a timer will ask to look for what stopped moving,
+    /// and whether it did.
+    has_rest_timer: Cell<bool>,
+    is_rest_due: Cell<bool>,
 }
 
 impl AnimationManager {
@@ -96,8 +111,12 @@ impl AnimationManager {
             rooted_animation_nodes: Default::default(),
             rooted_image_nodes: Default::default(),
             pending_events: Default::default(),
+            script_animations: Default::default(),
+            script_animation_events: Default::default(),
             timeline_value_at_last_dirty: Cell::new(0.0),
             image_callback_timer_id: Default::default(),
+            has_rest_timer: Default::default(),
+            is_rest_due: Default::default(),
         }
     }
 
@@ -115,6 +134,152 @@ impl AnimationManager {
         self.rooted_animation_nodes.borrow_mut().clear();
         self.rooted_image_nodes.borrow_mut().clear();
         self.pending_events.borrow_mut().clear();
+        self.script_animations.borrow_mut().clear();
+        self.script_animation_events.borrow_mut().clear();
+    }
+
+    /// local patch: those that scripts started on the elements asked for.
+    pub(crate) fn script_animations(
+        &self,
+        is_wanted: impl Fn(&Element) -> bool,
+    ) -> Vec<DomRoot<ScriptedAnimation>> {
+        self.script_animations
+            .borrow()
+            .iter()
+            .filter(|animation| {
+                animation
+                    .keyframe_effect()
+                    .and_then(|effect| effect.target())
+                    .is_some_and(|target| is_wanted(&target))
+            })
+            .map(|animation| DomRoot::from_ref(&**animation))
+            .collect()
+    }
+
+    /// local patch: the document's time moved on.
+    pub(crate) fn update_script_animations(&self, window: &Window, cx: &mut JSContext) {
+        let animations = self.script_animations(|_| true);
+        if animations.is_empty() {
+            return;
+        }
+        for animation in animations {
+            if animation.is_playing() {
+                animation.tick(cx);
+            }
+        }
+        self.update_running_animations_presence(
+            window,
+            self.has_playing_script_animations() ||
+                self.sets
+                    .sets
+                    .read()
+                    .values()
+                    .any(|state| state.needs_animation_ticks()),
+        );
+    }
+
+    fn has_playing_script_animations(&self) -> bool {
+        self.script_animations
+            .borrow()
+            .iter()
+            .any(|animation| animation.is_playing())
+    }
+
+    /// local patch: how a script's animation stands now, for the style system.
+    pub(crate) fn update_script_animation(
+        &self,
+        no_gc: &NoGC,
+        window: &Window,
+        animation: &ScriptedAnimation,
+    ) {
+        let playing = animation.is_playing();
+        let progress = animation.progress();
+        if !playing && progress.is_none() {
+            self.forget_script_animation(no_gc, animation);
+            return;
+        }
+
+        let is_known = self
+            .script_animations
+            .borrow()
+            .iter()
+            .any(|known| **known == *animation);
+        if !is_known {
+            self.script_animations
+                .safe_borrow_mut(no_gc)
+                .push(Dom::from_ref(animation));
+        }
+        if playing {
+            self.update_running_animations_presence(window, true);
+        }
+
+        let Some(effect) = animation.keyframe_effect() else {
+            return;
+        };
+        let (Some(target), Some(key)) = (effect.target(), effect.animation_set_key()) else {
+            return;
+        };
+        let node = target.upcast::<Node>();
+        node.set_flag(NodeFlags::HAS_EVER_ANIMATED, true);
+        self.rooted_animation_nodes
+            .safe_borrow_mut(no_gc)
+            .entry(NoTrace(key.node))
+            .or_insert_with(|| Dom::from_ref(node));
+
+        let id = animation.key();
+        {
+            let mut sets = self.sets.sets.write();
+            let list = &mut sets.entry(key).or_default().script_animations;
+            let index = match list.iter().position(|known| known.id == id) {
+                Some(index) => index,
+                None => {
+                    list.push(effect.to_script_animation(id));
+                    list.len() - 1
+                },
+            };
+            let known = &mut list[index];
+            known.playing = playing;
+            if known.progress == progress {
+                return;
+            }
+            known.progress = progress;
+        }
+        node.dirty(no_gc, NodeDamage::Style);
+    }
+
+    /// local patch: a script's animation that neither moves nor has an effect any more.
+    pub(crate) fn forget_script_animation(&self, no_gc: &NoGC, animation: &ScriptedAnimation) {
+        self.script_animations
+            .safe_borrow_mut(no_gc)
+            .retain(|known| **known != *animation);
+        let Some(effect) = animation.keyframe_effect() else {
+            return;
+        };
+        let (Some(target), Some(key)) = (effect.target(), effect.animation_set_key()) else {
+            return;
+        };
+        let mut sets = self.sets.sets.write();
+        let Some(set) = sets.get_mut(&key) else {
+            return;
+        };
+        let count = set.script_animations.len();
+        set.script_animations
+            .retain(|known| known.id != animation.key());
+        if set.script_animations.len() == count {
+            return;
+        }
+        if set.is_empty() {
+            sets.remove(&key);
+        }
+        drop(sets);
+        target.upcast::<Node>().dirty(no_gc, NodeDamage::Style);
+    }
+
+    /// local patch
+    pub(crate) fn queue_script_animation_event(&self, animation: &ScriptedAnimation, name: Atom) {
+        self.script_animation_events
+            .borrow_mut()
+            .push((Trusted::new(animation), name));
     }
 
     // Mark all animations dirty, if they haven't been marked dirty since the
@@ -228,7 +393,8 @@ impl AnimationManager {
         // up space as soon as we are no longer tracking any animations for
         // a node.
         sets.retain(|_, state| !state.is_empty());
-        let have_running_animations = sets.values().any(|state| state.needs_animation_ticks());
+        let have_running_animations = sets.values().any(|state| state.needs_animation_ticks()) ||
+            self.has_playing_script_animations();
 
         self.update_running_animations_presence(window, have_running_animations);
 
@@ -318,6 +484,36 @@ impl AnimationManager {
         })
     }
 
+    /// local patch: something moves without the page being painted anew: once
+    /// it stops it is painted where it is.
+    pub(crate) fn schedule_rest(&self, window: &Window) {
+        if self.has_rest_timer.replace(true) {
+            return;
+        }
+        let trusted_window = Trusted::new(window);
+        with_script_thread(|script_thread| {
+            script_thread.schedule_timer(timers::TimerEventRequest {
+                callback: Box::new(move || {
+                    let window = trusted_window.root();
+                    let document = window.Document();
+                    document.animation_manager().has_rest_timer.set(false);
+                    document.animation_manager().is_rest_due.set(true);
+                }),
+                duration: Duration::from_millis(300),
+            });
+        })
+    }
+
+    pub(crate) fn is_rest_due(&self) -> bool {
+        self.is_rest_due.get()
+    }
+
+    pub(crate) fn settle_if_due(&self, window: &Window) {
+        if self.is_rest_due.take() {
+            window.layout().settle_moving_parts();
+        }
+    }
+
     fn duration_to_next_image_animation_frame(&self, now: f64) -> Option<Duration> {
         self.animating_images
             .read()
@@ -339,7 +535,8 @@ impl AnimationManager {
 
     fn handle_animation_presence_or_pending_events_change(&self, window: &Window) {
         let has_running_animations = self.has_running_animations.get();
-        let has_pending_events = !self.pending_events.borrow().is_empty();
+        let has_pending_events = !self.pending_events.borrow().is_empty() ||
+            !self.script_animation_events.borrow().is_empty();
 
         // Do not send the AnimationCallbacksAbsent state until all pending
         // animation events are delivered.
@@ -624,6 +821,15 @@ impl AnimationManager {
         //
         // Take all of the events here, in case sending one of these events
         // triggers adding new events by forcing a layout.
+        let script_events =
+            std::mem::take(&mut *self.script_animation_events.safe_borrow_mut(cx.no_gc()));
+        for (animation, name) in script_events {
+            animation
+                .root()
+                .upcast::<EventTarget>()
+                .fire_event(cx, name);
+        }
+
         let events = std::mem::take(&mut *self.pending_events.safe_borrow_mut(cx.no_gc()));
         if events.is_empty() {
             return;

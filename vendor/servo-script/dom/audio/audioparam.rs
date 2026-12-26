@@ -11,7 +11,7 @@ use script_bindings::cformat;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
 use servo_media::audio::audio_node::{AudioNodeMessage, AudioNodeType};
 use servo_media::audio::graph::NodeId;
-use servo_media::audio::param::{ParamRate, ParamType, RampKind, UserAutomationEvent};
+use servo_media::audio::param::{ParamDir, ParamRate, ParamType, RampKind, UserAutomationEvent};
 
 use crate::conversions::Convert;
 use crate::dom::audio::baseaudiocontext::BaseAudioContext;
@@ -41,6 +41,31 @@ pub(crate) struct AudioParam {
     max_value: f32,
 }
 
+/// local patch: what the standard gives a parameter that nobody sets, whatever value
+/// the options of its node gave it. <https://webaudio.github.io/web-audio-api/#dom-audioparam-defaultvalue>
+fn default_value(node_type: AudioNodeType, param: ParamType) -> f32 {
+    match param {
+        ParamType::Frequency if node_type == AudioNodeType::BiquadFilterNode => 350.,
+        ParamType::Frequency => 440.,
+        ParamType::Gain if node_type == AudioNodeType::BiquadFilterNode => 0.,
+        ParamType::Gain | ParamType::Q | ParamType::Offset | ParamType::PlaybackRate => 1.,
+        ParamType::Orientation(ParamDir::X) | ParamType::Up(ParamDir::Y) => 1.,
+        ParamType::Forward(ParamDir::Z) => -1.,
+        ParamType::Detune |
+        ParamType::DelayTime |
+        ParamType::Pan |
+        ParamType::Position(_) |
+        ParamType::Orientation(_) |
+        ParamType::Up(_) |
+        ParamType::Forward(_) => 0.,
+        ParamType::Threshold => -24.,
+        ParamType::Knee => 30.,
+        ParamType::Ratio => 12.,
+        ParamType::Attack => 0.003,
+        ParamType::Release => 0.25,
+    }
+}
+
 impl AudioParam {
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn new_inherited(
@@ -49,7 +74,7 @@ impl AudioParam {
         node_type: AudioNodeType,
         param: ParamType,
         automation_rate: AutomationRate,
-        default_value: f32,
+        value: f32,
         min_value: f32,
         max_value: f32,
     ) -> AudioParam {
@@ -60,8 +85,8 @@ impl AudioParam {
             node_type,
             param,
             automation_rate: Cell::new(automation_rate),
-            last_value: Cell::new(default_value),
-            default_value,
+            last_value: Cell::new(value),
+            default_value: default_value(node_type, param),
             min_value,
             max_value,
         }
@@ -77,7 +102,7 @@ impl AudioParam {
         node_type: AudioNodeType,
         param: ParamType,
         automation_rate: AutomationRate,
-        default_value: f32,
+        value: f32,
         min_value: f32,
         max_value: f32,
     ) -> DomRoot<AudioParam> {
@@ -87,7 +112,7 @@ impl AudioParam {
             node_type,
             param,
             automation_rate,
-            default_value,
+            value,
             min_value,
             max_value,
         );
@@ -142,6 +167,16 @@ impl AudioParamMethods<crate::DomTypeHolder> for AudioParam {
             )));
         }
 
+        // > DynamicsCompressorNode
+        // > The AudioParams threshold, knee, ratio, attack, and release MUST be "k-rate".
+        if automation_rate == AutomationRate::A_rate &&
+            self.node_type == AudioNodeType::DynamicsCompressionNode
+        {
+            return Err(Error::InvalidState(Some(
+                "This AudioParam must be \"k-rate\"".into(),
+            )));
+        }
+
         self.automation_rate.set(automation_rate);
         self.message_node(AudioNodeMessage::SetParamRate(
             self.param,
@@ -154,7 +189,7 @@ impl AudioParamMethods<crate::DomTypeHolder> for AudioParam {
     /// <https://webaudio.github.io/web-audio-api/#dom-audioparam-value>
     fn Value(&self) -> Finite<f32> {
         if self.node.is_none() {
-            return Finite::wrap(self.default_value);
+            return Finite::wrap(self.last_value.get());
         }
         let (tx, rx) = mpsc::channel();
         self.message_node(AudioNodeMessage::GetParamValue(self.param, tx));

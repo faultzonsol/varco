@@ -14,6 +14,7 @@ use style::{Atom, Zero};
 use taffy::style_helpers::{TaffyMaxContent, TaffyMinContent};
 use taffy::{AvailableSpace, MaybeMath, RequestedAxis, RunMode};
 
+use super::subgrid::{Placement, Run};
 use super::{
     SpecificTaffyGridInfo, TaffyContainer, TaffyItemBox, TaffyItemBoxInner, TaffyStyloStyle,
 };
@@ -42,7 +43,7 @@ use crate::sizing::{
 };
 use crate::style_ext::{Clamp, ContentBoxSizesAndPBM, LayoutStyle};
 
-const DUMMY_NODE_ID: taffy::NodeId = taffy::NodeId::new(u64::MAX);
+pub(super) const DUMMY_NODE_ID: taffy::NodeId = taffy::NodeId::new(u64::MAX);
 
 fn resolve_content_size(constraint: AvailableSpace, content_sizes: ContentSizes) -> f32 {
     match constraint {
@@ -71,20 +72,31 @@ fn with_independent_formatting_context<T>(
 
 /// Layout parameters and intermediate results about a taffy container,
 /// grouped to avoid passing around many parameters
-struct TaffyContainerContext<'a> {
-    source_child_nodes: &'a [ArcRefCell<TaffyItemBox>],
-    layout_context: &'a LayoutContext<'a>,
-    positioning_context: &'a mut PositioningContext,
-    content_box_size_override: &'a ContainingBlock<'a>,
-    style: &'a ComputedValues,
-    fragment_flags: FragmentFlags,
-    specific_layout_info: Option<SpecificLayoutInfo>,
+pub(super) struct TaffyContainerContext<'a> {
+    pub(super) source_child_nodes: &'a [ArcRefCell<TaffyItemBox>],
+    /// local patch: where the children go, when a grid with subgrids
+    /// has found out already. Empty when their styles say it.
+    pub(super) placements: &'a [Option<Placement>],
+    pub(super) layout_context: &'a LayoutContext<'a>,
+    pub(super) positioning_context: &'a mut PositioningContext,
+    pub(super) content_box_size_override: &'a ContainingBlock<'a>,
+    pub(super) style: &'a ComputedValues,
+    pub(super) fragment_flags: FragmentFlags,
+    /// local patch: in which axes the container's size is settled already.
+    pub(super) settled: taffy::Size<bool>,
+    pub(super) specific_layout_info: Option<SpecificLayoutInfo>,
 
     /// Temporary location for children specific info, which will be moved into child fragments
-    child_specific_layout_infos: Vec<Option<SpecificLayoutInfo>>,
+    pub(super) child_specific_layout_infos: Vec<Option<SpecificLayoutInfo>>,
 }
 
-struct ChildIter(std::ops::Range<usize>);
+impl TaffyContainerContext<'_> {
+    fn placement(&self, node_id: taffy::NodeId) -> Option<&Placement> {
+        self.placements.get(usize::from(node_id))?.as_ref()
+    }
+}
+
+pub(super) struct ChildIter(std::ops::Range<usize>);
 impl Iterator for ChildIter {
     type Item = taffy::NodeId;
     fn next(&mut self) -> Option<Self::Item> {
@@ -150,10 +162,43 @@ impl taffy::LayoutPartialTree for TaffyContainerContext<'_> {
         node_id: taffy::NodeId,
         inputs: taffy::LayoutInput,
     ) -> taffy::LayoutOutput {
+        // local patch: in the items of a subgrid, for the grid that
+        // sizes its tracks by them, the subgrid's edges are theirs.
+        let around = self
+            .placement(node_id)
+            .map_or(taffy::Size::ZERO, |placement| placement.around);
+        let width = self
+            .placement(node_id)
+            .and_then(|placement| placement.width);
+        let less = |size: f32, around: f32| (size - around).max(0.);
+        let inputs = taffy::LayoutInput {
+            known_dimensions: taffy::Size {
+                width: width.or(inputs
+                    .known_dimensions
+                    .width
+                    .map(|width| less(width, around.width))),
+                height: inputs
+                    .known_dimensions
+                    .height
+                    .map(|height| less(height, around.height)),
+            },
+            available_space: taffy::Size {
+                width: inputs
+                    .available_space
+                    .width
+                    .map_definite_value(|width| less(width, around.width)),
+                height: inputs
+                    .available_space
+                    .height
+                    .map_definite_value(|height| less(height, around.height)),
+            },
+            ..inputs
+        };
+
         let mut child = (*self.source_child_nodes[usize::from(node_id)]).borrow_mut();
         let child = &mut *child;
 
-        let output = with_independent_formatting_context(
+        let mut output = with_independent_formatting_context(
             &mut child.taffy_level_box,
             |independent_context| -> taffy::LayoutOutput {
                 // TODO: re-evaluate sizing constraint conversions in light of recent layout changes
@@ -204,7 +249,11 @@ impl taffy::LayoutPartialTree for TaffyContainerContext<'_> {
 
                     // TODO: pass min- and max- size
                     let result = independent_context
-                        .inline_content_sizes(self.layout_context, &constraint_space);
+                        .inline_content_sizes(
+                            self.layout_context,
+                            &constraint_space,
+                            &child_containing_block,
+                        );
                     let adjusted_available_space = inputs
                         .available_space
                         .width
@@ -329,6 +378,7 @@ impl taffy::LayoutPartialTree for TaffyContainerContext<'_> {
             },
         );
         child.taffy_baselines = output.baselines;
+        output.size = output.size + around;
         output
     }
 }
@@ -348,7 +398,7 @@ impl taffy::LayoutGridContainer for TaffyContainerContext<'_> {
         &self,
         _node_id: taffy::prelude::NodeId,
     ) -> Self::GridContainerStyle<'_> {
-        TaffyStyloStyle::new(self.style, self.fragment_flags)
+        TaffyStyloStyle::new(self.style, self.fragment_flags).settled(self.settled)
     }
 
     fn get_grid_child_style(
@@ -359,7 +409,10 @@ impl taffy::LayoutGridContainer for TaffyContainerContext<'_> {
         let child = (*self.source_child_nodes[id]).borrow();
         let fragment_flags = child.with_base(|base| base.base_fragment_info.flags);
         let stylo_style = AtomicRef::map(child, |c| &*c.style);
-        TaffyStyloStyle::new(stylo_style, fragment_flags)
+        TaffyStyloStyle::new(stylo_style, fragment_flags).placed(
+            self.placement(child_node_id)
+                .map(|placement| (placement.row.clone(), placement.column.clone())),
+        )
     }
 
     fn set_detailed_grid_info(
@@ -379,7 +432,7 @@ impl ComputeInlineContentSizes for TaffyContainer {
         layout_context: &LayoutContext,
         _constraint_space: &ConstraintSpace,
     ) -> InlineContentSizesResult {
-        let style = &self.style;
+        let style = &*self.used_style();
 
         let max_content_inputs = taffy::LayoutInput {
             run_mode: taffy::RunMode::ComputeSize,
@@ -409,15 +462,25 @@ impl ComputeInlineContentSizes for TaffyContainer {
             style,
         };
 
+        let (children, placements) = self.items_for_columns(
+            &Run {
+                layout_context,
+                containing_block,
+                input: max_content_inputs,
+            },
+            style,
+        );
         let mut grid_context = TaffyContainerContext {
             layout_context,
             positioning_context: &mut PositioningContext::default(),
             content_box_size_override: containing_block,
             style,
             fragment_flags: self.fragment_flags,
-            source_child_nodes: &self.children,
+            source_child_nodes: &children,
+            placements: &placements,
+            settled: max_content_inputs.known_dimensions.map(|size| size.is_some()),
             specific_layout_info: None,
-            child_specific_layout_infos: vec![None; self.children.len()],
+            child_specific_layout_infos: vec![None; children.len()],
         };
 
         let (max_content_output, min_content_output) = match style.get_display().inside() {
@@ -466,17 +529,6 @@ impl TaffyContainer {
         content_box_size_override: &ContainingBlock,
         containing_block: &ContainingBlock,
     ) -> IndependentFormattingContextLayoutResult {
-        let mut container_ctx = TaffyContainerContext {
-            layout_context,
-            positioning_context,
-            content_box_size_override,
-            style: content_box_size_override.style,
-            fragment_flags: self.fragment_flags,
-            source_child_nodes: &self.children,
-            specific_layout_info: None,
-            child_specific_layout_infos: vec![None; self.children.len()],
-        };
-
         let container_style = &content_box_size_override.style;
         let align_items = container_style.get_align_items();
         let justify_items = container_style.get_justify_items();
@@ -514,6 +566,28 @@ impl TaffyContainer {
                 width: AvailableSpace::from(taffy_containing_block.width),
                 height: AvailableSpace::MaxContent,
             },
+        };
+
+        // local patch: the tracks that are shared with its subgrids.
+        let (style, placements) = self.share_tracks(
+            &Run {
+                layout_context,
+                containing_block: content_box_size_override,
+                input: layout_input,
+            },
+            self.used_style(),
+        );
+        let mut container_ctx = TaffyContainerContext {
+            layout_context,
+            positioning_context,
+            content_box_size_override,
+            style: &style,
+            fragment_flags: self.fragment_flags,
+            source_child_nodes: &self.children,
+            placements: &placements,
+            settled: known_dimensions.map(|size| size.is_some()),
+            specific_layout_info: None,
+            child_specific_layout_infos: vec![None; self.children.len()],
         };
 
         let output = match container_ctx.style.get_display().inside() {

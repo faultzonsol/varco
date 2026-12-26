@@ -7,15 +7,20 @@ use script_bindings::codegen::GenericBindings::CharacterDataBinding::CharacterDa
 use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
 use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethods;
 use script_bindings::inheritance::Castable;
+use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
 
 use crate::dom::Node;
 use crate::dom::bindings::codegen::Bindings::RangeBinding::RangeMethods;
+use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::DOMString;
 use crate::dom::characterdata::CharacterData;
 use crate::dom::document::Document;
+use crate::dom::element::Element;
 use crate::dom::execcommand::basecommand::CommandName;
+use crate::dom::execcommand::commands::insertlinebreak::insert_line_break;
 use crate::dom::execcommand::commands::insertparagraph::execute_insert_paragraph_command;
 use crate::dom::execcommand::contenteditable::selection::SelectionDeletionStripWrappers;
+use crate::dom::iterators::ShadowIncluding;
 use crate::dom::selection::Selection;
 use crate::dom::text::Text;
 
@@ -36,7 +41,7 @@ pub(crate) fn execute_insert_text_command(
     );
 
     // Step 2. If the active range's start node is neither editable nor an editing host, return true.
-    let mut active_range = selection
+    let active_range = selection
         .active_range(cx)
         .expect("Must always have an active range.");
     if !active_range.start_container().is_editable_or_editing_host() {
@@ -70,6 +75,74 @@ pub(crate) fn execute_insert_text_command(
         return true;
     }
 
+    insert_line(cx, document, selection, value)
+}
+
+/// local patch: what is in the clipboard, in one go, with a line break for each of its
+/// lines and its spaces as they are, as in Firefox.
+pub(crate) fn execute_paste(
+    cx: &mut JSContext,
+    document: &Document,
+    selection: &Selection,
+    text: &str,
+) -> bool {
+    selection.delete_the_selection(
+        cx,
+        document,
+        Default::default(),
+        SelectionDeletionStripWrappers::NoStrip,
+        Default::default(),
+    );
+    let start = selection.expect_active_range(cx).start_container();
+    if !start.is_editable_or_editing_host() {
+        return true;
+    }
+    let keeps_spaces = start
+        .inclusive_ancestors(ShadowIncluding::No)
+        .find_map(DomRoot::downcast::<Element>)
+        .and_then(|element| element.style(cx))
+        .is_some_and(|style| {
+            style.get_inherited_text().white_space_collapse == WhiteSpaceCollapse::Preserve
+        });
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines = text.split('\n').enumerate().peekable();
+    while let Some((index, line)) = lines.next() {
+        if index > 0 {
+            let is_last = lines.peek().is_none() && line.is_empty();
+            insert_line_break(cx, document, selection, is_last);
+        }
+        if !line.is_empty() {
+            let line = if keeps_spaces { line.to_owned() } else { with_spaces_kept(line) };
+            insert_line(cx, document, selection, DOMString::from(line));
+        }
+    }
+    true
+}
+
+/// Spaces that would be one on the page, by turns with ones that do not collapse.
+fn with_spaces_kept(line: &str) -> String {
+    let chars: Vec<char> = line.replace('\t', "    ").chars().collect();
+    chars
+        .chunk_by(|a, b| (*a == ' ') == (*b == ' '))
+        .flat_map(|run| {
+            let is_spaces = run.len() > 1 && run[0] == ' ';
+            run.iter().enumerate().map(move |(index, c)| {
+                if is_spaces && index % 2 == 0 { '\u{a0}' } else { *c }
+            })
+        })
+        .collect()
+}
+
+/// The steps for one character: they do for more, without an end of a line among them.
+fn insert_line(
+    cx: &mut JSContext,
+    document: &Document,
+    selection: &Selection,
+    value: DOMString,
+) -> bool {
+    let mut active_range = selection
+        .active_range(cx)
+        .expect("Must always have an active range.");
     // Step 6. Let node and offset be the active range's start node and offset.
     let mut node = active_range.start_container();
     let mut offset = active_range.start_offset();

@@ -92,7 +92,7 @@ use crate::spatial_node::{
 };
 use crate::tile_cache::TileCacheBuilder;
 use euclid::approxeq::ApproxEq;
-use std::{f32, mem, usize};
+use std::{f32, mem};
 use std::collections::vec_deque::VecDeque;
 use std::sync::Arc;
 use crate::util::{VecHelper, MaxRect};
@@ -2124,7 +2124,8 @@ impl<'a> SceneBuilder<'a> {
 
         // Shadows can only exist within a stacking context
         assert!(self.pending_shadow_items.is_empty());
-        self.tile_cache_builder.make_current_slice_atomic();
+        self.tile_cache_builder
+            .make_current_slice_atomic_for_readback(self.prim_instances.len() as u32);
     }
 
     /// If no stacking contexts are present (i.e. we are adding prims to a tile
@@ -2374,6 +2375,14 @@ impl<'a> SceneBuilder<'a> {
                     is_redundant = false;
                 }
             }
+        }
+
+        // local patch: a mix-blend-mode reads what was painted before it, and Servo
+        // doesn't say that the page itself is a blend container. A canvas under it stays in
+        // the tiles, where the blend finds it, and so does what scrolls in a box of its own.
+        if composite_ops.mix_blend_mode.is_some() && self.sc_stack.is_empty() {
+            self.tile_cache_builder
+                .make_current_slice_atomic_for_readback(self.prim_instances.len() as u32);
         }
 
         // If stacking context is a scrollbar, force a new slice for the primitives
@@ -3289,6 +3298,7 @@ impl<'a> SceneBuilder<'a> {
                                 key,
                                 rendering,
                                 tile: None,
+                                reduced: None,
                             },
                             nine_patch,
                         };

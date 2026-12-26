@@ -27,8 +27,8 @@ use layout_api::{
     LayoutConfig, LayoutDamage, LayoutElement, LayoutFactory, LayoutNode, NodeRenderingType,
     OffsetParentResponse, PhysicalSides, QueryMsg, ReflowGoal, ReflowPhasesRun, ReflowRequest,
     ReflowRequestAccessibility, ReflowRequestRestyle, ReflowResult, ReflowStatistics,
-    ScrollContainerQueryFlags, ScrollContainerResponse, SegmentGranularity, TrustedNodeAddress,
-    with_layout_state,
+    RelativeSelectorMutation, ScrollContainerQueryFlags, ScrollContainerResponse,
+    SegmentGranularity, TrustedNodeAddress, with_layout_state,
 };
 use log::{debug, warn};
 use malloc_size_of::{MallocConditionalSizeOf, MallocSizeOf, MallocSizeOfOps};
@@ -50,7 +50,7 @@ use script_traits::{DrawAPaintImageResult, PaintWorkletError, Painter, ScriptThr
 use servo_arc::Arc as ServoArc;
 use servo_base::Epoch;
 use servo_base::id::{PipelineId, WebViewId};
-use servo_base::text::{Utf32CodeUnits, Utf32CodeUnitsOrNodeOffset};
+use servo_base::text::{RangeAny, Utf32CodeUnits, Utf32CodeUnitsOrNodeOffset};
 use servo_config::opts::{self, DiagnosticsLogging, DiagnosticsLoggingOption};
 use servo_config::pref;
 use servo_url::ServoUrl;
@@ -80,6 +80,7 @@ use style::traversal::DomTraversal;
 use style::traversal_flags::TraversalFlags;
 use style::values::computed::font::GenericFontFamily;
 use style::values::computed::{CSSPixelLength, FontSize, Length, NonNegativeLength};
+use style::values::specified::color::ColorSchemeFlags;
 use style::values::specified::font::{KeywordInfo, QueryFontMetricsFlags};
 use style::{Zero, driver};
 use style_traits::{CSSPixel, SpeculativePainter};
@@ -90,19 +91,25 @@ use webrender_api::units::{DevicePixel, LayoutRect, LayoutVector2D};
 
 use crate::accessibility::{AccessibilityContext, AccessibilityDamageMap, AccessibilityTree};
 use crate::context::{CachedImageOrError, ImageResolver, LayoutContext};
+use crate::counters;
 use crate::display_list::{
-    DisplayListBuilder, HitTest, PaintTimingHandler, StackingContextTree, TopLayerContents,
+    DisplayListBuilder, DrawnMasks, HitTest, PaintTimingHandler, Picture, RestyledBoxes,
+    StackingContextTree, TopLayerContents, adopt_movement,
 };
 use crate::dom::NodeExt;
+use crate::layout_root::LayoutRoot;
 use crate::query::{
     BoxAreaInclusion, find_character_offset_in_fragment_descendants, get_the_text_steps,
     process_box_area_request, process_box_areas_request, process_client_rect_request,
     process_containing_block_descendant_query, process_containing_block_query,
+    process_text_areas_request,
     process_current_css_zoom_query, process_effective_overflow_query,
-    process_node_scroll_area_request, process_offset_parent_query, process_padding_request,
+    process_layer_origin_query, process_node_scroll_area_request, process_offset_parent_query,
+    process_padding_request, process_point_in_border_box_query,
     process_resolved_font_style_query, process_resolved_style_request,
     process_scroll_container_query,
 };
+use crate::relative_selectors;
 use crate::selection::PositionInInlineFormattingContext;
 use crate::traversal::{RecalcStyle, compute_damage_and_rebuild_box_tree};
 use crate::{BoxTree, FragmentTree};
@@ -205,6 +212,9 @@ pub struct LayoutThread {
     /// The fragment tree.
     fragment_tree: RefCell<Option<Rc<FragmentTree>>>,
 
+    /// local patch: what is painted now, once a layout was compared with it.
+    picture: RefCell<Option<Picture>>,
+
     /// The [`StackingContextTree`] cached from previous layouts.
     stacking_context_tree: RefCell<Option<StackingContextTree>>,
 
@@ -213,11 +223,17 @@ pub struct LayoutThread {
     // image data, or an error if the image cache failed to load/decode the image.
     resolved_images_cache: Arc<RwLock<HashMap<ServoUrl, CachedImageOrError>>>,
 
+    /// local patch: see [`ImageResolver::svg_pictures`].
+    svg_pictures: Arc<RwLock<HashMap<uuid::Uuid, webrender_api::ImageKey>>>,
+
     /// The executors for paint worklets.
     registered_painters: RegisteredPaintersImpl,
 
     /// Cross-process access to the `Paint` API.
     paint_api: CrossProcessPaintApi,
+
+    /// local patch: the masks its display lists draw themselves.
+    drawn_masks: RefCell<DrawnMasks>,
 
     /// Debug options, copied from configuration to this `LayoutThread` in order
     /// to avoid having to constantly access the thread-safe global options.
@@ -296,6 +312,18 @@ impl Layout for LayoutThread {
         device.set_color_scheme(theme);
         self.device_has_changed = true;
         true
+    }
+
+    fn set_page_color_schemes(&mut self, light: bool, dark: bool) -> bool {
+        let mut schemes = ColorSchemeFlags::empty();
+        schemes.set(ColorSchemeFlags::LIGHT, light);
+        schemes.set(ColorSchemeFlags::DARK, dark);
+        let changed = self
+            .stylist
+            .device_mut()
+            .set_page_color_schemes(schemes);
+        self.device_has_changed |= changed;
+        changed
     }
 
     fn set_viewport_details(&mut self, viewport_details: ViewportDetails) -> bool {
@@ -475,6 +503,30 @@ impl Layout for LayoutThread {
         .unwrap_or_default()
     }
 
+    // local patch, see `process_text_areas_request`.
+    #[servo_tracing::instrument(skip_all)]
+    fn query_text_areas(
+        &self,
+        node: TrustedNodeAddress,
+        range: RangeAny<Utf32CodeUnits>,
+    ) -> CSSPixelRectVec {
+        with_layout_state(|| {
+            if self.fragment_tree.borrow().is_none() {
+                return None;
+            }
+            let node = unsafe { ServoLayoutNode::new(&node) };
+            let stacking_context_tree = self.stacking_context_tree.borrow();
+            let stacking_context_tree = stacking_context_tree.as_ref()?;
+            Some(process_text_areas_request(
+                self,
+                stacking_context_tree,
+                node,
+                range,
+            ))
+        })
+        .unwrap_or_default()
+    }
+
     #[servo_tracing::instrument(skip_all)]
     fn query_client_rect(&self, node: TrustedNodeAddress) -> Rect<i32, CSSPixel> {
         with_layout_state(|| {
@@ -507,6 +559,30 @@ impl Layout for LayoutThread {
             process_offset_parent_query(self, &stacking_context_tree.paint_info.scroll_tree, node)
         })
         .unwrap_or_default()
+    }
+
+    #[servo_tracing::instrument(skip_all)]
+    fn query_layer_origin(&self, node: TrustedNodeAddress) -> Option<Point2D<Au, CSSPixel>> {
+        with_layout_state(|| {
+            self.fragment_tree.borrow().as_ref()?;
+            let node = unsafe { ServoLayoutNode::new(&node) };
+            let stacking_context_tree = self.stacking_context_tree.borrow();
+            process_layer_origin_query(self, stacking_context_tree.as_ref()?, node)
+        })
+    }
+
+    #[servo_tracing::instrument(skip_all)]
+    fn query_point_in_border_box(
+        &self,
+        node: TrustedNodeAddress,
+        point: Point2D<f32, CSSPixel>,
+    ) -> Option<Point2D<f32, CSSPixel>> {
+        with_layout_state(|| {
+            self.fragment_tree.borrow().as_ref()?;
+            let node = unsafe { ServoLayoutNode::new(&node) };
+            let stacking_context_tree = self.stacking_context_tree.borrow();
+            process_point_in_border_box_query(self, stacking_context_tree.as_ref()?, node, point)
+        })
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -804,7 +880,26 @@ impl Layout for LayoutThread {
     }
 
     fn needs_new_display_list(&self) -> bool {
-        self.need_new_display_list.get()
+        self.need_new_display_list.get() || self.has_moves_to_send()
+    }
+
+    fn has_moving_parts(&self) -> bool {
+        self.stacking_context_tree
+            .borrow()
+            .as_ref()
+            .is_some_and(|tree| !tree.moving.frames.is_empty())
+    }
+
+    fn settle_moving_parts(&self) {
+        if self
+            .stacking_context_tree
+            .borrow()
+            .as_ref()
+            .is_some_and(|tree| tree.settle())
+        {
+            self.need_new_stacking_context_tree.set(true);
+            self.need_new_display_list.set(true);
+        }
     }
 
     fn set_needs_new_display_list(&self) {
@@ -814,6 +909,24 @@ impl Layout for LayoutThread {
     /// <https://drafts.css-houdini.org/css-properties-values-api-1/#the-registerproperty-function>
     fn stylist_mut(&mut self) -> &mut Stylist {
         &mut self.stylist
+    }
+
+    fn relative_selectors_reached(
+        &self,
+        element: TrustedNodeAddress,
+        mutation: RelativeSelectorMutation,
+    ) -> Vec<OpaqueNode> {
+        with_layout_state(|| {
+            let node = unsafe { ServoLayoutNode::new(&element) };
+            let Some(element) = node.as_element() else {
+                return Vec::new();
+            };
+            relative_selectors::invalidate_for_mutation(
+                &self.stylist,
+                unsafe { element.dangerous_style_element() },
+                mutation,
+            )
+        })
     }
 
     fn set_accessibility_active(&self, active: bool, epoch: Epoch) {
@@ -929,10 +1042,16 @@ impl LayoutThread {
             need_new_stacking_context_tree: Cell::new(false),
             box_tree: Default::default(),
             fragment_tree: Default::default(),
+            picture: Default::default(),
             stacking_context_tree: Default::default(),
+            drawn_masks: RefCell::new(DrawnMasks::new(
+                config.paint_api.clone(),
+                config.webview_id,
+            )),
             paint_api: config.paint_api,
             stylist: Stylist::new(device, QuirksMode::NoQuirks),
             resolved_images_cache: Default::default(),
+            svg_pictures: Default::default(),
             debug: opts::get().debug.clone(),
             previously_highlighted_dom_node: Cell::new(None),
             top_layer: Default::default(),
@@ -1006,7 +1125,14 @@ impl LayoutThread {
             necessary_phases,
             ReflowPhases::StackingContextTreeConstruction | ReflowPhases::DisplayListConstruction
         );
-        !self.need_new_display_list.get()
+        !self.need_new_display_list.get() && !self.has_moves_to_send()
+    }
+
+    fn has_moves_to_send(&self) -> bool {
+        self.stacking_context_tree
+            .borrow()
+            .as_ref()
+            .is_some_and(|tree| !tree.moving.pending.is_empty())
     }
 
     fn maybe_print_reflow_event(&self, reflow_request: &ReflowRequest) {
@@ -1148,6 +1274,7 @@ impl LayoutThread {
             pending_images: Mutex::default(),
             pending_rasterization_images: Mutex::default(),
             pending_svg_elements_for_serialization: Mutex::default(),
+            svg_pictures: self.svg_pictures.clone(),
             animating_images: reflow_request.animating_images.clone(),
             animation_timeline_value: reflow_request.animation_timeline_value,
         });
@@ -1174,6 +1301,8 @@ impl LayoutThread {
         }
         if self.build_display_list(&reflow_request, &image_resolver, &mut reflow_statistics) {
             reflow_phases_run.insert(ReflowPhasesRun::BuiltDisplayList);
+        } else if self.send_moves(&reflow_request) {
+            reflow_phases_run.insert(ReflowPhasesRun::Moved);
         }
         if self.handle_update_scroll_node_request(&reflow_request) {
             reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
@@ -1201,6 +1330,9 @@ impl LayoutThread {
             std::mem::take(&mut *image_resolver.pending_rasterization_images.lock());
         let pending_svg_elements_for_serialization =
             std::mem::take(&mut *image_resolver.pending_svg_elements_for_serialization.lock());
+
+        // local patch: the fonts this layout needed and did not have.
+        self.font_context.load_needed_web_fonts();
 
         let lcp_candidate = self
             .paint_timing_handler
@@ -1309,7 +1441,7 @@ impl LayoutThread {
         mut accessibility_damage: Option<&mut AccessibilityDamageMap<'dom>>,
     ) -> (ReflowPhasesRun, IFrameSizes, WebFontSetDifference) {
         let mut snapshot_map = SnapshotMap::new();
-        let _snapshot_setter = match reflow_request.restyle.as_mut() {
+        let snapshot_setter = match reflow_request.restyle.as_mut() {
             Some(restyle) => SnapshotSetter::new(restyle, &mut snapshot_map),
             None => return Default::default(),
         };
@@ -1349,6 +1481,29 @@ impl LayoutThread {
             .invalidation_set
             .process_style(dangerous_root_element, Some(&snapshot_map));
 
+        // local patch: `:has()`. What it reaches is above or before
+        // what changed, out of the dirty root: styling then starts from the
+        // document's root, down the paths marked here.
+        let reached = relative_selectors::invalidate_for_snapshots(
+            &self.stylist,
+            snapshot_setter
+                .elements_with_snapshot
+                .iter()
+                .map(|element| unsafe { element.dangerous_style_element() }),
+            &snapshot_map,
+        );
+        let dirty_root_for_has = reached.then(|| {
+            if let Some(dirty_root) = reflow_request
+                .restyle
+                .as_ref()
+                .and_then(|restyle| restyle.dirty_root)
+                .and_then(|dirty_root| unsafe { ServoLayoutNode::new(&dirty_root) }.as_element())
+            {
+                relative_selectors::mark_path_to(unsafe { dirty_root.dangerous_style_element() });
+            }
+            dangerous_root_element
+        });
+
         if self.previously_highlighted_dom_node.get() != reflow_request.highlighted_dom_node {
             // Need to manually force layout to build a new display list regardless of whether the box tree
             // changed or not.
@@ -1376,6 +1531,7 @@ impl LayoutThread {
             ),
             font_context: self.font_context.clone(),
             iframe_sizes: Mutex::default(),
+            restyled: Mutex::default(),
             allow_parallel_layout: rayon_pool.is_some(),
             image_resolver: image_resolver.clone(),
             painter_id: self.webview_id.into(),
@@ -1394,12 +1550,12 @@ impl LayoutThread {
         {
             let _span = profile_traits::trace_span!("Styling").entered();
 
-            let original_dirty_root = unsafe {
+            let original_dirty_root = dirty_root_for_has.unwrap_or_else(|| unsafe {
                 ServoLayoutNode::new(&restyle.dirty_root.unwrap())
                     .as_element()
                     .unwrap()
                     .dangerous_style_element()
-            };
+            });
 
             recalc_style_traversal = RecalcStyle::new(&layout_context);
             let token = {
@@ -1418,6 +1574,16 @@ impl LayoutThread {
         }
 
         let root_node = root_element.as_node();
+        // local patch: lists are numbered before their boxes are built.
+        let mut dirty_node = dirty_root.layout_node();
+        if counters::boxes_will_be_built(dirty_node) &&
+            counters::update_counters(&layout_context, root_node)
+        {
+            if let Some(element) = dirty_root.as_element() {
+                relative_selectors::mark_path_to(element);
+            }
+            dirty_node = root_node;
+        }
         let damage_from_environment = if device_has_changed {
             LayoutDamage::Relayout
         } else {
@@ -1432,7 +1598,7 @@ impl LayoutThread {
                 compute_damage_and_rebuild_box_tree(
                     box_tree,
                     &layout_context,
-                    dirty_root.layout_node(),
+                    dirty_node,
                     root_node,
                     damage_from_environment,
                     &mut layout_roots,
@@ -1446,10 +1612,39 @@ impl LayoutThread {
             }
         };
 
-        if damage.contains(LayoutDamage::RebuildStackingContextTree) {
+        // local patch: elements that only moved are moved in the display list
+        // there is, without another.
+        let restyled = std::mem::take(&mut *layout_context.restyled.lock());
+        let runs_layout = damage
+            .intersects(LayoutDamage::DescendantCollectedAsLayoutRoot) ||
+            damage.contains(LayoutDamage::Relayout);
+        let only_moved = !damage.is_empty() &&
+            damage_from_environment.is_empty() &&
+            LayoutDamage::RecalculateOverflow.contains(damage) &&
+            self.move_boxes(&restyled);
+        // local patch: this layout may leave every pixel as it is.
+        let may_show_the_same = runs_layout &&
+            damage_from_environment.is_empty() &&
+            !damage.intersects(LayoutDamage::DescendantHasBoxDamage) &&
+            restyled.has_everything() &&
+            !self.need_new_stacking_context_tree.get() &&
+            !self.need_new_display_list.get() &&
+            !self.accessibility_active();
+        if may_show_the_same {
+            self.remember_picture(damage.contains(LayoutDamage::Relayout), &layout_roots);
+        }
+        let paint_unless_same = |whole_layout| {
+            if may_show_the_same && !self.shows_the_same(whole_layout, &restyled) {
+                self.need_new_stacking_context_tree.set(true);
+                self.need_new_display_list.set(true);
+            }
+        };
+        debug!("Restyled {damage:?} (environment: {damage_from_environment:?}), only moved: {only_moved}");
+        let only_moved = only_moved || may_show_the_same;
+        if !only_moved && damage.contains(LayoutDamage::RebuildStackingContextTree) {
             self.need_new_stacking_context_tree.set(true);
         }
-        if damage.contains(LayoutDamage::Repaint) {
+        if !only_moved && damage.contains(LayoutDamage::Repaint) {
             self.need_new_display_list.set(true);
         }
 
@@ -1464,8 +1659,8 @@ impl LayoutThread {
 
         if !damage.contains(LayoutDamage::Relayout) {
             if damage.contains(LayoutDamage::RecalculateOverflow) {
-                assert!(self.need_new_display_list.get());
-                assert!(self.need_new_stacking_context_tree.get());
+                assert!(only_moved || self.need_new_display_list.get());
+                assert!(only_moved || self.need_new_stacking_context_tree.get());
                 self.fragment_tree
                     .borrow()
                     .as_ref()
@@ -1492,6 +1687,7 @@ impl LayoutThread {
                 .iter()
                 .all(|layout_root| layout_root.try_layout(&layout_context))
             {
+                paint_unless_same(false);
                 return (
                     ReflowPhasesRun::RanLayout,
                     std::mem::take(&mut *layout_context.iframe_sizes.lock()),
@@ -1525,6 +1721,7 @@ impl LayoutThread {
         });
 
         *self.fragment_tree.borrow_mut() = Some(fragment_tree);
+        paint_unless_same(true);
 
         if self.debug.is_enabled(DiagnosticsLoggingOption::StyleTree) {
             println!(
@@ -1550,6 +1747,94 @@ impl LayoutThread {
             std::mem::take(&mut *iframe_sizes),
             stylist_update.changed_web_fonts,
         )
+    }
+
+    /// local patch: keeps what is painted, to compare the next layout with it.
+    fn remember_picture(&self, whole_layout: bool, layout_roots: &[LayoutRoot<'_>]) {
+        let fragment_tree = self.fragment_tree.borrow();
+        let stacking_context_tree = self.stacking_context_tree.borrow();
+        let (Some(fragment_tree), Some(stacking_context_tree)) =
+            (&*fragment_tree, &*stacking_context_tree)
+        else {
+            return;
+        };
+        let mut picture = self.picture.borrow_mut();
+        if whole_layout {
+            picture.get_or_insert_with(|| Picture::of_page(fragment_tree));
+        } else {
+            picture
+                .get_or_insert_with(|| Picture::LayoutRoots(Vec::new()))
+                .add_layout_roots(
+                    layout_roots.iter().filter_map(LayoutRoot::fragment),
+                    stacking_context_tree,
+                    self.device().device_pixel_ratio().get(),
+                );
+        }
+    }
+
+    /// local patch: whether the layout that just ran left everything on the
+    /// pixels where it is painted, so that there is nothing to paint.
+    fn shows_the_same(&self, whole_layout: bool, restyled: &RestyledBoxes) -> bool {
+        let replaced = {
+            let fragment_tree = self.fragment_tree.borrow();
+            let mut picture = self.picture.borrow_mut();
+            let mut stacking_context_tree = self.stacking_context_tree.borrow_mut();
+            let (Some(fragment_tree), Some(picture), Some(stacking_context_tree)) =
+                (&*fragment_tree, &mut *picture, &mut *stacking_context_tree)
+            else {
+                return false;
+            };
+            let Some(replaced) = picture.shows(
+                fragment_tree,
+                whole_layout,
+                restyled,
+                self.device().device_pixel_ratio().get(),
+            ) else {
+                return false;
+            };
+            stacking_context_tree.adopt(&replaced);
+            replaced
+        };
+        let same = restyled.nothing_moved() || self.move_boxes(restyled);
+        adopt_movement(&replaced);
+        same
+    }
+
+    /// local patch: see [`StackingContextTree::move_boxes`].
+    fn move_boxes(&self, restyled: &RestyledBoxes) -> bool {
+        let fragment_tree = self.fragment_tree.borrow();
+        let mut stacking_context_tree = self.stacking_context_tree.borrow_mut();
+        let (Some(fragment_tree), Some(stacking_context_tree)) =
+            (&*fragment_tree, &mut *stacking_context_tree)
+        else {
+            return false;
+        };
+        fragment_tree.clear_scrollable_overflow();
+        let up_to_date = !self.need_new_stacking_context_tree.get() &&
+            !self.need_new_display_list.get() &&
+            !self.accessibility_active();
+        stacking_context_tree.move_boxes(restyled, fragment_tree, up_to_date)
+    }
+
+    /// Tells the renderer what moved since the display list it has. Returns whether
+    /// anything did.
+    fn send_moves(&self, reflow_request: &ReflowRequest) -> bool {
+        if !ReflowPhases::necessary(&reflow_request.reflow_goal)
+            .contains(ReflowPhases::DisplayListConstruction)
+        {
+            return false;
+        }
+        let mut stacking_context_tree = self.stacking_context_tree.borrow_mut();
+        let Some(tree) = stacking_context_tree.as_mut() else {
+            return false;
+        };
+        let moves = tree.moving.take_pending();
+        if moves.is_empty() {
+            return false;
+        }
+        self.paint_api
+            .send_moves(self.webview_id, self.id, moves);
+        true
     }
 
     fn build_stacking_context_tree_for_reflow(&self, reflow_request: &ReflowRequest) -> bool {
@@ -1610,6 +1895,8 @@ impl LayoutThread {
 
         *stacking_context_tree = Some(new_stacking_context_tree);
 
+        self.picture.replace(None);
+
         // The stacking context tree is up-to-date again.
         self.need_new_stacking_context_tree.set(false);
         assert!(self.need_new_display_list.get());
@@ -1649,6 +1936,8 @@ impl LayoutThread {
         // TODO: Eventually this should be set when `paint_info` is created, but that requires
         // ensuring that the Epoch is passed to any method that can creates `StackingContextTree`.
         stacking_context_tree.paint_info.epoch = reflow_request.epoch;
+        // What moved is where it is now in this display list.
+        stacking_context_tree.moving.take_pending();
 
         let mut paint_timing_handler = self.paint_timing_handler.borrow_mut();
         // This ensures that we only create the PaintTimingHandler once per layout thread.
@@ -1675,7 +1964,11 @@ impl LayoutThread {
             paint_timing_handler,
             reflow_statistics,
             reflow_request.frame_focused,
+            &mut self.drawn_masks.borrow_mut(),
+            self.device(),
+            self.is_iframe,
         );
+        self.drawn_masks.borrow_mut().display_list_built();
 
         stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
         stacking_context_tree.paint_info.paint_timing_report = paint_timing_handler
@@ -1714,6 +2007,7 @@ impl LayoutThread {
         self.last_display_list_was_empty.set(false);
         self.have_ever_generated_display_list.set(true);
         self.need_new_display_list.set(false);
+        self.picture.replace(None);
         self.previously_highlighted_dom_node
             .set(reflow_request.highlighted_dom_node);
         true
@@ -2029,6 +2323,7 @@ impl FontMetricsProvider for LayoutFontMetricsProvider {
             cap_height: None,
             ic_width,
             ascent: first_font_metrics.ascent.into(),
+            normal_line_height: first_font_metrics.line_gap.into(),
             script_percent_scale_down: None,
             script_script_percent_scale_down: None,
         }

@@ -1,0 +1,265 @@
+# Servo's crates, with our changes
+
+These are the published crates of [Servo](https://servo.org) 0.9.0 and of what it is built on, each with changes of
+ours that upstream does not have yet. In the code a change is marked `local patch`, and `git log -p` shows it against
+the crate as published. Each crate keeps its own licence.
+
+What each one changes:
+
+## webrender 0.70.1
+
+- A gradient with more stops than one vertex-texture row holds is sampled down to fit (src/pattern/gradient.rs, `fit_stops`): it panicked the render backend.
+- The deprecated std::{i32,u32,u64,u8,usize} module imports and std::f64::NAN-style constants replaced by the associated constants (u32::MAX, f64::NAN), so it builds without warnings.
+- A `backdrop-filter` keeps in the page's tiles only the images painted before it, which it reads; those after it can be laid over the page (tile_cache/).
+- The same for a `mix-blend-mode` right in the page, which Servo doesn't announce: it found nothing under it where a canvas or a scroller was (scene_building.rs).
+- An image shown at less than half its size is first reduced by averaging its pixels, as Firefox does: a big logo in a small place came out jagged (image_reduce.rs).
+- Text turned out of the screen's plane, as by `rotateY()`, is drawn whole (prim_store/text_run.rs).
+- Each part of the screen that a frame changed is told, not one box around them all (renderer/composite.rs).
+
+## servo-net 0.9.0
+
+- With HTTP/2 response headers allowed up to 256 KiB (connector.rs): hyper's 16 KiB default reset the ~19 KiB of headers that some sites send.
+- Sec-Fetch-Site "none" and Sec-Fetch-User for an address the user opened, Upgrade-Insecure-Requests on navigations, the language's base in Accept-Language, image/webp in Accept (http_loader.rs, fetch/methods.rs); and at `RUST_LOG=browser::net=debug` a line for each request with its status and its cookies' names, never their values, which its own lines no longer print either (cookie.rs, cookie_storage.rs). With `BROWSER_SITE_LOG=example.com` only that site's, no tokens.
+- An SVG goes into its box with its `viewBox` and `preserveAspectRatio`, a small one drawn at once, and any at once for a canvas (image_cache.rs).
+- Identical inline SVGs, that share one picture, keep it until the last of them is gone (image_cache.rs): the others vanished when one changed color.
+- The protocol, status, type and sizes of a response, for the page's PerformanceResourceTiming (http_loader.rs, fetch/methods.rs).
+- SameSite cookies stay with their site, and those Firefox refuses are not kept (cookie.rs, cookie_storage.rs, http_loader.rs): upstream sent them all.
+- A file that comes twice at once reaches also who asked for it in the meantime (http_cache.rs), and so does one that who asked first turns down, for an integrity check: a page waited forever for its stylesheet, black.
+- A GIF with no colors, or no pixels, is an empty image, not a broken one (image_cache.rs).
+
+## servo-net-traits 0.9.0
+
+- With those in what goes from one to the other (resource_fetch_timing.rs), and whether another site's page holds the one that asks for its cookies (lib.rs). The times of a page's own load stay for the page, also when others may not read them (resource_fetch_timing.rs).
+
+## servo-media-audio 0.9.0
+
+- With the DynamicsCompressorNode's engine (dynamics_compressor_node.rs), which it only had a name for, and what a BiquadFilterNode does to each frequency (biquad_filter_node.rs); an oscillator's highest partial, and one loudness for all its notes (periodic_wave.rs).
+
+## servo-media-player 0.9.0
+
+- With a player's set_media_source() (lib.rs): the frames a page's MediaSource holds (crates/media-source).
+
+## servo-layout 0.9.0
+
+- Painting CSS `mask-image` (display_list/mask.rs and the "local patch" notes in display_list/mod.rs and style_ext.rs): icons drawn as background-color + mask came out as solid squares. Without the UA rule `svg > * { display: none }` (stylesheets/servo.css), which left everything under an <svg>'s children unstyled.
+- Where a table cell whose contents a script changes keeps its `vertical-align` (formatting_contexts.rs).
+- Text is painted half an em beyond the font's declared ascent and descent, so letters taller than that are not cut (display_list/mod.rs), and `text-overflow: ellipsis` ends a line too long with "…" (flow/inline/mod.rs, display_list, positioning_fragment.rs; stylo has the property on).
+- Where the CSS changes how an inline SVG is painted, its copy is made again (traversal.rs, and dom/svg/svgsvgelement.rs in servo-script).
+- The background of an inline box broken over lines is laid out in the whole of it, not again on every line (display_list/background.rs, `InlineSlice`): the icon after a link was painted over its words.
+- Against the standards: `-webkit-line-clamp` (flow/inline/mod.rs, `line_ellipsis`).
+- `text-wrap: balance` (flow/inline/mod.rs, `balanced_inline_size`).
+- A `<br>` with a `display` of its own is a line break (dom_traversal.rs).
+- `overflow-wrap` and `word-break: break-word` (flow/inline/mod.rs).
+- `aspect-ratio` with a height and an automatic width (flow/mod.rs, layout_box_base.rs).
+- What a flex container gives an item is what its contents are laid out in (sizing.rs, `LazySize::given`).
+- A row of flex items is as wide as they are (flexbox/layout.rs).
+- Percentages in a table cell with a height (table/layout.rs).
+- `subgrid` (taffy/subgrid.rs).
+- The copies of inline SVGs asked for again when they are styled again (traversal.rs), their last picture shown meanwhile (context.rs).
+- Masks of several layers, gradients in them, and every `clip-path` (display_list/mask.rs).
+- `:has()` as the page changes (relative_selectors.rs).
+- `contain` and query containers (style_ext.rs, layout_box_base.rs).
+- Counters and the numbers of lists (counters.rs, counter_styles.rs).
+- Checkboxes and radio buttons that take a page's style (stylesheets/servo.css).
+- getComputedStyle() of a `border-box` gives its border box (query.rs).
+- The baseline of a text field and of a button is that of its text (fragment_tree/box_fragment.rs, flexbox/layout.rs, flow/mod.rs).
+- The ring around what has the focus (display_list/mod.rs).
+- Text painted with a gradient from top to bottom (display_list/mod.rs).
+- `text-box-trim` (flow/mod.rs).
+- The dots of lists, boxes and not letters of the page's font (lists.rs).
+- What has a `mask-image` that is not there yet is not painted (display_list/mod.rs).
+- The size of a text field and the font of every field (flow/mod.rs, stylesheets/servo.css).
+- A dark page without a background of its own is dark (display_list/mod.rs).
+- The "…" of a line follows the block's color (fragment_tree/fragment.rs).
+- A canvas is laid over the page and not painted inside it, so that its frames don't paint again what is around it (display_list/mod.rs).
+- What moves because something before it got shorter takes along what it adds to its scroller (layout_box_base.rs, traversal.rs).
+- A gradient with an old prefix (`-webkit-linear-gradient(top, …)`) starts where it says instead of ending there (display_list/gradient.rs). Where a layer starts, and a point in a box's own space (query.rs), for the mouse events.
+- Columns with `flex: 1` share the width that their own borders and paddings leave, as in Firefox and Chromium (flexbox/layout.rs). An `<svg>` hides what comes out of it (servo.css): round corners cut its drawing, and in a tight flex row it shrinks.
+- A flex container's baseline is its first item's, or that item's bottom edge when it has no text, as an icon in a button (flexbox/layout.rs).
+- Buttons, fields, checkboxes and sliders are as big and in the colors of Firefox's, on a dark page too; one whose border and background the page leaves alone has a thin round border (stylesheets/servo.css, display_list/mod.rs).
+- The columns of a grid fill it when its `min-width: fit-content` is more than its `max-width` (taffy/). A link around a card is as big as the card for the scripts that ask, and `offsetWidth` counts all the lines (query.rs).
+- The margin under a card in a link stays where the page has a float too (flow/inline/mod.rs).
+- What only moves or fades (`transform`, `opacity`) does it in the display list that is already in WebRender, without another one (display_list/moves.rs).
+- A layout that leaves every pixel as it was painted is not painted again, as at most ticks of a bar whose width is animated (display_list/picture.rs).
+- Text in several columns: `column-count`, `column-width`, `column-fill`, `column-span`, `column-rule` and `break-inside` (flow/multicol.rs, fragment_tree/box_fragment.rs, display_list/mod.rs).
+- A slider, a progress bar, a meter and a checkbox beside its text are as Firefox's, with the page's `accent-color` (stylesheets/servo.css, flow/inline/mod.rs).
+- A box with `contain: layout` has no baseline (fragment_tree/box_fragment.rs).
+- A `<select>` with a `size`, or `multiple`, is a list open in the page (stylesheets/servo.css).
+- The title of a `<fieldset>` is on its border (flow/mod.rs, display_list/mod.rs).
+- `line-clamp` counts the lines of the blocks inside too (flow/float.rs).
+- A soft hyphen is seen only where the line breaks (flow/inline/).
+- What a script reads and sets under a `zoom` is in the element's own pixels (query.rs).
+- Text at `font-size: 0` has no underline (display_list/stacking_context.rs).
+- `sub` and `super` move by a part of the font's size, not of the line's height (flow/inline/mod.rs).
+- An inline box is as high as its letters, without the font's line gap (flow/inline/), and `<sup>` and `<sub>` keep the line's height (stylesheets/user-agent.css).
+- `content-visibility: hidden`, and `hidden="until-found"` with it (dom_traversal.rs, style_ext.rs, stylesheets/user-agent.css; stylo has the property on).
+- A line breaks before a box with a direction of its own, as a `<bdi>` or an inline `<li>` (flow/inline/line_breaker.rs).
+- Around a part that is `nowrap` a line breaks where Firefox's does: after a space, or an image, it is the box that holds it that says so (flow/inline/mod.rs).
+- What is in an inline box with `vertical-align: top`, `bottom` or `center` is aligned to that box (flow/inline/).
+- A line is not as high as the big letters that begin the next one (flow/inline/mod.rs).
+- Vertical text: a box whose lines go down the page in one whose lines go across it, and how they are painted (formatting_contexts.rs, display_list/mod.rs).
+- An image or a field with its width in percents does not widen the narrowest a flex row can be (sizing.rs).
+- A button with an `overflow` of its own stays on the line of its text (fragment_tree/).
+- So does a `<select>`, and without its `appearance` it is as high as the page wants.
+- A date field, a number's arrows and a textarea are as Firefox's (stylesheets/servo.css), and a box with `resize` has its handle (display_list/mod.rs).
+
+## taffy 0.16.1
+
+- The grids of servo-layout: a column is as narrow as the `min-width` of what is in it says (src/compute/grid/track_sizing.rs).
+
+## servo-layout-api 0.9.0
+
+- With one more question to the layout: where the characters of a text are (lib.rs), for Range.getClientRects().
+- Which elements a `:has()` reaches.
+- The size of a query container, and of a text field, and the color schemes a page supports. The two questions of the mouse events.
+
+## servo-paint 0.9.0
+
+- servo-paint and servo-paint-api 0.9.0 with the message that says what moved in a page, and where it is until the next display list.
+- One frame asked from WebRender at a time: those it made while one was being drawn were all drawn too, and the wheel waited for them (painter.rs).
+- Only what changed is painted, over the last picture, and the app reads only that (painter.rs, rendering_context.rs).
+
+## servo-paint-api 0.9.0
+
+- Its half of the changes above.
+
+## servo-canvas 0.9.0
+
+- servo-canvas and servo-canvas-traits 0.9.0 that draw the text of a canvas at its weight, when its font is a variable one, and shadows, without which what had one was not drawn at all (canvas_data.rs, vello_cpu_backend.rs, canvas.rs). Whether a point is on a path's line (servo-canvas-traits, canvas.rs).
+
+## servo-canvas-traits 0.9.0
+
+- Its half of the changes above.
+
+## servo-fonts 0.9.0
+
+- Asks fontconfig for the equivalent of a family which is not installed (Arial, Helvetica: platform/freetype/font_list.rs).
+- A shaped word can be cut between two characters (glyph.rs), and the Nimbus fonts have the ascent they are drawn with (platform/freetype/font.rs).
+- Which fonts of `@font-face` rules came and which did not (font_context.rs).
+- The font of a `@font-face` rule is fetched when some text needs it, not when it is declared (font_context.rs, font.rs; layout_impl.rs in servo-layout, dom/css/ in servo-script).
+- On Linux a letter is as wide as its font says, and goes where it falls, also between two pixels (platform/freetype/font.rs).
+- A line with no `line-height` is a whole number of pixels high, by Firefox's rule (platform/freetype/font.rs).
+- Text at `font-size: 0` takes no room: FreeType has no size under one pixel (platform/freetype/).
+- `size-adjust`, `ascent-override`, `descent-override` and `line-gap-override` of a `@font-face` rule (font.rs).
+- `local()` in it is one font by its name, not any of a family (system_font_service.rs).
+- The height of an "x", for `ex`, of a font that does not say it (platform/freetype/).
+- On Linux a character that none of the usual families has is looked for in every font of the system, as on macOS (platform/freetype/font_list.rs).
+- The shapes that commas and brackets have in vertical text (font.rs, shapers/).
+
+## servo-script 0.9.0
+
+- Where a page that starts or closes a MessagePort its global no longer tracks gets a warning (dom/globalscope/globalscope.rs, "local patch"): upstream panicked, and the page's script thread died with it. A page that goes is garbage collected at once (event_loop/script_thread.rs), and disentangles the ports it held from their partners in other pages, which otherwise kept sending into the void with a warning each (globalscope.rs). An inline SVG's copy for resvg takes the page's CSS: var() values, the color for currentColor, the blend mode, made again when <html> or <body> change theme (svg/svgsvgelement.rs, element/element.rs), and the fill, stroke and the like that CSS rules give its elements. A file it can't show (a PDF, a document) is handed to the app's viewers rather than "Unknown content type" (dom/servoparser/mod.rs), and the player's bar seeks (resources/media-controls.js).
+- What was wrong or missing: a worker's messages from its page have an empty origin, as the spec says (dom/workers/dedicatedworkerglobalscope.rs).
+- `performance.timeOrigin` and performance.timing count from 1970, not from the machine's boot (dom/performance/).
+- A mouse event's offsetX and, inside an iframe, screenX are right, movementX is there, and click is a PointerEvent; a pointermove lists the moves it stands for (getCoalescedEvents), and pointer events have detail 0 (dom/event/mouseevent.rs, document/document_event_handler.rs); an IntersectionObserver in an iframe of another site sees its elements (dom/intersectionobserver/); SVG elements and text can be measured, and SVG text takes the page's font (dom/svg/, event_loop/svg_font.rs); navigator.webdriver is true in the tabs an agent drives, which the app names (automation.rs). Two interfaces it lacked: DynamicsCompressorNode (dom/audio/) and screen.orientation (dom/window/screenorientation.rs; a monitor can't be locked, so lock() answers NotSupportedError).
+- The mouse and the focus reach the fields inside a shadow tree, a video's own sliders and web components included (dom/event/event.rs).
+- Range.getClientRects() and getBoundingClientRect() give the places of the text and elements in the range (dom/range/range.rs); upstream gave the boxes of the rest of the document. navigator.appVersion as the standard wants it (dom/navigator/navigatorinfo.rs).
+- Element.checkVisibility() (dom/element/element.rs): without it the menus and search boxes of some sites never closed.
+- A reload keeps the Referer the page was opened with, as the HTML standard has it (dom/window/location.rs); upstream sent the page's own address.
+- MediaSource, SourceBuffer and SourceBufferList (dom/media/), which the players of most video sites need: URL.createObjectURL() and srcObject take one, and the element's ready state follows what is buffered (dom/html/embedded_content/htmlmediaelement.rs). Its `waiting` event, which upstream sent only to an element in error. A video's new picture is painted without laying out the page again.
+- An inline SVG's copy has what it refers to elsewhere in the page or in another file (dom/svg/external.rs), its gradients', clips' and symbols' CSS, and is drawn in the frame that asked for it (dom/window/window.rs).
+- The text of an SVG finds its characters in every file of its font, not only in the first (event_loop/svg_font.rs).
+- An SVG image is drawn on a canvas (htmlimageelement.rs).
+- A canvas says its font with the weight, 500 too, and a text of more pieces keeps its end when it has a shadow (dom/canvas/2d/canvas_state.rs).
+- `:has()` when elements come and go (dom/node/node.rs).
+- `@container` (dom/document/container_queries.rs) and its CSSOM.
+- The numbers of `<ol>` and `<li>` (dom/element/element.rs), @counter-style's CSSOM.
+- A placeholder is not shown as selected (text_input.rs).
+- `document.all` (dom/html/htmlallcollection.rs).
+- CSSScopeRule (dom/css/cssscoperule.rs).
+- `element.animate()` (dom/animations/, dom/document/animation_manager.rs).
+- The color schemes in `<meta name=color-scheme>` (htmlmetaelement.rs).
+- The `viewBox` of a copied `<svg>` (svg/svgsvgelement.rs).
+- `document.fonts` says which fonts came, and has `check()` (dom/css/fontfaceset.rs).
+- `document.open()` leaves the clock of animations alone (dom/document/document.rs).
+- The Cache API, kept in memory (dom/serviceworker/cache.rs, cachestorage.rs).
+- A canvas drawn before it is in the page (htmlcanvaselement.rs).
+- Shared workers end with the engine (dom/workers/sharedworker.rs, engine/handle.rs).
+- Mouse events have UI Events' layerX and layerY, and offsetX/offsetY are in the element's own space when it is scaled or rotated (dom/event/mouseevent.rs).
+- A frame that comes after its page was left asks that page who holds it, instead of stopping its thread (dom/window/windowproxy.rs, dom/security/csp.rs).
+- A new page's thread, not the constellation, takes the namespace installer's lock: a worker starting at that moment held it and the two waited for each other, every page with them (event_loop/script_thread.rs).
+- A menu is as wide as its widest option (htmlselectelement.rs, htmloptionelement.rs, document.rs, window.rs); its arrow is of the color of the text, and goes away with `appearance: none` (stylo's servo/selector_parser.rs and style_adjuster.rs).
+- A transparent video is premultiplied in a canvas too (htmlvideoelement.rs).
+- A video file that ended plays again (htmlmediaelement.rs).
+- A mouse event's screenX and screenY say where the page is on the screen, and times come in steps of 100 microseconds, the standard's (automation.rs, dom/performance/performance.rs).
+- The events of a mouse say when it was used, enter and leave are sent at a document's edge too, and a page sees the pointer pass to its frame's element (dom/document/document_event_handler.rs).
+- The console's text runs none of the page's code (dom/console.rs).
+- A frame that comes after its page was left is parsed once the page is back (event_loop/script_thread.rs).
+- An observer goes on hearing of a part just removed (dom/mutationobserver/), an XMLHttpRequest says how far it is every 50 ms and gives its headers in order (dom/xmlhttprequest/), an uncaught error has its name (dom/bindings/error.rs), a pen's tilts and angles follow from each other (dom/event/pointerevent.rs), and a resource's timing has what the network knows (dom/performance/).
+- What a key does is as in every browser: a keypress has the character's codes, "input" comes before the key is over, "change" with Enter and from a textarea, Enter and space press a control when and as they should, the arrows go round a group of radio buttons, which is one stop for Tab, and text selected with the keyboard fires "select" (dom/document/document_event_handler.rs and focus.rs, dom/html/form_controls/, dom/event/keyboardevent.rs).
+- In a frame of another site document.cookie has no SameSite cookies (dom/document/document.rs), nor do they go when it moves within its own site (navigation.rs, event_loop/script_thread.rs), and its request is an "iframe"'s.
+- A FontFace gives what its rule left out its initial value (dom/css/fontface.rs).
+- Sliders, progress bars and meters (dom/html/form_controls/).
+- Lists that are always open (dom/html/form_controls/htmlselectelement.rs).
+- Dates and times are typed a part at a time, and the app draws their calendar (date_picker.rs, dom/html/form_controls/input_type/datetime_widget.rs). It draws the panel of a colour field too, and the page hears of each colour (input_type/color_input_type.rs).
+- Hours are counted up to 12, with AM and PM, where the language does (datetime_widget.rs).
+- A shared worker's BroadcastChannels go on when the page that made it is gone (dom/globalscope/globalscope.rs, dom/workers/sharedworker.rs).
+- A number has its arrows, and is stepped as a decimal (number_input_type.rs, htmlinputelement.rs), also again and again while one is held; a file field speaks as Firefox's (file_input_type.rs); the handle of a box with `resize` can be dragged (drag/resize_drag.rs).
+- A wait that begins while a longer one ends has its turn, as in an AbortSignal.timeout() that starts another (event_loop/timers.rs).
+- The sizes and the scroll of an element under a `zoom` (dom/element/element.rs).
+- A page says it is loaded once it is the one in the tab: a script sent to it right then found none (dom/document/document.rs, event_loop/script_thread.rs).
+- `insertRule()` in a sheet with `@font-feature-values` (dom/css/cssrule.rs).
+- A rule that a script adds to one of two equal `<style>`s is not lost (dom/html/htmlstyleelement.rs).
+- A page is told how long its input events took ("event" and "first-input", eventCounts, interactionCount: dom/performance/performanceeventtiming.rs), the times of its own load, also in performance.timing, and of the scripts of its workers (fetch/network_listener.rs); a canvas says whether a point is on a line, and a Path2D there follows the transformation (dom/canvas/2d/canvas_state.rs); the screen is a target of events (dom/window/screen.rs).
+- Web Locks, `navigator.locks`: shared by the pages and workers of an origin (dom/weblock/).
+- A page's own sandbox (CSP) ends with it, and the window a sandboxed page opened keeps its sandbox whoever sends it elsewhere (automation.rs, navigation.rs, dom/servoparser/mod.rs).
+- A frame just added has its size (dom/window/window.rs); a sound parameter's defaultValue (dom/audio/audioparam.rs); the length of an SVG shape and the rotation of its letters (dom/svg/); Server-Timing, the cache, what blocks drawing and the paint times in the timeline (dom/performance/).
+- IndexedDB's indexes answer, and a cursor on one follows its keys (dom/indexeddb/).
+- A SharedWorker ends when the last page that has it goes away (dom/workers/sharedworker.rs).
+
+## servo-script-bindings 0.9.0
+
+- With the interfaces of the above (webidls/): navigator's webdriver and maxTouchPoints; MouseEvent's movementX/Y.
+- Screen.availLeft/availTop; crossOriginIsolated (always false); SVG's getBBox, getCTM, getScreenCTM and text measures. `Atomics` defined in every global, the SharedArrayBuffer constructor still hidden (interface.rs).
+- Element's checkVisibility.
+- CSSContainerRule.
+- CSSCounterStyleRule.
+- CSSScopeRule.
+- `document.all`, an object that counts as `undefined` (codegen.py, wrap.rs).
+- The rest of Animation, KeyframeEffect, `document.fonts`, Cache and CacheStorage.
+- MouseEvent's layerX and layerY; and without the four webdriver functions that upstream puts on every page's window, for a WebDriver server the engine does not have.
+- PerformanceResourceTiming's responseStatus and contentType.
+- PerformanceEventTiming, EventCounts, isPointInStroke, BiquadFilterNode's getFrequencyResponse, and Screen as an EventTarget with onchange.
+- LockManager and Lock.
+- PerformanceServerTiming, the rest of PerformanceResourceTiming and PerformanceEventTiming, getTotalLength, getPointAtLength and getRotationOfChar; toJSON() without what a preference hides (codegen.py).
+- IDBIndex's get, getKey, getAll, getAllKeys and count, and what IDBRequest.source is.
+
+## servo-constellation 0.9.0
+
+- That takes the messages of a page's BroadcastChannels by the origin the page has: upstream took the one of the address it was asked at, so none went out of a page reached by a redirect from another origin, nor of `about:blank` and `about:srcdoc` (constellation.rs).
+
+## servo-storage 0.9.0
+
+- (and what it is asked, servo-storage-traits) whose IndexedDB keeps the records of the indexes, from Servo's pull request #50391 ("Update index data in indexeddb backend", still open): upstream made the indexes and never put anything in them. Ours on top: a cursor reads the records of its step alone, by the keys of its index; and the indexes of a database already on disk are filled when a page next opens their store.
+
+## servo-storage-traits 0.9.0
+
+- Its half of the changes above.
+
+## surfman 0.14.0
+
+- Whose WGL extension loader (src/wgl/context.rs) creates its throwaway window hidden: upstream's was visible, a black window flashing on screen each time the browser started. Its WGL device also opens on drivers without WGL_NV_DX_interop (src/wgl/device.rs, "local patch"): only WebGL needs it, and the engine keeps WebGL off on Windows.
+
+## stylo 0.25.0
+
+- With more of the media features every browser has (servo/media_features.rs): forced-colors, color-gamut, scripting, update, display-mode and the rest, with an ordinary desktop's values; Servo matched neither value of them. stylo_atoms 0.25.0 with their names (static_atoms.txt).
+- For Servo too: `-webkit-box` is a flow-root (style_adjuster.rs).
+- `@container`, its units and shorthand (stylesheets/, values/specified/length.rs).
+- `appearance: none` takes a checkbox's own drawing and size away (style_resolver.rs, style_adjuster.rs); the dots of lists (servo/selector_parser.rs).
+- The system's colors are dark only where the page or the element says it supports it (device/servo.rs); the animations that scripts start (servo/animation.rs, matching.rs).
+- A stylesheet that comes while something fades in no longer stops it halfway, and an animation added to the list of an element that already has one starts (same files).
+- Whether two styles differ only in place and opacity (properties.mako.rs).
+- The system's colors for form controls are Firefox's (device/servo.rs).
+- `break-inside`, `column-fill` and `column-rule`, for the columns (properties/).
+- The parts of sliders, progress bars, meters and number fields, and `accent-color` (servo/selector_parser.rs, style_adjuster.rs).
+- `1lh` where the line has its normal height (device/servo.rs, font_metrics.rs).
+- `content-visibility` (properties/longhands.toml), `resize`, and `-moz-padding-start` and `-end`, by which some style libraries place the text of a select.
+- `::-moz-color-swatch`, by which pages size the color in its field (servo/selector_parser.rs).
+
+## stylo_atoms 0.25.0
+
+- Its half of the changes above.
+
+## stylo_derive 0.25.0
+
+- Whose ToCss names the error type of an empty function's `Ok(())` (to_css.rs, "local patch"): GPUI turns on log's `kv_unstable_serde`, whose serde_fmt adds a `From<_> for fmt::Error`, and stylo stopped compiling on the ambiguity.

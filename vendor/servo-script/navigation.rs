@@ -17,8 +17,9 @@ use http::header;
 use js::context::JSContext;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::fetch::fetch_controller::FetchController;
+use net_traits::pub_domains::Site;
 use net_traits::request::{
-    CredentialsMode, InsecureRequestsPolicy, Origin, PreloadedResources, RedirectMode,
+    CredentialsMode, Destination, InsecureRequestsPolicy, Origin, PreloadedResources, RedirectMode,
     RequestBuilder, RequestClient, RequestMode,
 };
 use net_traits::response::ResponseInit;
@@ -37,6 +38,7 @@ use servo_constellation_traits::{
 use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
 use url::Position;
 
+use crate::automation::{frame_sandboxing_flag_set, popup_sandboxing_flag_set};
 use crate::dom::bindings::codegen::Bindings::HTMLIFrameElementBinding::HTMLIFrameElementMethods;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::refcounted::Trusted;
@@ -186,6 +188,11 @@ pub(crate) struct InProgressLoad {
     pub(crate) target_snapshot_params: TargetSnapshotParams,
     /// Name of this iframe, if any
     pub(crate) frame_name: Option<String>,
+    /// The site of the page that holds the frame being loaded, when this thread knows it.
+    ///
+    /// local patch
+    #[no_trace]
+    pub(crate) site_of_page: Option<Site>,
 }
 
 impl InProgressLoad {
@@ -195,6 +202,15 @@ impl InProgressLoad {
         webview_state: Rc<WebViewState>,
     ) -> InProgressLoad {
         let url = new_pipeline_info.load_data.url.clone();
+        let mut target_snapshot_params = new_pipeline_info.target_snapshot_params;
+        // local patch: the constellation goes back to a page it has thrown away without
+        // the sandbox of the frame.
+        if new_pipeline_info.parent_info.is_some() && new_pipeline_info.load_data.history_navigation
+        {
+            target_snapshot_params
+                .sandboxing_flags
+                .insert(frame_sandboxing_flag_set(new_pipeline_info.browsing_context_id));
+        }
 
         InProgressLoad {
             pipeline_id: new_pipeline_info.new_pipeline_id,
@@ -210,8 +226,9 @@ impl InProgressLoad {
             load_data: new_pipeline_info.load_data,
             url_list: vec![UrlWithBlobClaim::from_url_without_having_claimed_blob(url)],
             user_content_manager_id: new_pipeline_info.user_content_manager_id,
-            target_snapshot_params: new_pipeline_info.target_snapshot_params,
+            target_snapshot_params,
             frame_name: new_pipeline_info.frame_name,
+            site_of_page: None,
         }
     }
 
@@ -244,7 +261,13 @@ impl InProgressLoad {
                 .inherited_upgrade_insecure_navigations_set
                 .clone(),
             has_trustworthy_ancestor_origin: self.load_data.has_trustworthy_ancestor_origin,
-            network_partition_key: None,
+            // local patch: a page of no site (a sandboxed one) is not the user.
+            network_partition_key: match self.load_data.load_origin {
+                LoadOrigin::Script(ref origin) if !origin.immutable().is_tuple() => {
+                    Some(Site::from_origin(origin.immutable()))
+                },
+                _ => self.site_of_page.clone(),
+            },
         };
 
         let mut request_builder = RequestBuilder::new(
@@ -253,7 +276,12 @@ impl InProgressLoad {
             self.load_data.referrer.clone(),
         )
         .method(self.load_data.method.clone())
-        .destination(self.load_data.destination)
+        // local patch: also when it is the frame that moves itself, upstream said "document".
+        // <https://html.spec.whatwg.org/multipage/#create-navigation-params-by-fetching>
+        .destination(match self.parent_info {
+            Some(_) => Destination::IFrame,
+            None => self.load_data.destination,
+        })
         .mode(RequestMode::Navigate)
         .credentials_mode(CredentialsMode::Include)
         .use_url_credentials(true)
@@ -584,10 +612,18 @@ pub(crate) fn determine_creation_sandboxing_flags(
     match element {
         // If embedder is null, then: the flags set on browsing context's
         // popup sandboxing flag set.
-        None => browsing_context
-            .and_then(|browsing_context| browsing_context.document())
-            .map(|document| document.active_sandboxing_flag_set())
-            .unwrap_or(SandboxingFlagSet::empty()),
+        // local patch: upstream took the flags of the document that is there, and
+        // the sandbox of a page's CSP stuck to the next page.
+        None => match browsing_context {
+            // A frame whose element is not at hand here, being of another origin's page: what
+            // is safe, until that page's thread says the right ones (`handle_navigate_iframe`).
+            Some(frame) if frame.parent().is_some() => frame
+                .document()
+                .map(|document| document.active_sandboxing_flag_set())
+                .unwrap_or(SandboxingFlagSet::all()),
+            Some(window) => popup_sandboxing_flag_set(window.webview_id()),
+            None => SandboxingFlagSet::empty(),
+        },
         Some(element) => {
             // If embedder is an element, then: the flags set on embedder's
             // iframe sandboxing flag set.

@@ -17,6 +17,7 @@ use read_fonts::types::GlyphId;
 use super::{GlyphShapingResult, unicode_script_to_iso15924_tag};
 use crate::{
     Font, ShapedGlyph, ShapedText, ShapingFlags, ShapingOptions, fixed_to_float, float_to_fixed,
+    is_upright_in_vertical_text,
 };
 
 pub(crate) struct HarfrustGlyphShapingResult {
@@ -131,10 +132,29 @@ impl Shaper {
             Some(language_override) => Language::from_tag(language_override),
             None => options.language.as_str().parse::<Language>().ok(),
         };
-        let features: Vec<_> = font_features
+        let mut features: Vec<_> = font_features
             .iter()
             .map(|(tag, value)| Feature::new(*tag, *value, ..))
             .collect();
+        // local patch: what stays upright in a vertical line has shapes of its own
+        // there (the comma, the brackets).
+        if options.flags.contains(ShapingFlags::VERTICAL_FLAG) {
+            let mut upright: Option<std::ops::Range<usize>> = None;
+            for (start, character) in text.char_indices() {
+                let end = start + character.len_utf8();
+                if !is_upright_in_vertical_text(character) {
+                    continue;
+                }
+                match &mut upright {
+                    Some(range) if range.end == start => range.end = end,
+                    _ => {
+                        let last = upright.replace(start..end);
+                        features.extend(last.map(|range| Feature::new(Tag::new(b"vert"), 1, range)));
+                    },
+                }
+            }
+            features.extend(upright.map(|range| Feature::new(Tag::new(b"vert"), 1, range)));
+        }
 
         let shape_plan_key = ShapePlanKey::new(&self.skrifa_font, script, direction)
             .language(language.as_ref())

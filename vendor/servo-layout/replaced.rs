@@ -31,6 +31,7 @@ use style::values::generics::counters::{GenericContentItem, GenericContentItems}
 use style::values::specified::length::LengthPercentage;
 use url::Url;
 use web_atoms::local_name;
+use uuid::Uuid;
 use webrender_api::ImageKey;
 
 use crate::SharedStyle;
@@ -159,6 +160,9 @@ pub(crate) enum ReplacedContentKind {
     SVGElement {
         vector_image: Option<VectorImage>,
         has_viewbox: bool,
+        /// local patch: for its last picture while there is no
+        /// `vector_image` yet ([`crate::context::ImageResolver::svg_pictures`]).
+        svg_id: Uuid,
     },
     Audio,
 }
@@ -323,6 +327,7 @@ impl ReplacedContents {
             ReplacedContentKind::SVGElement {
                 vector_image,
                 has_viewbox: svg_data.view_box_ratio.is_some(),
+                svg_id: svg_data.svg_id,
             },
             natural_size,
         )
@@ -549,6 +554,7 @@ impl ReplacedContents {
                             selected_style: self.selected_style.clone(),
                             clip,
                             image_key: Some(image_key),
+                            is_canvas: false,
                             showing_broken_image_icon: image_info.showing_broken_image_icon,
                             url: image_info.url.clone(),
                             load_time: image_info.load_time,
@@ -569,6 +575,7 @@ impl ReplacedContents {
                         selected_style: self.selected_style.clone(),
                         clip,
                         image_key: video_info.image_key,
+                        is_canvas: false,
                         showing_broken_image_icon: false,
                         url: video_info.poster_or_src_url.clone(),
                         load_time: None,
@@ -622,6 +629,7 @@ impl ReplacedContents {
                         selected_style: self.selected_style.clone(),
                         clip,
                         image_key: Some(image_key),
+                        is_canvas: true,
                         showing_broken_image_icon: false,
                         url: None,
                         load_time: None,
@@ -635,43 +643,50 @@ impl ReplacedContents {
             ReplacedContentKind::SVGElement {
                 vector_image,
                 has_viewbox,
+                svg_id,
             } => {
-                let Some(vector_image) = vector_image else {
-                    return vec![];
+                let image_key = match vector_image {
+                    None => layout_context
+                        .image_resolver
+                        .svg_pictures
+                        .read()
+                        .get(svg_id)
+                        .copied(),
+                    Some(vector_image) => {
+                        if !has_viewbox {
+                            rect = PhysicalSize::new(
+                                vector_image
+                                    .metadata
+                                    .width
+                                    .try_into()
+                                    .map_or(MAX_AU, Au::from_px),
+                                vector_image
+                                    .metadata
+                                    .height
+                                    .try_into()
+                                    .map_or(MAX_AU, Au::from_px),
+                            )
+                            .into();
+                        };
+
+                        let scale = layout_context.style_context.device_pixel_ratio();
+                        let raster_size = Size2D::new(
+                            rect.width().scale_by(scale.0).to_px(),
+                            rect.height().scale_by(scale.0).to_px(),
+                        );
+
+                        let tag = self.base_fragment_info.tag.unwrap();
+                        layout_context
+                            .image_resolver
+                            .rasterize_vector_image(
+                                vector_image.id,
+                                raster_size,
+                                tag.node,
+                                vector_image.svg_id,
+                            )
+                    },
                 };
-
-                if !has_viewbox {
-                    rect = PhysicalSize::new(
-                        vector_image
-                            .metadata
-                            .width
-                            .try_into()
-                            .map_or(MAX_AU, Au::from_px),
-                        vector_image
-                            .metadata
-                            .height
-                            .try_into()
-                            .map_or(MAX_AU, Au::from_px),
-                    )
-                    .into();
-                };
-
-                let scale = layout_context.style_context.device_pixel_ratio();
-                let raster_size = Size2D::new(
-                    rect.width().scale_by(scale.0).to_px(),
-                    rect.height().scale_by(scale.0).to_px(),
-                );
-
-                let tag = self.base_fragment_info.tag.unwrap();
-                layout_context
-                    .image_resolver
-                    .rasterize_vector_image(
-                        vector_image.id,
-                        raster_size,
-                        tag.node,
-                        vector_image.svg_id,
-                    )
-                    .and_then(|image| image.id)
+                image_key
                     .map(|image_key| {
                         FragmentAndLogicalRect::new(
                             Fragment::Image(Arc::new(ImageFragment {
@@ -680,6 +695,7 @@ impl ReplacedContents {
                                 selected_style: self.selected_style.clone(),
                                 clip,
                                 image_key: Some(image_key),
+                                is_canvas: false,
                                 showing_broken_image_icon: false,
                                 url: None,
                                 load_time: None,

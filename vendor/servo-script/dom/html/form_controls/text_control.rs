@@ -10,12 +10,13 @@
 use std::cell::Ref;
 
 use atomic_refcell::{AtomicRef, AtomicRefMut};
-use embedder_traits::EditingAction;
+use embedder_traits::{EditingAction, EditingDirection, EditingMotion};
 use js::context::JSContext;
 use layout_api::QueryMsg;
 use script_bindings::domstring::TracedDOMString;
 use script_bindings::inheritance::Castable;
 use script_bindings::refcounted::Trusted;
+use servo_base::RopeMovement;
 use servo_base::text::Utf16CodeUnits;
 
 use crate::dom::bindings::codegen::Bindings::HTMLFormElementBinding::SelectionMode;
@@ -26,7 +27,7 @@ use crate::dom::event::inputevent::{InputEvent, InputEventFlags};
 use crate::dom::event::{EventBubbles, EventCancelable, EventFlags};
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::html::form_controls::text_input::{
-    Lines, SelectionDirection, SelectionState, TextInput,
+    SelectionDirection, SelectionState, TextInput,
 };
 use crate::dom::node::focus::FocusTrigger;
 use crate::dom::node::{Node, NodeTraits};
@@ -62,15 +63,44 @@ pub(crate) trait TextControlElement {
         self.handle_text_content_changed(cx);
     }
 
+    /// local patch: Ctrl+Delete.
+    fn delete_word_after(&self, cx: &mut JSContext) -> bool {
+        if self.is_read_only_or_disabled() {
+            return false;
+        }
+        if self.has_uncollapsed_selection() {
+            return self.perform_editing_action(cx, EditingAction::Delete);
+        }
+        let input_type = InputEventType::DeleteWordForward;
+        if !self.fire_beforeinput_event(cx, None, input_type) &&
+            self.text_input_mut()
+                .delete_unit_or_selection(RopeMovement::Word, EditingDirection::Forward)
+        {
+            self.handle_key_reaction(cx, KeyReaction::DispatchInput(None, input_type));
+        }
+        true
+    }
+
     fn perform_editing_action(&self, cx: &mut JSContext, action: EditingAction) -> bool {
         let canceled = self.maybe_fire_beforeinput_event_for_editing_action(cx, &action);
         if canceled {
-            return false;
+            // local patch: the key was the field's: a refused space scrolls nothing.
+            return true;
         }
 
+        let selection_before = self.text_input().selection_state();
         let key_reaction = self.text_input_mut().perform_editing_action(action);
         if key_reaction == KeyReaction::Nothing {
             return false;
+        }
+
+        // local patch: text selected with the keyboard is told too.
+        // <https://html.spec.whatwg.org/multipage/#event-select>
+        if key_reaction == KeyReaction::RedrawSelection &&
+            self.has_uncollapsed_selection() &&
+            self.text_input().selection_state() != selection_before
+        {
+            self.queue_select_event();
         }
 
         self.handle_key_reaction(cx, key_reaction);
@@ -88,11 +118,13 @@ pub(crate) trait TextControlElement {
             EditingAction::InsertCompositionText(text) => {
                 (Some(text.as_str()), InputEventType::InsertCompositionText)
             },
+            EditingAction::Backspace(EditingMotion::Word) if !self.has_uncollapsed_selection() => {
+                (None, InputEventType::DeleteWordBackward)
+            },
             EditingAction::Backspace(_) => (None, InputEventType::DeleteContentBackward),
             EditingAction::Delete => (None, InputEventType::DeleteContentForward),
-            EditingAction::InsertNewline | EditingAction::InsertParagraph
-                if self.text_input().mode() == Lines::Multiple =>
-            {
+            // local patch: in a field of one line too, where Enter then submits.
+            EditingAction::InsertNewline | EditingAction::InsertParagraph => {
                 (None, InputEventType::InsertLineBreak)
             },
             _ => return false,
@@ -143,6 +175,9 @@ pub(crate) trait TextControlElement {
     }
 
     /// <https://w3c.github.io/uievents/#event-type-input>
+    ///
+    /// After a clipboard action, which queues its events; what is typed tells it at once,
+    /// with [`fire_input_event`].
     fn queue_input_event(&self, data: Option<String>, input_type: InputEventType) {
         let element = self.as_element();
         let target = Trusted::new(element.upcast::<EventTarget>());
@@ -150,29 +185,24 @@ pub(crate) trait TextControlElement {
             .owner_global()
             .task_manager()
             .user_interaction_task_source()
-            .queue(task!(fire_input_event: move |cx| {
-                let target = target.root();
-                let global = target.global();
-                let window = global.as_window();
-                let mut flags = InputEventFlags::BUBBLES;
-                if input_type.is_composing() {
-                    flags |= InputEventFlags::COMPOSING;
-                }
-                let event = InputEvent::new(
-                    cx,
-                    window,
-                    None,
-                    atom!("input"),
-                    flags,
-                    Some(window),
-                    0,
-                    data.map(DOMString::from),
-                    input_type.as_str().into(),
-                );
-                let event = event.upcast::<Event>();
-                event.set_composed(true);
-                event.fire(cx, &target);
+            .queue(task!(queued_input_event: move |cx| {
+                fire_input_event(cx, &target.root(), data, input_type);
             }));
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#event-select>
+    fn queue_select_event(&self) {
+        let element = self.as_element();
+        element
+            .owner_global()
+            .task_manager()
+            .user_interaction_task_source()
+            .queue_event(
+                element.upcast::<EventTarget>(),
+                atom!("select"),
+                EventBubbles::Bubbles,
+                EventCancelable::NotCancelable,
+            );
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-textarea/input-select>
@@ -535,17 +565,40 @@ pub(crate) trait TextControlElement {
             return;
         }
 
-        let element = self.as_element();
-        element
-            .owner_global()
-            .task_manager()
-            .user_interaction_task_source()
-            .queue_event(
-                element.upcast::<EventTarget>(),
-                atom!("select"),
-                EventBubbles::Bubbles,
-                EventCancelable::NotCancelable,
-            );
+        self.queue_select_event();
         self.maybe_update_shared_selection();
     }
+}
+
+/// <https://w3c.github.io/uievents/#event-type-input>
+///
+/// local patch: what is typed fires it here and now, before the key is over
+/// ("beforeinput", the change, "input"); as a queued task it came after the keyup, or
+/// after the next keys.
+pub(crate) fn fire_input_event(
+    cx: &mut JSContext,
+    target: &EventTarget,
+    data: Option<String>,
+    input_type: InputEventType,
+) {
+    let global = target.global();
+    let window = global.as_window();
+    let mut flags = InputEventFlags::BUBBLES;
+    if input_type.is_composing() {
+        flags |= InputEventFlags::COMPOSING;
+    }
+    let event = InputEvent::new(
+        cx,
+        window,
+        None,
+        atom!("input"),
+        flags,
+        Some(window),
+        0,
+        data.map(DOMString::from),
+        input_type.as_str().into(),
+    );
+    let event = event.upcast::<Event>();
+    event.set_composed(true);
+    event.fire(cx, target);
 }

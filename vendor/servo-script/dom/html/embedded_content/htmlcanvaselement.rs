@@ -59,7 +59,7 @@ use crate::dom::imagebitmaprenderingcontext::ImageBitmapRenderingContext;
 use crate::dom::mediastream::MediaStream;
 use crate::dom::mediastreamtrack::MediaStreamTrack;
 use crate::dom::node::virtualmethods::VirtualMethods;
-use crate::dom::node::{Node, NodeDamage, NodeTraits};
+use crate::dom::node::{BindContext, Node, NodeDamage, NodeTraits};
 use crate::dom::offscreencanvas::OffscreenCanvas;
 use crate::dom::values::UNSIGNED_LONG_MAX;
 #[cfg(feature = "webgl")]
@@ -91,6 +91,9 @@ pub(crate) struct HTMLCanvasElement {
     /// itself which will take care of cleaning it up.
     #[no_trace]
     image_key: Cell<Option<ImageKey>>,
+
+    /// Whether what was drawn still has to reach the screen (local patch).
+    drawn: Cell<bool>,
 }
 
 impl HTMLCanvasElement {
@@ -105,7 +108,12 @@ impl HTMLCanvasElement {
             callback_id: Cell::new(0),
             blob_callbacks: DomRefCell::new(FxHashMap::default()),
             image_key: Default::default(),
+            drawn: Default::default(),
         }
+    }
+
+    pub(crate) fn set_drawn(&self) {
+        self.drawn.set(true);
     }
 
     pub(crate) fn new(
@@ -421,6 +429,10 @@ impl HTMLCanvasElement {
     }
 
     pub(crate) fn update_rendering(&self, epoch: Epoch) -> Option<ImageKey> {
+        if !self.upcast::<Node>().is_connected() {
+            return None;
+        }
+        self.drawn.set(false);
         let context = self.context()?;
         let image_key = self.image_key.get()?;
         let pending = match &*context {
@@ -705,6 +717,16 @@ impl HTMLCanvasElementMethods<crate::DomTypeHolder> for HTMLCanvasElement {
 impl VirtualMethods for HTMLCanvasElement {
     fn super_type(&self) -> Option<&dyn VirtualMethods> {
         Some(self.upcast::<HTMLElement>() as &dyn VirtualMethods)
+    }
+
+    /// local patch: a canvas drawn before it is in the page stayed empty there,
+    /// until it was drawn again.
+    fn bind_to_tree(&self, cx: &mut js::context::JSContext, context: &BindContext) {
+        self.super_type().unwrap().bind_to_tree(cx, context);
+        if context.tree_connected && self.drawn.get() {
+            self.owner_document()
+                .mark_canvas_as_dirty(&Dom::from_ref(self));
+        }
     }
 
     fn attribute_mutated(

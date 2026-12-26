@@ -186,6 +186,30 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
             .set_adjusted_display(new_display, false);
     }
 
+    /// local patch: the same for Servo, which has neither the old
+    /// flexbox nor `-webkit-box-orient`: every `-webkit-box` is a flow-root,
+    /// its one use on today's pages, and `-webkit-line-clamp` counts only on one.
+    #[cfg(feature = "servo")]
+    fn adjust_for_webkit_line_clamp(&mut self) {
+        use crate::values::specified::box_::{DisplayInside, DisplayOutside};
+        let disp = *self.style.get_box().get_display();
+        if disp.inside() != DisplayInside::WebkitBox {
+            if self.style.get_box().get_line_clamp().webkit_legacy {
+                let none = crate::values::computed::LineClamp::none();
+                self.style.mutate_box().set_line_clamp(none);
+            }
+            return;
+        }
+        let new_display = if disp.outside() == DisplayOutside::Inline {
+            Display::InlineBlock
+        } else {
+            Display::FlowRoot
+        };
+        self.style
+            .mutate_box()
+            .set_adjusted_display(new_display, false);
+    }
+
     /// CSS 2.1 section 9.7:
     ///
     ///    If 'position' has the value 'absolute' or 'fixed', [...] the computed
@@ -811,6 +835,396 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         }
     }
 
+    /// local patch: a menu that the page draws itself (`appearance: none`) has no
+    /// arrow of ours, nor room for it. The arrow inherits the menu's `appearance` (servo.css).
+    /// The same for the arrows of a number field, also with `appearance: textfield`.
+    #[cfg(feature = "servo")]
+    fn adjust_for_control_arrows(&mut self) {
+        use crate::selector_parser::PseudoElement;
+        use crate::values::computed::Appearance;
+
+        let appearance = self.style.get_box().appearance;
+        let is_away = match self.style.pseudo {
+            Some(PseudoElement::ServoSelectArrow) => appearance == Appearance::None,
+            Some(PseudoElement::ServoNumberArrows) => {
+                matches!(appearance, Appearance::None | Appearance::Textfield)
+            },
+            _ => false,
+        };
+        if is_away {
+            self.style.mutate_box().set_display(Display::None);
+        }
+    }
+
+    /// local patch: the page's `accent-color` as Firefox uses it on the controls that
+    /// the engine draws: the color itself, the one of the thin edge around it, and the one of
+    /// the mark over it. `None` where the page leaves the browser's own.
+    #[cfg(feature = "servo")]
+    fn accent_colors(&self) -> Option<[crate::color::AbsoluteColor; 3]> {
+        use crate::color::AbsoluteColor;
+        use crate::values::generics::color::ColorOrAuto;
+
+        /// What this makes of the color's luminance is done to its channels, as in Firefox's
+        /// `RelativeLuminanceUtils`.
+        fn with_contrast(linear: [f32; 3], factor: f32) -> AbsoluteColor {
+            let [red, green, blue] = linear.map(|channel| {
+                let channel = ((channel + 0.05) * factor - 0.05).clamp(0.0, 1.0);
+                let channel = if channel <= 0.0031308 {
+                    channel * 12.92
+                } else {
+                    1.055 * channel.powf(1.0 / 2.4) - 0.055
+                };
+                (channel * 255.0).round() as u8
+            });
+            AbsoluteColor::srgb_legacy(red, green, blue, 1.0)
+        }
+
+        let ColorOrAuto::Color(color) = &self.style.get_inherited_ui().accent_color else {
+            return None;
+        };
+        let color = color
+            .resolve_to_absolute(&self.style.get_inherited_text().color)
+            .into_srgb_legacy();
+        // Firefox puts one that lets something through over white, on a dark page too.
+        let [red, green, blue, alpha] = *color.raw_components();
+        let channels = [red, green, blue].map(|channel| channel * alpha + 1.0 - alpha);
+        let linear = channels.map(|channel| {
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        let luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+
+        let [red, green, blue] = channels.map(|channel| (channel * 255.0).round() as u8);
+        let edge = if luminance < 0.18 { luminance / 0.68 } else { luminance * 0.68 };
+        let mark = if 1.05 / (luminance + 0.05) >= 2.4 {
+            AbsoluteColor::WHITE
+        } else {
+            with_contrast(linear, 1.0 / 6.0)
+        };
+        Some([
+            AbsoluteColor::srgb_legacy(red, green, blue, 1.0),
+            with_contrast(linear, (edge + 0.05) / (luminance + 0.05)),
+            mark,
+        ])
+    }
+
+    /// local patch: the `accent-color` of a checkbox or radio button: what servo.css
+    /// paints in its blue takes the page's color, and the white of the mark follows it.
+    #[cfg(feature = "servo")]
+    fn adjust_for_accent_color<E>(&mut self, element: Option<E>)
+    where
+        E: TElement,
+    {
+        use crate::color::AbsoluteColor;
+        use crate::selector_parser::PseudoElement;
+        use crate::values::computed::Color;
+        use dom::ElementState;
+
+        if !matches!(
+            self.style.pseudo,
+            Some(&PseudoElement::Before) | Some(&PseudoElement::After)
+        ) || self
+            .style
+            .flags()
+            .contains(ComputedValueFlags::HAS_AUTHOR_OR_USER_SPECIFIED_BORDER_BACKGROUND)
+            || !element.is_some_and(|element| {
+                element.is_html_element() &&
+                    element.local_name() == &*web_atoms::local_name!("input") &&
+                    !element.state().contains(ElementState::DISABLED)
+            })
+        {
+            return;
+        }
+        let Some([accent, _, mark]) = self.accent_colors() else {
+            return;
+        };
+
+        let blue = Color::Absolute(AbsoluteColor::srgb_legacy(0, 97, 224, 1.0));
+        if matches!(self.style.pseudo, Some(&PseudoElement::Before)) {
+            if self.style.get_border().border_top_color != blue {
+                // Not checked.
+                return;
+            }
+            let border = self.style.mutate_border();
+            border.set_border_top_color(Color::Absolute(accent));
+            border.set_border_right_color(Color::Absolute(accent));
+            border.set_border_bottom_color(Color::Absolute(accent));
+            border.set_border_left_color(Color::Absolute(accent));
+        }
+        let background = &self.style.get_background().background_color;
+        let color = if *background == blue {
+            accent
+        } else if *background == Color::Absolute(AbsoluteColor::srgb_legacy(255, 255, 255, 1.0)) {
+            mark
+        } else {
+            return;
+        };
+        self.style
+            .mutate_background()
+            .set_background_color(Color::Absolute(color));
+    }
+
+    /// local patch: the parts of a slider, drawn as in Firefox while the page says
+    /// nothing about their border or background; servo.css has what they are otherwise. They
+    /// inherit `appearance` from the slider, which a page that styles them sets to `none`.
+    #[cfg(feature = "servo")]
+    fn adjust_for_slider_parts(&mut self) {
+        use crate::color::AbsoluteColor;
+        use crate::selector_parser::PseudoElement;
+        use crate::values::computed::effects::{BoxShadow, SimpleShadow};
+        use crate::values::computed::{
+            Appearance, BorderCornerRadius, BorderSideWidth, BorderStyle, BoxSizing, Color, Length,
+            LengthPercentage, Margin, NonNegativeLength, Percentage, Size,
+        };
+        use crate::values::generics::NonNegative;
+        use app_units::Au;
+
+        let (is_thumb, is_fill) = match self.style.pseudo {
+            Some(&PseudoElement::SliderThumb) => (true, false),
+            Some(&PseudoElement::SliderFill) => (false, true),
+            Some(&PseudoElement::SliderTrack) => (false, false),
+            _ => return,
+        };
+        if self.style.get_box().appearance == Appearance::None
+            || self
+                .style
+                .flags()
+                .contains(ComputedValueFlags::HAS_AUTHOR_OR_USER_SPECIFIED_BORDER_BACKGROUND)
+        {
+            return;
+        }
+
+        let rgb = |r, g, b| Color::Absolute(AbsoluteColor::srgb_legacy(r, g, b, 1.0));
+        let (size, width, color, background) = if is_thumb {
+            (16., 2, rgb(255, 255, 255), rgb(103, 103, 116))
+        } else if is_fill {
+            match self.accent_colors() {
+                Some([accent, edge, _]) => (4., 1, Color::Absolute(edge), Color::Absolute(accent)),
+                None => (4., 1, rgb(0, 80, 184), rgb(0, 97, 224)),
+            }
+        } else {
+            (6., 1, rgb(143, 143, 157), rgb(233, 233, 237))
+        };
+
+        let size = || {
+            Size::LengthPercentage(NonNegative(LengthPercentage::new_length(Length::new(size))))
+        };
+        let position = self.style.mutate_position();
+        position.set_height(size());
+        if is_thumb {
+            position.set_width(size());
+        } else if is_fill {
+            // It is in the track, and covers its border.
+            let over = || Margin::LengthPercentage(LengthPercentage::new_length(Length::new(-1.)));
+            let margin = self.style.mutate_margin();
+            margin.set_margin_top(over());
+            margin.set_margin_right(over());
+            margin.set_margin_bottom(over());
+            margin.set_margin_left(over());
+        } else {
+            position.set_box_sizing(BoxSizing::BorderBox);
+        }
+
+        let border = self.style.mutate_border();
+        let width = BorderSideWidth(Au::from_px(width));
+        border.set_border_top_width(width.clone());
+        border.set_border_right_width(width.clone());
+        border.set_border_bottom_width(width.clone());
+        border.set_border_left_width(width);
+        border.set_border_top_style(BorderStyle::Solid);
+        border.set_border_right_style(BorderStyle::Solid);
+        border.set_border_bottom_style(BorderStyle::Solid);
+        border.set_border_left_style(BorderStyle::Solid);
+        border.set_border_top_color(color.clone());
+        border.set_border_right_color(color.clone());
+        border.set_border_bottom_color(color.clone());
+        border.set_border_left_color(color);
+        let radius = || {
+            let radius = if is_thumb {
+                LengthPercentage::new_percent(Percentage(0.5))
+            } else {
+                LengthPercentage::new_length(Length::new(5.))
+            };
+            BorderCornerRadius::new(NonNegative(radius.clone()), NonNegative(radius))
+        };
+        border.set_border_top_left_radius(radius());
+        border.set_border_top_right_radius(radius());
+        border.set_border_bottom_left_radius(radius());
+        border.set_border_bottom_right_radius(radius());
+
+        self.style.mutate_background().set_background_color(background);
+        // Drawn as said here, without the border of the other controls (`is_native_control()` in
+        // servo-layout).
+        self.style.mutate_box().set_appearance(Appearance::None);
+        if is_thumb {
+            self.style.mutate_effects().set_box_shadow(
+                crate::properties::longhands::box_shadow::computed_value::List(
+                    vec![BoxShadow {
+                        base: SimpleShadow {
+                            color: Color::Absolute(AbsoluteColor::srgb_legacy(0, 0, 0, 0.3)),
+                            horizontal: Length::new(0.),
+                            vertical: Length::new(2.),
+                            blur: NonNegativeLength::new(4.),
+                        },
+                        spread: Length::new(0.),
+                        inset: false,
+                    }]
+                    .into(),
+                ),
+            );
+        }
+    }
+
+    /// local patch: a `<progress>` or `<meter>` is drawn as in Firefox, a thin round
+    /// track with its bar in the middle of the box, while the page says nothing about its
+    /// border and background. servo.css has the track, and what the rest is otherwise.
+    #[cfg(feature = "servo")]
+    fn adjust_for_meters<E>(&mut self, element: Option<E>)
+    where
+        E: TElement,
+    {
+        use crate::color::AbsoluteColor;
+        use crate::selector_parser::PseudoElement;
+        use crate::values::computed::{Appearance, BorderSideWidth, BorderStyle, Color};
+        use app_units::Au;
+
+        let is_native = self.style.get_box().appearance != Appearance::None;
+        let is_styled = self
+            .style
+            .flags()
+            .contains(ComputedValueFlags::HAS_AUTHOR_OR_USER_SPECIFIED_BORDER_BACKGROUND);
+        let darker = match self.style.pseudo {
+            None => {
+                let is_meter = element.is_some_and(|e| {
+                    e.is_html_element() &&
+                        (e.local_name() == &*atom!("progress") ||
+                            e.local_name() == &*atom!("meter"))
+                });
+                if !is_meter || !is_native {
+                    return;
+                }
+                if is_styled {
+                    // Its parts inherit it.
+                    self.style.mutate_box().set_appearance(Appearance::None);
+                    return;
+                }
+                let border = self.style.mutate_border();
+                border.set_border_top_color(Color::TRANSPARENT_BLACK);
+                border.set_border_right_color(Color::TRANSPARENT_BLACK);
+                border.set_border_bottom_color(Color::TRANSPARENT_BLACK);
+                border.set_border_left_color(Color::TRANSPARENT_BLACK);
+                self.style.set_background_image(crate::properties::longhands::background_image::get_initial_value());
+                self.style.set_background_color(Color::TRANSPARENT_BLACK);
+                return;
+            },
+            Some(&PseudoElement::ServoMeterTrack) => {
+                if !is_native {
+                    self.style.mutate_box().set_display(Display::Contents);
+                }
+                return;
+            },
+            Some(&PseudoElement::MozProgressBar) => 0.82,
+            Some(&PseudoElement::MozMeterBar) => 0.57,
+            _ => return,
+        };
+        if !is_native || is_styled {
+            return;
+        }
+
+        // The track has the color of the bar.
+        let mut color = self.style.get_inherited_text().slow_clone_color().into_srgb_legacy();
+        let [red, green, blue, alpha] = *color.raw_components();
+        let edge = |channel: f32| (channel * darker * 255.0).round() as u8;
+        let mut edge = AbsoluteColor::srgb_legacy(edge(red), edge(green), edge(blue), alpha);
+        if matches!(self.style.pseudo, Some(&PseudoElement::MozProgressBar)) {
+            if let Some([page_color, page_edge, _]) = self.accent_colors() {
+                color = page_color;
+                edge = page_edge;
+            }
+        }
+        let edge = Color::Absolute(edge);
+        self.style.set_background_image(crate::properties::longhands::background_image::get_initial_value());
+        self.style.mutate_background().set_background_color(Color::Absolute(color));
+        let border = self.style.mutate_border();
+        border.set_border_top_width(BorderSideWidth(Au::from_px(1)));
+        border.set_border_bottom_width(BorderSideWidth(Au::from_px(1)));
+        border.set_border_top_style(BorderStyle::Solid);
+        border.set_border_bottom_style(BorderStyle::Solid);
+        border.set_border_top_color(edge.clone());
+        border.set_border_bottom_color(edge);
+        // As for the parts of a slider.
+        self.style.mutate_box().set_appearance(Appearance::None);
+    }
+
+    /// local patch: a checkbox or radio button that the engine draws is 14px
+    /// wide and high where the page says nothing; with `appearance: none` it is as big
+    /// as what the page puts in it, as in other browsers.
+    #[cfg(feature = "servo")]
+    fn adjust_for_checkbox_size<E>(&mut self, element: Option<E>)
+    where
+        E: TElement,
+    {
+        use crate::values::computed::{Appearance, Length, LengthPercentage, Size};
+        use crate::values::generics::NonNegative;
+        use selectors::attr::{
+            AttrSelectorOperation, AttrSelectorOperator, CaseSensitivity, NamespaceConstraint,
+        };
+
+        if self.style.pseudo.is_some() {
+            return;
+        }
+        let is_native = self.style.get_box().appearance != Appearance::None;
+        let is_input_of_type = |kinds: &[&str]| {
+            element.is_some_and(|element| {
+                element.is_html_element() &&
+                    element.local_name() == &*web_atoms::local_name!("input") &&
+                    kinds.iter().any(|kind| {
+                        element.attr_matches(
+                            &NamespaceConstraint::Specific(&crate::Namespace::default()),
+                            &crate::LocalName::from("type"),
+                            &AttrSelectorOperation::WithValue {
+                                operator: AttrSelectorOperator::Equal,
+                                case_sensitivity: CaseSensitivity::AsciiCaseInsensitive,
+                                value: &crate::values::AtomString::from(*kind),
+                            },
+                        )
+                    })
+            })
+        };
+        let size = |pixels| {
+            Size::LengthPercentage(NonNegative(LengthPercentage::new_length(Length::new(pixels))))
+        };
+        // local patch: a slider is as high as the thumb that the engine draws.
+        if self.style.get_position().height.is_auto() && is_input_of_type(&["range"]) {
+            let height = if is_native {
+                20.
+            } else {
+                self.style.get_font().font_size.computed_size().px() * 1.3
+            };
+            self.style.mutate_position().set_height(size(height));
+            return;
+        }
+        if !is_native || !is_input_of_type(&["checkbox", "radio"]) {
+            return;
+        }
+        // local patch: and it has no border, padding or background of the page, as in
+        // Firefox: a class for text fields put on it too drew a second box around it.
+        self.style.reset_border_struct();
+        self.style.reset_padding_struct();
+        self.style
+            .set_background_image(crate::properties::longhands::background_image::get_initial_value());
+        self.style.set_background_color(crate::values::computed::Color::TRANSPARENT_BLACK);
+        if self.style.get_position().width.is_auto() {
+            self.style.mutate_position().set_width(size(14.));
+        }
+        if self.style.get_position().height.is_auto() {
+            self.style.mutate_position().set_height(size(14.));
+        }
+    }
+
     /// A legacy ::marker (i.e. no 'content') without an author-specified 'font-family'
     /// and 'list-style-type:disc|circle|square|disclosure-closed|disclosure-open'
     /// is assigned 'font-family:-moz-bullet-font'. (This is for <ul><li> etc.)
@@ -1073,7 +1487,6 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         }
         self.adjust_for_top_layer();
         self.blockify_if_necessary(layout_parent_style, element);
-        #[cfg(feature = "gecko")]
         self.adjust_for_webkit_line_clamp();
         self.adjust_for_position();
         self.adjust_for_overflow();
@@ -1088,6 +1501,16 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         #[cfg(feature = "gecko")]
         self.adjust_for_ruby(element);
         self.adjust_for_appearance(element);
+        #[cfg(feature = "servo")]
+        self.adjust_for_checkbox_size(element);
+        #[cfg(feature = "servo")]
+        self.adjust_for_accent_color(element);
+        #[cfg(feature = "servo")]
+        self.adjust_for_control_arrows();
+        #[cfg(feature = "servo")]
+        self.adjust_for_slider_parts();
+        #[cfg(feature = "servo")]
+        self.adjust_for_meters(element);
         #[cfg(feature = "gecko")]
         self.adjust_for_marker_pseudo(author_or_user_specified_properties);
         if !try_tactic.is_empty() {

@@ -72,9 +72,10 @@ impl RangeInputType {
         }
 
         // Don't capture the pointer for a widget that has no box to drag a thumb along.
-        let Some(axis) = SliderAxis::new(cx, input) else {
+        let Some(mut axis) = SliderAxis::new(cx, input) else {
             return ValueChangeEvents::empty();
         };
+        axis.thumb = self.thumb_length(axis.is_vertical);
 
         // Capture the pointer to allow moving the thumb even when leaving the
         // input box. The capture is released implicitly on `pointerup`.
@@ -146,10 +147,24 @@ impl RangeInputType {
         input: &HTMLInputElement,
         event: &PointerEvent,
     ) -> ValueChangeEvents {
-        let Some(axis) = SliderAxis::new_without_reflow(input) else {
+        let Some(mut axis) = SliderAxis::new_without_reflow(input) else {
             return ValueChangeEvents::empty();
         };
+        axis.thumb = self.thumb_length(axis.is_vertical);
         self.update_value_from_pointer(cx, input, event, &axis)
+    }
+
+    /// local patch: how long the thumb is along the slider.
+    fn thumb_length(&self, is_vertical: bool) -> Au {
+        let thumb = self
+            .shadow_tree
+            .borrow()
+            .as_ref()
+            .map(|shadow_tree| DomRoot::from_ref(&*shadow_tree.slider_thumb));
+        thumb
+            .and_then(|thumb| thumb.upcast::<Node>().border_box_without_reflow())
+            .map(|thumb| if is_vertical { thumb.height() } else { thumb.width() })
+            .unwrap_or_default()
     }
 
     /// The distance to keep between the pointer and the center of the thumb for the whole
@@ -342,6 +357,9 @@ struct SliderAxis {
     /// The length of the slider along its inline axis. Always greater than zero.
     length: Au,
 
+    /// local patch: the length of the thumb, which stays inside the slider.
+    thumb: Au,
+
     /// Whether the inline axis is the vertical one.
     is_vertical: bool,
 
@@ -382,6 +400,7 @@ impl SliderAxis {
         (length > Au::zero()).then_some(Self {
             inline_start,
             length,
+            thumb: Au::zero(),
             is_vertical,
             direction,
             bounds: range_bounds(input),
@@ -402,7 +421,11 @@ impl SliderAxis {
             return min;
         }
 
-        let fraction = (offset.to_f64_px() / self.length.to_f64_px()).clamp(0.0, 1.0);
+        let way = self.length - self.thumb;
+        if way <= Au::zero() {
+            return min;
+        }
+        let fraction = ((offset - self.thumb / 2).to_f64_px() / way.to_f64_px()).clamp(0.0, 1.0);
         min + fraction * (max - min)
     }
 }
@@ -490,7 +513,12 @@ impl SpecificShadowTree<HTMLInputElement, RangeInputType> for RangeInputShadowTr
         self.slider_thumb.set_attribute(
             cx,
             &local_name!("style"),
-            AttrValue::String(format!("inset-inline-start: {percent}% !important;")),
+            // local patch: at both ends the thumb is inside the slider, as in other
+            // browsers (upstream left half of it out): servo.css moves it back by as much of
+            // its own length.
+            AttrValue::String(format!(
+                "inset-inline-start: {percent}% !important; --servo-slider-way: {percent}%;"
+            )),
         );
         self.slider_fill.set_attribute(
             cx,

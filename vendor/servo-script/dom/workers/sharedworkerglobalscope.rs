@@ -19,6 +19,7 @@ use fonts::FontContext;
 use js::context::JSContext;
 use js::conversions::ToJSValConvertible;
 use js::jsval::UndefinedValue;
+use net_traits::ResourceFetchTiming;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::image_cache::ImageCache;
 use net_traits::policy_container::PolicyContainer;
@@ -30,7 +31,7 @@ use script_bindings::cell::DomRefCell;
 use script_bindings::interfaces::HasOrigin;
 use script_bindings::trace::RootedTraceableBox;
 use servo_base::generic_channel::{GenericReceiver, RoutedReceiver};
-use servo_base::id::{BrowsingContextId, ScriptEventLoopId, WebViewId};
+use servo_base::id::{BrowsingContextId, PipelineId, ScriptEventLoopId, WebViewId};
 use servo_constellation_traits::{MessagePortImpl, WorkerGlobalScopeInit, WorkerScriptLoadOrigin};
 use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
 use style::thread_state::{self, ThreadState};
@@ -45,6 +46,7 @@ use crate::dom::bindings::codegen::Bindings::WorkerBinding::WorkerType;
 use crate::dom::bindings::codegen::UnionTypes::WindowProxyOrMessagePortOrServiceWorker;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::refcounted::Trusted;
+use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{Dom, DomRoot};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::bindings::trace::CustomTraceable;
@@ -64,8 +66,10 @@ use crate::dom::workerglobalscope::{
     WorkerDebuggerGlobalScope, WorkerDevtoolsControlMsg, WorkerGlobalScope,
 };
 use crate::messaging::{CommonScriptMsg, ScriptEventLoopReceiver, ScriptEventLoopSender};
+use crate::dom::performance::performanceresourcetiming::InitiatorType;
+use crate::fetch::network_listener::submit_timing_data;
 use crate::runtime::script_runtime::ScriptThreadEventCategory::WorkerEvent;
-use crate::runtime::script_runtime::{IntroductionType, Runtime};
+use crate::runtime::script_runtime::{IntroductionType, Runtime, ThreadSafeJSContext};
 use crate::scripting::script_module::fetch_a_module_script_graph;
 use crate::tasks::task_queue::{QueuedTask, QueuedTaskConversion, TaskQueue};
 use crate::tasks::task_source::TaskSourceName;
@@ -377,7 +381,7 @@ impl SharedWorkerGlobalScope {
         image_cache: Arc<dyn ImageCache>,
         #[cfg(feature = "webgpu")] gpu_id_hub: Arc<IdentityHub>,
         control_receiver: Receiver<SharedWorkerControlMsg>,
-        setup_sender: Sender<bool>,
+        setup_sender: Sender<(bool, ThreadSafeJSContext)>,
         registration_receiver: Receiver<()>,
         registration_id: Uuid,
         credentials: CredentialsMode,
@@ -435,6 +439,8 @@ impl SharedWorkerGlobalScope {
                 // still create their own JS runtime in that thread; this avoids child
                 // runtime lifetime coupling with the embedding script thread.
                 let runtime = Runtime::new(Some(event_loop_sender.clone()));
+                // To stop its JavaScript when its last owner goes (local patch).
+                let context_for_interrupt = runtime.thread_safe_js_context();
                 // SAFETY: We are in a new thread, so this first cx.
                 // It is OK to have it separated of runtime here,
                 // because it will never outlive it (runtime destruction happens at the end of this function)
@@ -534,7 +540,10 @@ impl SharedWorkerGlobalScope {
                     );
                 }
 
-                if setup_sender.send(worker_is_secure_context).is_err() {
+                if setup_sender
+                    .send((worker_is_secure_context, context_for_interrupt))
+                    .is_err()
+                {
                     return;
                 }
 
@@ -605,6 +614,11 @@ impl SharedWorkerGlobalScope {
         self.webview_id
     }
 
+    /// One of the pages that own this worker (local patch).
+    pub(crate) fn page_that_uses_it(&self) -> Option<PipelineId> {
+        SharedWorker::page_that_uses(self.registration_id)
+    }
+
     pub(crate) fn image_cache(&self) -> Arc<dyn ImageCache> {
         self.image_cache.clone()
     }
@@ -624,6 +638,9 @@ impl SharedWorkerGlobalScope {
     /// Step 1.1 of onComplete of <https://html.spec.whatwg.org/multipage/#run-a-worker>
     pub(crate) fn forward_simple_error_at_worker(&self) {
         SharedWorker::unregister_shared_worker(self.registration_id);
+        // Step 1.2, in part: nobody can reach it any more, so its thread ends too, or it
+        // stayed until the app quit (local patch).
+        self.upcast::<WorkerGlobalScope>().close();
         let pipeline_id = self.upcast::<GlobalScope>().pipeline_id();
         let worker = self.worker.borrow().clone().expect("worker must be set");
         // Step 1.1. Queue a global task on the DOM manipulation task source given
@@ -638,6 +655,23 @@ impl SharedWorkerGlobalScope {
             // specification's concept of owner set (when that exists)
             log::warn!("Failed to send forward simple error to parent event loop: {error}.")
         }
+    }
+
+    /// local patch: the entry of this worker's script, in the timeline of its owner.
+    pub(crate) fn submit_script_timing_to_parent(&self, url: ServoUrl, timing: ResourceFetchTiming) {
+        let pipeline_id = self.upcast::<GlobalScope>().pipeline_id();
+        let Some(worker) = self.worker.borrow().clone() else {
+            return;
+        };
+        let _ = self.parent_event_loop_sender.send(CommonScriptMsg::Task(
+            WorkerEvent,
+            Box::new(task!(submit_worker_script_timing: move |cx| {
+                let global = worker.root().global();
+                submit_timing_data(cx, &global, url, InitiatorType::Other, &timing);
+            })),
+            Some(pipeline_id),
+            TaskSourceName::Networking,
+        ));
     }
 
     pub(crate) fn report_csp_violations(&self, violations: Vec<Violation>) {

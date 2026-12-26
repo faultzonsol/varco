@@ -279,6 +279,16 @@ pub struct TextRunScratch {
     pub local_raster: bool,
 }
 
+/// local patch: whether the text goes out of the plane of the screen, as with
+/// `rotateY()` and no perspective. In device space the shader goes back from the screen to the
+/// text taking z as 0, which is right only for what is still in that plane: the letters far
+/// from the transform's origin ended up in the wrong place and were cut.
+fn leaves_z_plane(transform: &LayoutToWorldTransform) -> bool {
+    let is_zero = |value: f32| value.abs() < 1.0 / 4096.0;
+    let flat = is_zero(transform.m13) && is_zero(transform.m23);
+    !flat || !(is_zero(transform.m43) || is_zero(transform.m31) && is_zero(transform.m32))
+}
+
 impl TextRunTemplate {
     /// Build a per-frame `(used_font, raster_scale)` pair for this text run.
     /// The result is fresh per frame; nothing persists on the template.
@@ -353,6 +363,7 @@ impl TextRunTemplate {
         // size, so that - the common case - is left untouched.
         let (use_subpixel_aa, transform_glyphs, texture_padding, oversized) = if raster_space != RasterSpace::Screen ||
             transform.has_perspective_component() || !transform.has_2d_inverse() ||
+            leaves_z_plane(transform) ||
             has_bitmap_strikes
         {
             (false, false, true, device_font_size > FONT_SIZE_LIMIT)

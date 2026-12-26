@@ -127,7 +127,7 @@ use crate::surface::{SurfaceDescriptor, SurfaceTileDescriptor, get_surface_rects
 pub use crate::surface::{SurfaceIndex, SurfaceInfo, SubpixelMode};
 pub use crate::surface::calculate_screen_uv;
 use smallvec::SmallVec;
-use std::{mem, u8, u32};
+use std::mem;
 use std::ops::Range;
 use crate::picture_textures::PictureCacheTextureHandle;
 use crate::util::{MaxRect, Recycler, ScaleOffset};

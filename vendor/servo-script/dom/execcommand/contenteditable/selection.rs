@@ -81,6 +81,7 @@ impl EquivalentPoint for (DomRoot<Node>, u32) {
         if *offset > 0 &&
             let Some(child) = node.children().nth(*offset as usize - 1) &&
             !child.is_empty() &&
+            !child.is_atom(cx) &&
             child.is_inline_node(cx)
         {
             let len = child.len();
@@ -121,6 +122,7 @@ impl EquivalentPoint for (DomRoot<Node>, u32) {
         // and that child is an inline node, return (that child, 0).
         if let Some(child) = node.children().nth(*offset as usize) &&
             !child.is_empty() &&
+            !child.is_atom(cx) &&
             child.is_inline_node(cx)
         {
             return Some((child, 0));
@@ -370,7 +372,8 @@ impl Selection {
             // `RootedVec<DomRoot<Node>>`. The type alias here doesn't upset test-tidy,
             // while also providing the necessary information to the compiler to work.
             type DomRootNode = DomRoot<Node>;
-            if node.is_editable(cx) &&
+            // local patch: what is not editable in something that is goes away whole.
+            if (node.is_editable(cx) || node.is_atom(cx)) &&
                 !(node.is::<HTMLTableSectionElement>() ||
                     node.is::<HTMLTableRowElement>() ||
                     node.is::<HTMLTableCellElement>()) &&
@@ -386,9 +389,20 @@ impl Selection {
         for node in node_list.iter() {
             // Step 25.1. Let parent be the parent of node.
             let parent = node.GetParentNode().expect("Must always have a parent");
+            // local patch: the line after a `<br>`, now empty, stays for the caret.
+            let leaves_an_empty_line = start_block == end_block &&
+                parent.is_editable_or_editing_host() &&
+                node.beside_on_the_line(cx, false)
+                    .is_some_and(|before| before.is::<HTMLBRElement>()) &&
+                node.beside_on_the_line(cx, true).is_none();
+            let next = node.GetNextSibling();
             // Step 25.2. Remove node from parent.
             assert!(node.has_parent());
             node.remove_self(cx);
+            if leaves_an_empty_line {
+                let br = context_object.create_element(cx, "br");
+                let _ = parent.InsertBefore(cx, br.upcast(), next.as_deref());
+            }
             // Step 25.3. If the block node of parent has no visible children, and parent is editable or an editing host,
             // call createElement("br") on the context object and append the result as the last child of parent.
             if parent

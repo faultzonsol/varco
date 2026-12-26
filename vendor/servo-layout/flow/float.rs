@@ -10,6 +10,8 @@ use std::collections::VecDeque;
 use std::fmt::Debug;
 use std::mem;
 use std::ops::Range;
+use std::sync::Arc as StdArc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use app_units::{Au, MAX_AU, MIN_AU};
 use euclid::num::Zero;
@@ -26,7 +28,7 @@ use crate::containing_block::ContainingBlock;
 use crate::context::LayoutContext;
 use crate::dom_traversal::{Contents, NodeAndStyleInfo};
 use crate::formatting_contexts::IndependentFormattingContext;
-use crate::fragment_tree::{BoxFragment, CollapsedMargin, WithLogicalRect};
+use crate::fragment_tree::{BoxFragment, CollapsedMargin, LineClampPosition, WithLogicalRect};
 use crate::geom::{LogicalRect, LogicalSides, LogicalVec2};
 use crate::positioned::{PositioningContext, relative_adjustement};
 use crate::style_ext::{DisplayInside, PaddingBorderMargin};
@@ -943,16 +945,62 @@ pub(crate) struct SequentialLayoutState {
     pub(crate) bfc_relative_block_position: Au,
     /// Any collapsible margins that we've encountered after `bfc_relative_block_position`.
     pub(crate) current_margin: CollapsedMargin,
+    /// local patch: the `line-clamp` of the box that this formatting context is of.
+    line_clamp: Option<LineClamp>,
+}
+
+/// local patch: how far `line-clamp` has got. It counts the lines of the box
+/// and of the blocks in it, whatever their depth, but not those of another formatting context.
+/// <https://drafts.csswg.org/css-overflow-4/#line-clamp>
+#[derive(Clone)]
+struct LineClamp {
+    lines_left: usize,
+    /// Whether there are more lines than it lets through.
+    has_more: StdArc<AtomicBool>,
 }
 
 impl SequentialLayoutState {
     /// Creates a new empty `SequentialLayoutState`.
-    pub(crate) fn new(max_inline_size: Au) -> SequentialLayoutState {
+    pub(crate) fn new(max_inline_size: Au, max_lines: Option<usize>) -> SequentialLayoutState {
         SequentialLayoutState {
             floats: FloatContext::new(max_inline_size),
             current_margin: CollapsedMargin::zero(),
             bfc_relative_block_position: Au::zero(),
+            line_clamp: max_lines.map(|lines_left| LineClamp {
+                lines_left,
+                has_more: Default::default(),
+            }),
         }
+    }
+
+    /// What `line-clamp` does with the line that has just been placed.
+    pub(crate) fn clamp_line(&mut self) -> LineClampPosition {
+        let Some(line_clamp) = &mut self.line_clamp else {
+            return LineClampPosition::Before;
+        };
+        if line_clamp.lines_left == 0 {
+            line_clamp.has_more.store(true, Ordering::Relaxed);
+            return LineClampPosition::After;
+        }
+        line_clamp.lines_left -= 1;
+        if line_clamp.lines_left > 0 {
+            return LineClampPosition::Before;
+        }
+        LineClampPosition::Last(line_clamp.has_more.clone())
+    }
+
+    /// Whether the last line that `line-clamp` lets through has been placed.
+    pub(crate) fn is_clamped(&self) -> bool {
+        self.line_clamp
+            .as_ref()
+            .is_some_and(|line_clamp| line_clamp.lines_left == 0)
+    }
+
+    /// Whether lines have come after it: they, and all that is after it, take no room.
+    pub(crate) fn has_clamped_lines(&self) -> bool {
+        self.line_clamp
+            .as_ref()
+            .is_some_and(|line_clamp| line_clamp.has_more.load(Ordering::Relaxed))
     }
 
     /// Moves the current block position (logically) down by `block_distance`. This may be

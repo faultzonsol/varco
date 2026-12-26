@@ -131,6 +131,7 @@ use crate::dom::readablestream::{CrossRealmTransformReadable, ReadableStream};
 use crate::dom::serviceworker::ServiceWorker;
 use crate::dom::serviceworkerglobalscope::ServiceWorkerGlobalScope;
 use crate::dom::serviceworkerregistration::ServiceWorkerRegistration;
+use crate::dom::sharedworker::SharedWorkerOwner;
 use crate::dom::sharedworkerglobalscope::SharedWorkerGlobalScope;
 use crate::dom::stream::underlyingsourcecontainer::UnderlyingSourceType;
 use crate::dom::stream::writablestream::CrossRealmTransformWritable;
@@ -250,6 +251,9 @@ pub(crate) struct GlobalScope {
 
     /// Vector storing closing references of all workers
     list_auto_close_worker: DomRefCell<Vec<AutoCloseWorker>>,
+
+    /// The shared workers this page is an owner of (local patch).
+    shared_worker_owners: DomRefCell<Vec<SharedWorkerOwner>>,
 
     /// Vector storing references of all eventsources.
     event_source_tracker: DOMTracker<EventSource>,
@@ -448,6 +452,7 @@ impl GlobalScope {
             top_level_creation_url: DomRefCell::new(top_level_creation_url),
             permission_state_invocation_results: Default::default(),
             list_auto_close_worker: Default::default(),
+            shared_worker_owners: Default::default(),
             event_source_tracker: DOMTracker::new(),
             abort_signal_dependents: Default::default(),
             uncaught_rejections: Default::default(),
@@ -740,14 +745,38 @@ impl GlobalScope {
             .borrow_mut()
             .drain(0..)
             .for_each(drop);
+        // And its place among the owners of its shared workers (local patch).
+        self.shared_worker_owners.borrow_mut().clear();
     }
 
     /// Update our state to un-managed,
     /// and tell the constellation to drop the sender to our message-port router.
     fn remove_message_ports_router(&self) {
-        if let MessagePortState::Managed(router_id, _message_ports) =
+        if let MessagePortState::Managed(router_id, message_ports) =
             &*self.message_port_state.borrow()
         {
+            // local patch: a global that goes away (a frame removed, a page
+            // dropped) disentangles the ports it still holds from their
+            // partners in other globals. Upstream it left them to the
+            // constellation, which kept routing every message posted on the
+            // partner towards this router, gone, with a warning each time:
+            // a busy page posts tens a second, for hours. Now the partner
+            // gets its `close` event and its messages stop in its own global.
+            for (port_id, managed_port) in message_ports.iter() {
+                let Some(other) = managed_port
+                    .port_impl
+                    .as_ref()
+                    .and_then(|port_impl| port_impl.entangled_port_id())
+                else {
+                    continue;
+                };
+                if message_ports.contains_key(&other) {
+                    continue;
+                }
+                let _ = self.script_to_constellation_chan().send(
+                    ScriptToConstellationMessage::DisentanglePorts(*port_id, Some(other)),
+                );
+            }
             let _ = self.script_to_constellation_chan().send(
                 ScriptToConstellationMessage::RemoveMessagePortRouter(*router_id),
             );
@@ -761,7 +790,7 @@ impl GlobalScope {
         if let BroadcastChannelState::Managed(router_id, _channels) =
             &*self.broadcast_channel_state.borrow()
         {
-            let _ = self.script_to_constellation_chan().send(
+            let _ = self.broadcast_channels_chan().send(
                 ScriptToConstellationMessage::RemoveBroadcastChannelRouter(
                     *router_id,
                     self.origin().immutable().clone(),
@@ -891,7 +920,11 @@ impl GlobalScope {
             &mut *self.message_port_state.borrow_mut()
         {
             let (message_buffer, dom_port) = match message_ports.get_mut(port_id) {
-                None => panic!("start_message_port called on a unknown port."),
+                // local patch: a page may start a port this global no
+                // longer tracks; upstream panicked here and took the page's
+                // script thread down with it. Nothing to start: as for a
+                // global managing no ports, warn and go on.
+                None => return warn!("start_message_port called on a unknown port."),
                 Some(managed_port) => {
                     if let Some(port_impl) = managed_port.port_impl.as_mut() {
                         (port_impl.start(), managed_port.dom_port.as_rooted())
@@ -994,7 +1027,7 @@ impl GlobalScope {
             //
             // Note: for globals in the same script-thread,
             // we could skip the hop to the constellation.
-            let _ = self.script_to_constellation_chan().send(
+            let _ = self.broadcast_channels_chan().send(
                 ScriptToConstellationMessage::ScheduleBroadcast(*router_id, msg),
             );
         } else {
@@ -1353,7 +1386,7 @@ impl GlobalScope {
             channels.retain(|name, ref mut channels| {
                 channels.retain(|chan| !chan.closed());
                 if channels.is_empty() {
-                    let _ = self.script_to_constellation_chan().send(
+                    let _ = self.broadcast_channels_chan().send(
                         ScriptToConstellationMessage::RemoveBroadcastChannelNameInRouter(
                             *router_id,
                             name.to_string(),
@@ -1406,7 +1439,7 @@ impl GlobalScope {
             .expect("Could not generate callback");
             let router_id = BroadcastChannelRouterId::new();
             *current_state = BroadcastChannelState::Managed(router_id, HashMap::new());
-            let _ = self.script_to_constellation_chan().send(
+            let _ = self.broadcast_channels_chan().send(
                 ScriptToConstellationMessage::NewBroadcastChannelRouter(
                     router_id,
                     broadcast_control_callback,
@@ -1419,7 +1452,7 @@ impl GlobalScope {
             let entry = channels
                 .entry(dom_channel.Name().traced())
                 .or_insert_with(|| {
-                    let _ = self.script_to_constellation_chan().send(
+                    let _ = self.broadcast_channels_chan().send(
                         ScriptToConstellationMessage::NewBroadcastChannelNameInRouter(
                             *router_id,
                             String::from(dom_channel.Name()),
@@ -2024,6 +2057,11 @@ impl GlobalScope {
             });
     }
 
+    /// Keeps a shared worker alive as long as this page (local patch).
+    pub(crate) fn track_shared_worker(&self, owner: SharedWorkerOwner) {
+        self.shared_worker_owners.borrow_mut().push(owner);
+    }
+
     pub(crate) fn disable_owned_worker_animation_frame_providers(&self) {
         for worker in &*self.list_auto_close_worker.borrow() {
             worker
@@ -2215,6 +2253,19 @@ impl GlobalScope {
             webview_id: self.webview_id().unwrap_or(TEST_WEBVIEW_ID),
             pipeline_id: self.pipeline_id(),
         }
+    }
+
+    /// The constellation, for the messages of broadcast channels: it takes them from a page that
+    /// is there. A shared worker speaks for one of the pages that use it, as the one that made it
+    /// may be gone (local patch).
+    fn broadcast_channels_chan(&self) -> ScriptToConstellationChan {
+        let mut chan = self.script_to_constellation_chan();
+        if let Some(worker) = self.downcast::<SharedWorkerGlobalScope>() &&
+            let Some(page) = worker.page_that_uses_it()
+        {
+            chan.pipeline_id = page;
+        }
+        chan
     }
 
     pub(crate) fn script_to_embedder_chan(&self) -> &ScriptToEmbedderChan {
@@ -2944,6 +2995,7 @@ impl GlobalScope {
             || {
                 EntryType::VARIANTS
                     .iter()
+                    .filter(|entry_type| self.is::<Window>() || entry_type.is_for_workers())
                     .map(|t| DOMString::from(t.as_str()))
                     .collect()
             },

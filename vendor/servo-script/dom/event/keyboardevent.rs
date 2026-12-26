@@ -78,7 +78,19 @@ impl KeyboardEvent {
         event_type: Atom,
         keyboard_event: &keyboard_types::KeyboardEvent,
     ) -> DomRoot<KeyboardEvent> {
-        let keycode = legacy_keycode_for_keyboard_event(keyboard_event);
+        let mut keycode = legacy_keycode_for_keyboard_event(keyboard_event);
+        let mut char_code = 0;
+        // local patch: a keypress is about the character, not the key: both its
+        // charCode and its keyCode are the character's, as in every browser.
+        // <https://w3c.github.io/uievents/#legacy-key-models>
+        if event_type == atom!("keypress") {
+            char_code = match &keyboard_event.key {
+                Key::Character(text) => text.chars().next().map_or(0, u32::from),
+                Key::Named(NamedKey::Enter) => 13,
+                _ => 0,
+            };
+            keycode = char_code;
+        }
         Self::new_with_proto(
             cx,
             window,
@@ -95,7 +107,7 @@ impl KeyboardEvent {
             keyboard_event.repeat,
             keyboard_event.is_composing,
             keyboard_event.modifiers,
-            0, /* char_code */
+            char_code,
             keycode,
         )
     }
@@ -143,6 +155,10 @@ impl KeyboardEvent {
 
     pub(crate) fn key(&self) -> Key {
         self.typed_key.borrow().clone()
+    }
+
+    pub(crate) fn modifiers(&self) -> Modifiers {
+        self.modifiers.get()
     }
 
     pub(crate) fn original_code(&self) -> Option<Code> {

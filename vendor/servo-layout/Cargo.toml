@@ -212,6 +212,9 @@ version = "0.25.0"
 [dependencies.stylo_atoms]
 version = "0.25.0"
 
+[dependencies.stylo_dom]
+version = "0.25.0"
+
 [dependencies.stylo_traits]
 version = "0.25.0"
 
@@ -227,6 +230,9 @@ default-features = false
 [dependencies.tracing]
 version = "0.1.44"
 optional = true
+
+[dependencies.tiny-skia]
+version = "0.12.0"
 
 [dependencies.unicode-bidi]
 version = "0.3.18"

@@ -768,12 +768,12 @@ fn get_element_in_view_center_point(cx: &mut JSContext, element: &Element) -> Op
         // Steps 2. Let left be max(0, min(x coordinate, x coordinate + width dimension)).
         let left = (x.min(x + width)).max(0.0);
         // Step 3. Let right be min(innerWidth, max(x coordinate, x coordinate + width dimension)).
-        let right = f64::min(window.InnerWidth() as f64, x.max(x + width));
+        let right = f64::min(window.InnerWidth(cx) as f64, x.max(x + width));
         // Step 4. Let top be max(0, min(y coordinate, y coordinate + height dimension)).
         let top = (y.min(y + height)).max(0.0);
         // Step 5. Let bottom be
         // min(innerHeight, max(y coordinate, y coordinate + height dimension)).
-        let bottom = f64::min(window.InnerHeight() as f64, y.max(y + height));
+        let bottom = f64::min(window.InnerHeight(cx) as f64, y.max(y + height));
         debug!(
             "get_element_in_view_center_point: Computed rectangle is \
             (left: {left}, right: {right}, top: {top}, bottom: {bottom})",

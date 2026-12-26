@@ -88,6 +88,14 @@ pub trait RenderingContext {
     fn adapter(&self) -> Option<Adapter> {
         None
     }
+    /// Whether the picture painted last is still here, so that only what changed since needs
+    /// painting; `None` for a context that never keeps it (local patch).
+    fn keeps_picture(&self) -> Option<bool> {
+        None
+    }
+    /// A picture was painted here, and `changed` is where it is not the one before
+    /// (local patch).
+    fn painted(&self, _changed: &[DeviceIntRect]) {}
 }
 
 /// A rendering context that uses the Surfman library to create and manage
@@ -765,6 +773,10 @@ pub struct OffscreenRenderingContext {
     parent_context: Rc<WindowRenderingContext>,
     size: Cell<PhysicalSize<u32>>,
     framebuffer: RefCell<Framebuffer>,
+    /// The framebuffer has a picture painted at this size (local patch).
+    painted: Cell<bool>,
+    /// What changed since [`Self::take_changed`] (local patch).
+    changed: RefCell<Vec<DeviceIntRect>>,
 }
 
 type RenderToParentCallback = Box<dyn Fn(&glow::Context, Rect<i32>) + Send + Sync>;
@@ -781,11 +793,19 @@ impl OffscreenRenderingContext {
             parent_context,
             size: Cell::new(size),
             framebuffer,
+            painted: Cell::new(false),
+            changed: Default::default(),
         }
     }
 
     pub fn parent_context(&self) -> &WindowRenderingContext {
         &self.parent_context
+    }
+
+    /// Where the picture is not the one that was here at the last call, in device pixels
+    /// from its top left (local patch).
+    pub fn take_changed(&self) -> Vec<DeviceIntRect> {
+        self.changed.take()
     }
 
     pub fn render_to_parent_callback(&self) -> Option<RenderToParentCallback> {
@@ -869,6 +889,7 @@ impl RenderingContext for OffscreenRenderingContext {
         let old_framebuffer =
             std::mem::replace(&mut *self.framebuffer.borrow_mut(), new_framebuffer);
         self.size.set(new_size);
+        self.painted.set(false);
 
         let blit_size = new_size.min(old_size);
         let rect = Rect::new(
@@ -936,6 +957,15 @@ impl RenderingContext for OffscreenRenderingContext {
 
     fn adapter(&self) -> Option<Adapter> {
         self.parent_context.adapter()
+    }
+
+    fn keeps_picture(&self) -> Option<bool> {
+        Some(self.painted.get())
+    }
+
+    fn painted(&self, changed: &[DeviceIntRect]) {
+        self.painted.set(true);
+        self.changed.borrow_mut().extend_from_slice(changed);
     }
 }
 

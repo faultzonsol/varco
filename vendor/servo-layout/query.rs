@@ -21,7 +21,7 @@ use layout_api::{
 use paint_api::display_list::ScrollTree;
 use script::layout_dom::ServoLayoutNode;
 use servo_arc::Arc as ServoArc;
-use servo_base::text::Utf32CodeUnits;
+use servo_base::text::{RangeAny, Utf32CodeUnits};
 use servo_geometry::{FastLayoutTransform, au_rect_to_f32_rect, f32_rect_to_au_rect};
 use servo_url::ServoUrl;
 use style::Zero;
@@ -32,6 +32,7 @@ use style::computed_values::white_space_collapse::T as WhiteSpaceCollapseValue;
 use style::context::{QuirksMode, SharedStyleContext, StyleContext, ThreadLocalStyleContext};
 use style::dom::{NodeInfo, OpaqueNode};
 use style::logical_geometry::WritingMode;
+use style::properties::longhands::box_sizing::computed_value::T as BoxSizing;
 use style::properties::style_structs::Font;
 use style::properties::{
     ComputedValues, Importance, LonghandId, PropertyDeclarationBlock, PropertyDeclarationId,
@@ -47,7 +48,7 @@ use style::values::computed::{Float, Size};
 use style::values::generics::font::LineHeight;
 use style::values::generics::position::AspectRatio;
 use style::values::specified::GenericGridTemplateComponent;
-use style::values::specified::box_::DisplayInside;
+use style::values::specified::box_::{DisplayInside, DisplayOutside};
 use style_traits::{CSSPixel, ParsingMode, ToCss};
 use webrender_api::units::LayoutPixel;
 
@@ -91,6 +92,57 @@ bitflags! {
     }
 }
 
+/// local patch: where a box is. An inline box that a block splits, like an `<a>`
+/// around a card, has an empty piece where the block is: that piece is as big as the block,
+/// as in other browsers, and not nothing.
+fn box_area_rect(
+    fragment: &Fragment,
+    area: BoxAreaType,
+    layout_thread: &LayoutThread,
+) -> Option<Rect<Au, CSSPixel>> {
+    fn blocks_inside(
+        fragment: &Fragment,
+        area: BoxAreaType,
+        layout_thread: &LayoutThread,
+    ) -> Option<Rect<Au, CSSPixel>> {
+        fragment
+            .children()?
+            .iter()
+            .filter(|child| !matches!(child, Fragment::Float(_)))
+            .filter_map(|child| {
+                let child_box = child.retrieve_box_fragment()?;
+                let child_box = child_box.with_style();
+                if child_box.is_inline_box() {
+                    return blocks_inside(child, area, layout_thread);
+                }
+                let style = child_box.style().get_box();
+                if style.display.outside() != DisplayOutside::Block ||
+                    style.position.is_absolutely_positioned()
+                {
+                    return None;
+                }
+                child.cumulative_box_area_rect(area, layout_thread.into())
+            })
+            .reduce(|union, rect| union.union(&rect))
+    }
+
+    let is_inline_box = fragment
+        .retrieve_box_fragment()
+        .is_some_and(|fragment| fragment.with_style().is_inline_box());
+    is_inline_box
+        .then(|| blocks_inside(fragment, area, layout_thread))
+        .flatten()
+        .or_else(|| fragment.cumulative_box_area_rect(area, layout_thread.into()))
+}
+
+/// local patch: the first rectangle, together with those after it that are not empty.
+/// <https://drafts.csswg.org/cssom-view/#dom-element-getboundingclientrect>
+fn union_of_rects(
+    rects: impl Iterator<Item = Rect<Au, CSSPixel>>,
+) -> Option<Rect<Au, CSSPixel>> {
+    rects.reduce(|union, rect| if rect.is_empty() { union } else { union.union(&rect) })
+}
+
 pub(crate) fn process_box_area_request(
     layout_thread: &LayoutThread,
     stacking_context_tree: &StackingContextTree,
@@ -101,7 +153,7 @@ pub(crate) fn process_box_area_request(
     // Borrow fragments to avoid cloning on this hot path for accessibility and
     // `getBoundingClientRect()`.
     node.with_fragments(|fragments| {
-        let mut rects = fragments
+        let rects = fragments
             .iter()
             .filter(|fragment| {
                 inclusion.contains(BoxAreaInclusion::Inlines) ||
@@ -109,11 +161,8 @@ pub(crate) fn process_box_area_request(
                         .retrieve_box_fragment()
                         .is_none_or(|fragment| !fragment.with_style().is_inline_box())
             })
-            .filter_map(|node| node.cumulative_box_area_rect(area, layout_thread.into()))
-            .peekable();
-
-        rects.peek()?;
-        let rect_union = rects.fold(Rect::zero(), |unioned_rect, rect| rect.union(&unioned_rect));
+            .filter_map(|fragment| box_area_rect(fragment, area, layout_thread));
+        let rect_union = union_of_rects(rects)?;
 
         if !inclusion.contains(BoxAreaInclusion::Transforms) {
             return Some(rect_union);
@@ -141,7 +190,7 @@ pub(crate) fn process_box_areas_request(
 
     let rects = fragments
         .into_iter()
-        .filter_map(move |fragment| fragment.cumulative_box_area_rect(area, layout_thread.into()));
+        .filter_map(move |fragment| box_area_rect(&fragment, area, layout_thread));
 
     let Some(transform) = transform else {
         return rects
@@ -151,6 +200,112 @@ pub(crate) fn process_box_areas_request(
 
     rects
         .filter_map(move |rect| transform_au_rectangle(rect, transform))
+        .collect()
+}
+
+/// local patch: the rectangles of a text node's characters, for `Range.getClientRects()`
+/// and `Range.getBoundingClientRect()`. Upstream only knows the boxes of elements.
+/// <https://drafts.csswg.org/cssom-view/#dom-range-getclientrects>
+#[expect(unsafe_code)]
+pub(crate) fn process_text_areas_request(
+    layout_thread: &LayoutThread,
+    stacking_context_tree: &StackingContextTree,
+    node: ServoLayoutNode<'_>,
+    range: RangeAny<Utf32CodeUnits>,
+) -> CSSPixelRectVec {
+    // A text node keeps no fragments of its own: they are among those of the closest ancestor
+    // with a box (a `display: contents` one has none).
+    let mut ancestor = unsafe { node.dangerous_flat_tree_parent() };
+    let (container, fragments) = loop {
+        let Some(candidate) = ancestor else {
+            return vec![];
+        };
+        let fragments = candidate.fragments_for_pseudo(None);
+        if !fragments.is_empty() {
+            break (candidate.opaque(), fragments);
+        }
+        ancestor = unsafe { candidate.dangerous_flat_tree_parent() };
+    };
+
+    fn collect(
+        fragment: &Fragment,
+        layout_thread: &LayoutThread,
+        container: OpaqueNode,
+        text_node: OpaqueNode,
+        range: RangeAny<Utf32CodeUnits>,
+        rects: &mut Vec<PhysicalRect<Au>>,
+    ) {
+        let Some(children) = fragment.children() else {
+            return;
+        };
+        let mut origin = None;
+        for child in children.iter() {
+            if let Fragment::Text(text) = child {
+                if text
+                    .base
+                    .tag
+                    .is_some_and(|tag| tag.node == text_node && tag.pseudo_element_chain.is_empty()) &&
+                    let Some(rect) = text.rect_for_dom_range(range)
+                {
+                    let origin = *origin.get_or_insert_with(|| {
+                        fragment
+                            .cumulative_box_area_rect(BoxAreaType::Content, layout_thread.into())
+                            .map(|rect| rect.origin)
+                            .unwrap_or_default()
+                    });
+                    // A line's text is shaped in pieces: they make one rectangle, as pages that
+                    // count the lines expect.
+                    let rect = rect.translate(origin.to_vector());
+                    let touches = |a: Au, b: Au| (a - b).abs() <= Au(2);
+                    match rects.last_mut() {
+                        Some(last)
+                            if touches(last.min_y(), rect.min_y()) &&
+                                touches(last.max_y(), rect.max_y()) &&
+                                (touches(last.max_x(), rect.min_x()) ||
+                                    touches(last.min_x(), rect.max_x())) =>
+                        {
+                            *last = last.union(&rect);
+                        },
+                        _ => rects.push(rect),
+                    }
+                }
+            } else if child.tag().is_none_or(|tag| tag.node == container) {
+                // Lines and anonymous blocks of the same container: other elements' boxes cannot
+                // hold this text.
+                collect(child, layout_thread, container, text_node, range, rects);
+            }
+        }
+    }
+
+    let transform =
+        root_transform_for_fragments(&stacking_context_tree.paint_info.scroll_tree, &fragments);
+    let text_node = node.opaque();
+    let mut rects = vec![];
+    for fragment in &fragments {
+        collect(
+            fragment,
+            layout_thread,
+            container,
+            text_node,
+            range,
+            &mut rects,
+        );
+    }
+
+    // A caret at the end of a line is also at the start of the next one: it has one place.
+    if range.start().is_some() && range.start() == range.end() {
+        rects.truncate(1);
+    }
+
+    let Some(transform) = transform else {
+        return rects
+            .into_iter()
+            .map(|rect| Rect::new(rect.origin, Size2D::zero()))
+            .collect();
+    };
+    rects
+        .into_iter()
+        .filter_map(|rect| transform_au_rectangle(rect, transform))
         .collect()
 }
 
@@ -411,12 +566,21 @@ pub fn process_resolved_style_request(
                 .map(|fragment| fragment.padding())
                 .unwrap_or_default()
         });
+        // local patch: with `box-sizing: border-box` the used values of
+        // these are the sizes of the border box; upstream they were the content's.
+        let border_and_padding = LazyCell::new(|| {
+            fragment
+                .retrieve_box_fragment()
+                .filter(|_| style.get_position().box_sizing == BoxSizing::BorderBox)
+                .map(|fragment| fragment.padding() + fragment.border())
+                .unwrap_or_default()
+        });
         match longhand_id {
             LonghandId::Width if resolved_size_should_be_used_value(fragment) => {
-                content_rect.size.width
+                content_rect.size.width + border_and_padding.horizontal()
             },
             LonghandId::Height if resolved_size_should_be_used_value(fragment) => {
-                content_rect.size.height
+                content_rect.size.height + border_and_padding.vertical()
             },
             LonghandId::MarginBottom => margins.bottom,
             LonghandId::MarginTop => margins.top,
@@ -680,9 +844,18 @@ pub fn process_offset_parent_query(
     // [1]: https://github.com/w3c/csswg-drafts/issues/4541
     // > 1. If the element is the HTML body element or does not have any associated CSS
     //      layout box return zero and terminate this algorithm.
-    let fragment = node.fragments_for_pseudo(None).first().cloned()?;
-    let mut border_box =
-        fragment.cumulative_box_area_rect(BoxAreaType::Border, layout_thread.into())?;
+    let fragments = node.fragments_for_pseudo(None);
+    let fragment = fragments.first().cloned()?;
+    let mut border_box = box_area_rect(&fragment, BoxAreaType::Border, layout_thread)?;
+    // local patch: as big as all the lines of an inline box, as in Firefox.
+    if fragments.len() > 1 {
+        border_box.size = union_of_rects(
+            fragments
+                .iter()
+                .filter_map(|fragment| box_area_rect(fragment, BoxAreaType::Border, layout_thread)),
+        )?
+        .size;
+    }
     let cumulative_sticky_offsets = fragment.spatial_tree_node().map(|node_id| {
         scroll_tree
             .cumulative_sticky_offsets(node_id)
@@ -698,7 +871,7 @@ pub fn process_offset_parent_query(
     let Some(offset_parent_fragment) = offset_parent_fragments(node) else {
         return Some(OffsetParentResponse {
             node_address: None,
-            rect: border_box,
+            rect: without_zoom(border_box, node),
         });
     };
 
@@ -759,8 +932,94 @@ pub fn process_offset_parent_query(
 
     Some(OffsetParentResponse {
         node_address: parent_fragment.base.tag.map(|tag| tag.node.into()),
-        rect: border_box,
+        rect: without_zoom(border_box, node),
     })
+}
+
+/// local patch: `offsetWidth` and the others are in the pixels of the element itself,
+/// before `zoom` makes them bigger, as in Firefox:
+/// <https://drafts.csswg.org/css-viewport/#zoom-om>.
+fn without_zoom(rect: Rect<Au, CSSPixel>, node: ServoLayoutNode<'_>) -> Rect<Au, CSSPixel> {
+    let zoom = process_current_css_zoom_query(node);
+    if zoom == 1.0 || zoom <= 0.0 {
+        return rect;
+    }
+    let scale = |length: Au| length.scale_by(1.0 / zoom);
+    Rect::new(
+        rect.origin.map(scale),
+        Size2D::new(scale(rect.size.width), scale(rect.size.height)),
+    )
+}
+
+/// local patch: for `layerX` and `layerY`, <https://w3c.github.io/uievents/#dom-mouseevent-layerx>:
+/// > The horizontal offset from the nearest ancestor element which is a stacking context, is
+/// > positioned, or paints in the positioned phase when painting a stacking context.
+///
+/// The element itself counts, and its corner is where it is seen, transforms included, as in
+/// Firefox.
+pub(crate) fn process_layer_origin_query(
+    layout_thread: &LayoutThread,
+    stacking_context_tree: &StackingContextTree,
+    node: ServoLayoutNode<'_>,
+) -> Option<Point2D<Au, CSSPixel>> {
+    let mut current = Some(node);
+    while let Some(node) = current {
+        let is_layer = node
+            .with_layout_box_base(|base| {
+                let flags = base.base_fragment_info.flags;
+                flags.contains(FragmentFlags::IS_ROOT_ELEMENT) ||
+                    base.style.get_box().position != Position::Static ||
+                    base.style.establishes_stacking_context(flags)
+            })
+            .unwrap_or_default();
+        if is_layer {
+            let area = BoxAreaType::Border;
+            let inclusion = BoxAreaInclusion::Inlines;
+            let tree = stacking_context_tree;
+            let rect = process_box_area_request(layout_thread, tree, node, area, inclusion)?;
+            let transform = node.with_fragments(|fragments| {
+                root_transform_for_fragments(&tree.paint_info.scroll_tree, fragments)
+            })??;
+            let corner = au_rect_to_f32_rect(rect).cast_unit().origin;
+            let corner = transform.transform_point2d(corner)?;
+            return Some(Point2D::new(
+                Au::from_f32_px(corner.x),
+                Au::from_f32_px(corner.y),
+            ));
+        }
+        #[expect(unsafe_code)]
+        {
+            current = unsafe { node.dangerous_flat_tree_parent_considering_pseudos() };
+        }
+    }
+    None
+}
+
+/// local patch: for `offsetX` and `offsetY`, which ignore "the transforms that apply to
+/// the element and its ancestors": the point taken back through them, then from the box's corner.
+pub(crate) fn process_point_in_border_box_query(
+    layout_thread: &LayoutThread,
+    stacking_context_tree: &StackingContextTree,
+    node: ServoLayoutNode<'_>,
+    point: Point2D<f32, CSSPixel>,
+) -> Option<Point2D<f32, CSSPixel>> {
+    let inclusion = BoxAreaInclusion::Inlines;
+    let area = BoxAreaType::Border;
+    let origin =
+        process_box_area_request(layout_thread, stacking_context_tree, node, area, inclusion)?
+            .origin;
+    let spatial_node =
+        node.with_fragments(|fragments| fragments.first()?.spatial_tree_node())??;
+    let scroll_tree = &stacking_context_tree.paint_info.scroll_tree;
+    // From the transformed box's own corner to the page's, where `origin` is.
+    let point = scroll_tree
+        .cumulative_root_to_node_transform(spatial_node)?
+        .project_point2d(point.cast_unit())? +
+        scroll_tree.reference_frame_offset(spatial_node).to_vector();
+    Some(Point2D::new(
+        point.x - origin.x.to_f32_px(),
+        point.y - origin.y.to_f32_px(),
+    ))
 }
 
 fn is_containing_block_for_position(
@@ -1309,6 +1568,11 @@ fn rendered_text_collection_steps(
                     items.push(InnerOrOuterTextItem::Text(Cow::Borrowed(" ")));
                     state.did_truncate_trailing_white_space = false;
                     state.may_start_with_whitespace = true;
+                },
+                // local patch: step 9 for the other block-level boxes (list items, flex,
+                // grid, flow-root), whose text upstream ran together with what follows.
+                _ if display.outside() == DisplayOutside::Block => {
+                    surrounding_line_breaks = 1;
                 },
                 _ => {},
             }

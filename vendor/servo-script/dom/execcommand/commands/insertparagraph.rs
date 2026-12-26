@@ -5,16 +5,20 @@
 use std::collections::VecDeque;
 
 use html5ever::local_name;
-use js::context::JSContext;
+use js::context::{JSContext, NoGC};
 use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethods;
 use script_bindings::inheritance::Castable;
+use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
 
 use crate::dom::Node;
+use crate::dom::bindings::codegen::Bindings::CharacterDataBinding::CharacterDataMethods;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::bindings::codegen::Bindings::RangeBinding::RangeMethods;
 use crate::dom::bindings::codegen::Bindings::TextBinding::TextMethods;
 use crate::dom::bindings::root::DomRoot;
+use crate::dom::bindings::str::DOMString;
+use crate::dom::characterdata::CharacterData;
 use crate::dom::comment::Comment;
 use crate::dom::document::Document;
 use crate::dom::element::Element;
@@ -22,7 +26,9 @@ use crate::dom::execcommand::commands::insertlinebreak::execute_insert_line_brea
 use crate::dom::execcommand::contenteditable::node::{
     NodeOrString, is_allowed_child, node_matches_local_name, split_the_parent, wrap_node_list,
 };
+use crate::dom::html::htmlanchorelement::HTMLAnchorElement;
 use crate::dom::html::htmlbrelement::HTMLBRElement;
+use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::selection::Selection;
 use crate::dom::text::Text;
@@ -50,6 +56,20 @@ pub(crate) fn execute_insert_paragraph_command(
     }
     // Step 4. If node is a Text node, and offset is neither 0 nor the length of node,
     // call splitText(offset) on node.
+    // local patch: a space that is to end the line stays on the page, as in Firefox.
+    if offset != 0 && node.downcast::<Text>().is_some_and(|text| {
+        text.data().encode_utf16().nth(offset as usize - 1) == Some(0x20) &&
+            node.GetParentElement().and_then(|parent| parent.style(cx)).is_some_and(|style| {
+                style.get_inherited_text().white_space_collapse != WhiteSpaceCollapse::Preserve
+            })
+    }) {
+        let _ = node.downcast::<CharacterData>().unwrap().ReplaceData(
+            cx,
+            offset - 1,
+            1,
+            DOMString::from_static("\u{a0}"),
+        );
+    }
     if offset != 0 &&
         offset != node.len() &&
         let Some(text_node) = node.downcast::<Text>() &&
@@ -117,24 +137,81 @@ pub(crate) fn execute_insert_paragraph_command(
     {
         // Step 11.1. Let tag be the default single-line container name.
         let tag = document.default_single_line_container_name();
+        // local patch: an editable `<p>` or `<span>` has no blocks in it.
+        let Some(host) = node.editing_host_of() else {
+            return true;
+        };
+        if !is_allowed_child(
+            NodeOrString::String(tag.str().to_owned()),
+            NodeOrString::from_node(&host, cx.no_gc()),
+        ) {
+            return execute_insert_line_break_command(cx, document, selection);
+        }
         // Step 11.2. Block-extend the active range, and let new range be the result.
         let new_range = selection.expect_active_range(cx).block_extend(cx, document);
         // Step 11.4. Append to node list the first node in tree order that is contained in new range and is an allowed child of "p", if any.
-        let mut node_list = if let Some(eligible_node) = new_range
-            .contained_children(cx.no_gc())
-            .ok()
-            .and_then(|contained_children| {
-                contained_children
-                    .contained_children
-                    .into_iter()
-                    .find(|node| {
-                        is_allowed_child(
-                            NodeOrString::from_node(node, cx.no_gc()),
-                            NodeOrString::String("p".to_owned()),
-                        )
-                    })
-            }) {
-            VecDeque::from([eligible_node])
+        // local patch: of all the nodes in the editing host. Upstream looked only at the
+        // topmost ones of the range, which `block_extend` takes out of the host: there it found
+        // none, and what came after the caret stayed out of the new line.
+        let is_in_line = |node: &Node, no_gc: &NoGC| {
+            new_range.contains(no_gc, node) &&
+                is_allowed_child(
+                    NodeOrString::from_node(node, no_gc),
+                    NodeOrString::String("p".to_owned()),
+                )
+        };
+        let mut node_list: VecDeque<DomRoot<Node>> = host
+            .traverse_preorder(ShadowIncluding::No)
+            .skip(1)
+            .find(|node| is_in_line(node, cx.no_gc()))
+            .into_iter()
+            .collect();
+        // Step 11.6. While the nextSibling of the last member of node list is not null
+        // and is an allowed child of "p", append it to node list.
+        // local patch: until the line ends.
+        while let Some(next_of_last) = node_list
+            .back()
+            .and_then(|node| node.GetNextSibling())
+            .filter(|next_of_last| is_in_line(next_of_last, cx.no_gc()))
+        {
+            node_list.push_back(next_of_last);
+        }
+        let after_caret = node.children().nth(offset as usize);
+        let before_caret = offset.checked_sub(1).and_then(|index| node.children().nth(index as usize));
+        // Step 11.7. Wrap node list, with sibling criteria returning false
+        // and new parent instructions returning the result of calling createElement(tag) on the context object.
+        // Set container to the result.
+        let wrapper = if node_list.is_empty() {
+            None
+        } else {
+            wrap_node_list(
+                cx,
+                node_list,
+                |_cx, _| false,
+                |cx| Some(DomRoot::upcast(document.create_element(cx, tag.str()))),
+            )
+        };
+        if let Some(wrapper) = wrapper {
+            container = wrapper;
+            // local patch: the caret goes with what it was beside, and the block now ends
+            // the line, not the `<br>` that did.
+            let line_end = container.children().last().filter(|last| last.is::<HTMLBRElement>());
+            let before_caret = before_caret.filter(|before| container.is_ancestor_of(before));
+            let after_caret = after_caret.filter(|after| {
+                container.is_ancestor_of(after) &&
+                    (line_end.as_ref() != Some(after) || before_caret.is_none())
+            });
+            let place = match after_caret {
+                Some(after) => after.GetParentNode().map(|parent| (parent, after.index())),
+                None => before_caret
+                    .and_then(|before| Some((before.GetParentNode()?, before.index() + 1))),
+            };
+            if let Some((parent, offset)) = place {
+                let _ = selection.Collapse(cx, Some(&parent), offset);
+            }
+            if let Some(line_end) = line_end && container.children_count() > 1 {
+                line_end.remove_self(cx);
+            }
         } else {
             // Step 11.3. Let node list be a list of nodes, initially empty.
             // Step 11.5. If node list is empty:
@@ -171,32 +248,7 @@ pub(crate) fn execute_insert_paragraph_command(
             let _ = selection.Collapse(cx, Some(container), 0);
             // Step 11.5.6. Return true.
             return true;
-        };
-        // Step 11.6. While the nextSibling of the last member of node list is not null
-        // and is an allowed child of "p", append it to node list.
-        while let Some(next_of_last) = node_list
-            .iter()
-            .last()
-            .and_then(|node| node.GetNextSibling())
-            .filter(|next_of_last| {
-                is_allowed_child(
-                    NodeOrString::from_node(next_of_last, cx.no_gc()),
-                    NodeOrString::String("p".to_owned()),
-                )
-            })
-        {
-            node_list.push_back(next_of_last);
         }
-        // Step 11.7. Wrap node list, with sibling criteria returning false
-        // and new parent instructions returning the result of calling createElement(tag) on the context object.
-        // Set container to the result.
-        container = wrap_node_list(
-            cx,
-            node_list,
-            |_cx, _| false,
-            |cx| Some(DomRoot::upcast(document.create_element(cx, tag.str()))),
-        )
-        .expect("Must always be able to wrap");
     }
     // Step 12. If container's local name is "address", "listing", or "pre":
     if node_matches_local_name!(
@@ -273,6 +325,18 @@ pub(crate) fn execute_insert_paragraph_command(
         container.fix_disallowed_ancestors(cx, document);
         // Step 13.5. Return true.
         return true;
+    }
+    // local patch: what the text is in, to go on in the new line when nothing else goes
+    // there: bold, a color; not a link, as in Firefox.
+    let (start_container, _) = selection.start_boundary(cx);
+    let mut formatting = vec![];
+    for ancestor in start_container.inclusive_ancestors(ShadowIncluding::No) {
+        if ancestor == container || ancestor.is_block_node(cx) {
+            break;
+        }
+        if ancestor.is::<HTMLElement>() && !ancestor.is::<HTMLAnchorElement>() {
+            formatting.push(ancestor);
+        }
     }
     // Step 14. Let new line range be a new range whose start is the same as the active range's,
     // and whose end is (container, length of container).
@@ -434,12 +498,32 @@ pub(crate) fn execute_insert_paragraph_command(
         .children()
         .all(|child| child.is_invisible(cx))
     {
+        let mut line = new_container_node.clone();
+        if line.children_count() == 0 {
+            for element in formatting.iter().rev().filter_map(|node| node.downcast::<Element>()) {
+                let copy = document.create_element(cx, element.local_name());
+                element.copy_all_attributes_to_other_element(cx, &copy);
+                copy.remove_attribute_by_name(cx, &local_name!("id"));
+                let copy = DomRoot::upcast::<Node>(copy);
+                let _ = line.AppendChild(cx, &copy);
+                line = copy;
+            }
+        }
         let br = document.create_element(cx, "br");
-        if new_container_node.AppendChild(cx, br.upcast()).is_err() {
+        if line.AppendChild(cx, br.upcast()).is_err() {
             unreachable!("Must always be able to append");
         }
     }
     // Step 34. Call collapse(new container, 0) on the context object's selection.
+    // local patch: inside the bold or the link that goes on in the new line.
+    while let Some(first_child) = new_container_node.children().next() &&
+        first_child.is::<Element>() &&
+        first_child.is_editable(cx) &&
+        first_child.is_inline_node(cx) &&
+        first_child.children_count() > 0
+    {
+        new_container_node = first_child;
+    }
     let _ = selection.Collapse(cx, Some(&new_container_node), 0);
     // Step 35. Return true.
     true

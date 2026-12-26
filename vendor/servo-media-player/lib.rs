@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::Duration;
 
 extern crate servo_media_streams as streams;
@@ -129,6 +130,11 @@ pub trait Player: Send + MediaInstance + MallocSizeOf {
     /// Subsequent calls to `set_stream` after the `only_stream` flag has been
     /// set to true will fail.
     fn set_stream(&self, stream: &MediaStreamId, only_stream: bool) -> Result<(), PlayerError>;
+    /// local patch: what to play is in a page's `MediaSource`.
+    /// Before anything else is asked of the player.
+    fn set_media_source(&self, _: Arc<media_source::Source>) -> Result<(), PlayerError> {
+        Err(PlayerError::SetStreamFailed)
+    }
     /// If player's rendering draws using GL textures
     fn render_use_gl(&self) -> bool;
     fn set_audio_track(&self, stream_index: i32, enabled: bool) -> Result<(), PlayerError>;

@@ -28,7 +28,7 @@ use net_traits::request::{
     Request, RequestBody, RequestId, RequestMode, ResponseTainting, UpgradeInsecureNavigations,
     is_cors_safelisted_method, is_cors_safelisted_request_header,
 };
-use net_traits::response::{Response, ResponseBody, ResponseType, TerminationReason};
+use net_traits::response::{CacheState, Response, ResponseBody, ResponseType, TerminationReason};
 use net_traits::{
     FetchTaskTarget, NetworkError, ReferrerPolicy, ResourceAttribute, ResourceFetchTiming,
     ResourceFetchTimingContainer, ResourceTimeValue, ResourceTimingType, WebSocketDomAction,
@@ -55,7 +55,9 @@ use crate::fetch::fetch_params::{
     ConsumePreloadedResources, FetchParams, SharedPreloadedResources,
 };
 use crate::filemanager_thread::FileManager;
-use crate::http_loader::{HttpState, determine_requests_referrer, http_fetch, set_default_accept};
+use crate::http_loader::{
+    HttpState, determine_requests_referrer, http_fetch, logged_address, set_default_accept,
+};
 use crate::protocols::{ProtocolRegistry, is_url_potentially_trustworthy};
 use crate::request_interceptor::RequestInterceptor;
 use crate::subresource_integrity::is_response_integrity_valid;
@@ -190,6 +192,16 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
         ResourceAttribute::StartTime(ResourceTimeValue::FetchStart),
     ]);
 
+    // local patch: kept for the page's own request for this file.
+    if target.is_prefetch() {
+        let mut prefetched = context.state.prefetched.lock();
+        // (What no page came for, of pages long gone.)
+        if prefetched.len() >= 1000 {
+            prefetched.clear();
+        }
+        prefetched.insert((request.pipeline_id, request.url()), timing_info.clone());
+    }
+
     // Step 8. Let fetchParams be a new fetch params whose request is request,
     // timing info is timingInfo,
     // process request body chunk length is processRequestBodyChunkLength,
@@ -253,7 +265,26 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
 
     // Step 12. If request’s header list does not contain `Accept-Language`, then user agents should
     // append (`Accept-Language, an appropriate header value) to request’s header list.
-    set_default_accept_language(&mut request.headers);
+    // local patch: the language, then its base for sites
+    // without that country's variant ("en-GB,en;q=0.5"); Servo sent the language alone.
+    // Navigations come with Servo's value already set (script's navigation.rs): replace it too.
+    let servo_default = &net_traits::get_current_locale().1;
+    if request
+        .headers
+        .get(http::header::ACCEPT_LANGUAGE)
+        .is_none_or(|value| value == servo_default)
+    {
+        set_default_accept_language(&mut request.headers);
+        let locale = net_traits::get_current_locale().0.as_str();
+        let value = match locale.split_once('-') {
+            _ if matches!(locale, "" | "C" | "POSIX") => "en-US,en;q=0.5".to_owned(),
+            Some((base, _)) if !base.is_empty() => format!("{locale},{base};q=0.5"),
+            _ => locale.to_owned(),
+        };
+        if let Ok(value) = http::HeaderValue::from_str(&value) {
+            request.headers.insert(http::header::ACCEPT_LANGUAGE, value);
+        }
+    }
 
     // Step 15. If request’s internal priority is null, then use request’s priority, initiator,
     // destination, and render-blocking in an implementation-defined manner to set request’s
@@ -284,6 +315,17 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
 
     // Step 17: Run main fetch given fetchParams.
     let response = main_fetch(&mut fetch_params, false, target, &mut None, context).await;
+
+    // local patch: the failed ones, next to `log_exchange`'s answered ones.
+    if let Some(error) = response.get_network_error() &&
+        let Some(address) = logged_address(&fetch_params.request.current_url())
+    {
+        debug!(
+            target: "browser::net",
+            "{} {address} -> failed: {error:?}",
+            fetch_params.request.method,
+        );
+    }
 
     if transfers_request_body_stream_to_later_manual_redirect(&fetch_params.request, &response) {
         request_body_stream_closer.disarm();
@@ -702,6 +744,62 @@ pub async fn main_fetch(
         response = response.to_filtered(response_type);
     }
 
+    // local patch: a file that the parser asked for ahead came from the network for this
+    // page, though it finds it in the cache: its times and bytes are those of that request.
+    let mut ahead = false;
+    if !target.is_prefetch() {
+        let key = (request.pipeline_id, request.url());
+        let timing = context.state.prefetched.lock().remove(&key);
+        // (Not when it did not wait for that one, and asked the network itself.)
+        let timing = timing.filter(|_| {
+            !matches!(response.actual_response().cache_state, CacheState::None)
+        });
+        if let Some(timing) = timing {
+            response.resource_timing = timing.clone();
+            if let Some(internal) = response.internal_response.as_mut() {
+                internal.resource_timing = timing.clone();
+            }
+            fetch_params.timing_info = timing;
+            ahead = true;
+        }
+    }
+
+    // local patch: what the page may know of the response, for its
+    // PerformanceResourceTiming.
+    {
+        // What did not come from the network is here already.
+        // (Read before the timing is locked: the first bytes of a body, as they come, lock the
+        // body and then the timing. The other way round the two waited for each other for good,
+        // and the page for its file.)
+        let whole = match *response.actual_response().body.lock() {
+            ResponseBody::Done(ref body) => Some(body.len() as u64),
+            _ => None,
+        };
+        let mut timing = fetch_params.timing_info.inner();
+        timing.response_status = response.status.raw_code();
+        timing.content_type = response
+            .headers
+            .typed_get::<ContentType>()
+            .map(|kind| Mime::from(kind).essence_str().to_owned())
+            .unwrap_or_default();
+        // local patch.
+        // (Of a file asked for ahead, what that request said.)
+        if !ahead {
+            timing.cached = !matches!(response.actual_response().cache_state, CacheState::None);
+        }
+        timing.server_timing = response
+            .actual_response()
+            .headers
+            .get_all("server-timing")
+            .iter()
+            .map(|value| value.as_bytes().iter().map(|byte| char::from(*byte)).collect())
+            .collect();
+        if let Some(size) = whole.filter(|_| timing.next_hop_protocol.is_empty()) {
+            timing.encoded_body_size = size;
+            timing.decoded_body_size = size;
+        }
+    }
+
     let internal_error = {
         // Tests for steps 17 and 18, before step 15 for borrowing concerns.
         let response_is_network_error = response.is_network_error();
@@ -890,7 +988,7 @@ pub async fn main_fetch(
     context
         .state
         .http_cache
-        .update_awaiting_consumers(request, &response)
+        .update_awaiting_consumers(request)
         .await;
 
     // Steps 25-27.

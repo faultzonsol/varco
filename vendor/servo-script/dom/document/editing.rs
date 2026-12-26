@@ -17,6 +17,7 @@ use keyboard_types::{
 use layout_api::{QueryMsg, SegmentGranularity};
 use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
 use script_bindings::codegen::GenericBindings::EventBinding::EventMethods;
+use script_bindings::codegen::GenericBindings::RangeBinding::RangeMethods;
 use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethods;
 use script_bindings::codegen::GenericBindings::UIEventBinding::UIEventMethods as _;
 use script_bindings::dom::UnrootedDom;
@@ -26,8 +27,9 @@ use script_bindings::str::DOMString;
 use servo_base::generic_channel::GenericCallback;
 
 use crate::dom::clipboardevent::ClipboardEventType;
+use crate::dom::document::caret::Unit;
 use crate::dom::event::{EventBubbles, EventCancelable};
-use crate::dom::execcommand::execcommands::DocumentExecCommandSupport;
+use crate::dom::execcommand::execcommands::{DocumentExecCommandSupport, Edit};
 use crate::dom::inputevent::HitTestResult;
 use crate::dom::selection_range::{RootedSelectionBoundary, SelectionRange};
 use crate::dom::text_control::TextControlElement;
@@ -156,9 +158,34 @@ impl Document {
                     // This is how `true` is returned from this function.
                     event.mark_as_handled();
                 },
+                // local patch: in an editable element the command takes the text away and
+                // tells of it; upstream neither cut there nor pasted.
+                ClipboardEventType::Cut if let EditingContext::Document(document) = editing_context => {
+                    let is_enabled = editing_context.takes_text(cx);
+                    if let Some(selection) = editing_context.selection_content(cx).filter(|_| is_enabled) {
+                        let command = DOMString::from_static("delete");
+                        if !document.exec_command_as(cx, command, DOMString::new(), Edit::Cut) {
+                            return InputEventResult::empty();
+                        }
+                        self.send_to_embedder(EmbedderMsg::SetClipboardText(self.webview_id(), selection));
+                        self.fire_clipboard_event(cx, &event_target, ClipboardEventType::Change);
+                        event.mark_as_handled();
+                    }
+                },
+                ClipboardEventType::Paste if let EditingContext::Document(document) = editing_context => {
+                    if editing_context.takes_text(cx) &&
+                        let Some(text) = clipboard_event.text_content()
+                    {
+                        let command = DOMString::from_static("inserttext");
+                        if !document.exec_command_as(cx, command, DOMString::from(text), Edit::Paste) {
+                            return InputEventResult::empty();
+                        }
+                        event.mark_as_handled();
+                    }
+                },
                 ClipboardEventType::Cut => {
                     if let Some(selection) = editing_context.selection_content(cx) &&
-                        editing_context.cutting_enabled()
+                        editing_context.cutting_enabled(cx)
                     {
                         let canceled = editing_context.fire_cut_beforeinput_event(cx);
                         if canceled {
@@ -193,7 +220,7 @@ impl Document {
                 },
                 ClipboardEventType::Paste => {
                     if editing_context.has_selection_or_cursor() &&
-                        editing_context.pasting_enabled() &&
+                        editing_context.takes_text(cx) &&
                         let Some(text_content) = clipboard_event.text_content()
                     {
                         let canceled =
@@ -345,27 +372,19 @@ impl Document {
     fn write_content_to_the_clipboard(&self, drag_data_store: &DragDataStore) {
         // Step 1
         if drag_data_store.list_len() > 0 {
-            // Step 1.1 Clear the clipboard.
-            self.send_to_embedder(EmbedderMsg::ClearClipboard(self.webview_id()));
-            // Step 1.2
-            for item in drag_data_store.iter_item_list() {
-                match item {
-                    Kind::Text { data, .. } => {
-                        // Step 1.2.1.1 Ensure encoding is correct per OS and locale conventions
-                        // Step 1.2.1.2 Normalize line endings according to platform conventions
-                        // Step 1.2.1.3
-                        self.send_to_embedder(EmbedderMsg::SetClipboardText(
-                            self.webview_id(),
-                            data.to_string(),
-                        ));
-                    },
-                    Kind::File { .. } => {
-                        // Step 1.2.2 If data is of a type listed in the mandatory data types list, then
-                        // Step 1.2.2.1 Place part on clipboard with the appropriate OS clipboard format description
-                        // Step 1.2.3 Else this is left to the implementation
-                    },
-                }
-            }
+            // local patch: of what the page put there, the text: upstream wrote each item
+            // over the one before, and an editor's HTML took the text's place. The text replaces
+            // what is in the clipboard; emptying it first (step 1.1) could come after it on X11,
+            // where a program hears later that it no longer owns what it had copied.
+            let text = drag_data_store.iter_item_list().find_map(|item| match item {
+                Kind::Text { data, type_ } if type_.str() == "text/plain" => Some(data.to_string()),
+                _ => None,
+            });
+            self.send_to_embedder(match text {
+                // Step 1.2
+                Some(text) => EmbedderMsg::SetClipboardText(self.webview_id(), text),
+                None => EmbedderMsg::ClearClipboard(self.webview_id()),
+            });
         } else {
             // Step 2.1
             if drag_data_store.clear_was_called {
@@ -394,10 +413,25 @@ impl Document {
         // This function does not do any checks for whether or not we are actually inside an
         // editing host, since those checks are performed by exec_command_for_command_id either way.
         let (command, argument) = match editing_action {
-            // TODO: composition should be supported once editing hosts have selection support
-            EditingAction::MoveCursor(..) |
-            EditingAction::StartComposition |
-            EditingAction::EndComposition(..) => return false,
+            // local patch: the arrows, in an editable element.
+            EditingAction::MoveCursor(direction, motion, modify) => {
+                return self.move_caret(cx, *direction, *motion, *modify == ModifySelection::Yes);
+            },
+            EditingAction::StartComposition => return false,
+            // local patch: what is being composed is selected, as in a field.
+            EditingAction::EndComposition(..) => {
+                return self
+                    .selection()
+                    .is_some_and(|selection| selection.CollapseToEnd(cx).is_ok());
+            },
+            EditingAction::InsertCompositionText(text) => {
+                return self.exec_command_as(
+                    cx,
+                    DOMString::from_static("inserttext"),
+                    DOMString::from(text.as_str()),
+                    Edit::Composing,
+                );
+            },
             EditingAction::SelectAll | EditingAction::Clipboard(_) => {
                 unreachable!("Should have been handled before this point.")
             },
@@ -407,6 +441,16 @@ impl Document {
                 // > pressing Shift-Enter or Option-Enter while the cursor is in an editable
                 // > node, the user agent must call execCommand("insertlinebreak") on the
                 // > relevant document.
+                (DOMString::from_static("insertlinebreak"), DOMString::new())
+            },
+            // local patch: text alone has lines and no blocks.
+            EditingAction::InsertParagraph
+                if self
+                    .selection()
+                    .and_then(|selection| selection.GetFocusNode(cx))
+                    .and_then(|node| node.editing_host_of())
+                    .is_some_and(|host| host.is_in_plaintext_only_state()) =>
+            {
                 (DOMString::from_static("insertlinebreak"), DOMString::new())
             },
             EditingAction::InsertParagraph => {
@@ -420,8 +464,9 @@ impl Document {
             // > editing host, such as by pressing the Backspace key while the cursor is in an
             // > editable node, the user agent must call execCommand("delete") on the relevant
             // > document.
-            //
-            // TODO: Handle other types of motions here.
+            EditingAction::Backspace(EditingMotion::Word) => {
+                return self.delete_word(cx, EditingDirection::Backward);
+            },
             EditingAction::Backspace(..) => (DOMString::from_static("delete"), DOMString::new()),
             // > When the user instructs the user agent to delete the next character inside an
             // > editing host, such as by pressing the Delete key while the cursor is in an
@@ -434,14 +479,64 @@ impl Document {
             // > with value equal to the text the user provided. If the user inserts multiple
             // > characters at once or in quick succession, this specification does not define
             // > whether it is treated as one insertion or several consecutive insertions.
-            // TODO: composition should be supported once editing hosts have selection support
-            EditingAction::InsertText(text) | EditingAction::InsertCompositionText(text) => (
+            EditingAction::InsertText(text) => (
                 DOMString::from_static("inserttext"),
                 DOMString::from(text.as_str()),
             ),
         };
 
         self.exec_command_for_command_id(cx, command, argument)
+    }
+
+    /// local patch. `false`: there is none, or the page did not want it.
+    fn delete_word(&self, cx: &mut JSContext, direction: EditingDirection) -> bool {
+        let command = match direction {
+            EditingDirection::Backward => DOMString::from_static("delete"),
+            EditingDirection::Forward => DOMString::from_static("forwarddelete"),
+        };
+        self.exec_command_as(cx, command, DOMString::new(), Edit::Word)
+    }
+
+    /// `false`: nothing to move, the key is for the page.
+    fn move_caret(
+        &self,
+        cx: &mut JSContext,
+        direction: EditingDirection,
+        motion: EditingMotion,
+        extend: bool,
+    ) -> bool {
+        let unit = match motion {
+            EditingMotion::Character | EditingMotion::Grapheme => Unit::Character,
+            EditingMotion::Word => Unit::Word,
+            EditingMotion::Line => Unit::Line,
+            EditingMotion::LineStartOrEnd => Unit::LineBoundary,
+            EditingMotion::DocumentStartOrEnd => Unit::DocumentBoundary,
+            EditingMotion::Page => return false,
+        };
+        let Some(selection) = self.selection() else {
+            return false;
+        };
+        if selection
+            .GetFocusNode(cx)
+            .and_then(|node| node.editing_host_of())
+            .is_none()
+        {
+            return false;
+        }
+        let mut forward = direction == EditingDirection::Forward;
+        if matches!(unit, Unit::Character | Unit::Word) && selection.is_right_to_left(cx) {
+            forward = !forward;
+        }
+        if !extend && unit == Unit::Character && !selection.IsCollapsed(cx) {
+            let _ = if forward {
+                selection.CollapseToEnd(cx)
+            } else {
+                selection.CollapseToStart(cx)
+            };
+        } else {
+            selection.move_focus(cx, extend, forward, unit);
+        }
+        true
     }
 
     fn handle_mousedown_event(
@@ -558,7 +653,9 @@ impl TryFrom<&Node> for EditingContext {
             ));
         }
         if let Some(input) = node.downcast::<HTMLInputElement>() &&
-            input.is_textual_or_password()
+            input.is_textual_or_password() &&
+            // local patch: made of parts, with keys of their own.
+            !input.is_date_or_time()
         {
             return Ok(EditingContext::TextControl(
                 TextControlElementEditingContext::Input(DomRoot::from_ref(input)),
@@ -635,6 +732,24 @@ impl EditingContext {
         }
     }
 
+    /// local patch: whether what is typed goes in here.
+    pub(crate) fn takes_text(&self, cx: &mut JSContext) -> bool {
+        match self {
+            EditingContext::TextControl(element) => {
+                !element.text_control_element().is_read_only_or_disabled()
+            },
+            EditingContext::Document(document) => document
+                .selection()
+                .and_then(|selection| selection.active_range(cx))
+                .is_some_and(|range| {
+                    range
+                        .CommonAncestorContainer()
+                        .editing_host_of()
+                        .is_some()
+                }),
+        }
+    }
+
     pub(crate) fn copying_enabled(&self) -> bool {
         match self {
             EditingContext::TextControl(element) => {
@@ -644,20 +759,18 @@ impl EditingContext {
         }
     }
 
-    pub(crate) fn cutting_enabled(&self) -> bool {
-        // `pasting_enabled` ensures that the editable content can be modified, which is necessary
-        // for cutting text.
-        self.copying_enabled() && self.pasting_enabled()
+    pub(crate) fn cutting_enabled(&self, cx: &mut JSContext) -> bool {
+        self.copying_enabled() && self.takes_text(cx)
     }
 
-    pub(crate) fn pasting_enabled(&self) -> bool {
+    /// local patch: Ctrl+Delete, which `EditingAction` has no way to say.
+    pub(crate) fn delete_word_after(&self, cx: &mut JSContext) -> bool {
         match self {
             EditingContext::TextControl(element) => {
-                !element.text_control_element().is_read_only_or_disabled()
+                element.text_control_element().delete_word_after(cx)
             },
-            EditingContext::Document(..) => {
-                // TODO(mrobinson): Add support for integration with contenteditable.
-                false
+            EditingContext::Document(document) => {
+                document.delete_word(cx, EditingDirection::Forward)
             },
         }
     }
@@ -669,9 +782,7 @@ impl EditingContext {
                     .text_control_element()
                     .remove_the_contents_of_the_selection(cx);
             },
-            EditingContext::Document(..) => {
-                // TODO(mrobinson): Add support for integration with contenteditable.
-            },
+            EditingContext::Document(..) => {},
         }
     }
 
@@ -713,9 +824,7 @@ impl EditingContext {
                     .text_control_element()
                     .insert_content(cx, text_content);
             },
-            EditingContext::Document(..) => {
-                // TODO(mrobinson): Add support for integration with contenteditable.
-            },
+            EditingContext::Document(..) => {},
         }
     }
 
@@ -733,14 +842,24 @@ impl EditingContext {
 
     pub(crate) fn select_all(&self, cx: &mut JSContext) {
         match self {
-            EditingContext::TextControl(element) => element.text_control_element().select_all(),
+            EditingContext::TextControl(element) => {
+                let control = element.text_control_element();
+                control.select_all();
+                // local patch: <https://html.spec.whatwg.org/multipage/#event-select>
+                if control.has_uncollapsed_selection() {
+                    control.queue_select_event();
+                }
+            },
             EditingContext::Document(document) => {
                 let Some(selection) = document.GetSelection(cx) else {
                     return;
                 };
-                if let Some(node) = document
-                    .GetBody()
-                    .map(DomRoot::upcast::<Node>)
+                // local patch: in an editable element, what is in it: with the whole page
+                // selected nothing could be typed, cut or pasted over it.
+                if let Some(node) = selection
+                    .GetFocusNode(cx)
+                    .and_then(|node| node.editing_host_of())
+                    .or_else(|| document.GetBody().map(DomRoot::upcast::<Node>))
                     .or_else(|| document.GetDocumentElement().map(DomRoot::upcast::<Node>))
                 {
                     let _ = selection.SelectAllChildren(cx, &node);
@@ -801,9 +920,21 @@ impl EditingContext {
     }
 }
 
+/// local patch
+pub(crate) fn deletes_word_after(event: &KeyboardTypesEvent) -> bool {
+    !event.is_composing &&
+        event.state == KeyState::Down &&
+        event.key == Key::Named(NamedKey::Delete) &&
+        event.modifiers == ALT_OR_CONTROL
+}
+
 pub(crate) fn editing_action_from_keyboard_event(
     event: &KeyboardTypesEvent,
 ) -> Option<EditingAction> {
+    // local patch: the key of a composition writes by way of it.
+    if event.is_composing {
+        return None;
+    }
     let mut modifiers = event.modifiers;
     if let Some(action) = ShortcutMatcher::new(event.state, event.key.clone(), modifiers)
         .shortcut(CMD_OR_CONTROL, 'A', || Some(EditingAction::SelectAll))

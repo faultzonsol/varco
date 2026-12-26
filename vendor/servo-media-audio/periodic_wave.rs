@@ -80,7 +80,8 @@ impl Wavetable {
         // Represents the fraction of partials we keep. Essentially, each octave higher halves the
         // number of partials
         let fraction_to_keep = (-cents_threshold / 1200.0).exp2();
-        (fraction_to_keep * self.max_number_of_partials() as f64) as usize
+        // local patch: the note itself is always there, being below Nyquist.
+        ((fraction_to_keep * self.max_number_of_partials() as f64) as usize).max(1)
     }
 
     // Approximate the band limited wave by calculating an inverse FFT
@@ -107,7 +108,11 @@ impl Wavetable {
         let input_length = self.size / 2 + 1;
         let mut complex_input = vec![Complex32::ZERO; input_length];
 
-        for (i, (a, b)) in zip(real, imag).take(num_partials).enumerate() {
+        // local patch: the first coefficient is the constant term, not a partial, and
+        // counted as one: the highest partial was lost, for high notes the note itself. (The last
+        // bin holds no sine, and the FFT refuses one.)
+        let count = (num_partials + 1).min(input_length - 1);
+        for (i, (a, b)) in zip(real, imag).take(count).enumerate() {
             complex_input[i] = Complex32::new(*a, -(*b));
         }
 
@@ -146,11 +151,16 @@ impl Wavetable {
         );
         let normalization_factor = if normalize {
             // Calculate the normalization factor if necessary
-            self.normalization_factor.unwrap_or_else(|| {
-                wave.iter()
+            // local patch: once, from the whole waveform, or a note would be louder
+            // the higher it is. <https://webaudio.github.io/web-audio-api/#waveform-normalization>
+            let factor = self.normalization_factor.unwrap_or_else(|| {
+                self.calculate_unnormalized_wave(real, imag, 0., sample_rate, self.max_number_of_partials())
+                    .iter()
                     .map(|x| (*x as f64).abs())
                     .fold(0.0, |acc, f| f.max(acc))
-            })
+            });
+            self.normalization_factor = Some(factor);
+            factor
         } else {
             // If normalize is false, we still need to divide the IFFT output by 2.
             // The reason is that realfft takes the complex input as the positive frequencies and

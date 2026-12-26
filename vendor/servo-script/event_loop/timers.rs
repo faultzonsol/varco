@@ -544,6 +544,7 @@ impl OneshotTimers {
                     // (No additional delay applied.)
 
                     // Step 4.4 Perform completionSteps.
+                    let handle = timer.data.handle;
                     (completion)(cx, &self.global_scope);
 
                     // Step 4.5 Remove global's map of active timers[timerKey].
@@ -552,9 +553,10 @@ impl OneshotTimers {
                     {
                         let mut queues_mut = self.runsteps_queues.borrow_mut();
                         if let Some(q) = queues_mut.get_mut(&ordering_id_owned) {
-                            if !q.is_empty() {
-                                q.remove(0);
-                            }
+                            // local patch: this one, where upstream took out the first:
+                            // a shorter wait that began in the steps above is before it, and
+                            // its turn never came.
+                            q.retain(|entry| entry.handle != handle);
                             if q.is_empty() {
                                 queues_mut.remove(&ordering_id_owned);
                             }

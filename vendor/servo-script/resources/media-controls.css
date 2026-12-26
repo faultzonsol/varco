@@ -158,12 +158,6 @@
   background-color: #00b6f0;
 }
 
-.scrubber,
-.volumeLevel {
-/* Leave space for the thumb overhanging the sides of the slider. */
-  margin-inline: calc(var(--thumb-size) / 2);
-}
-
 /* The scrubber paints nothing itself: the two <progress> elements below it
  * show buffered/played ranges, the range input only provides the thumb. */
 .scrubber::slider-track,
@@ -180,7 +174,7 @@
   border: none;
   border-radius: 50%;
   background-color: currentColor; /* take from color:inherit */
-  margin-inline-start: calc(var(--thumb-size) / -2);
+  box-shadow: none;
 }
 
 .scrubber:hover::slider-thumb,
@@ -194,10 +188,11 @@
 }
 
 /* ── Volume slider ── */
+/* local patch: the thumb stays inside the slider. */
 .volumeLevel {
-  width: 48px;
+  width: calc(48px + var(--thumb-size));
   flex: none;
-  margin-block: 0;
+  margin: 0;
   /* Override the UA input defaults. To fit different video sizes. */
   min-height: 0;
   min-width: 0;
