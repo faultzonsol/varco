@@ -87,6 +87,16 @@ pub struct PageView {
     failure: Option<Failure>,
     /// The addresses that failed: gone back to, they are tried again.
     failed: HashSet<String>,
+    /// The address of the page that is there: `url` may be of one still to come.
+    arrived: String,
+    /// Another site's page came, and its picture has not yet.
+    awaited: Option<Instant>,
+    /// When the last other site's page came.
+    arrived_at: Option<Instant>,
+    /// What is shown is of the site before: not drawn any more.
+    covered: bool,
+    /// How many times the person did something in the page.
+    acts: u64,
     /// Back or Forward was asked, and the page is not there yet.
     moving: bool,
     pub(crate) can_back: bool,
@@ -191,6 +201,11 @@ impl PageView {
             loading: true,
             failure: None,
             failed: HashSet::new(),
+            arrived: String::new(),
+            awaited: None,
+            arrived_at: None,
+            covered: false,
+            acts: 0,
             moving: false,
             can_back: false,
             can_forward: false,
@@ -266,7 +281,7 @@ impl PageView {
 
     /// It came over a connection nobody else can read.
     pub fn is_secure(&self) -> bool {
-        self.secure
+        self.secure && self.url == self.arrived
     }
 
     pub fn is_audible(&self) -> bool {
@@ -300,6 +315,7 @@ impl PageView {
         self.loading = true;
         self.failure = None;
         self.moving = false;
+        self.acts += 1;
         if self.opened {
             self.send(Command::Navigate { tab: self.tab, url: self.target.clone() }, cx);
         } else {
@@ -334,6 +350,7 @@ impl PageView {
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         self.send(Command::Stop { tab: self.tab }, cx);
         self.loading = false;
+        self.stay();
         self.changed(cx);
     }
 
@@ -392,6 +409,11 @@ impl PageView {
         self.loading = true;
         self.send(Command::CertificateDone { tab: self.tab, proceed: true }, cx);
         self.changed(cx);
+    }
+
+    /// How many times the person did something in the page, for what one may do only when asked.
+    pub fn acts(&self) -> u64 {
+        self.acts
     }
 
     /// It was on screen at least once.
@@ -505,12 +527,49 @@ impl PageView {
         .detach();
     }
 
+    /// The picture of the site before is not left under the address of this one, however slow
+    /// it is: a page could send the person to a bank and stay on screen as if it were the bank.
+    fn uncover_soon(&mut self, cx: &mut Context<Self>) {
+        let since = Instant::now();
+        (self.awaited, self.arrived_at) = (Some(since), Some(since));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(BLANK_WAIT).await;
+            let _ = this.update(cx, |this, cx| {
+                // The last picture of the site before may have come after the address.
+                let late = this.blank.is_some() && this.arrived_at == Some(since);
+                if this.awaited != Some(since) && !late {
+                    return;
+                }
+                match this.blank.take() {
+                    Some((_, page)) => this.show_page(page, cx),
+                    // Kept: the engine sends only what changes of it.
+                    None => {
+                        this.covered = true;
+                        this.background = rgb(0xffffff);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The page does not change after all: the address is its own again.
+    pub(crate) fn stay(&mut self) {
+        if !self.arrived.is_empty() && self.url != self.arrived {
+            self.url = self.arrived.clone();
+            self.loading = false;
+        }
+    }
+
     fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.background = page.edge_color();
         if let Some(old) = &self.frame {
             self.retired.extend(old.gone(&page));
         }
         self.frame = Some(page);
+        self.covered = false;
+        self.awaited = None;
         self.unshown = true;
         cx.notify();
     }
@@ -541,6 +600,10 @@ impl PageView {
     pub(crate) fn on_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             Event::Url { url, .. } => {
+                if self.frame.is_some() && site(&url) != site(&self.arrived) {
+                    self.uncover_soon(cx);
+                }
+                self.arrived = url.clone();
                 self.url = url;
                 self.hover = None;
                 // A page that was there comes back as it was, and says nothing of a load.
@@ -574,6 +637,9 @@ impl PageView {
                     self.drop_asks(window, cx);
                 }
                 if !self.loading {
+                    if self.failure.is_none() {
+                        self.stay();
+                    }
                     if self.failure.is_none() && !self.moving {
                         self.failed.remove(&self.url);
                     }
@@ -612,13 +678,18 @@ impl PageView {
             }
             Event::OpenTab { url, sandbox, background, .. } => cx.emit(PageEvent::OpenTab { url, sandbox, background }),
             Event::File { url, mime, back, .. } => {
+                self.stay();
                 self.moving = back;
                 cx.emit(PageEvent::File { url, mime })
             }
             Event::Found { current, total, .. } => cx.emit(PageEvent::Found { current, total }),
             Event::NoPlayer { .. } => cx.emit(PageEvent::NoPlayer),
             Event::Fullscreen { on, .. } => cx.emit(PageEvent::Fullscreen(on)),
-            Event::Download { id, url, name, mime, size, .. } => cx.emit(PageEvent::Download { id, url, name, mime, size }),
+            Event::Download { id, url, name, mime, size, .. } => {
+                self.stay();
+                self.changed(cx);
+                cx.emit(PageEvent::Download { id, url, name, mime, size })
+            }
             Event::Permission { id, origin, kind, .. } => cx.emit(PageEvent::Permission { id, origin, kind }),
             Event::Dialog { id, kind, message, origin, .. } => self.ask(Ask::Dialog { id, kind, message, origin }, window, cx),
             Event::SignIn { id, host, realm, proxy, .. } => self.ask(Ask::SignIn { id, host, realm, proxy }, window, cx),
@@ -660,6 +731,7 @@ impl PageView {
     fn fail(&mut self, failure: Failure, cx: &mut Context<Self>) {
         if let Failure::Load { url, .. } | Failure::Certificate { url, .. } = &failure {
             self.failed.insert(url.clone());
+            (self.url, self.arrived) = (url.clone(), url.clone());
         }
         self.failure = Some(failure);
         self.loading = false;
@@ -703,6 +775,7 @@ impl PageView {
         let Some(button) = web_button(event.button) else { return };
         self.focus.focus(window, cx);
         self.dragging = Some(button);
+        self.acts += 1;
         self.mouse(MouseAction::Down, button, event.position, cx);
         cx.stop_propagation();
     }
@@ -733,6 +806,7 @@ impl PageView {
         if !self.opened {
             return;
         }
+        self.acts += 1;
         let stroke = &event.keystroke;
         let mods = &stroke.modifiers;
         // What the page has open takes the keys first.
@@ -821,7 +895,7 @@ impl PageView {
 
 impl Render for PageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let frame = self.frame.clone();
+        let frame = self.frame.clone().filter(|_| !self.covered);
         let theme = cx.theme();
         let dark = theme.is_dark();
         // Before the page has a picture: the window's own colour, not a white flash.
@@ -986,6 +1060,20 @@ fn corners_of(piece: Bounds<Pixels>, page: Bounds<Pixels>, corners: Corners<Pixe
     }
 }
 
+/// Scheme, host and port.
+fn site(url: &str) -> &str {
+    let from = url.find("://").map_or(0, |at| at + 3);
+    url[from..].find(['/', '?', '#']).map_or(url, |end| &url[..from + end])
+}
+
+/// A site's name in at most `most` characters: its end says whose it is, and is never cut.
+pub fn name_end(name: &str, most: usize) -> String {
+    match name.chars().count() {
+        n if n > most => std::iter::once('…').chain(name.chars().skip(n + 1 - most)).collect(),
+        _ => name.to_owned(),
+    }
+}
+
 fn image(width: u32, height: u32, mut rgba: Vec<u8>) -> Option<Arc<RenderImage>> {
     rgba.chunks_exact_mut(4).for_each(|px| px.swap(0, 2));
     let buffer = image::RgbaImage::from_raw(width, height, rgba)?;
@@ -1041,3 +1129,16 @@ fn cursor_style(css: &str) -> CursorStyle {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::{name_end, site};
+
+    #[test]
+    fn whose_site_it_is() {
+        assert_eq!(name_end("bank.com", 10), "bank.com");
+        assert_eq!(name_end("bank.com.long.evil.com", 10), "….evil.com");
+        assert_eq!(site("https://bank.com:8080/a?b"), "https://bank.com:8080");
+        assert_eq!(site("https://bank.com?a://b"), "https://bank.com");
+        assert_ne!(site("http://bank.com/"), site("https://bank.com/"));
+    }
+}

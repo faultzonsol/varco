@@ -15,12 +15,15 @@ use varco_view::api::{AskId, Command, DownloadState, PermissionKind, TabId};
 use varco_view::{PageEvent, PageView};
 
 use crate::actions::*;
-use crate::store::{Appearance, Download, Saved, Session, free_name, store};
+use crate::store::{Appearance, Download, ONCE_IN, Saved, Session, free_name, store};
 use crate::suggest::{Suggestion, complete, suggest};
 use crate::theme::{self, Palette};
 use crate::{address, brand};
 
 pub const ADDRESS_HINT: &str = "Search or enter address";
+/// The longest address the history keeps, and how many addresses one page may add to it.
+const ADDRESS_MOST: usize = 8192;
+const RECORDS_MOST: usize = 200;
 
 /// The permissions a site may be given. The others are refused without a question: in the engine
 /// the camera and the microphone are not real yet, nothing says where one is, and a notification
@@ -103,6 +106,13 @@ pub struct Tab {
     opened: bool,
     /// The address last written in the history.
     recorded: String,
+    /// When, whether another is due, and how many this page has written.
+    recorded_at: Option<Instant>,
+    record_due: bool,
+    records: usize,
+    /// What the person had done in the page ([`PageView::acts`]) at its last download, and at the one refused.
+    downloaded: Option<u64>,
+    refused: Option<u64>,
     _page: Option<Subscription>,
 }
 
@@ -170,6 +180,11 @@ pub struct Shell {
     pub page_fullscreen: bool,
     /// A line over the page, and what takes it away after a while.
     notice: Option<(String, Task<()>)>,
+    /// When something with buttons came over the page by the page's doing: a click meant for the page
+    /// is not one for it.
+    pub popped: Instant,
+    /// The person is asked where to keep a file they did not ask for.
+    asking_where: bool,
     /// The window has the keys only because the page is not there.
     took_keys: bool,
     /// What is about to be deleted, once the person says so.
@@ -243,6 +258,8 @@ impl Shell {
             field: Rc::default(),
             page_fullscreen: false,
             notice: None,
+            popped: Instant::now(),
+            asking_where: false,
             took_keys: false,
             clearing: None,
             details: None,
@@ -290,6 +307,11 @@ impl Shell {
             asks: VecDeque::new(),
             opened: false,
             recorded: String::new(),
+            recorded_at: None,
+            record_due: false,
+            records: 0,
+            downloaded: None,
+            refused: None,
             _page: None,
         };
         let at = at.min(self.tabs.len());
@@ -526,9 +548,9 @@ impl Shell {
             size: Some((size.width.into(), size.height.into())),
             maximized: matches!(bounds, WindowBounds::Maximized(_)),
         };
-        store(cx).update(cx, |store, _| {
+        store(cx).update(cx, |store, cx| {
             store.windows.put(number, session);
-            store.save_windows();
+            store.save_windows_soon(cx);
         });
     }
 
@@ -567,7 +589,7 @@ impl Shell {
                 self.notice = None;
                 if on {
                     // Who has the screen could draw a browser on it.
-                    let site = address::host(page.read(cx).url());
+                    let site = varco_view::name_end(&address::host(page.read(cx).url()), 60);
                     self.notify(format!("{} is full screen. Press Esc to leave.", if site.is_empty() { "This page" } else { &site }), cx);
                 }
                 if window.is_fullscreen() != on {
@@ -579,13 +601,23 @@ impl Shell {
                 Some(allow) => page.update(cx, |page, cx| page.permit(id, allow, cx)),
                 None => {
                     self.tabs[at].asks.push_back(Permission { id, origin, kind });
+                    self.popped = Instant::now();
                     if at == self.active {
                         self.leave_fullscreen(window, cx);
                     }
                 }
             },
             PageEvent::Download { id, url, name, .. } => {
-                self.download(page.read(cx).tab(), id, url, name, cx);
+                let acts = page.read(cx).acts();
+                let tab = &mut self.tabs[at];
+                // The second that nobody clicked for: a page could fill the folder.
+                let unasked = tab.downloaded.replace(acts) == Some(acts);
+                if unasked && (self.asking_where || tab.refused == Some(acts)) {
+                    page.update(cx, |page, cx| page.download_to(id, None, cx));
+                    return;
+                }
+                let from = unasked.then_some((tab.id, acts));
+                self.download(page.read(cx).tab(), id, url, name, from, cx);
                 // A tab opened for the file alone has nothing to show.
                 let several = self.tabs.len() > 1;
                 let tab = &mut self.tabs[at];
@@ -597,7 +629,8 @@ impl Shell {
                     self.panel = Some(Panel::Downloads);
                 }
             }
-            PageEvent::NoPlayer if at == self.active => self.notify("Videos and sounds need FFmpeg, which is not on this computer.".into(), cx),
+            // Who has the screen is said until its time is over.
+            PageEvent::NoPlayer if at == self.active && !(self.page_fullscreen && self.notice.is_some()) => self.notify("Videos and sounds need FFmpeg, which is not on this computer.".into(), cx),
             PageEvent::NoPlayer => {}
             // A file the engine can't show: kept, as any browser does.
             PageEvent::File { url, .. } => page.update(cx, |page, cx| {
@@ -641,10 +674,31 @@ impl Shell {
         }
         let web = url.starts_with("http://") || url.starts_with("https://");
         let tab = &mut self.tabs[at];
-        if !self.private && web && !loading && !failed && tab.recorded != url {
-            tab.recorded = url.clone();
-            let title = tab.title.clone();
-            store(cx).update(cx, |store, _| store.visited(&url, &title));
+        if loading {
+            tab.records = 0;
+        }
+        // A page can change its address without end: one in a while is kept, and not for ever.
+        let keeps = web && !loading && !failed && url.len() <= ADDRESS_MOST && tab.records < RECORDS_MOST;
+        if !self.private && keeps && tab.recorded != url {
+            if tab.recorded_at.is_none_or(|last| last.elapsed() >= ONCE_IN) {
+                tab.recorded = url.clone();
+                tab.recorded_at = Some(Instant::now());
+                tab.records += 1;
+                let title = tab.title.clone();
+                store(cx).update(cx, |store, _| store.visited(&url, &title));
+            } else if !std::mem::replace(&mut tab.record_due, true) {
+                let id = tab.id;
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(ONCE_IN).await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if let Some(at) = this.index(id) {
+                            this.tabs[at].record_due = false;
+                            this.page_changed(at, window, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
         }
         if at == self.active {
             // A question hangs from the bar: the bar comes back for it.
@@ -662,7 +716,8 @@ impl Shell {
         cx.notify();
     }
 
-    fn download(&mut self, tab: TabId, id: AskId, url: String, name: String, cx: &mut Context<Self>) {
+    /// `unasked`: the tab whose page began it by itself again, and what the person had done there.
+    fn download(&mut self, tab: TabId, id: AskId, url: String, name: String, unasked: Option<(u64, u64)>, cx: &mut Context<Self>) {
         let the_store = store(cx);
         let (dir, ask) = {
             let store = the_store.read(cx);
@@ -674,26 +729,36 @@ impl Shell {
             free_name(&dir, &name, |path| path.exists() || store.downloads.iter().any(|d| d.state == DownloadState::Running && d.path == path))
         };
         let begin = move |shell: &mut Shell, path: PathBuf, cx: &mut Context<Shell>| {
-            let download = Download { id, tab, url, path: path.clone(), received: 0, total: None, state: DownloadState::Running, since: Instant::now() };
+            let download = Download { id, tab, url, path: path.clone(), received: 0, total: None, state: DownloadState::Running, since: Instant::now(), changed: Instant::now() };
             store(cx).update(cx, |store, cx| {
                 store.downloads.insert(0, download);
                 cx.notify();
             });
             let _ = varco_view::send(Command::DownloadTo { tab, id, path: Some(path) }, cx);
             shell.panel = Some(Panel::Downloads);
+            shell.popped = Instant::now();
             cx.notify();
         };
-        if !ask {
+        if !ask && unasked.is_none() {
             return begin(self, path, cx);
         }
         let suggested = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        self.asking_where |= unasked.is_some();
         let asked = cx.prompt_for_new_path(&dir, suggested.as_deref());
         cx.spawn(async move |this, cx| {
             let path = asked.await.ok().and_then(Result::ok).flatten();
-            let _ = this.update(cx, |this, cx| match path {
-                Some(path) => begin(this, path, cx),
-                None => {
-                    let _ = varco_view::send(Command::DownloadTo { tab, id, path: None }, cx);
+            let _ = this.update(cx, |this, cx| {
+                if let Some((from, acts)) = unasked {
+                    this.asking_where = false;
+                    if let Some(at) = this.index(from).filter(|_| path.is_none()) {
+                        this.tabs[at].refused = Some(acts);
+                    }
+                }
+                match path {
+                    Some(path) => begin(this, path, cx),
+                    None => {
+                        let _ = varco_view::send(Command::DownloadTo { tab, id, path: None }, cx);
+                    }
                 }
             });
         })
@@ -702,6 +767,10 @@ impl Shell {
 
     /// The person's answer to the site's question, kept for the site unless `keep` is off.
     pub fn answer_permission(&mut self, allow: bool, keep: bool, cx: &mut Context<Self>) {
+        if allow && self.popped.elapsed() < ONCE_IN {
+            return;
+        }
+        self.popped = Instant::now();
         let at = self.active;
         let Some(ask) = self.tabs[at].asks.pop_front() else { return };
         if keep && !self.private {

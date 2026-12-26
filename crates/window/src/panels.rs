@@ -4,12 +4,12 @@
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use varco_view::{DownloadProgress, Failure};
+use varco_view::{DownloadProgress, Failure, name_end};
 use varco_view::api::{Command, DownloadState, PermissionKind};
 
 use crate::actions::*;
 use crate::shell::{Own, Panel, Shell};
-use crate::store::{Download, store};
+use crate::store::{Download, ONCE_IN, store};
 use crate::ui::{button, bytes, icon, left, menu_row, panel, rule, small};
 use crate::{address, theme::Palette};
 
@@ -21,6 +21,17 @@ pub fn permission_words(kind: &str) -> (&'static str, &'static str) {
         "Notifications" => ("bell", "show notifications"),
         _ => ("clipboard", "see your clipboard"),
     }
+}
+
+/// Whether opening the file shows it, and runs nothing: any other is shown in its folder, a page
+/// too, which could read the files beside it.
+fn only_shows(file: &std::path::Path) -> bool {
+    const KINDS: &[&str] = &[
+        "pdf", "txt", "md", "csv", "json", "epub", "docx", "xlsx", "pptx", "odt", "ods", "odp", "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp",
+        "tif", "tiff", "heic", "mp3", "m4a", "aac", "ogg", "opus", "flac", "wav", "mp4", "m4v", "webm", "mkv", "mov", "avi", "zip", "tar", "gz", "xz",
+        "bz2", "zst", "7z", "rar",
+    ];
+    file.extension().and_then(|kind| kind.to_str()).is_some_and(|kind| KINDS.contains(&kind.to_ascii_lowercase().as_str()))
 }
 
 impl Shell {
@@ -185,7 +196,7 @@ impl Shell {
         let download = &store.downloads[n];
         let Download { id, tab, url, path, received, total, state, .. } = download;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let site = address::host(url);
+        let site = name_end(&address::host(url), 40);
         let words = match state {
             DownloadState::Running => {
                 let mut words = match total.filter(|total| *total > 0) {
@@ -203,7 +214,9 @@ impl Shell {
         let running = *state == DownloadState::Running;
         let done = *state == DownloadState::Done;
         let part = total.filter(|total| *total > 0).map(|total| (*received as f32 / total as f32).min(1.0));
-        let (id, tab, file, folder) = (*id, *tab, path.clone(), path.clone());
+        let (id, tab, file, folder, changed) = (*id, *tab, path.clone(), path.clone(), download.changed);
+        // The page may have put the row under the pointer.
+        let meant = move |this: &Shell| this.popped.elapsed() >= ONCE_IN && changed.elapsed() >= ONCE_IN;
         let hover = p.hover;
         div()
             .id(("download", n))
@@ -238,11 +251,20 @@ impl Shell {
                 })))
             })
             .when(done, |el| {
-                el.child(small("d-show", "folder", "Show in folder", &p).on_click(cx.listener(move |_, _, _, cx| {
+                el.child(small("d-show", "folder", "Show in folder", &p).on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    cx.reveal_path(&folder);
+                    if meant(this) {
+                        cx.reveal_path(&folder);
+                    }
                 })))
-                .on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&file)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !meant(this) {
+                    } else if only_shows(&file) {
+                        cx.open_with_system(&file);
+                    } else {
+                        cx.reveal_path(&file);
+                    }
+                }))
             })
             .into_any_element()
     }
@@ -269,7 +291,7 @@ impl Shell {
             .w(px(340.0))
             .p(px(16.0))
             .gap(px(12.0))
-            .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).truncate().child(host))
+            .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).truncate().child(name_end(&host, 34)))
             .child(
                 div()
                     .flex()
@@ -316,7 +338,7 @@ impl Shell {
         let ask = self.tab().asks.front()?;
         let (name, words) = permission_words(&format!("{:?}", ask.kind));
         let only_now = matches!(ask.kind, PermissionKind::Camera | PermissionKind::Microphone | PermissionKind::Location);
-        let host = address::host(&ask.origin);
+        let host = name_end(&address::host(&ask.origin), 36);
         let card = panel(&p)
             .w(px(380.0))
             .p(px(16.0))
@@ -398,4 +420,14 @@ pub fn switch(id: impl Into<ElementId>, on: bool, p: &Palette) -> Stateful<Div> 
         .bg(if on { p.accent } else { p.faint.opacity(0.55) })
         .when(on, |el| el.justify_end())
         .child(div().size(px(16.0)).rounded(px(8.0)).bg(if on { p.on_accent } else { white() }))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn files_that_only_show() {
+        let shows = |name: &str| super::only_shows(std::path::Path::new(name));
+        assert!(shows("a.pdf") && shows("a.b.JPG"));
+        assert!(!shows("a.exe") && !shows("a.pdf.desktop") && !shows("a.html") && !shows("a.docm") && !shows("pdf"));
+    }
 }

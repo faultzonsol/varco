@@ -35,5 +35,5 @@ mod page;
 mod view;
 
 pub use host::{on_download, send, set_engine, Commands, DownloadProgress, Incomings};
-pub use view::{Failure, PageEvent, PageView};
+pub use view::{name_end, Failure, PageEvent, PageView};
 pub use varco_api as api;

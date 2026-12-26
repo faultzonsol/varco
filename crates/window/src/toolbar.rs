@@ -128,7 +128,10 @@ impl Shell {
                         if tab.url.is_empty() {
                             el.child(div().text_color(p.muted).child(ADDRESS_HINT))
                         } else {
-                            el.child(div().flex_none().text_color(p.text).child(site)).child(div().min_w_0().truncate().text_color(p.muted).child(rest))
+                            // The end of a site's name says whose it is: a long one is cut at its left.
+                            let site = varco_view::name_end(&site, ((self.field.get().size.width.as_f32() - 130.0) / 7.0).max(20.0) as usize);
+                            el.child(div().flex().min_w_0().justify_end().overflow_hidden().child(div().flex_none().text_color(p.text).child(site)))
+                                .child(div().flex_1().w_0().min_w_0().truncate().text_color(p.muted).child(rest))
                         }
                     })
                     .on_mouse_down(MouseButton::Left, open),
@@ -329,7 +332,10 @@ impl Shell {
                 .bg(p.over)
                 .text_size(px(12.0))
                 .text_color(p.muted)
-                .child(div().truncate().child(address::short(&link))),
+                .child(div().truncate().child({
+                    let (site, rest) = address::shown(&link);
+                    format!("{}{}", varco_view::name_end(&site, 48), rest.trim_end_matches('/'))
+                })),
         )
     }
 }

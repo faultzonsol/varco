@@ -94,6 +94,9 @@ impl PageView {
     pub(crate) fn answer_ask(&mut self, accept: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ask) = self.asks.pop_front() else { return };
         let (tab, text) = (self.tab, self.answer.read(cx).value().to_string());
+        if matches!(ask, Ask::Dialog { kind: DialogKind::Leave, .. }) && !accept {
+            self.stay();
+        }
         let command = match ask {
             Ask::Dialog { id, .. } => Command::DialogDone { tab, id, accept, text },
             Ask::SignIn { id, .. } => {
@@ -148,14 +151,15 @@ impl PageView {
                 .border_color(if focused { theme.primary } else { theme.input })
                 .child(Input::new(input).appearance(false))
         };
+        let end = |name: &str| crate::name_end(name, 36);
         let (title, message, yes, no): (String, String, &str, Option<&str>) = match ask {
             Ask::Dialog { kind, message, origin, .. } => match kind {
-                DialogKind::Alert => (format!("{origin} says"), message.clone(), "OK", None),
+                DialogKind::Alert => (format!("{} says", end(origin)), message.clone(), "OK", None),
                 DialogKind::Leave => ("Leave this page?".into(), "Changes you made may not be saved.".into(), "Leave", Some("Stay")),
-                DialogKind::Confirm | DialogKind::Prompt(_) => (format!("{origin} says"), message.clone(), "OK", Some("Cancel")),
+                DialogKind::Confirm | DialogKind::Prompt(_) => (format!("{} says", end(origin)), message.clone(), "OK", Some("Cancel")),
             },
             Ask::SignIn { host, realm, proxy, .. } => {
-                let title = if *proxy { format!("Sign in to the proxy {host}") } else { format!("Sign in to {host}") };
+                let title = if *proxy { format!("Sign in to the proxy {}", end(host)) } else { format!("Sign in to {}", end(host)) };
                 let words = if realm.is_empty() { String::new() } else { format!("Message from the site: “{realm}”") };
                 (title, words, "Sign in", Some("Cancel"))
             }

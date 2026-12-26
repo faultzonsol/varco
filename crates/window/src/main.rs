@@ -75,7 +75,10 @@ fn main() {
         })
         .detach();
         cx.on_app_quit(|cx| {
-            store(cx).update(cx, |store, _| store.quitting = true);
+            store(cx).update(cx, |store, _| {
+                store.save_windows_due();
+                store.quitting = true;
+            });
             async {}
         })
         .detach();

@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, Context, Entity, Global, RenderImage, WeakEntity};
 use serde::de::DeserializeOwned;
@@ -16,6 +16,9 @@ use varco_view::api::{AskId, DownloadState, PermissionKind, TabId};
 
 use crate::shell::Shell;
 use crate::{address, brand};
+
+/// How often what a page makes the browser do is done: written on the disk, or taken for a click.
+pub const ONCE_IN: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -134,6 +137,8 @@ pub struct Download {
     pub total: Option<u64>,
     pub state: DownloadState,
     pub since: Instant,
+    /// When it ended, or began: its row says something else from then on.
+    pub changed: Instant,
 }
 
 impl Download {
@@ -171,6 +176,8 @@ pub struct Store {
     pub windows: Windows,
     /// The browser is on its way out: the windows that close now are all to be found again.
     pub quitting: bool,
+    windows_due: bool,
+    icons_kept: HashMap<String, Instant>,
     /// The window used last, not a private one.
     pub front: Option<(WeakEntity<Shell>, AnyWindowHandle)>,
     icons: HashMap<String, Arc<RenderImage>>,
@@ -219,6 +226,8 @@ impl Store {
             downloads: Vec::new(),
             windows: Windows::default(),
             quitting: false,
+            windows_due: false,
+            icons_kept: HashMap::new(),
             front: None,
             icons: HashMap::new(),
             dir,
@@ -250,6 +259,25 @@ impl Store {
     /// The windows of the last time.
     pub fn load_windows(&self) -> Vec<Session> {
         read::<Sessions>(&self.dir.join("session.json")).windows
+    }
+
+    /// Soon, and once for many changes: a page can change its address without end.
+    pub fn save_windows_soon(&mut self, cx: &mut Context<Self>) {
+        if self.windows_due {
+            return;
+        }
+        self.windows_due = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ONCE_IN).await;
+            let _ = this.update(cx, |this, _| this.save_windows_due());
+        })
+        .detach();
+    }
+
+    pub fn save_windows_due(&mut self) {
+        if std::mem::take(&mut self.windows_due) {
+            self.save_windows();
+        }
     }
 
     pub fn save_windows(&self) {
@@ -400,7 +428,10 @@ impl Store {
             return;
         }
         let size = icon.size(0);
-        if let Some(bytes) = icon.as_bytes(0) {
+        // One that moves is written now and then.
+        let due = self.icons_kept.get(&host).is_none_or(|last| last.elapsed() > Duration::from_secs(60));
+        if let Some(bytes) = icon.as_bytes(0).filter(|_| due) {
+            self.icons_kept.insert(host.clone(), Instant::now());
             let mut rgba = bytes.to_vec();
             rgba.chunks_exact_mut(4).for_each(|px| px.swap(0, 2));
             if let Some(png) = image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, rgba) {
@@ -422,6 +453,9 @@ impl Store {
     pub fn progress(&mut self, now: DownloadProgress, cx: &mut Context<Self>) {
         let DownloadProgress { id, received, total, state } = now;
         if let Some(download) = self.downloads.iter_mut().find(|d| d.id == id) {
+            if download.state != state {
+                download.changed = Instant::now();
+            }
             (download.received, download.total, download.state) = (received, total, state);
             cx.notify();
         }
@@ -523,6 +557,8 @@ mod tests {
             zooms: BTreeMap::new(),
             windows: Windows::default(),
             quitting: false,
+            windows_due: false,
+            icons_kept: HashMap::new(),
             front: None,
             icons: HashMap::new(),
         };
