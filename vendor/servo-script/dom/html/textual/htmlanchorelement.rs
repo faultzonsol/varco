@@ -224,6 +224,10 @@ impl HTMLAnchorElementMethods<crate::DomTypeHolder> for HTMLAnchorElement {
     // https://html.spec.whatwg.org/multipage/#attr-hyperlink-target
     make_setter!(SetTarget, "target");
 
+    // local patch: <https://html.spec.whatwg.org/multipage/#dom-a-download>
+    make_getter!(Download, "download");
+    make_setter!(SetDownload, "download");
+
     /// <https://html.spec.whatwg.org/multipage/#dom-hyperlink-href>
     fn Href(&self, no_gc: &NoGC) -> USVString {
         self.get_href(no_gc)
