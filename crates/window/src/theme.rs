@@ -1,6 +1,9 @@
 //! The colours. Three sets: light, dark, and the private window's, which is dark whatever the
 //! system says so that one is never taken for the other. The same colours go into
 //! gpui-component's theme, that the fields and the page's own menus read.
+//!
+//! Text reaches 4.5 to 1 on what is behind it (WCAG AA), `faint` left out: that is for icons and
+//! lines alone.
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
@@ -56,16 +59,16 @@ impl Palette {
             card: c(0xffffff),
             over: c(0xffffff),
             text: c(0x1b1d23),
-            muted: c(0x5d6371),
+            muted: c(0x565c6a),
             faint: c(0x8b919e),
             line: ca(0x0a10201a),
             hover: ca(0x0a10200f),
             pressed: ca(0x0a10201c),
-            accent: c(0x2f5bea),
+            accent: c(0x2852de),
             on_accent: c(0xffffff),
-            wash: ca(0x2f5bea1c),
-            danger: c(0xd32f3d),
-            warning: c(0xb26a00),
+            wash: ca(0x2852de1a),
+            danger: c(0xbf2534),
+            warning: c(0x8a5000),
             success: c(0x17824c),
         }
     }
@@ -87,7 +90,7 @@ impl Palette {
             pressed: ca(0xffffff1f),
             accent: c(0x7ea0ff),
             on_accent: c(0x0d1633),
-            wash: ca(0x7ea0ff29),
+            wash: ca(0x7ea0ff24),
             danger: c(0xff7b84),
             warning: c(0xf0b355),
             success: c(0x5fd39a),

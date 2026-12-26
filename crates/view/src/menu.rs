@@ -221,7 +221,7 @@ impl PageView {
             let text = menu.selection.clone();
             groups.push(vec![
                 ("Copy", "C", true, edit(EditAction::Copy)),
-                ("Search for the selection", "", true, Box::new(move |_, cx| cx.emit(PageEvent::Search(text.clone())))),
+                ("Search for selected text", "", true, Box::new(move |_, cx| cx.emit(PageEvent::Search(text.clone())))),
             ]);
         }
         if groups.is_empty() {

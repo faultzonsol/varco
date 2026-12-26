@@ -106,10 +106,10 @@ impl Standin {
                 self.say(Event::Found { tab, current, total });
             }
             Command::DownloadTo { id, path: Some(_), .. } => {
-                self.say(Event::DownloadProgress { tab, id, received: 48_300_000, total: Some(76_800_000), state: DownloadState::Running });
-            }
-            Command::DownloadCancel { id, .. } => {
-                self.say(Event::DownloadProgress { tab, id, received: 0, total: None, state: DownloadState::Failed("Cancelled".into()) });
+                for part in 0..6 {
+                    self.say(Event::DownloadProgress { tab, id, received: part * 9_600_000, total: Some(76_800_000), state: DownloadState::Running });
+                    std::thread::sleep(Duration::from_millis(300));
+                }
             }
             Command::Close { .. } => {
                 self.tabs.remove(&tab);
@@ -146,7 +146,7 @@ impl Standin {
         match page.then.as_str() {
             "unreachable" => return self.say(Event::Failed { tab, url: page.url, reason: "The site’s name was not found (DNS).".into() }),
             "certificate" => {
-                let reason = "Its certificate expired on 3 November 2026.".into();
+                let reason = "The certificate expired on November 3, 2026.".into();
                 return self.say(Event::Certificate { tab, url: page.url, host, reason, fatal: false });
             }
             "crash" => return self.say(Event::Crashed { tab, reason: String::new() }),
@@ -163,7 +163,7 @@ impl Standin {
         match page.then.as_str() {
             "alert" => self.say(Event::Dialog { tab, id: 1, kind: DialogKind::Confirm, message: "Remove this draft? You can’t get it back.".into(), origin }),
             "prompt" => self.say(Event::Dialog { tab, id: 1, kind: DialogKind::Prompt("Notes".into()), message: "A name for the new folder".into(), origin }),
-            "sign-in" => self.say(Event::SignIn { tab, id: 2, host, realm: "Staff only".into(), proxy: false }),
+            "sign-in" => self.say(Event::SignIn { tab, id: 2, host, realm: String::new(), proxy: false }),
             "permission" => self.say(Event::Permission { tab, id: 3, origin: format!("https://{host}"), kind: PermissionKind::Notifications }),
             "download" => self.say(Event::Download {
                 tab,

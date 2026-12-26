@@ -129,7 +129,23 @@ pub fn menu_row(id: impl Into<ElementId>, name: Option<&str>, label: impl Into<S
         .hover(move |s| s.bg(hover))
         .children(name.map(|name| icon(name, 16.0, p.muted)))
         .child(div().flex_1().child(label.into()))
-        .when(!key.is_empty(), |el| el.child(div().text_size(px(12.0)).text_color(p.faint).child(keys(key))))
+        .when(!key.is_empty(), |el| el.child(div().text_size(px(12.0)).text_color(p.muted).child(keys(key))))
+}
+
+/// `text` with what was typed in it stronger.
+pub fn marked(typed: &str, text: String, p: &Palette) -> StyledText {
+    let strong = HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), color: Some(p.text), ..HighlightStyle::default() };
+    let marks = crate::suggest::marks(typed, &text);
+    StyledText::new(text).with_highlights(marks.into_iter().map(|at| (at, strong)))
+}
+
+/// `12 sec left`
+pub fn left(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("{seconds} sec left"),
+        60..3600 => format!("{} min left", seconds.div_ceil(60)),
+        _ => format!("{} hr {} min left", seconds / 3600, seconds % 3600 / 60),
+    }
 }
 
 pub fn rule(p: &Palette) -> Div {

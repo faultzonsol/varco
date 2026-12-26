@@ -11,6 +11,8 @@ use crate::address;
 const HEIGHT: f32 = 42.0;
 const TAB_MOST: f32 = 224.0;
 const TAB_LEAST: f32 = 72.0;
+/// The least of the one on screen, that always has its name and its button.
+const TAB_SHOWN: f32 = 132.0;
 const PINNED: f32 = 42.0;
 
 /// A tab on its way to another place.
@@ -44,6 +46,15 @@ impl Shell {
         let p = self.palette;
         let mac = cfg!(target_os = "macos") && !window.is_fullscreen();
         let own_buttons = matches!(window.window_decorations(), Decorations::Client { .. }) || cfg!(windows);
+        let now = (self.tab().id, self.tabs.len(), window.viewport_size().width);
+        if self.strip_at != now {
+            self.strip_at = now;
+            // Once the tabs have their new places.
+            cx.on_next_frame(window, |this, _, cx| {
+                this.strip.scroll_to_item(this.active);
+                cx.notify();
+            });
+        }
         let tabs: Vec<AnyElement> = (0..self.tabs.len()).map(|at| self.render_tab(at, cx)).collect();
         // Everything but the tabs moves the window.
         let drag = div().id("move").absolute().inset_0().window_control_area(WindowControlArea::Drag);
@@ -96,6 +107,7 @@ impl Shell {
                     .gap(px(4.0))
                     .min_w_0()
                     .overflow_x_scroll()
+                    .track_scroll(&self.strip)
                     .children(tabs),
             )
             .child(
@@ -130,7 +142,7 @@ impl Shell {
             .h(px(32.0))
             .rounded(px(9.0))
             .occlude()
-            .map(|el| if pinned { el.flex_none().w(px(PINNED)).justify_center() } else { el.w(px(TAB_MOST)).min_w(px(TAB_LEAST)).pl(px(10.0)).pr(px(5.0)).gap(px(8.0)) })
+            .map(|el| if pinned { el.flex_none().w(px(PINNED)).justify_center() } else { el.w(px(TAB_MOST)).min_w(px(if on_screen { TAB_SHOWN } else { TAB_LEAST })).pl(px(10.0)).pr(px(5.0)).gap(px(8.0)) })
             .map(|el| {
                 if on_screen {
                     let shade = BoxShadow { color: hsla(0.0, 0.0, 0.0, if p.dark { 0.25 } else { 0.10 }), offset: point(px(0.0), px(1.0)), blur_radius: px(3.0), spread_radius: px(0.0), inset: false };
@@ -165,7 +177,8 @@ impl Shell {
                 .child(
                     small("close", "x", "Close tab", &p)
                         .size(px(22.0))
-                        .when(!on_screen, |el| el.invisible().group_hover(name, |s| s.visible()))
+                        // Over the end of the title, which has all the room until the pointer comes.
+                        .when(!on_screen, |el| el.absolute().right(px(5.0)).bg(p.bar).invisible().group_hover(name, |s| s.visible()))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.close(id, window, cx);
@@ -188,14 +201,14 @@ impl Shell {
                 }),
             )
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<Dragged>, _, cx| {
+            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<Dragged>, window, cx| {
                 // It takes this one's place once past its middle, on the way it goes.
                 let from = event.drag(cx).id;
                 let (x, bounds) = (event.event.position.x, event.bounds);
                 let Some((from_at, to)) = this.tabs.iter().position(|t| t.id == from).zip(this.tabs.iter().position(|t| t.id == id)) else { return };
                 let over = x >= bounds.left() && x <= bounds.right();
                 if over && ((from_at < to && x > bounds.center().x) || (from_at > to && x < bounds.center().x)) {
-                    this.move_tab(from, to, cx);
+                    this.move_tab(from, to, window, cx);
                 }
             }))
             .into_any_element()
@@ -225,6 +238,7 @@ impl Shell {
 
 /// Minimise, maximise, close, where the system does not draw them.
 fn captions(window: &Window, p: &Palette) -> impl IntoElement {
+    let corner = crate::frame::corners(window).top_right;
     let max = if window.is_maximized() { "copy" } else { "square" };
     let button = |id: &'static str, name: &'static str, label: &'static str, area, size: f32| {
         let (over, ink) = if id == "window-close" { (hsla(0.99, 0.72, 0.5, 1.0), white()) } else { (p.pressed, p.text) };
@@ -239,6 +253,7 @@ fn captions(window: &Window, p: &Palette) -> impl IntoElement {
             .h(px(HEIGHT))
             .occlude()
             .window_control_area(area)
+            .when(id == "window-close", |el| el.rounded_tr(corner))
             .hover(move |s| s.bg(over))
             .tooltip(tip(label))
             .child(icon(name, size, p.muted).group_hover(id, move |s| s.text_color(ink)))
@@ -246,7 +261,7 @@ fn captions(window: &Window, p: &Palette) -> impl IntoElement {
     div()
         .flex()
         .flex_none()
-        .child(button("window-min", "minus", "Minimise", WindowControlArea::Min, 15.0).on_click(|_, window, _| window.minimize_window()))
-        .child(button("window-max", max, "Maximise", WindowControlArea::Max, 12.0).on_click(|_, window, _| window.zoom_window()))
+        .child(button("window-min", "minus", "Minimize", WindowControlArea::Min, 15.0).on_click(|_, window, _| window.minimize_window()))
+        .child(button("window-max", max, if window.is_maximized() { "Restore" } else { "Maximize" }, WindowControlArea::Max, 12.0).on_click(|_, window, _| window.zoom_window()))
         .child(button("window-close", "x", "Close", WindowControlArea::Close, 16.0).on_click(|_, window, _| window.remove_window()))
 }

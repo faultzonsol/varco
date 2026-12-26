@@ -51,8 +51,8 @@ pub enum PageEvent {
 pub enum Failure {
     /// It did not load.
     Load { url: String, reason: String },
-    /// Its certificate is not good: [`PageView::trust`] goes on all the same.
-    Certificate { url: String, host: String, reason: String },
+    /// Its certificate is not good: [`PageView::trust`] goes on all the same, unless it is `fatal`.
+    Certificate { url: String, host: String, reason: String, fatal: bool },
     /// Its process went down.
     Crashed(String),
     /// The engine did, and every page with it.
@@ -86,7 +86,7 @@ pub struct PageView {
     pub(crate) can_back: bool,
     pub(crate) can_forward: bool,
     opened: bool,
-    shown: bool,
+    pub(crate) shown: bool,
     sandbox: u32,
     private: bool,
     dark: Option<bool>,
@@ -119,7 +119,10 @@ pub struct PageView {
     pub(crate) asks: VecDeque<Ask>,
     pub(crate) answer: Entity<InputState>,
     pub(crate) password: Entity<InputState>,
-    pub(crate) ask_focus: FocusHandle,
+    pub(crate) no_focus: FocusHandle,
+    pub(crate) yes_focus: FocusHandle,
+    pub(crate) sheets_outside: bool,
+    corners: Corners<Pixels>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -144,6 +147,16 @@ impl PageView {
                 if let InputEvent::Change = event {
                     let text = input.read(cx).value();
                     this.color_typed(&text, cx);
+                }
+            }),
+            cx.subscribe_in(&answer, window, |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.answer_ask(true, window, cx);
+                }
+            }),
+            cx.subscribe_in(&password, window, |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.answer_ask(true, window, cx);
                 }
             }),
             cx.on_focus(&focus, window, |this, _, cx| this.send(Command::Focus { tab: this.tab, focused: true }, cx)),
@@ -201,7 +214,10 @@ impl PageView {
             asks: VecDeque::new(),
             answer,
             password,
-            ask_focus: cx.focus_handle(),
+            no_focus: cx.focus_handle(),
+            yes_focus: cx.focus_handle(),
+            sheets_outside: false,
+            corners: Corners::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -310,6 +326,11 @@ impl PageView {
         self.changed(cx);
     }
 
+    /// The corners of the page, for a window that has round ones.
+    pub fn set_corners(&mut self, corners: Corners<Pixels>) {
+        self.corners = corners;
+    }
+
     /// Whether the page is on screen: one nobody sees rests.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.shown != shown {
@@ -379,7 +400,7 @@ impl PageView {
 
 /// What the engine says.
 impl PageView {
-    fn changed(&self, cx: &mut Context<Self>) {
+    pub(crate) fn changed(&self, cx: &mut Context<Self>) {
         cx.emit(PageEvent::Changed);
         cx.notify();
     }
@@ -552,7 +573,7 @@ impl PageView {
             }
             Event::Cursor { cursor, .. } => self.cursor = cursor_style(&cursor),
             Event::Failed { url, reason, .. } => self.fail(Failure::Load { url, reason }, cx),
-            Event::Certificate { url, host, reason, .. } => self.fail(Failure::Certificate { url, host, reason }, cx),
+            Event::Certificate { url, host, reason, fatal, .. } => self.fail(Failure::Certificate { url, host, reason, fatal }, cx),
             Event::Crashed { reason, .. } => self.fail(Failure::Crashed(reason), cx),
             Event::Editing { field, .. } => {
                 self.field = field;
@@ -768,7 +789,7 @@ impl Render for PageView {
         let dark = theme.is_dark();
         // Before the page has a picture: the window's own colour, not a white flash.
         let behind = if frame.is_some() { self.background.into() } else { theme.background };
-        let (laid, drawn) = (cx.entity(), cx.entity());
+        let (laid, drawn, corners) = (cx.entity(), cx.entity(), self.corners);
         let picture = canvas(
             move |bounds, window, cx| {
                 let (scale, on_screen) = (window.scale_factor(), window.bounds());
@@ -782,7 +803,7 @@ impl Render for PageView {
                         for ((x, y), image) in frame.pieces() {
                             let (x, y, size) = (x as i32, y as i32, image.size(0));
                             let piece = Bounds::from_corners(at(x, y), at(x + size.width.0, y + size.height.0));
-                            let _ = window.paint_image(piece, piece, Corners::default(), image.clone(), 0, false);
+                            let _ = window.paint_image(piece, piece, corners_of(piece, bounds, corners), image.clone(), 0, false);
                         }
                     });
                 }
@@ -814,13 +835,17 @@ impl Render for PageView {
         )
         .absolute()
         .size_0();
-        let over = [self.render_select(window, cx), self.render_calendar(cx), self.render_color(cx), self.render_context_menu(cx), self.render_ask(cx)];
+        let over = [self.render_select(window, cx), self.render_calendar(cx), self.render_color(cx), self.render_context_menu(cx), self.render_ask(window, cx)];
         div()
             .id(("page", self.tab as usize))
             .relative()
             .size_full()
             .overflow_hidden()
             .bg(behind)
+            .rounded_tl(self.corners.top_left)
+            .rounded_tr(self.corners.top_right)
+            .rounded_bl(self.corners.bottom_left)
+            .rounded_br(self.corners.bottom_right)
             .child(
                 div()
                     .id("picture")
@@ -911,6 +936,19 @@ impl EntityInputHandler for PageView {
 }
 
 /// RGBA pixels as GPUI draws them.
+/// The corners of the page that are `piece`'s too.
+fn corners_of(piece: Bounds<Pixels>, page: Bounds<Pixels>, corners: Corners<Pixels>) -> Corners<Pixels> {
+    let (left, top) = (piece.left() <= page.left(), piece.top() <= page.top());
+    let (right, bottom) = (piece.right() >= page.right() - px(0.5), piece.bottom() >= page.bottom() - px(0.5));
+    let corner = |here: bool, radius: Pixels| if here { radius } else { px(0.0) };
+    Corners {
+        top_left: corner(left && top, corners.top_left),
+        top_right: corner(right && top, corners.top_right),
+        bottom_left: corner(left && bottom, corners.bottom_left),
+        bottom_right: corner(right && bottom, corners.bottom_right),
+    }
+}
+
 fn image(width: u32, height: u32, mut rgba: Vec<u8>) -> Option<Arc<RenderImage>> {
     rgba.chunks_exact_mut(4).for_each(|px| px.swap(0, 2));
     let buffer = image::RgbaImage::from_raw(width, height, rgba)?;

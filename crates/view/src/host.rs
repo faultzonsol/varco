@@ -35,6 +35,7 @@ impl Global for Host {}
 /// when the app quits.
 pub fn set_engine(cx: &mut App, start: impl FnOnce(Incomings) -> std::io::Result<Commands> + 'static) {
     cx.default_global::<Host>().start = Some(Box::new(start));
+    crate::dialog::bind(cx);
 }
 
 /// How far the download is that a [`PageEvent::Download`](crate::PageEvent::Download) began.
@@ -93,7 +94,7 @@ impl Host {
             let _ = tx.unbounded_send(incoming);
         }))
         .map_err(|e| {
-            let why = format!("The engine did not start: {e}");
+            let why = format!("The engine couldn’t start: {e}");
             cx.default_global::<Host>().stopped = Some(why.clone());
             why
         })?;

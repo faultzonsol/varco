@@ -10,7 +10,7 @@ Work in progress: the engine and the browser's window are here, and have not run
 | `crates/engine` | `varco-engine`: Servo on a thread of its own. Commands go in, events and pictures of the page come out; no GUI toolkit is needed. On macOS it goes through the system's WebKit. |
 | `crates/view` | `varco-view`: a page as a [GPUI](https://www.gpui.rs) view, for the window of any GPUI app. |
 | `crates/example` | `varco-example`: the smallest GPUI app with a page in it. |
-| `crates/window` | `varco-window`: the browser, its tabs, address field, history, downloads and settings. |
+| `crates/window` | `varco-window`: the browser: tabs, address bar, history, bookmarks, downloads, and settings. On macOS it shows no pages yet. |
 | `crates/api` | `varco-api`: those commands, events and pictures, without the engine. |
 | `crates/media-source` | `media-source`: what a page's `MediaSource` holds, for the engine's player. |
 | `vendor` | Servo's crates with our changes: [what each one changes](vendor/README.md). |

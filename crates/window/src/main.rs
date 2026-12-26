@@ -17,6 +17,7 @@ mod address;
 mod assets;
 mod brand;
 mod failure;
+mod frame;
 mod own;
 mod panels;
 mod shell;
@@ -35,13 +36,16 @@ use gpui_kit::*;
 use crate::shell::Shell;
 use crate::store::{Saved, Session, Store, store};
 
+/// The least a window can be, wide and high.
+const LEAST: (f32, f32) = (520.0, 360.0);
+
 fn main() {
     let mut urls = Vec::new();
     let mut private = false;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--version" => return println!("{} {}", brand::NAME, brand::VERSION),
-            "--help" => return println!("{} [--private] [address…]\n\nVARCO_PROFILE: the folder of its files, in place of the usual one.", brand::ID),
+            "--help" => return println!("{} [--private] [address…]\n\nVARCO_PROFILE sets the folder where its files are kept.", brand::ID),
             "--private" => private = true,
             address => urls.push(address.to_owned()),
         }
@@ -60,17 +64,29 @@ fn main() {
             }
         })
         .detach();
-        let mut session = if !private && store(cx).read(cx).settings.restore { store(cx).read(cx).load_session() } else { Session::default() };
+        cx.on_app_quit(|cx| {
+            store(cx).update(cx, |store, _| store.quitting = true);
+            async {}
+        })
+        .detach();
+        let mut windows = if !private && store(cx).read(cx).settings.restore { store(cx).read(cx).load_windows() } else { Vec::new() };
+        if windows.is_empty() {
+            windows.push(Session::default());
+        }
         for typed in &urls {
             let file = std::path::Path::new(typed);
             let url = match file.canonicalize() {
                 Ok(path) => url::Url::from_file_path(path).map(|url| url.to_string()).unwrap_or_default(),
                 Err(_) => address::resolve(typed, &store(cx).read(cx).settings.search),
             };
-            session.tabs.push(Saved { url, title: String::new(), pinned: false });
-            session.active = session.tabs.len() - 1;
+            if let Some(last) = windows.last_mut() {
+                last.tabs.push(Saved { url, title: String::new(), pinned: false });
+                last.active = last.tabs.len() - 1;
+            }
         }
-        open_window(private, session, cx);
+        for session in windows {
+            open_window(private, session, cx);
+        }
         cx.activate(true);
     });
 }
@@ -96,9 +112,11 @@ fn ffmpeg() -> Option<std::path::PathBuf> {
 }
 
 pub fn open_window(private: bool, session: Session, cx: &mut App) {
+    let (width, height) = session.size.unwrap_or((1360.0, 880.0));
+    let bounds = Bounds::centered(None, size(px(width.max(LEAST.0)), px(height.max(LEAST.1))), cx);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1360.0), px(880.0)), cx))),
-        window_min_size: Some(size(px(520.0), px(360.0))),
+        window_bounds: Some(if session.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
+        window_min_size: Some(size(px(LEAST.0), px(LEAST.1))),
         titlebar: Some(TitlebarOptions {
             title: Some(brand::NAME.into()),
             appears_transparent: true,
@@ -110,7 +128,17 @@ pub fn open_window(private: bool, session: Session, cx: &mut App) {
         app_owns_titlebar_drag: true,
         ..Default::default()
     };
-    if let Err(why) = gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Shell::new(private, session, window, cx))) {
-        eprintln!("the window did not open: {why}");
+    // The kit's own root draws a square edge on Linux: the window has one of its own there.
+    let opened = if cfg!(target_os = "linux") {
+        cx.open_window(options, move |window, cx| {
+            let shell = cx.new(|cx| Shell::new(private, session, window, cx));
+            cx.new(|_| frame::Frame { shell })
+        })
+        .map(|_| ())
+    } else {
+        gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Shell::new(private, session, window, cx))).map(|_| ())
+    };
+    if let Err(why) = opened {
+        eprintln!("the window could not be opened: {why}");
     }
 }

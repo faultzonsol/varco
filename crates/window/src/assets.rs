@@ -47,7 +47,7 @@ icons!(
     "key-round",
     "link",
     "loader-circle",
-    "lock-open",
+    "lock-open", "log-out",
     "lock",
     "map-pin",
     "maximize",

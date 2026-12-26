@@ -1,6 +1,8 @@
 //! What the address field offers while one types: the pages known, the tabs open, a search.
 //! All of it from this computer: nothing typed leaves it before Enter.
 
+use std::ops::Range;
+
 use crate::address;
 use crate::store::{Known, now};
 
@@ -25,7 +27,8 @@ fn weight(known: &Known, now: i64) -> f32 {
 }
 
 /// Every word is in the address or in the title; more if a part of the site's name begins with
-/// it, or a word of the title does, the first above all.
+/// it, or a word of
+/// the title does.
 fn fits(words: &[String], known: &Known) -> Option<f32> {
     let (url, title) = (address::short(&known.url).to_lowercase(), known.title.to_lowercase());
     let mut score = 0.0;
@@ -33,8 +36,6 @@ fn fits(words: &[String], known: &Known) -> Option<f32> {
         let host = url.split('/').next().unwrap_or_default();
         score += if url.starts_with(word.as_str()) || host.split('.').any(|part| part.starts_with(word.as_str())) {
             4.0
-        } else if title.starts_with(word.as_str()) {
-            3.0
         } else if title.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(word.as_str())) {
             2.0
         } else if url.contains(word.as_str()) || title.contains(word.as_str()) {
@@ -44,6 +45,34 @@ fn fits(words: &[String], known: &Known) -> Option<f32> {
         };
     }
     Some(score / words.len().max(1) as f32)
+}
+
+/// Where `typed` is in `text`: where a word begins with it, or else the first place.
+pub fn marks(typed: &str, text: &str) -> Vec<Range<usize>> {
+    let lower = text.to_lowercase();
+    if lower.len() != text.len() {
+        return Vec::new();
+    }
+    let mut found: Vec<Range<usize>> = Vec::new();
+    for word in words(typed) {
+        let all: Vec<usize> = lower.match_indices(word.as_str()).map(|(at, _)| at).collect();
+        let begins = |at: &usize| !lower[..*at].chars().next_back().is_some_and(char::is_alphanumeric);
+        let mut at: Vec<usize> = all.iter().copied().filter(begins).collect();
+        if at.is_empty() {
+            at.extend(all.first());
+        }
+        found.extend(at.into_iter().map(|at| at..at + word.len()));
+    }
+    found.retain(|r| text.is_char_boundary(r.start) && text.is_char_boundary(r.end));
+    found.sort_by_key(|r| r.start);
+    found.dedup_by(|next, last| {
+        let over = next.start < last.end;
+        if over {
+            last.end = last.end.max(next.end);
+        }
+        over
+    });
+    found
 }
 
 fn words(typed: &str) -> Vec<String> {
@@ -63,10 +92,11 @@ pub fn suggest<'a>(typed: &str, known: impl Iterator<Item = &'a Known>, tabs: &[
         Some(url) => Suggestion::Go(url),
         None => Suggestion::Search(typed.trim().trim_start_matches('?').trim().to_owned()),
     };
-    let mut pages: Vec<(f32, &Known)> = known.filter_map(|k| Some((fits(&words, k)? + weight(k, now), k))).collect();
-    pages.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.url.len().cmp(&b.1.url.len())));
+    // How well it fits comes first: no number of visits puts a word of a title before a site's name.
+    let mut pages: Vec<(f32, f32, &Known)> = known.filter_map(|k| Some((fits(&words, k)?, weight(k, now), k))).collect();
+    pages.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.total_cmp(&a.1)).then_with(|| a.2.url.len().cmp(&b.2.url.len())));
     let mut all = vec![first.clone()];
-    for (_, page) in pages {
+    for (_, _, page) in pages {
         if all.len() >= MOST {
             break;
         }
@@ -128,9 +158,18 @@ mod tests {
         let pages = [known("https://servo.org/", "Servo, written in Rust", 9, 0), known("https://www.rust-lang.org/", "Rust", 4, 0)];
         let all = suggest("rust", pages.iter(), &[]);
         assert!(matches!(&all[1], Suggestion::Page(p) if p.title == "Rust"), "{all:?}");
-        let pages = [known("https://github.com/servo/servo", "An engine with a view", 15, 0), known("https://en.wikipedia.org/wiki/Arch", "Arch", 3, 0)];
+        let pages = [known("https://github.com/servo/servo", "With an engine", 4000, 0), known("https://en.wikipedia.org/wiki/Arch", "Arch", 3, 0)];
         let all = suggest("wi", pages.iter(), &[]);
         assert!(matches!(&all[1], Suggestion::Page(p) if p.title == "Arch"), "{all:?}");
+    }
+
+    #[test]
+    fn what_was_typed_is_marked() {
+        assert_eq!(marks("wi", "Triumphal arch - Wikipedia"), [17..19]);
+        assert_eq!(marks("wi", "a view with wit"), [7..9, 12..14]);
+        assert_eq!(marks("ew", "a view"), [4..6]);
+        assert_eq!(marks("ser servo", "Servo"), [0..5]);
+        assert!(marks("è", "caffe").is_empty());
     }
 
     #[test]

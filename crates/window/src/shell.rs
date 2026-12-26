@@ -6,18 +6,30 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use varco_view::api::{AskId, Command, DownloadState, PermissionKind, TabId};
-use varco_view::{Failure, PageEvent, PageView};
+use varco_view::{PageEvent, PageView};
 
 use crate::actions::*;
 use crate::store::{Appearance, Download, Saved, Session, free_name, store};
 use crate::suggest::{Suggestion, complete, suggest};
 use crate::theme::{self, Palette};
 use crate::{address, brand};
+
+pub const ADDRESS_HINT: &str = "Search or enter address";
+
+/// The permissions a site may be given. The others are refused without a question: in the engine
+/// the camera and the microphone are not real yet, nothing says where one is, and a notification
+/// does not reach the system.
+const OFFERED: &[PermissionKind] = if cfg!(feature = "engine") {
+    &[]
+} else {
+    &[PermissionKind::Camera, PermissionKind::Microphone, PermissionKind::Location, PermissionKind::Notifications, PermissionKind::Clipboard]
+};
 
 /// The browser's own pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,7 +116,7 @@ impl Tab {
 
     pub fn shown_title(&self) -> String {
         match &self.place {
-            Place::Start => "New tab".into(),
+            Place::Start => "New Tab".into(),
             Place::Own(own) => own.name().into(),
             Place::Web(_) if self.title.is_empty() => address::short(&self.url),
             Place::Web(_) => self.title.clone(),
@@ -136,6 +148,8 @@ pub struct Shell {
     pub focus: FocusHandle,
     pub tabs: Vec<Tab>,
     pub active: usize,
+    /// Its number among the windows to open again; a private one has none.
+    window: Option<u64>,
     next: u64,
     closed: Vec<(usize, Saved)>,
     pub address: Entity<InputState>,
@@ -144,7 +158,7 @@ pub struct Shell {
     pub suggestions: Vec<Suggestion>,
     /// The one the arrows are on.
     pub chosen: usize,
-    typed: String,
+    pub typed: String,
     pub panel: Option<Panel>,
     pub find: Option<Finding>,
     pub find_text: Entity<InputState>,
@@ -156,12 +170,19 @@ pub struct Shell {
     pub page_fullscreen: bool,
     /// What is about to be deleted, once the person says so.
     pub clearing: Option<Clearing>,
+    /// The tab whose certificate page shows its details.
+    pub details: Option<u64>,
+    pub strip: ScrollHandle,
+    /// The tab on screen, how many there are and how wide the window is, when the strip last
+    /// scrolled to it.
+    pub strip_at: (u64, usize, Pixels),
+    resized: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Shell {
     pub fn new(private: bool, open: Session, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let address = cx.new(|cx| InputState::new(window, cx).placeholder("Search or enter an address"));
+        let address = cx.new(|cx| InputState::new(window, cx).placeholder(ADDRESS_HINT));
         let find_text = cx.new(|cx| InputState::new(window, cx).placeholder("Find in page"));
         let look = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let subscriptions = vec![
@@ -174,12 +195,25 @@ impl Shell {
             cx.observe(&look, |_, _, cx| cx.notify()),
             cx.observe(&store(cx), |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
+            cx.observe_window_bounds(window, |this, window, cx| {
+                // Once it has its size, not at every step of the way.
+                this.resized = Some(cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(400)).await;
+                    let _ = this.update_in(cx, |this, window, cx| this.save(window, cx));
+                }));
+            }),
+            cx.on_release(|this, cx| {
+                if let Some(window) = this.window {
+                    store(cx).update(cx, |store, _| store.close_window(window));
+                }
+            }),
         ];
         let mut shell = Shell {
             private,
             focus: cx.focus_handle(),
             tabs: Vec::new(),
             active: 0,
+            window: (!private).then(|| store(cx).update(cx, |store, _| store.windows.add())),
             next: 1,
             closed: Vec::new(),
             address,
@@ -195,6 +229,10 @@ impl Shell {
             field: Rc::default(),
             page_fullscreen: false,
             clearing: None,
+            details: None,
+            strip: ScrollHandle::new(),
+            strip_at: (0, 0, px(0.0)),
+            resized: None,
             _subscriptions: subscriptions,
         };
         for saved in &open.tabs {
@@ -256,7 +294,15 @@ impl Shell {
             page.update(cx, |page, cx| page.navigate(url, cx));
             return;
         }
-        let page = (own.is_none() && !url.is_empty()).then(|| cx.new(|cx| PageView::new(url.clone(), window, cx).sandboxed(sandbox).private(private)));
+        let page = (own.is_none() && !url.is_empty()).then(|| cx.new(|cx| PageView::new(url.clone(), window, cx).sandboxed(sandbox).private(private).sheets_outside()));
+        if let Some(own) = own {
+            let hint = if own == Own::Bookmarks { "Search bookmarks" } else { "Search history" };
+            self.look.update(cx, |look, cx| {
+                look.set_placeholder(hint, window, cx);
+                look.set_value("", window, cx);
+            });
+            self.clearing = None;
+        }
         let heard = page.as_ref().map(|page| cx.subscribe_in(page, window, Self::on_page));
         store(cx).update(cx, |store, _| store.load_icons([url.clone()]));
         let icon = store(cx).read(cx).icon(&url);
@@ -276,7 +322,7 @@ impl Shell {
         self.end_find(cx);
         self.go_in(self.active, url, 0, window, cx);
         self.leave_address(window, cx);
-        self.save(cx);
+        self.save(window, cx);
     }
 
     pub fn open_tab(&mut self, url: &str, sandbox: u32, background: bool, window: &mut Window, cx: &mut Context<Self>) -> usize {
@@ -292,7 +338,7 @@ impl Shell {
         if !background {
             self.show(at, window, cx);
         }
-        self.save(cx);
+        self.save(window, cx);
         at
     }
 
@@ -300,7 +346,6 @@ impl Shell {
     /// another.
     pub fn open_own(&mut self, own: Own, window: &mut Window, cx: &mut Context<Self>) {
         self.panel = None;
-        self.look.update(cx, |look, cx| look.set_value("", window, cx));
         let here = self.tabs.iter().position(|tab| matches!(tab.place, Place::Own(o) if o == own));
         match here {
             Some(at) => self.show(at, window, cx),
@@ -315,7 +360,7 @@ impl Shell {
         let at = self.add(&Saved { url: String::new(), title: String::new(), pinned: false }, self.tabs.len(), window, cx);
         self.show(at, window, cx);
         self.focus_address(window, cx);
-        self.save(cx);
+        self.save(window, cx);
     }
 
     pub fn show(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -335,7 +380,7 @@ impl Shell {
         });
         self.leave_address(window, cx);
         self.set_title(window);
-        self.save(cx);
+        self.save(window, cx);
         cx.notify();
     }
 
@@ -409,7 +454,7 @@ impl Shell {
         }
     }
 
-    pub fn pin(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub fn pin(&mut self, id: u64, window: &Window, cx: &mut Context<Self>) {
         let Some(at) = self.index(id) else { return };
         let on_screen = self.tab().id;
         let mut tab = self.tabs.remove(at);
@@ -417,12 +462,12 @@ impl Shell {
         let pinned = self.tabs.iter().filter(|tab| tab.pinned).count();
         self.tabs.insert(pinned, tab);
         self.active = self.index(on_screen).unwrap_or(0);
-        self.save(cx);
+        self.save(window, cx);
         cx.notify();
     }
 
     /// Puts a tab at the place of another, among the pinned ones or among the rest.
-    pub fn move_tab(&mut self, id: u64, to: usize, cx: &mut Context<Self>) {
+    pub fn move_tab(&mut self, id: u64, to: usize, window: &Window, cx: &mut Context<Self>) {
         let (Some(from), on_screen) = (self.index(id), self.tab().id) else { return };
         if from == to || self.tabs.get(to).is_none_or(|tab| tab.pinned != self.tabs[from].pinned) {
             return;
@@ -430,7 +475,7 @@ impl Shell {
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);
         self.active = self.index(on_screen).unwrap_or(0);
-        self.save(cx);
+        self.save(window, cx);
         cx.notify();
     }
 
@@ -439,14 +484,23 @@ impl Shell {
         self.show((self.active as isize + by).rem_euclid(n) as usize, window, cx);
     }
 
-    fn save(&self, cx: &mut Context<Self>) {
-        if self.private {
-            return;
-        }
+    fn save(&self, window: &Window, cx: &mut Context<Self>) {
+        let Some(number) = self.window else { return };
         let kept: Vec<(usize, &Tab)> = self.tabs.iter().enumerate().filter(|(_, tab)| !tab.url.is_empty()).collect();
         let active = kept.iter().position(|(n, _)| *n == self.active).unwrap_or(kept.len().saturating_sub(1));
-        let session = Session { tabs: kept.iter().map(|(_, tab)| tab.saved()).collect(), active };
-        store(cx).update(cx, |store, _| store.save_session(&session));
+        // The shadow is not the window's; on X11 a window opens at the size that has it in.
+        let bounds = if cx.compositor_name() == "X11" { window.window_bounds() } else { window.inner_window_bounds() };
+        let size = bounds.get_bounds().size;
+        let session = Session {
+            tabs: kept.iter().map(|(_, tab)| tab.saved()).collect(),
+            active,
+            size: Some((size.width.into(), size.height.into())),
+            maximized: matches!(bounds, WindowBounds::Maximized(_)),
+        };
+        store(cx).update(cx, |store, _| {
+            store.windows.put(number, session);
+            store.save_windows();
+        });
     }
 
     fn set_title(&self, window: &mut Window) {
@@ -483,9 +537,15 @@ impl Shell {
                     window.toggle_fullscreen();
                 }
             }
+            PageEvent::Permission { id, kind, .. } if !OFFERED.contains(&kind) => page.update(cx, |page, cx| page.permit(id, false, cx)),
             PageEvent::Permission { id, origin, kind } => match store(cx).read(cx).permission(&origin, kind) {
                 Some(allow) => page.update(cx, |page, cx| page.permit(id, allow, cx)),
-                None => self.tabs[at].asks.push_back(Permission { id, origin, kind }),
+                None => {
+                    self.tabs[at].asks.push_back(Permission { id, origin, kind });
+                    if at == self.active {
+                        self.leave_fullscreen(window, cx);
+                    }
+                }
             },
             PageEvent::Download { id, url, name, .. } => {
                 self.download(page.read(cx).tab(), id, url, name, cx);
@@ -548,13 +608,17 @@ impl Shell {
             store(cx).update(cx, |store, _| store.visited(&url, &title));
         }
         if at == self.active {
+            // A question hangs from the bar: the bar comes back for it.
+            if page.read(cx).is_asking() {
+                self.leave_fullscreen(window, cx);
+            }
             self.set_title(window);
             if !self.addressing {
                 self.write_address(window, cx);
             }
         }
         if moved {
-            self.save(cx);
+            self.save(window, cx);
         }
         cx.notify();
     }
@@ -571,7 +635,7 @@ impl Shell {
             free_name(&dir, &name, |path| path.exists() || store.downloads.iter().any(|d| d.state == DownloadState::Running && d.path == path))
         };
         let begin = move |shell: &mut Shell, path: PathBuf, cx: &mut Context<Shell>| {
-            let download = Download { id, tab, url, path: path.clone(), received: 0, total: None, state: DownloadState::Running };
+            let download = Download { id, tab, url, path: path.clone(), received: 0, total: None, state: DownloadState::Running, since: Instant::now() };
             store(cx).update(cx, |store, cx| {
                 store.downloads.insert(0, download);
                 cx.notify();
@@ -636,11 +700,10 @@ impl Shell {
         self.addressing = false;
         self.suggestions.clear();
         self.write_address(window, cx);
-        let focus = match self.page() {
-            Some(page) if page.read(cx).failure().is_none() => page.focus_handle(cx),
-            _ => self.focus.clone(),
-        };
-        focus.focus(window, cx);
+        match self.page() {
+            Some(page) if page.read(cx).failure().is_none() => page.update(cx, |page, cx| page.take_focus(window, cx)),
+            _ => self.focus.focus(window, cx),
+        }
         cx.notify();
     }
 
@@ -834,6 +897,8 @@ impl Shell {
             cx.notify();
         } else if self.addressing {
             self.leave_address(window, cx);
+        } else if let Some(page) = self.page().filter(|page| page.read(cx).is_asking()) {
+            page.update(cx, |page, cx| page.dismiss_ask(window, cx));
         } else if self.find.is_some() {
             self.close_find(window, cx);
         } else if self.page().is_some_and(|page| page.read(cx).is_loading()) {
@@ -866,6 +931,12 @@ impl Render for Shell {
         }
         let p = self.palette;
         let bare = self.page_fullscreen;
+        let corners = crate::frame::corners(window);
+        let under = Corners { top_left: px(0.0), top_right: px(0.0), ..corners };
+        if let Some(page) = self.page() {
+            page.update(cx, |page, _| page.set_corners(under));
+        }
+        let asking = self.page().is_some_and(|page| page.read(cx).is_asking());
         let bookmarks = store(cx).read(cx).settings.bookmarks_bar;
         let body = match &self.tab().place {
             Place::Start => self.render_start(cx),
@@ -893,8 +964,8 @@ impl Render for Shell {
             ReopenTab => |this, window, cx| this.reopen(window, cx),
             NextTab => |this, window, cx| this.step(1, window, cx),
             PrevTab => |this, window, cx| this.step(-1, window, cx),
-            MoveTabLeft => |this, _, cx| if this.active > 0 { this.move_tab(this.tab().id, this.active - 1, cx) },
-            MoveTabRight => |this, _, cx| this.move_tab(this.tab().id, this.active + 1, cx),
+            MoveTabLeft => |this, window, cx| if this.active > 0 { this.move_tab(this.tab().id, this.active - 1, window, cx) },
+            MoveTabRight => |this, window, cx| this.move_tab(this.tab().id, this.active + 1, window, cx),
             Tab1 => |this, window, cx| this.show(0, window, cx),
             Tab2 => |this, window, cx| this.show(1, window, cx),
             Tab3 => |this, window, cx| this.show(2, window, cx),
@@ -930,7 +1001,8 @@ impl Render for Shell {
             },
             Dismiss => |this, window, cx| this.dismiss(window, cx),
         );
-        root.bg(p.bar)
+        crate::frame::round(root, corners)
+            .bg(p.bar)
             .text_color(p.text)
             .text_size(px(13.0))
             .font_family(crate::assets::FONT)
@@ -942,27 +1014,23 @@ impl Render for Shell {
             .when(!bare, |el| el.child(self.render_strip(window, cx)).child(self.render_toolbar(window, cx)))
             .when(!bare && bookmarks, |el| el.child(self.render_bookmarks_bar(cx)))
             .child(
-                div()
+                crate::frame::round(div(), under)
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .when(!bare, |el| el.border_t_1().border_color(p.line))
+                    .bg(p.page)
                     .child(body)
                     .children(self.render_find(window, cx))
-                    .children(self.render_permission(cx))
-                    .children(self.render_hovered(cx)),
+                    .children(self.render_hovered(cx))
+                    .when(asking, |el| {
+                        let shade = hsla(0.0, 0.0, 0.0, if p.dark { 0.45 } else { 0.22 });
+                        el.child(crate::frame::round(div(), under).absolute().inset_0().bg(shade).occlude())
+                    }),
             )
+            .children(self.render_permission(cx))
+            .children(self.render_sheet(window, cx))
             .children(self.render_panel(cx))
             .children(self.render_suggestions(cx))
-    }
-}
-
-/// What to say of a page that is not there.
-pub fn failure_words(failure: &Failure) -> (&'static str, String, String) {
-    match failure {
-        Failure::Load { url, reason } => ("wifi-off", format!("{} can’t be reached", address::host(url)), reason.clone()),
-        Failure::Certificate { host, reason, .. } => ("shield-alert", format!("The connection to {host} is not safe"), reason.clone()),
-        Failure::Crashed(reason) => ("circle-alert", "This page stopped".into(), reason.clone()),
-        Failure::Engine(reason) => ("circle-alert", "The engine stopped".into(), reason.clone()),
     }
 }

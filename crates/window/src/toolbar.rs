@@ -4,10 +4,10 @@ use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::shell::{Panel, Place, Shell};
+use crate::shell::{ADDRESS_HINT, Panel, Place, Shell};
 use crate::store::store;
 use crate::suggest::Suggestion;
-use crate::ui::{icon, shadow, site_icon, small, tip, tool};
+use crate::ui::{icon, marked, shadow, site_icon, small, tip, tool};
 use crate::{address, theme::Palette};
 
 const FIELD_MOST: f32 = 860.0;
@@ -22,7 +22,7 @@ impl Shell {
         });
         let (downloading, any) = {
             let store = store(cx).read(cx);
-            (store.downloading(), !store.downloads.is_empty())
+            (store.downloading(), !store.downloads.is_empty() || self.panel == Some(Panel::Downloads))
         };
         div()
             .relative()
@@ -48,14 +48,14 @@ impl Shell {
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
             )
             .child(div().flex_1().flex().justify_center().min_w_0().px(px(8.0)).child(self.render_field(cx)))
-            .when(any, |el| {
-                el.child(
-                    tool("downloads", "download", "Downloads", true, &p)
-                        .when(self.panel == Some(Panel::Downloads), |el| el.bg(p.pressed))
-                        .when(downloading, |el| el.child(div().absolute().bottom(px(3.0)).left(px(8.0)).right(px(8.0)).h(px(2.0)).rounded(px(1.0)).bg(p.accent)))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Downloads, cx))),
-                )
-            })
+            // Its place is kept before there is any, so that the field never moves.
+            .child(
+                tool("downloads", "download", "Downloads", true, &p)
+                    .when(!any, |el| el.invisible())
+                    .when(self.panel == Some(Panel::Downloads), |el| el.bg(p.pressed))
+                    .when(downloading, |el| el.child(div().absolute().bottom(px(3.0)).left(px(8.0)).right(px(8.0)).h(px(2.0)).rounded(px(1.0)).bg(p.accent)))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Downloads, cx))),
+            )
             .child(
                 tool("menu", "menu", "Menu", true, &p)
                     .when(self.panel == Some(Panel::Menu), |el| el.bg(p.pressed))
@@ -126,9 +126,9 @@ impl Shell {
                     .cursor_text()
                     .map(|el| {
                         if tab.url.is_empty() {
-                            el.child(div().text_color(p.faint).child("Search or enter an address"))
+                            el.child(div().text_color(p.muted).child(ADDRESS_HINT))
                         } else {
-                            el.child(div().flex_none().text_color(p.text).child(site)).child(div().min_w_0().truncate().text_color(p.faint).child(rest))
+                            el.child(div().flex_none().text_color(p.text).child(site)).child(div().min_w_0().truncate().text_color(p.muted).child(rest))
                         }
                     })
                     .on_mouse_down(MouseButton::Left, open),
@@ -192,7 +192,7 @@ impl Shell {
             .hover(move |s| s.bg(hover))
             .child(icon(name, 14.0, color))
             .when(plain, |el| el.child(div().text_size(px(12.0)).text_color(p.warning).child("Not secure")))
-            .map(|el| if self.panel == Some(Panel::Site) { el.bg(p.pressed) } else { el.tooltip(tip("Site details")) })
+            .map(|el| if self.panel == Some(Panel::Site) || !tab.asks.is_empty() { el.bg(p.pressed) } else { el.tooltip(tip("Site information")) })
             .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Site, cx)))
     }
 
@@ -228,13 +228,15 @@ impl Shell {
         let site = |url: &str| site_icon(sites.read(cx).icon(url), &address::host(url), 18.0, p);
         let glyph = |name: &str| div().flex().flex_none().justify_center().w(px(18.0)).child(icon(name, 16.0, p.muted)).into_any_element();
         let (face, text, more, tag): (AnyElement, String, String, Option<&str>) = match &self.suggestions[n] {
-            Suggestion::Go(url) => (site(url), address::short(url), "Go to site".into(), None),
+            Suggestion::Go(url) => (site(url), address::short(url), "Visit site".into(), None),
             Suggestion::Search(words) => (glyph("search"), words.clone(), format!("Search with {engine}"), None),
             Suggestion::Page(page) if page.title.is_empty() => (site(&page.url), address::short(&page.url), String::new(), None),
             Suggestion::Page(page) => (site(&page.url), page.title.clone(), address::short(&page.url), page.bookmark.then_some("star-filled")),
             Suggestion::Tab { title, url, .. } => (site(url), title.clone(), address::short(url), Some("app-window")),
         };
         let switch = matches!(self.suggestions[n], Suggestion::Tab { .. });
+        let words = matches!(self.suggestions[n], Suggestion::Search(_) | Suggestion::Go(_));
+        let typed = if words { "" } else { self.typed.as_str() };
         let hover = p.hover;
         div()
             .id(("suggestion", n))
@@ -247,8 +249,8 @@ impl Shell {
             .when(chosen, |el| el.bg(p.wash))
             .when(!chosen, |el| el.hover(move |s| s.bg(hover)))
             .child(face)
-            .child(div().flex_none().max_w(relative(0.62)).truncate().text_size(px(13.5)).child(text))
-            .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(p.muted).child(more))
+            .child(div().flex_none().max_w(relative(0.62)).truncate().text_size(px(13.0)).child(marked(typed, text, p)))
+            .child(div().flex_1().min_w_0().truncate().text_size(px(13.0)).text_color(p.muted).child(marked(typed, more, p)))
             .children(tag.map(|name| icon(name, 14.0, p.faint)))
             .when(switch, |el| el.child(div().text_size(px(12.0)).text_color(p.muted).child("Switch to tab")))
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -296,7 +298,7 @@ impl Shell {
             .px(px(8.0))
             .pb(px(6.0))
             .overflow_hidden()
-            .map(|el| if items.is_empty() { el.child(div().px(px(8.0)).text_size(px(12.5)).text_color(p.faint).child("Pages you bookmark are kept here")) } else { el.children(items) })
+            .map(|el| if items.is_empty() { el.child(div().px(px(8.0)).text_size(px(12.5)).text_color(p.muted).child("Bookmarks you add will appear here")) } else { el.children(items) })
     }
 
     /// A link of the browser's own: Ctrl or the middle button opens it in a tab behind.

@@ -4,22 +4,22 @@
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use varco_view::DownloadProgress;
+use varco_view::{DownloadProgress, Failure};
 use varco_view::api::{Command, DownloadState, PermissionKind};
 
 use crate::actions::*;
 use crate::shell::{Own, Panel, Shell};
 use crate::store::{Download, store};
-use crate::ui::{button, bytes, icon, menu_row, panel, rule, small};
+use crate::ui::{button, bytes, icon, left, menu_row, panel, rule, small};
 use crate::{address, theme::Palette};
 
 pub fn permission_words(kind: &str) -> (&'static str, &'static str) {
     match kind {
         "Camera" => ("camera", "use your camera"),
         "Microphone" => ("mic", "use your microphone"),
-        "Location" => ("map-pin", "know where you are"),
+        "Location" => ("map-pin", "know your location"),
         "Notifications" => ("bell", "show notifications"),
-        _ => ("clipboard", "read what you copied"),
+        _ => ("clipboard", "see your clipboard"),
     }
 }
 
@@ -101,6 +101,7 @@ impl Shell {
             ))
             .child(rule(&p))
             .child(act(row("m-settings", "settings", "Settings", "Ctrl+,"), Box::new(ShowSettings), cx))
+            .child(act(row("m-quit", "log-out", "Quit", "Ctrl+Q"), Box::new(Quit), cx))
     }
 
     fn render_tab_menu(&mut self, id: u64, cx: &mut Context<Self>) -> Option<Div> {
@@ -126,12 +127,12 @@ impl Shell {
                         page.update(cx, |page, cx| page.reload(cx));
                     }
                 }))
-                .child(row("t-copy", "copy", "Duplicate", "", |this, id, window, cx| this.duplicate(id, window, cx)))
-                .child(row("t-pin", if pinned { "pin-off" } else { "pin" }, if pinned { "Unpin" } else { "Pin" }, "", |this, id, _, cx| this.pin(id, cx)))
-                .child(row("t-mute", if muted { "volume-2" } else { "volume-x" }, if muted { "Unmute" } else { "Mute" }, "", |this, id, _, cx| this.mute(id, cx)))
+                .child(row("t-copy", "copy", "Duplicate tab", "", |this, id, window, cx| this.duplicate(id, window, cx)))
+                .child(row("t-pin", if pinned { "pin-off" } else { "pin" }, if pinned { "Unpin tab" } else { "Pin tab" }, "", |this, id, window, cx| this.pin(id, window, cx)))
+                .child(row("t-mute", if muted { "volume-2" } else { "volume-x" }, if muted { "Unmute tab" } else { "Mute tab" }, "", |this, id, _, cx| this.mute(id, cx)))
                 .child(rule(&p));
         }
-        menu = menu.child(row("t-close", "x", "Close", "Ctrl+W", |this, id, window, cx| this.close(id, window, cx)));
+        menu = menu.child(row("t-close", "x", "Close tab", "Ctrl+W", |this, id, window, cx| this.close(id, window, cx)));
         if self.tabs.len() > 1 {
             menu = menu.child(row("t-others", "circle-x", "Close other tabs", "", |this, id, window, cx| this.close_where(|_, tab| tab.id != id, window, cx)));
         }
@@ -181,12 +182,21 @@ impl Shell {
         let p = self.palette;
         let the_store = store(cx);
         let store = the_store.read(cx);
-        let Download { id, tab, url, path, received, total, state } = &store.downloads[n];
+        let download = &store.downloads[n];
+        let Download { id, tab, url, path, received, total, state, .. } = download;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let of = total.map(|total| format!("{} of {}", bytes(*received), bytes(total))).unwrap_or_else(|| bytes(*received));
         let site = address::host(url);
         let words = match state {
-            DownloadState::Running => format!("{of} · {site}"),
+            DownloadState::Running => {
+                let mut words = match total.filter(|total| *total > 0) {
+                    Some(total) => format!("{}% · {} of {}", received * 100 / total, bytes(*received), bytes(total)),
+                    None => bytes(*received),
+                };
+                if let Some(seconds) = download.left() {
+                    words += &format!(" · {}", left(seconds));
+                }
+                words
+            }
             DownloadState::Done => format!("{} · {site}", bytes(*received)),
             DownloadState::Failed(why) => why.clone(),
         };
@@ -223,7 +233,7 @@ impl Shell {
                 el.child(small("d-stop", "x", "Cancel", &p).on_click(cx.listener(move |_, _, _, cx| {
                     // The engine says nothing more of it.
                     let _ = varco_view::send(Command::DownloadCancel { tab, id }, cx);
-                    let state = DownloadState::Failed("Cancelled".into());
+                    let state = DownloadState::Failed("Canceled".into());
                     crate::store::store(cx).update(cx, |store, cx| store.progress(DownloadProgress { id, received: 0, total: None, state }, cx));
                 })))
             })
@@ -242,13 +252,16 @@ impl Shell {
         let p = self.palette;
         let url = self.tab().url.clone();
         let (host, origin) = (address::host(&url), address::origin(&url));
-        let secure = self.page().is_some_and(|page| page.read(cx).is_secure());
+        let bad = self.page().is_some_and(|page| matches!(page.read(cx).failure(), Some(Failure::Certificate { .. })));
+        let secure = !bad && self.page().is_some_and(|page| page.read(cx).is_secure());
         let (name, color, title, words) = if secure {
-            ("lock", p.success, "The connection is private", "What you send to this site and what it answers can’t be read on the way.")
+            ("lock", p.success, "Connection is secure", "Your information, such as passwords or card numbers, is private when it is sent to this site.")
+        } else if bad {
+            ("shield-alert", p.danger, "Connection is not secure", "This site’s certificate is not valid. Don’t enter passwords or card numbers.")
         } else if url.starts_with("http://") {
-            ("lock-open", p.warning, "The connection is not private", "Anyone on the way can read or change what you send here. Don’t type passwords or cards.")
+            ("lock-open", p.warning, "Connection is not secure", "Others on the network could see or change what you send to this site. Don’t enter passwords or card numbers.")
         } else {
-            ("info", p.muted, "Nothing to say of this connection yet", "The page has not loaded.")
+            ("info", p.muted, "No connection details", "The page hasn’t loaded.")
         };
         let answers: Vec<(String, bool)> =
             store(cx).read(cx).permissions.get(&origin).map(|kinds| kinds.iter().map(|(k, v)| (k.clone(), *v)).collect()).unwrap_or_default();
@@ -269,12 +282,12 @@ impl Shell {
             .when(!answers.is_empty(), |el| el.child(rule(&p)).children(answers.into_iter().map(|(kind, allow)| self.render_answer(origin.clone(), kind, allow, cx))))
     }
 
-    /// A site's permission, with its switch and the way to forget it.
+    /// A site's permission, with its switch and the way to forget it: the site asks again.
     pub fn render_answer(&self, origin: String, kind: String, allow: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let (name, _) = permission_words(&kind);
         let id = SharedString::from(format!("{origin}-{kind}"));
-        let (o, k) = (origin.clone(), kind.clone());
+        let (o, k, kept) = (origin.clone(), kind.clone(), kind.clone());
         div()
             .flex()
             .items_center()
@@ -285,6 +298,12 @@ impl Shell {
             .child(switch(id.clone(), allow, &p).on_click(cx.listener(move |_, _, _, cx| {
                 store(cx).update(cx, |store, cx| {
                     store.permit(&o, &k, Some(!allow));
+                    cx.notify();
+                });
+            })))
+            .child(small(SharedString::from(format!("{id}-forget")), "x", "Reset", &p).on_click(cx.listener(move |_, _, _, cx| {
+                store(cx).update(cx, |store, cx| {
+                    store.permit(&origin, &kept, None);
                     cx.notify();
                 });
             })))
@@ -316,10 +335,24 @@ impl Shell {
                     .justify_end()
                     .gap(px(8.0))
                     .child(button("no", "Block", false, &p).on_click(cx.listener(|this, _, _, cx| this.answer_permission(false, true, cx))))
-                    .when(only_now, |el| el.child(button("once", "Only now", false, &p).on_click(cx.listener(|this, _, _, cx| this.answer_permission(true, false, cx)))))
+                    .when(only_now, |el| el.child(button("once", "Allow this time", false, &p).on_click(cx.listener(|this, _, _, cx| this.answer_permission(true, false, cx)))))
                     .child(button("yes", "Allow", true, &p).on_click(cx.listener(|this, _, _, cx| this.answer_permission(true, true, cx)))),
             );
-        Some(deferred(div().absolute().top(px(10.0)).left_0().right_0().flex().justify_center().child(card)).with_priority(1).into_any_element())
+        let field = self.field.get();
+        Some(self.hang(field.left(), card))
+    }
+
+    /// `card` under the address field, over the lower edge of the bar: no page can draw there, so
+    /// one knows that it is the browser who asks.
+    fn hang(&self, left: Pixels, card: impl IntoElement) -> AnyElement {
+        let at = point(left, self.field.get().bottom() + px(2.0));
+        deferred(anchored().position(at).snap_to_window_with_margin(px(8.0)).child(card)).with_priority(1).into_any_element()
+    }
+
+    /// What the page or its server asks: `confirm`, a name and a password.
+    pub fn render_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let sheet = self.page()?.update(cx, |page, cx| page.sheet(window, cx))?;
+        Some(self.hang(self.field.get().center().x - px(200.0), sheet))
     }
 
     pub fn render_find(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {

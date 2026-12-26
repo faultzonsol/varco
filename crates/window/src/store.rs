@@ -6,6 +6,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, RenderImage};
 use serde::de::DeserializeOwned;
@@ -73,10 +74,53 @@ pub struct Saved {
     pub pinned: bool,
 }
 
+/// A window as it is opened again.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     pub tabs: Vec<Saved>,
     pub active: usize,
+    /// Its width and height.
+    #[serde(default)]
+    pub size: Option<(f32, f32)>,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Sessions {
+    windows: Vec<Session>,
+}
+
+/// The windows open, each under a number of its own, private ones left out.
+#[derive(Default)]
+pub struct Windows {
+    open: BTreeMap<u64, Session>,
+    next: u64,
+    /// The last one, closed: kept, as it is what one finds again, until another opens.
+    closed: Option<u64>,
+}
+
+impl Windows {
+    pub fn add(&mut self) -> u64 {
+        if let Some(gone) = self.closed.take() {
+            self.open.remove(&gone);
+        }
+        self.next += 1;
+        self.next
+    }
+
+    pub fn put(&mut self, window: u64, session: Session) {
+        self.open.insert(window, session);
+    }
+
+    pub fn close(&mut self, window: u64) {
+        if self.open.len() > 1 {
+            self.open.remove(&window);
+        } else {
+            self.closed = Some(window);
+        }
+    }
 }
 
 pub struct Download {
@@ -88,6 +132,16 @@ pub struct Download {
     pub received: u64,
     pub total: Option<u64>,
     pub state: DownloadState,
+    pub since: Instant,
+}
+
+impl Download {
+    /// The seconds left, at the pace held so far.
+    pub fn left(&self) -> Option<u64> {
+        let took = self.since.elapsed().as_secs_f64();
+        let rest = self.total?.checked_sub(self.received)?;
+        (took > 1.0 && self.received > 0).then(|| (rest as f64 * took / self.received as f64).ceil() as u64)
+    }
 }
 
 /// A page the person knows: what the address field suggests from.
@@ -113,6 +167,9 @@ pub struct Store {
     pub permissions: BTreeMap<String, BTreeMap<String, bool>>,
     /// By site.
     pub zooms: BTreeMap<String, f32>,
+    pub windows: Windows,
+    /// The browser is on its way out: the windows that close now are all to be found again.
+    pub quitting: bool,
     icons: HashMap<String, Arc<RenderImage>>,
 }
 
@@ -132,7 +189,7 @@ fn read<T: DeserializeOwned + Default>(path: &Path) -> T {
     let Ok(text) = fs::read(path) else { return T::default() };
     serde_json::from_slice(&text).unwrap_or_else(|why| {
         // Kept aside, so that what the person had is not written over.
-        eprintln!("{} is not readable ({why}): kept as .broken", path.display());
+        eprintln!("{} could not be read ({why}); it was kept as .broken", path.display());
         let _ = fs::rename(path, path.with_extension("broken"));
         T::default()
     })
@@ -141,6 +198,14 @@ fn read<T: DeserializeOwned + Default>(path: &Path) -> T {
 impl Store {
     pub fn open(dir: PathBuf, cx: &mut App) {
         let _ = fs::create_dir_all(dir.join("icons"));
+        // The history is nobody else's to read.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            if let Err(why) = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)) {
+                eprintln!("{} could not be made private: {why}", dir.display());
+            }
+        }
         let mut store = Store {
             settings: read(&dir.join("settings.json")),
             bookmarks: read(&dir.join("bookmarks.json")),
@@ -149,6 +214,8 @@ impl Store {
             history: Vec::new(),
             known: HashMap::new(),
             downloads: Vec::new(),
+            windows: Windows::default(),
+            quitting: false,
             icons: HashMap::new(),
             dir,
         };
@@ -168,7 +235,7 @@ impl Store {
             .and_then(|text| fs::write(&new, text))
             .and_then(|()| fs::rename(&new, &path));
         if let Err(why) = written {
-            eprintln!("{} was not saved: {why}", path.display());
+            eprintln!("{} could not be saved: {why}", path.display());
         }
     }
 
@@ -176,12 +243,21 @@ impl Store {
         self.write("settings.json", &self.settings);
     }
 
-    pub fn load_session(&self) -> Session {
-        read(&self.dir.join("session.json"))
+    /// The windows of the last time.
+    pub fn load_windows(&self) -> Vec<Session> {
+        read::<Sessions>(&self.dir.join("session.json")).windows
     }
 
-    pub fn save_session(&self, session: &Session) {
-        self.write("session.json", session);
+    pub fn save_windows(&self) {
+        let windows = self.windows.open.values().filter(|session| !session.tabs.is_empty()).cloned().collect();
+        self.write("session.json", &Sessions { windows });
+    }
+
+    pub fn close_window(&mut self, window: u64) {
+        if !self.quitting {
+            self.windows.close(window);
+            self.save_windows();
+        }
     }
 
     fn index(&mut self) {
@@ -223,7 +299,7 @@ impl Store {
         let line = serde_json::to_string(&visit).unwrap_or_default();
         let file = fs::OpenOptions::new().create(true).append(true).open(self.dir.join("history.jsonl"));
         if let Err(why) = file.and_then(|mut file| writeln!(file, "{line}")) {
-            eprintln!("the history was not saved: {why}");
+            eprintln!("history could not be saved: {why}");
         }
         self.history.push(visit);
     }
@@ -235,7 +311,7 @@ impl Store {
         let lines: Vec<String> = self.history.iter().filter_map(|visit| serde_json::to_string(visit).ok()).collect();
         let text = if lines.is_empty() { String::new() } else { lines.join("\n") + "\n" };
         if let Err(why) = fs::write(self.dir.join("history.jsonl"), text) {
-            eprintln!("the history was not saved: {why}");
+            eprintln!("history could not be saved: {why}");
         }
     }
 
@@ -409,6 +485,22 @@ mod tests {
     }
 
     #[test]
+    fn the_windows_open_are_found_again_and_the_last_one_closed() {
+        let session = |url: &str| Session { tabs: vec![Saved { url: url.into(), title: String::new(), pinned: false }], ..Session::default() };
+        let mut windows = Windows::default();
+        let (a, b) = (windows.add(), windows.add());
+        windows.put(a, session("a"));
+        windows.put(b, session("b"));
+        windows.close(a);
+        assert_eq!(windows.open.values().collect::<Vec<_>>(), [&session("b")]);
+        windows.close(b);
+        assert_eq!(windows.open.len(), 1);
+        let c = windows.add();
+        windows.put(c, session("c"));
+        assert_eq!(windows.open.values().collect::<Vec<_>>(), [&session("c")]);
+    }
+
+    #[test]
     fn a_page_is_known_by_its_visits_and_its_bookmark() {
         let dir = std::env::temp_dir().join(format!("varco-store-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -421,6 +513,8 @@ mod tests {
             downloads: Vec::new(),
             permissions: BTreeMap::new(),
             zooms: BTreeMap::new(),
+            windows: Windows::default(),
+            quitting: false,
             icons: HashMap::new(),
         };
         store.visited("https://a.org/", "A");
