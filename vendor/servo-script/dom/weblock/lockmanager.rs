@@ -14,7 +14,6 @@ use script_bindings::cell::DomRefCell;
 use script_bindings::inheritance::Castable;
 use script_bindings::js::JS_IsExceptionPending;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
-use servo_url::ImmutableOrigin;
 
 use crate::dom::abortsignal::AbortAlgorithm;
 use crate::dom::bindings::codegen::Bindings::AbortSignalBinding::AbortSignalMethods;
@@ -30,6 +29,7 @@ use crate::dom::bindings::str::DOMString;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::lock::Lock;
 use crate::dom::lockqueue::{self, Answer, Client, Info};
+use crate::dom::serviceworker::cache::{Keeper, keeper};
 use crate::dom::promise::{Promise, RootedPromise, TracedPromise};
 use crate::dom::promisenativehandler::{Callback, PromiseNativeHandler};
 use crate::dom::window::Window;
@@ -80,18 +80,18 @@ impl LockManager {
     }
 
     /// The origin whose locks these are, for a page that may have them.
-    fn origin(&self) -> Result<ImmutableOrigin, Error> {
+    fn origin(&self) -> Result<Keeper, Error> {
         let global = self.global();
         if let Some(window) = global.downcast::<Window>() &&
             !window.Document().is_fully_active()
         {
             return Err(Error::InvalidState(None));
         }
-        let origin = global.origin().immutable().clone();
-        if !origin.is_tuple() {
+        let keeper = keeper(&global);
+        if !keeper.1.is_tuple() {
             return Err(Error::Security(None));
         }
-        Ok(origin)
+        Ok(keeper)
     }
 
     fn take(&self, id: u64) -> Option<LockRequest> {
@@ -101,8 +101,7 @@ impl LockManager {
     }
 
     fn release(&self, request: &LockRequest) {
-        let origin = self.global().origin().immutable().clone();
-        lockqueue::release(origin, request.name.clone(), request.id);
+        lockqueue::release(keeper(&self.global()), request.name.clone(), request.id);
     }
 
     /// <https://w3c.github.io/web-locks/#request-a-lock>

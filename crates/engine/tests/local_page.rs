@@ -1860,6 +1860,21 @@ impl Engine {
         open(tab + 2, true);
         has(tab + 2, "c=me|me|me|me");
         has(tab, "c=all|all|all|all");
+        // Nor does one page hear of the other: channels, changes to the storage, locks, workers.
+        std::fs::write(dir.join("shared.js"), "let pages = 0; onconnect = e => e.ports[0].postMessage(++pages)").unwrap();
+        for tab in [tab, tab + 2] {
+            self.eval(tab, "window.heard = []; new BroadcastChannel('b').onmessage = e => heard.push(e.data); onstorage = e => heard.push(e.key); ''");
+        }
+        self.eval(tab + 1, "new BroadcastChannel('b').postMessage('word'); localStorage.more = 1; navigator.locks.request('k', () => new Promise(() => {})); ''");
+        self.becomes(tab + 2, "heard.sort().join()", "more,word");
+        let held = "navigator.locks.query().then(all => window.held = all.held.length), String(window.held)";
+        self.becomes(tab + 2, held, "1");
+        self.becomes(tab, held, "0");
+        for (tab, pages) in [(tab + 1, "1"), (tab + 2, "2"), (tab, "1")] {
+            self.eval(tab, "window.shared = new SharedWorker('/shared.js'); shared.port.onmessage = e => window.pages = e.data; ''");
+            self.becomes(tab, "String(window.pages)", pages);
+        }
+        assert_eq!(self.eval(tab, "heard.join()"), "");
         self.browser.send(Command::Close { tab: tab + 1 });
         self.browser.send(Command::Close { tab: tab + 2 });
         open(tab + 3, true);
@@ -1874,6 +1889,9 @@ impl Engine {
         open(tab + 5, false);
         has(tab + 5, "|||");
         self.browser.send(Command::Close { tab: tab + 5 });
+        // One is still there when the engine stops.
+        open(tab + 6, true);
+        keep(tab + 6, "last");
     }
 
     /// Waits until `script` answers this.
@@ -1908,6 +1926,11 @@ impl Engine {
 #[ignore = "needs a display and GL"]
 fn clicks_in_an_iframe_and_webdriver() {
     let dir = tempfile::tempdir().unwrap();
+    let kept_aside = || {
+        let folders = std::fs::read_dir(std::env::temp_dir()).unwrap();
+        folders.filter(|folder| folder.as_ref().is_ok_and(|folder| folder.path().join("clientstorage").exists())).count()
+    };
+    let kept_before = kept_aside();
     std::fs::write(dir.path().join("frame.html"), FRAME).unwrap();
     std::fs::write(dir.path().join("page.html"), PAGE).unwrap();
     let url = address(&dir.path().join("page.html"));
@@ -2060,6 +2083,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     let begun = Instant::now();
     drop(engine);
     assert!(begun.elapsed() < Duration::from_secs(9), "the engine does not stop");
+    assert_eq!(kept_aside(), kept_before, "what private pages keep is gone");
     #[cfg(target_os = "linux")]
     {
         let left: Vec<String> = std::fs::read_dir("/proc/self/task")

@@ -115,6 +115,8 @@ impl SharedWorkerSite {
 pub(crate) struct SharedWorkerStorageKey {
     origin: ImmutableOrigin,
     top_level_site: Option<SharedWorkerSite>,
+    /// local patch: a private page has workers of its own.
+    private: bool,
 }
 
 impl SharedWorkerStorageKey {
@@ -131,6 +133,7 @@ impl SharedWorkerStorageKey {
         SharedWorkerStorageKey {
             origin,
             top_level_site,
+            private: global.storage_threads().is_private(),
         }
     }
 }

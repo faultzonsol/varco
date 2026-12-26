@@ -13,8 +13,9 @@ use servo_url::ImmutableOrigin;
 
 #[derive(Default)]
 pub(crate) struct BroadcastChannels {
-    /// A map of broadcast routers to their Generic sender.
-    routers: FxHashMap<BroadcastChannelRouterId, GenericCallback<BroadcastChannelMsg>>,
+    /// A map of broadcast routers to their Generic sender. local patch: and whether they are of a
+    /// private page, which the others do not hear: known here also when that page is gone.
+    routers: FxHashMap<BroadcastChannelRouterId, (GenericCallback<BroadcastChannelMsg>, bool)>,
 
     /// A map of origin to a map of channel name to a list of relevant routers.
     channels: HashMap<ImmutableOrigin, HashMap<String, Vec<BroadcastChannelRouterId>>>,
@@ -27,8 +28,13 @@ impl BroadcastChannels {
         &mut self,
         router_id: BroadcastChannelRouterId,
         broadcast_callback: GenericCallback<BroadcastChannelMsg>,
+        private: bool,
     ) {
-        if self.routers.insert(router_id, broadcast_callback).is_some() {
+        if self
+            .routers
+            .insert(router_id, (broadcast_callback, private))
+            .is_some()
+        {
             warn!("Multiple attempts to add BroadcastChannel router.");
         }
     }
@@ -101,6 +107,7 @@ impl BroadcastChannels {
                 Some(routers) => routers,
                 None => return warn!("Broadcast to channel name without active routers."),
             };
+            let private = self.routers.get(&router_id).map(|(_, private)| *private);
             for router in routers {
                 // Exclude the sender of the broadcast.
                 // Broadcasting locally is done at the point of sending.
@@ -108,7 +115,10 @@ impl BroadcastChannels {
                     continue;
                 }
 
-                if let Some(broadcast_ipc_sender) = self.routers.get(router) {
+                if let Some((broadcast_ipc_sender, of_private)) = self.routers.get(router) {
+                    if Some(*of_private) != private {
+                        continue;
+                    }
                     if broadcast_ipc_sender.send(message.clone()).is_err() {
                         warn!("Failed to broadcast message to router: {:?}", router);
                     }

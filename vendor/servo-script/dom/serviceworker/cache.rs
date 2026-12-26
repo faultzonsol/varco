@@ -65,8 +65,8 @@ pub(super) type CachedItems = Arc<Mutex<Vec<CachedItem>>>;
 /// <https://w3c.github.io/ServiceWorker/#dfn-name-to-cache-map>
 type NameToCacheMap = Vec<(String, CachedItems)>;
 
-/// An origin's, and whether on private pages.
-type Keeper = (bool, ImmutableOrigin);
+/// Whose something is: an origin's, on private pages (`true`) or on the others.
+pub(crate) type Keeper = (bool, ImmutableOrigin);
 
 static CACHES: LazyLock<Mutex<FxHashMap<Keeper, NameToCacheMap>>> =
     LazyLock::new(Default::default);
@@ -76,7 +76,7 @@ pub fn forget_caches(private: bool) {
     CACHES.lock().retain(|(of_private, _), _| *of_private != private);
 }
 
-fn keeper(global: &GlobalScope) -> Keeper {
+pub(crate) fn keeper(global: &GlobalScope) -> Keeper {
     let origin = global.origin().immutable().clone();
     (global.storage_threads().is_private(), origin)
 }

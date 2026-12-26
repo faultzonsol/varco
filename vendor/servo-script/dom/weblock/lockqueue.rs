@@ -9,9 +9,9 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use servo_base::id::{PipelineId, WorkerId};
-use servo_url::ImmutableOrigin;
 
 use crate::dom::bindings::codegen::Bindings::LockManagerBinding::LockMode;
+use crate::dom::serviceworker::cache::Keeper;
 
 /// What the one who asked for a lock is told.
 #[derive(Clone, Copy)]
@@ -45,7 +45,7 @@ struct Name {
     waiting: VecDeque<Request>,
 }
 
-type Names = HashMap<(ImmutableOrigin, String), Name>;
+type Names = HashMap<(Keeper, String), Name>;
 
 fn names() -> MutexGuard<'static, Names> {
     static NAMES: LazyLock<Mutex<Names>> = LazyLock::new(Default::default);
@@ -76,7 +76,7 @@ impl Name {
 
 /// <https://w3c.github.io/web-locks/#request-a-lock>
 pub(crate) fn request(
-    origin: ImmutableOrigin,
+    origin: Keeper,
     name: String,
     request: Request,
     if_available: bool,
@@ -98,7 +98,7 @@ pub(crate) fn request(
 }
 
 /// The lock is given back, or no longer wanted.
-pub(crate) fn release(origin: ImmutableOrigin, name: String, id: u64) {
+pub(crate) fn release(origin: Keeper, name: String, id: u64) {
     forget(|key, request| request.id == id && key.0 == origin && key.1 == name);
 }
 
@@ -108,7 +108,7 @@ pub(crate) fn client_gone(client: Client) {
     forget(|_, request| request.client == client);
 }
 
-fn forget(gone: impl Fn(&(ImmutableOrigin, String), &Request) -> bool) {
+fn forget(gone: impl Fn(&(Keeper, String), &Request) -> bool) {
     names().retain(|key, name| {
         let before = name.held.len() + name.waiting.len();
         name.held.retain(|request| !gone(key, request));
@@ -124,7 +124,7 @@ fn forget(gone: impl Fn(&(ImmutableOrigin, String), &Request) -> bool) {
 pub(crate) type Info = (String, LockMode, String);
 
 /// <https://w3c.github.io/web-locks/#snapshot-the-lock-state>: held, then waiting.
-pub(crate) fn snapshot(origin: &ImmutableOrigin) -> (Vec<Info>, Vec<Info>) {
+pub(crate) fn snapshot(origin: &Keeper) -> (Vec<Info>, Vec<Info>) {
     let (mut held, mut waiting) = (Vec::new(), Vec::new());
     for ((its_origin, its_name), name) in names().iter() {
         if its_origin != origin {

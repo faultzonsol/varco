@@ -1716,8 +1716,9 @@ where
                 {
                     return warn!("Attempt to add broadcast router from an unexpected origin.");
                 }
+                let private = self.is_private(source_pipeline_id);
                 self.broadcast_channels
-                    .new_broadcast_channel_router(router_id, response_sender);
+                    .new_broadcast_channel_router(router_id, response_sender, private);
             },
             ScriptToConstellationMessage::NewBroadcastChannelNameInRouter(
                 router_id,
@@ -2728,6 +2729,14 @@ where
         }
     }
 
+    /// local patch: Whether a page is of a private `WebView`.
+    fn is_private(&self, pipeline_id: PipelineId) -> bool {
+        self.pipelines
+            .get(&pipeline_id)
+            .and_then(|pipeline| self.webviews.get(&pipeline.webview_id))
+            .is_some_and(|webview| webview.is_private)
+    }
+
     #[servo_tracing::instrument(skip_all)]
     fn handle_broadcast_storage_event(
         &self,
@@ -2762,6 +2771,10 @@ where
 
         for pipeline in interested {
             if pipeline.id == pipeline_id || pipeline.url.origin() != origin {
+                continue;
+            }
+            // local patch: a private page has storage of its own.
+            if self.is_private(pipeline.id) != self.is_private(pipeline_id) {
                 continue;
             }
 
@@ -2888,6 +2901,10 @@ where
 
         // At this point, there are no active pipelines,
         // so we can safely block on other threads, without worrying about deadlock.
+
+        // local patch: also when a private page was open until the end.
+        self.private_storage_threads.delete_all();
+
         // Channels to receive signals when threads are done exiting.
         let (core_ipc_sender, core_ipc_receiver) =
             generic_channel::oneshot().expect("Failed to create IPC channel!");
@@ -3517,6 +3534,7 @@ where
             Rc::new(RefCell::new(BrowsingContextGroup::default())),
             browsing_context_id,
             user_content_manager_id,
+            is_private,
         );
         new_webview.add_pending_change(SessionHistoryChange {
             webview_id,
@@ -3939,6 +3957,7 @@ where
             browsing_context_group,
             new_browsing_context_id,
             user_content_manager_id,
+            is_opener_private,
         );
 
         // Inherit the opener's theme, which is also what script does. This

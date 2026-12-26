@@ -220,11 +220,11 @@ What each one changes:
 - `insertRule()` in a sheet with `@font-feature-values` (dom/css/cssrule.rs).
 - A rule that a script adds to one of two equal `<style>`s is not lost (dom/html/htmlstyleelement.rs).
 - A page is told how long its input events took ("event" and "first-input", eventCounts, interactionCount: dom/performance/performanceeventtiming.rs), the times of its own load, also in performance.timing, and of the scripts of its workers (fetch/network_listener.rs); a canvas says whether a point is on a line, and a Path2D there follows the transformation (dom/canvas/2d/canvas_state.rs); the screen is a target of events (dom/window/screen.rs).
-- Web Locks, `navigator.locks`: shared by the pages and workers of an origin (dom/weblock/).
+- Web Locks, `navigator.locks`: shared by the pages and workers of an origin, the private ones apart (dom/weblock/).
 - A page's own sandbox (CSP) ends with it, and the window a sandboxed page opened keeps its sandbox whoever sends it elsewhere (automation.rs, navigation.rs, dom/servoparser/mod.rs).
 - A frame just added has its size (dom/window/window.rs); a sound parameter's defaultValue (dom/audio/audioparam.rs); the length of an SVG shape and the rotation of its letters (dom/svg/); Server-Timing, the cache, what blocks drawing and the paint times in the timeline (dom/performance/).
 - IndexedDB's indexes answer, and a cursor on one follows its keys (dom/indexeddb/).
-- A SharedWorker ends when the last page that has it goes away (dom/workers/sharedworker.rs).
+- A SharedWorker ends when the last page that has it goes away, and private pages have their own (dom/workers/sharedworker.rs).
 
 ## servo-script-bindings 0.9.0
 
@@ -254,11 +254,11 @@ What each one changes:
 - Where a page that is still to come leaves its place to the next address, to a step in the history, to Reload and to Stop, also when it is the first of its WebView or a step in the history itself (constellation.rs, "local patch"): upstream ignored them all, and a site that never answers held the tab. A page's own next navigation replaces only one of its own. The page on screen is not let go of while a far step in the history is on its way.
 - That takes the messages of a page's BroadcastChannels by the origin the page has: upstream took the one of the address it was asked at, so none went out of a page reached by a redirect from another origin, nor of `about:blank` and `about:srcdoc` (constellation.rs).
 
-- A private WebView's pages, and those it opens, keep what they store with the private threads that upstream already had but never used; so do they after a crash.
+- A private WebView's pages, and those it opens, keep what they store with the private threads that upstream already had but never used; so do they after a crash. Nor do they hear of the others' pages of the same site, or the others of them: BroadcastChannels and changes to the storage (constellation.rs, broadcastchannel.rs). What they kept is deleted also when one is open until the end.
 
 ## servo-storage 0.9.0
 
-- The temporary folder where private pages' IndexedDB goes is for its owner alone (client_storage.rs).
+- The temporary folder where private pages' IndexedDB goes is for its owner alone, and gone before the program ends; what is deleted does not stay in its index (client_storage.rs).
 - Whose private threads write nothing in the folder of the others: upstream gave both the same one. And that delete all that is stored, for every site at once.
 - (and what it is asked, servo-storage-traits) whose IndexedDB keeps the records of the indexes, from Servo's pull request #50391 ("Update index data in indexeddb backend", still open): upstream made the indexes and never put anything in them. Ours on top: a cursor reads the records of its step alone, by the keys of its index; and the indexes of a database already on disk are filled when a page next opens their store.
 

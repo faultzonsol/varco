@@ -81,6 +81,8 @@ impl SqliteEngine {
 
     fn init(connection: &Connection) -> rusqlite::Result<()> {
         connection.execute(r#"PRAGMA foreign_keys = ON;"#, [])?;
+        // local patch: what is deleted, a site's name too, is not left in the file.
+        connection.pragma_update(None, "secure_delete", true)?;
         connection.execute(
             r#"CREATE TABLE IF NOT EXISTS sheds (
             id INTEGER PRIMARY KEY,
@@ -724,12 +726,18 @@ impl ClientStorageThreadFactory for ClientStorageThreadHandle {
                 // Keep temp_dir alive while the thread runs. local patch: `let _ =` did
                 // not take it, the folder was gone before its first use, and what a page kept
                 // went in `bottles/` of the folder the program runs in.
-                let _temp_dir = temp_dir;
+                let temp_dir = temp_dir;
                 let engine = SqliteEngine::new(storage_dir).unwrap_or_else(|error| {
                     warn!("Failed to initialize ClientStorage engine into storage dir: {error:?}");
                     SqliteEngine::memory().unwrap()
                 });
-                ClientStorageThread::new(sender_clone, generic_receiver, engine).start();
+                let done = ClientStorageThread::new(sender_clone, generic_receiver, engine).start();
+                // local patch: the program may end as soon as it knows: the files are closed,
+                // and the temporary folder is gone, before it does.
+                drop(temp_dir);
+                if let Some(done) = done {
+                    let _ = done.send(());
+                }
             })
             .expect("Thread spawning failed");
 
@@ -759,7 +767,8 @@ where
         }
     }
 
-    pub fn start(&mut self) {
+    /// Who waits for the end, to be told once this is dropped.
+    pub fn start(mut self) -> Option<GenericSender<()>> {
         while let Ok(message) = self.receiver.recv() {
             match message {
                 ClientStorageThreadMessage::ObtainBottleMap {
@@ -813,12 +822,10 @@ where
                     }
                     let _ = sender.send(());
                 },
-                ClientStorageThreadMessage::Exit(sender) => {
-                    let _ = sender.send(());
-                    break;
-                },
+                ClientStorageThreadMessage::Exit(sender) => return Some(sender),
             }
         }
+        None
     }
 }
 
