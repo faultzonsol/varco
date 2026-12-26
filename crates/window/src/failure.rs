@@ -15,24 +15,24 @@ impl Shell {
             Failure::Load { url, reason } => (
                 "wifi-off",
                 format!("Can’t reach {}", address::host(url)),
-                "Check the address for typos and make sure you’re connected to the internet.".to_owned(),
-                reason,
+                if reason.is_empty() { "Check the address for typos and make sure you’re connected to the internet.".to_owned() } else { reason.clone() },
+                "",
             ),
             Failure::Certificate { host, reason, .. } => (
                 "shield-alert",
                 "Your connection isn’t private".to_owned(),
                 format!("This site couldn’t prove that it is {host}. Someone could be trying to steal your information, such as passwords, messages, or card numbers."),
-                reason,
+                reason.as_str(),
             ),
-            Failure::Crashed(reason) => ("circle-alert", "This page crashed".to_owned(), "Your other tabs aren’t affected.".to_owned(), reason),
+            Failure::Crashed(_) => ("circle-alert", "This page crashed".to_owned(), "Your other tabs aren’t affected.".to_owned(), ""),
             Failure::Engine(reason) => {
-                ("circle-alert", "The browser engine stopped".to_owned(), format!("Your tabs are saved. Quit {} and open it again to continue.", brand::NAME), reason)
+                ("circle-alert", "The browser engine stopped".to_owned(), format!("Your tabs are saved. Quit {} and open it again to continue.", brand::NAME), reason.as_str())
             }
         };
         let certificate = matches!(failure, Failure::Certificate { .. });
         let details = certificate.then(|| self.details == Some(self.tab().id));
         let color = if certificate { p.danger } else { p.accent };
-        let reason = (!why.is_empty()).then(|| div().text_size(px(12.5)).line_height(px(19.0)).text_color(p.muted).child(why.clone()));
+        let reason = (!why.is_empty()).then(|| div().text_size(px(12.5)).line_height(px(19.0)).text_color(p.muted).child(why.to_owned()));
         let first = match failure {
             Failure::Certificate { .. } => Some(button("back-safe", "Go back", true, &p).on_click(cx.listener(|this, _, window, cx| {
                 match this.page().filter(|page| page.read(cx).can_go_back()) {

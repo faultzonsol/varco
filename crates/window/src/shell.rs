@@ -170,6 +170,8 @@ pub struct Shell {
     pub page_fullscreen: bool,
     /// A line over the page, and what takes it away after a while.
     notice: Option<(String, Task<()>)>,
+    /// The window has the keys only because the page is not there.
+    took_keys: bool,
     /// What is about to be deleted, once the person says so.
     pub clearing: Option<Clearing>,
     /// The tab whose certificate page shows its details.
@@ -241,6 +243,7 @@ impl Shell {
             field: Rc::default(),
             page_fullscreen: false,
             notice: None,
+            took_keys: false,
             clearing: None,
             details: None,
             strip: ScrollHandle::new(),
@@ -964,6 +967,17 @@ impl Render for Shell {
         self.settle_palette(window, cx);
         if window.focused(cx).is_none() {
             self.focus.focus(window, cx);
+        }
+        // A page that is not drawn, as one that failed, can't have the keys: the window's own would
+        // go nowhere. It has them back when it is there again.
+        if let Some(page) = self.page() {
+            let gone = page.read(cx).failure().is_some();
+            if gone && page.focus_handle(cx).is_focused(window) {
+                self.focus.focus(window, cx);
+                self.took_keys = true;
+            } else if !gone && std::mem::take(&mut self.took_keys) && self.focus.is_focused(window) {
+                page.update(cx, |page, cx| page.take_focus(window, cx));
+            }
         }
         let p = self.palette;
         let bare = self.page_fullscreen;
