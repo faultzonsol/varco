@@ -267,7 +267,8 @@ impl PageView {
 
     /// The site's icon.
     pub fn icon(&self) -> Option<Arc<RenderImage>> {
-        self.icon.clone()
+        // Under the address of a page still to come, it would be taken for its icon.
+        self.icon.clone().filter(|_| self.url == self.arrived)
     }
 
     /// The link under the pointer.
@@ -342,6 +343,8 @@ impl PageView {
                 self.open(cx);
             }
             Some(stopped @ Failure::Engine(_)) => self.failure = Some(stopped),
+            // Its first page never came: there is nothing to load again.
+            None if self.arrived.is_empty() && self.opened => self.navigate(self.target.clone(), cx),
             None => self.send(Command::Reload { tab: self.tab }, cx),
         }
         self.changed(cx);
@@ -600,8 +603,11 @@ impl PageView {
     pub(crate) fn on_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             Event::Url { url, .. } => {
-                if self.frame.is_some() && site(&url) != site(&self.arrived) {
-                    self.uncover_soon(cx);
+                if site(&url) != site(&self.arrived) {
+                    self.icon = None;
+                    if self.frame.is_some() {
+                        self.uncover_soon(cx);
+                    }
                 }
                 self.arrived = url.clone();
                 self.url = url;

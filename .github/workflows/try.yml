@@ -93,6 +93,23 @@ jobs:
           7z e mesa.7z x64/opengl32.dll x64/libgallium_wgl.dll "-o$dir" -y | Out-Null
           Get-ChildItem $dir
           (Get-Item "$dir/varco.exe").VersionInfo | Format-List FileDescription, ProductVersion
+      - name: an empty tab connects to nothing
+        env:
+          GALLIUM_DRIVER: llvmpipe
+        run: |
+          Get-ChildItem $env:USERPROFILE -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object FullName | Set-Content before.txt
+          reg export HKCU\Software before.reg /y | Out-Null
+          $varco = Start-Process (Get-ChildItem varco-*/varco.exe).FullName -PassThru
+          $seen = foreach ($n in 1..240) {
+            Get-NetTCPConnection -OwningProcess $varco.Id -ErrorAction SilentlyContinue
+            Get-NetUDPEndpoint -OwningProcess $varco.Id -ErrorAction SilentlyContinue
+            Start-Sleep -Milliseconds 500
+          }
+          if ($varco.HasExited) { throw "it ended with $($varco.ExitCode)" }
+          $varco.CloseMainWindow() | Out-Null
+          if (-not $varco.WaitForExit(20000)) { throw "it did not close" }
+          $seen | Format-Table LocalAddress, LocalPort, RemoteAddress, RemotePort, State
+          if ($seen) { throw "it opened connections" }
       - name: start
         env:
           GALLIUM_DRIVER: llvmpipe
@@ -113,6 +130,18 @@ jobs:
           Get-Process varco -ErrorAction SilentlyContinue | Format-Table Id, WorkingSet64, MainWindowTitle
           Get-Content log
           if ($varco.HasExited) { throw "it ended with $($varco.ExitCode)" }
+      - name: what it leaves
+        run: |
+          # Two windows, one after the other.
+          foreach ($n in 1..2) { Get-Process varco -ErrorAction SilentlyContinue | ForEach-Object { $_.CloseMainWindow() | Out-Null }; Start-Sleep 5 }
+          if (Get-Process varco -ErrorAction SilentlyContinue) { throw "it did not close" }
+          $before = [System.Collections.Generic.HashSet[string]]::new([string[]](Get-Content before.txt))
+          "Folders with new files (Windows and the machine's own programs write some of them):"
+          Get-ChildItem $env:USERPROFILE -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { -not $before.Contains($_.FullName) } |
+            Group-Object DirectoryName | Format-Table Count, Name -AutoSize | Out-String -Width 250
+          reg export HKCU\Software after.reg /y | Out-Null
+          "New in the registry:"
+          Compare-Object (Get-Content before.reg) (Get-Content after.reg) | Where-Object SideIndicator -eq "=>" | ForEach-Object InputObject | Select-Object -First 80
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
