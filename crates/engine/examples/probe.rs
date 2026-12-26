@@ -48,6 +48,7 @@ fn main() {
             .and_then(|v| v.parse().ok())
             .unwrap_or(800),
         scale,
+        private: false,
     });
     if std::env::var("RESIZE_FROM").is_ok() {
         std::thread::sleep(Duration::from_millis(300));
@@ -232,7 +233,7 @@ fn cycle(browser: &Browser, rx: &mpsc::Receiver<Incoming>, url: &str, cycles: u3
         if nav && n > 1 {
             browser.send(Command::Navigate { tab, url: format!("{url}?{n}") });
         } else {
-            browser.send(Command::Open { tab, url: url.into(), width: 1200, height: 800, scale: 1.0 });
+            browser.send(Command::Open { tab, url: url.into(), width: 1200, height: 800, scale: 1.0, private: false });
         }
         let loaded = drain(Instant::now() + Duration::from_secs(30), true);
         drain(Instant::now() + Duration::from_millis(dwell), false);

@@ -103,6 +103,12 @@ impl Handle {
     pub(crate) fn send(&self, command: Command) {
         let tab = command.tab();
         match command {
+            // Not as an ordinary tab: what its sites store would stay.
+            Command::Open { url, private: true, .. } => {
+                let reason = "private tabs are not there yet".to_owned();
+                (self.out)(Incoming::Event(Event::Failed { tab, url, reason }));
+                return;
+            }
             Command::Open { url, scale, .. } => {
                 self.tabs.borrow_mut().insert(
                     tab,
@@ -160,6 +166,9 @@ impl Handle {
                 EditAction::Copy => "document.execCommand('copy')",
                 EditAction::Cut => "document.execCommand('cut')",
                 EditAction::Paste => "document.execCommand('paste')",
+                EditAction::SelectAll => "document.execCommand('selectAll')",
+                EditAction::Undo => "document.execCommand('undo')",
+                EditAction::Redo => "document.execCommand('redo')",
             }),
             Command::Eval { id, script, .. } => {
                 let out = self.out.clone();
@@ -226,7 +235,7 @@ fn build(tab: TabId, url: &str, window: &impl HasWindowHandle, place: Place, out
         })
         // `target=_blank` / `window.open`: a new tab of the app.
         .with_new_window_req_handler(move |url, _| {
-            popup(Incoming::Event(Event::OpenTab { tab, url, sandbox: 0 }));
+            popup(Incoming::Event(Event::OpenTab { tab, url, sandbox: 0, background: false }));
             NewWindowResponse::Deny
         })
         .build_as_child(window)

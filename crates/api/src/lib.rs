@@ -6,6 +6,11 @@
 //!   pick mode's [`Element`]s).
 //! - [`Frame`]: engine → app, a tab's rendered page as BGRA pixels.
 //! - [`keys`]: GPUI's key names to the W3C key/code values the engine takes.
+//!
+//! The engine does not do these yet, and ignores them: [`Command::Stop`], `Go`, `Zoom`, `Find`, `FindEnd`,
+//! `Mute`, `Download` and the answers to the events it does not send, which are [`Event::Failed`] (but for a
+//! private tab, refused with it), `Icon`, `Hover`, `Security`, `Found`, `Fullscreen`, `Audible`, `Download`,
+//! `DownloadProgress`, `Dialog`, `Menu`, `SignIn`, `Certificate` and `Permission`.
 
 pub mod keys;
 
@@ -27,6 +32,8 @@ pub enum Command {
         width: u32,
         height: u32,
         scale: f32,
+        /// What its sites store stays in memory, apart from the other tabs'.
+        private: bool,
     },
     Resize {
         tab: TabId,
@@ -172,6 +179,72 @@ pub enum Command {
         text: String,
         done: bool,
     },
+    Stop {
+        tab: TabId,
+    },
+    /// Through the history by `delta` pages, back when negative.
+    Go {
+        tab: TabId,
+        delta: i32,
+    },
+    /// The page's own zoom, 1 for none.
+    Zoom {
+        tab: TabId,
+        factor: f32,
+    },
+    /// Find `text` in the page and go to the next place it is, answered with [`Event::Found`].
+    Find {
+        tab: TabId,
+        text: String,
+        forward: bool,
+        /// The same text as before: to the next one.
+        again: bool,
+        match_case: bool,
+    },
+    FindEnd {
+        tab: TabId,
+    },
+    Mute {
+        tab: TabId,
+        on: bool,
+    },
+    /// Download `url` as the page would.
+    Download {
+        tab: TabId,
+        url: String,
+    },
+    /// The answer to [`Event::Download`]: where to keep it, `None` to refuse it.
+    DownloadTo {
+        tab: TabId,
+        id: AskId,
+        path: Option<PathBuf>,
+    },
+    DownloadCancel {
+        tab: TabId,
+        id: AskId,
+    },
+    DialogDone {
+        tab: TabId,
+        id: AskId,
+        accept: bool,
+        text: String,
+    },
+    /// The answer to [`Event::SignIn`]: name and password, `None` when given up.
+    SignInDone {
+        tab: TabId,
+        id: AskId,
+        with: Option<(String, String)>,
+    },
+    PermissionDone {
+        tab: TabId,
+        id: AskId,
+        allow: bool,
+    },
+    /// Go on to a site whose certificate is not good.
+    CertificateDone {
+        tab: TabId,
+        proceed: bool,
+    },
     /// Run `script` in the page (an app or an agent that reads
     /// or uses it). Answered with [`Event::Evaluated`] under the same `id`.
     Eval {
@@ -210,6 +283,19 @@ impl Command {
             | Command::Inspect { tab, .. }
             | Command::Automated { tab }
             | Command::Sandboxed { tab, .. }
+            | Command::Stop { tab }
+            | Command::Go { tab, .. }
+            | Command::Zoom { tab, .. }
+            | Command::Find { tab, .. }
+            | Command::FindEnd { tab }
+            | Command::Mute { tab, .. }
+            | Command::Download { tab, .. }
+            | Command::DownloadTo { tab, .. }
+            | Command::DownloadCancel { tab, .. }
+            | Command::DialogDone { tab, .. }
+            | Command::SignInDone { tab, .. }
+            | Command::PermissionDone { tab, .. }
+            | Command::CertificateDone { tab, .. }
             | Command::Eval { tab, .. } => *tab,
         }
     }
@@ -244,6 +330,9 @@ pub enum EditAction {
     Copy,
     Cut,
     Paste,
+    SelectAll,
+    Undo,
+    Redo,
 }
 
 /// Engine → app.
@@ -285,6 +374,8 @@ pub enum Event {
         tab: TabId,
         url: String,
         sandbox: u32,
+        /// Behind the one on screen (a middle click).
+        background: bool,
     },
     /// The page's caret came into a field, whose box in the page this is
     /// (`x, y, width, height`, device pixels), or left it: where text from an
@@ -352,6 +443,101 @@ pub enum Event {
         tab: TabId,
         pick: bool,
         element: Option<Element>,
+    },
+    /// The page can't be loaded: why, in a few words.
+    Failed {
+        tab: TabId,
+        url: String,
+        reason: String,
+    },
+    /// The page's icon, RGBA.
+    Icon {
+        tab: TabId,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
+    /// The link under the pointer.
+    Hover {
+        tab: TabId,
+        url: Option<String>,
+    },
+    /// Whether the page came over a connection nobody else can read.
+    Security {
+        tab: TabId,
+        secure: bool,
+    },
+    Found {
+        tab: TabId,
+        /// The one shown, from 1; 0 when there is none.
+        current: usize,
+        total: usize,
+    },
+    /// The page asks to fill the screen, or stops.
+    Fullscreen {
+        tab: TabId,
+        on: bool,
+    },
+    /// The page plays sound, or stops.
+    Audible {
+        tab: TabId,
+        on: bool,
+    },
+    /// A file to keep, answered with [`Command::DownloadTo`].
+    Download {
+        tab: TabId,
+        id: AskId,
+        url: String,
+        name: String,
+        mime: String,
+        size: Option<u64>,
+    },
+    DownloadProgress {
+        tab: TabId,
+        id: AskId,
+        received: u64,
+        total: Option<u64>,
+        state: DownloadState,
+    },
+    /// `alert`, `confirm`, `prompt`: answered with [`Command::DialogDone`].
+    Dialog {
+        tab: TabId,
+        id: AskId,
+        kind: DialogKind,
+        message: String,
+        origin: String,
+    },
+    /// A right click the page leaves to the window.
+    Menu {
+        tab: TabId,
+        x: i32,
+        y: i32,
+        link: Option<String>,
+        image: Option<String>,
+        /// The text selected, if any.
+        selection: String,
+        editable: bool,
+    },
+    /// The server asks for a name and a password (HTTP authentication).
+    SignIn {
+        tab: TabId,
+        id: AskId,
+        host: String,
+        realm: String,
+        proxy: bool,
+    },
+    /// The site's certificate is not good: answered with [`Command::CertificateDone`].
+    Certificate {
+        tab: TabId,
+        url: String,
+        host: String,
+        reason: String,
+    },
+    Permission {
+        tab: TabId,
+        id: AskId,
+        origin: String,
+        kind: PermissionKind,
     },
     /// The answer to [`Command::Eval`]: the script's value (a string as it
     /// is, anything else as JSON), or why it failed.
@@ -471,3 +657,31 @@ pub enum Incoming {
     Exited(String),
 }
 
+/// A question or an answer's number, unique while the engine runs.
+pub type AskId = u64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DialogKind {
+    Alert,
+    Confirm,
+    /// With the text the field starts with.
+    Prompt(String),
+    /// Leave the page, and what was typed in it?
+    Leave,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PermissionKind {
+    Camera,
+    Microphone,
+    Location,
+    Notifications,
+    Clipboard,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadState {
+    Running,
+    Done,
+    Failed(String),
+}

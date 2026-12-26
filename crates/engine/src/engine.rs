@@ -468,7 +468,15 @@ impl Engine {
                 width,
                 height,
                 scale,
-            } => self.open(tab, &url, width, height, scale),
+                private,
+            } => {
+                // Not as an ordinary tab: what its sites store would stay.
+                if private {
+                    let reason = "private tabs are not there yet".to_owned();
+                    return (self.out)(Incoming::Event(Event::Failed { tab, url, reason }));
+                }
+                self.open(tab, &url, width, height, scale)
+            }
             Command::Resize {
                 tab,
                 width,
@@ -668,12 +676,13 @@ impl Engine {
             }
             Command::Edit { tab, action } => {
                 if let Some(t) = self.tabs.get(&tab) {
-                    t.webview
-                        .notify_input_event(InputEvent::EditingAction(match action {
-                            EditAction::Copy => ClipboardAction::Copy,
-                            EditAction::Cut => ClipboardAction::Cut,
-                            EditAction::Paste => ClipboardAction::Paste,
-                        }));
+                    let action = match action {
+                        EditAction::Copy => ClipboardAction::Copy,
+                        EditAction::Cut => ClipboardAction::Cut,
+                        EditAction::Paste => ClipboardAction::Paste,
+                        EditAction::SelectAll | EditAction::Undo | EditAction::Redo => return,
+                    };
+                    t.webview.notify_input_event(InputEvent::EditingAction(action));
                 }
             }
             Command::FrameShown { tab } => {
@@ -768,6 +777,8 @@ impl Engine {
                         out(Incoming::Event(Event::Inspected { tab, pick, element }));
                     });
             }
+            // Those the engine does not do yet: varco-api names them.
+            _ => {}
         }
     }
 
@@ -1311,6 +1322,7 @@ impl servo::WebViewDelegate for PopupDelegate {
             tab: self.tab,
             url: url.to_string(),
             sandbox: script::popup_sandbox(webview.id()),
+            background: false,
         }));
         self.popups.borrow_mut().retain(|w| w.id() != webview.id());
     }
