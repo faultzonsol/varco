@@ -47,11 +47,10 @@ jobs:
           cache-on-failure: true
       - name: build
         run: |
-          df --output=used -m / | tail -1 > disk
           (while sleep 5; do free -m | awk '/^Mem/ {print $3}'; done > memory) &
           cargo build --locked --keep-going --all-targets -p varco-api -p media-source -p varco-engine 2>&1 | tee log
           kill %1
-          echo "::notice::the build took $(sort -n memory | tail -1) MB of memory at most and $(($(df --output=used -m / | tail -1) - $(cat disk))) MB of disk, on $(nproc) cores"
+          echo "::notice::the build took $(sort -n memory | tail -1) MB of memory at most and the folder is $(du -sm target | cut -f1) MB, on $(nproc) cores"
       - name: tests
         run: cargo test --locked -p varco-api -p media-source -p varco-engine 2>&1 | tee log
       - name: page tests
@@ -107,7 +106,9 @@ jobs:
           }
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/get" | Set-Location
           Get-Checked https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z 13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c mesa.7z
-          7z e mesa.7z x64/opengl32.dll x64/libgallium_wgl.dll "-o$env:GITHUB_WORKSPACE/target/debug/deps" -y | Out-Null
+          Get-ChildItem "$env:GITHUB_WORKSPACE/target/debug" -Recurse -Filter local_page*.exe | ForEach-Object {
+            7z e mesa.7z x64/opengl32.dll x64/libgallium_wgl.dll "-o$($_.DirectoryName)" -y | Out-Null
+          }
           Get-Checked https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2 fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7 dejavu.tar.bz2
           Get-Checked https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz 7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0 liberation.tar.gz
           tar -xf dejavu.tar.bz2

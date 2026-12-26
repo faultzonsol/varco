@@ -1334,7 +1334,6 @@ impl Engine {
         });
         self.browser.send(Command::DialogDone { tab, id, accept: true, text: String::new() });
         self.becomes(tab, "location.pathname", "/again.html");
-        self.bad_certificate(tab, dir);
         self.browser.send(Command::Close { tab });
     }
 
@@ -1464,6 +1463,8 @@ impl Engine {
             .spawn()
             .unwrap();
         std::thread::sleep(Duration::from_secs(1));
+        std::fs::write(dir.join("again.html"), "<!doctype html><body>again").unwrap();
+        self.open(tab, &format!("{}/again.html", serve(dir.to_owned())));
         let [one, two, pinned] = HOSTS.map(|name| format!("https://{name}:{port}/"));
         let go = |tab: TabId, url: &str| self.browser.send(Command::Navigate { tab, url: url.into() });
         let asks = |on: TabId, wanted: &str| {
@@ -1499,12 +1500,26 @@ impl Engine {
         assert!(!asks(tab, &two));
         self.browser.send(Command::Open { tab: tab + 101, url: one.clone(), width: 800, height: 600, scale: 1.0, private: true });
         assert!(!asks(tab + 101, &one));
+        answer(tab + 101, true);
+        opens(tab + 101);
+        // The next private tab, after the last has closed, is somebody else: it asks again.
+        self.browser.send(Command::Close { tab: tab + 101 });
+        self.browser.send(Command::Open { tab: tab + 102, url: one.clone(), width: 800, height: 600, scale: 1.0, private: true });
+        assert!(!asks(tab + 102, &one));
+        // A page that nobody had to let pass gets nothing from that host.
+        self.eval(tab + 100, &format!("fetch('{one}').then(() => window.got = 'yes', () => window.got = 'no'); ''"));
+        self.becomes(tab + 100, "String(window.got)", "yes");
+        let good = format!("{}/again.html", serve(dir.to_owned()));
+        go(tab + 100, &good);
+        self.becomes(tab + 100, "location.pathname + document.readyState", "/again.htmlcomplete");
+        self.eval(tab + 100, &format!("fetch('{one}', {{ mode: 'no-cors' }}).then(() => window.got = 'yes', () => window.got = 'no'); ''"));
+        self.becomes(tab + 100, "String(window.got)", "no");
         go(tab, &pinned);
         assert!(asks(tab, &pinned));
         answer(tab, true);
         self.browser.send(Command::Reload { tab });
         assert!(asks(tab, &pinned));
-        for tab in [tab + 100, tab + 101] {
+        for tab in [tab, tab + 100, tab + 102] {
             self.browser.send(Command::Close { tab });
         }
         let _ = server.kill();
@@ -1693,19 +1708,28 @@ fn clicks_in_an_iframe_and_webdriver() {
     let seen = engine.seen(3, "frame");
     assert_eq!((&seen["webdriver"], &seen["frame"]), (&json!(false), &json!(false)));
 
-    engine.asks_the_person(9, dir.path());
-    engine.finds_and_hears(31, dir.path());
-    engine.downloads(30, dir.path());
-    engine.private_tabs(20, dir.path());
-    engine.sandboxes(8, dir.path());
-    engine.composes(10, dir.path());
-    engine.arrows(12, dir.path());
-    engine.drags(11, dir.path());
-    engine.beside_workers(dir.path());
-    engine.asked_together(7);
-    engine.left_early(4);
-    engine.left_half_way(6);
-    engine.ended_videos(5, dir.path());
-    engine.fields_the_app_fills(8, dir.path());
-    engine.small_pages(dir.path());
+    // Each part by itself: one that fails doesn't hide the next.
+    let mut failed = Vec::new();
+    let mut part = |name: &'static str, run: &dyn Fn()| {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
+            failed.push(name);
+        }
+    };
+    part("asks_the_person", &|| engine.asks_the_person(9, dir.path()));
+    part("bad_certificate", &|| engine.bad_certificate(40, dir.path()));
+    part("finds_and_hears", &|| engine.finds_and_hears(31, dir.path()));
+    part("downloads", &|| engine.downloads(30, dir.path()));
+    part("private_tabs", &|| engine.private_tabs(20, dir.path()));
+    part("sandboxes", &|| engine.sandboxes(8, dir.path()));
+    part("composes", &|| engine.composes(10, dir.path()));
+    part("arrows", &|| engine.arrows(12, dir.path()));
+    part("drags", &|| engine.drags(11, dir.path()));
+    part("beside_workers", &|| engine.beside_workers(dir.path()));
+    part("asked_together", &|| engine.asked_together(7));
+    part("left_early", &|| engine.left_early(4));
+    part("left_half_way", &|| engine.left_half_way(6));
+    part("ended_videos", &|| engine.ended_videos(5, dir.path()));
+    part("fields_the_app_fills", &|| engine.fields_the_app_fills(8, dir.path()));
+    part("small_pages", &|| engine.small_pages(dir.path()));
+    assert!(failed.is_empty(), "failed: {failed:?}");
 }
