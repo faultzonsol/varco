@@ -18,6 +18,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use net::downloads;
+use net::resource_thread::certificate_overrides;
 
 use crate::steps::{Step, tell as diagnostic};
 use euclid::{Point2D, Scale, Size2D};
@@ -334,10 +335,12 @@ struct TabState {
     /// opens goes behind the page.
     command_key: Cell<bool>,
     behind: Cell<bool>,
-    /// The hosts whose certificate the person let pass.
-    let_pass: RefCell<HashSet<String>>,
-    /// The page of a certificate that is not good is shown: its host.
-    certificate: RefCell<Option<String>>,
+    private: bool,
+    /// The page of a certificate that is not good is shown: its host, and the certificate,
+    /// empty when it can't be let pass.
+    certificate: RefCell<Option<(String, Vec<u8>)>>,
+    /// The address of the page that could not be loaded.
+    failed: RefCell<Option<String>>,
     /// Servo painted a frame the app hasn't been sent.
     dirty: Cell<bool>,
     /// The app shows another tab: Servo draws this one all white.
@@ -634,6 +637,9 @@ impl Engine {
                 }
                 if self.private.remove(&tab) && self.private.is_empty() {
                     self.servo.site_data_manager().forget_private();
+                    if let Some(all) = certificate_overrides(true) {
+                        all.clear_overrides();
+                    }
                 }
             }
             Command::ClearData {
@@ -947,16 +953,34 @@ impl Engine {
                 let Some(t) = self.tabs.get(&tab) else {
                     return;
                 };
-                let Some(host) = t.state.certificate.take() else {
+                if !proceed {
+                    if t.state.certificate.take().is_some() && t.webview.can_go_back() {
+                        t.webview.go_back(1);
+                    }
+                    return;
+                }
+                let private = t.state.private;
+                let asked = t.state.certificate.borrow().clone();
+                let Some((host, certificate)) = asked.filter(|(_, bytes)| !bytes.is_empty()) else {
                     return;
                 };
-                if proceed {
-                    t.state.let_pass.borrow_mut().insert(host);
-                    // The button of Servo's own page (badcert.html).
-                    t.webview
-                        .evaluate_javascript("document.getElementById('allow').click()", |_| {});
-                } else if t.webview.can_go_back() {
-                    t.webview.go_back(1);
+                if !certificate_overrides(private)
+                    .is_some_and(|all| all.add_override(&host, &certificate.into()))
+                {
+                    return;
+                }
+                t.webview.reload();
+                // From now on that host can be anybody, in the other tabs too.
+                for other in self.tabs.values() {
+                    let url = other.webview.url();
+                    if other.state.private == private
+                        && url.is_some_and(|url| url.host_str() == Some(&host))
+                    {
+                        (self.out)(Incoming::Event(Event::Security {
+                            tab: other.state.id,
+                            secure: false,
+                        }));
+                    }
                 }
             }
             Command::Download { tab, url } => {
@@ -1117,8 +1141,9 @@ impl Engine {
             around: Cell::new((0, 0)),
             command_key: Cell::new(false),
             behind: Cell::new(false),
-            let_pass: RefCell::default(),
+            private: self.private.contains(&tab),
             certificate: RefCell::new(None),
+            failed: RefCell::new(None),
             dirty: Cell::new(false),
             hidden: Cell::new(false),
             in_flight: Cell::new(false),
@@ -1479,6 +1504,15 @@ impl TabDelegate {
     fn send(&self, event: Event) {
         (self.0.out)(Incoming::Event(event));
     }
+
+    /// Whether what the tab shows at `url` came over a connection with a good certificate.
+    fn is_secure(&self, url: &url::Url) -> bool {
+        let let_pass = url.host_str().is_some_and(|host| {
+            certificate_overrides(self.0.private).is_some_and(|all| all.has_override(host))
+        });
+        let failed = self.0.failed.borrow().as_deref() == Some(url.as_str());
+        url.scheme() == "https" && !let_pass && !failed
+    }
 }
 
 impl servo::WebViewDelegate for TabDelegate {
@@ -1492,10 +1526,12 @@ impl servo::WebViewDelegate for TabDelegate {
         self.0.dirty.set(true);
     }
 
-    fn notify_url_changed(&self, _webview: WebView, url: url::Url) {
+    fn notify_url_changed(&self, webview: WebView, url: url::Url) {
         diagnostic(Step::UrlChanged, self.0.id);
-        let host = url.host_str().unwrap_or_default();
-        let secure = url.scheme() == "https" && !self.0.let_pass.borrow().contains(host);
+        // The address can come before the word that there is no page there: until then it is
+        // not secure.
+        let known = webview.load_status() != LoadStatus::Started;
+        let secure = known && self.is_secure(&url);
         self.send(Event::Url {
             tab: self.0.id,
             url: url.to_string(),
@@ -1531,23 +1567,37 @@ impl servo::WebViewDelegate for TabDelegate {
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
         if status == LoadStatus::Started {
             self.0.certificate.take();
+            self.0.failed.take();
         } else if let Some(failure) = script::take_failure(webview.id()) {
             let (tab, url, reason) = (self.0.id, failure.url, failure.reason);
+            *self.0.failed.borrow_mut() = Some(url.clone());
             self.send(Event::Security { tab, secure: false });
-            self.send(if failure.certificate {
+            self.send(if let Some(certificate) = failure.certificate {
                 let host = parse_url(&url)
                     .and_then(|url| Some(url.host_str()?.to_owned()))
                     .unwrap_or_default();
-                *self.0.certificate.borrow_mut() = Some(host.clone());
+                let fatal = certificate.is_empty();
+                *self.0.certificate.borrow_mut() = Some((host.clone(), certificate));
                 Event::Certificate {
                     tab,
                     url,
                     host,
                     reason,
+                    fatal,
                 }
             } else {
                 Event::Failed { tab, url, reason }
             });
+        } else {
+            if status == LoadStatus::HeadParsed {
+                self.0.failed.take();
+            }
+            if let Some(url) = webview.url() {
+                self.send(Event::Security {
+                    tab: self.0.id,
+                    secure: self.is_secure(&url),
+                });
+            }
         }
         let (state, step) = match status {
             LoadStatus::Started => {

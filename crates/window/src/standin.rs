@@ -147,7 +147,7 @@ impl Standin {
             "unreachable" => return self.say(Event::Failed { tab, url: page.url, reason: "The site’s name was not found (DNS).".into() }),
             "certificate" => {
                 let reason = "Its certificate expired on 3 November 2026.".into();
-                return self.say(Event::Certificate { tab, url: page.url, host, reason });
+                return self.say(Event::Certificate { tab, url: page.url, host, reason, fatal: false });
             }
             "crash" => return self.say(Event::Crashed { tab, reason: String::new() }),
             _ => {}

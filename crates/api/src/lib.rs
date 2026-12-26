@@ -251,7 +251,8 @@ pub enum Command {
         id: AskId,
         allow: bool,
     },
-    /// The answer to [`Event::Certificate`]: go on to the site all the same, or back.
+    /// The answer to [`Event::Certificate`]: go on to the site all the same, which does nothing if that was
+    /// `fatal`, or back.
     CertificateDone {
         tab: TabId,
         proceed: bool,
@@ -552,12 +553,15 @@ pub enum Event {
         proxy: bool,
     },
     /// The site's certificate is not good, and the tab shows a page that says it: answered with
-    /// [`Command::CertificateDone`].
+    /// [`Command::CertificateDone`]. To go on is to accept this certificate for this host until the app
+    /// quits (or the last private tab closes), and no tab calls the host secure from then on.
     Certificate {
         tab: TabId,
         url: String,
         host: String,
         reason: String,
+        /// There is no way on, only back: the site had said it is never to be reached so (HSTS).
+        fatal: bool,
     },
     Permission {
         tab: TabId,

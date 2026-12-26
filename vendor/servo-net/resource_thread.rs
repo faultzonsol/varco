@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::thread;
 
 use cookie::Cookie;
@@ -194,6 +194,20 @@ struct ResourceChannelManager {
     cancellation_listeners: FxHashMap<RequestId, Weak<CancellationListener>>,
 }
 
+/// local patch: the certificates let pass on public pages, and on private ones.
+static CERTIFICATE_OVERRIDES: OnceLock<(
+    CertificateErrorOverrideManager,
+    CertificateErrorOverrideManager,
+)> = OnceLock::new();
+
+/// local patch: for the app, that asks the person about a certificate with errors. Upstream's
+/// own page has a button, whose request is stopped as mixed content, and which works with a
+/// secret that any page of the same site can read.
+pub fn certificate_overrides(private: bool) -> Option<&'static CertificateErrorOverrideManager> {
+    let (public, of_private) = CERTIFICATE_OVERRIDES.get()?;
+    Some(if private { of_private } else { public })
+}
+
 /// This returns a tuple HttpState and a private HttpState.
 fn create_http_states(
     config_dir: Option<&Path>,
@@ -211,9 +225,11 @@ fn create_http_states(
         .and_then(|config_dir| servo_base::read_json_from_file(config_dir, "cookie_jar.json").ok())
         .unwrap_or_else(|| CookieStorage::new(150));
 
-    let override_manager = CertificateErrorOverrideManager::new();
+    let hsts_list = Arc::new(RwLock::new(hsts_list));
+    let override_manager = CertificateErrorOverrideManager::new(hsts_list.clone());
+    let public_overrides = override_manager.clone();
     let http_state = HttpState {
-        hsts_list: RwLock::new(hsts_list),
+        hsts_list,
         cookie_jar: RwLock::new(cookie_jar),
         auth_cache: RwLock::new(auth_cache),
         cors_cache: RwLock::new(CorsCache::default()),
@@ -229,9 +245,11 @@ fn create_http_states(
         embedder_proxy: embedder_proxy.clone(),
     };
 
-    let override_manager = CertificateErrorOverrideManager::new();
+    let hsts_list = Arc::new(RwLock::new(HstsList::default()));
+    let override_manager = CertificateErrorOverrideManager::new(hsts_list.clone());
+    let _ = CERTIFICATE_OVERRIDES.set((public_overrides, override_manager.clone()));
     let private_http_state = HttpState {
-        hsts_list: RwLock::new(HstsList::default()),
+        hsts_list,
         cookie_jar: RwLock::new(CookieStorage::new(150)),
         auth_cache: RwLock::new(AuthCache::default()),
         cors_cache: RwLock::new(CorsCache::default()),

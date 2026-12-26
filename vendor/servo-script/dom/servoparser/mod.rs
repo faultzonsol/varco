@@ -10,8 +10,6 @@ use std::mem;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use base64::Engine as _;
-use base64::engine::general_purpose;
 use bytes::Bytes;
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 #[cfg(feature = "devtools")]
@@ -1580,19 +1578,23 @@ impl ParserContext {
                             NetworkError::MimeType(reason) => reason.clone(),
                             error => format!("{error:?}"),
                         },
-                        certificate: matches!(error, NetworkError::SslValidation(..)),
+                        certificate: match &error {
+                            NetworkError::SslValidation(_, certificate) => {
+                                Some(certificate.clone())
+                            },
+                            _ => None,
+                        },
                     },
                 );
             }
             let page = match error {
-                NetworkError::SslValidation(reason, bytes) => {
+                // local patch: no button to let the certificate pass, the app asks
+                // (`certificate_overrides` in servo-net).
+                NetworkError::SslValidation(reason, _) => {
                     let bytes_resource = resources::read_bytes(Resource::BadCertHTML);
                     let page = str::from_utf8(bytes_resource.as_ref())
                         .expect("BadCertHTML Resource not valid utf8");
-                    let page = page.replace("${reason}", &reason);
-                    let encoded_bytes = general_purpose::STANDARD_NO_PAD.encode(bytes);
-                    let page = page.replace("${bytes}", encoded_bytes.as_str());
-                    page.replace("${secret}", &net_traits::PRIVILEGED_SECRET.to_string())
+                    page.replace("${reason}", &reason)
                 },
                 NetworkError::BlobURLStoreError(reason) |
                 NetworkError::WebsocketConnectionFailure(reason) |

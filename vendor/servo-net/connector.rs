@@ -24,7 +24,7 @@ use hyper_util::client::legacy::connect::{
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 use log::warn;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use rustls::client::danger::ServerCertVerifier;
 use rustls::client::{ClientConnection, EchStatus};
 use rustls::crypto::CryptoProvider;
@@ -36,6 +36,7 @@ use tower::Service;
 
 use crate::async_runtime::spawn_task;
 use crate::hosts::replace_host;
+use crate::hsts::HstsList;
 
 pub const BUF_SIZE: usize = 32768;
 
@@ -301,52 +302,93 @@ where
 pub type Connector = InstrumentedConnector<ServoHttpConnector>;
 pub type TlsConfig = ClientConfig;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 struct CertificateErrorOverrideManagerInternal {
     /// A mapping of certificates and their hosts, which have seen certificate errors.
     /// This is used to later create an override in this [CertificateErrorOverrideManager].
     certificates_failing_to_verify: HashMap<ServerName<'static>, CertificateDer<'static>>,
-    /// A list of certificates that should be accepted despite encountering verification
-    /// errors.
-    overrides: Vec<CertificateDer<'static>>,
+    /// local patch: the certificates that should be accepted despite encountering verification
+    /// errors, each for its host alone. Upstream takes them for every host.
+    overrides: HashMap<ServerName<'static>, Vec<CertificateDer<'static>>>,
 }
 
 /// This data structure is used to track certificate verification errors and overrides.
 /// It tracks:
 ///  - A list of [Certificate]s with verification errors mapped by their [ServerName]
-///  - A list of [Certificate]s for which to ignore verification errors.
+///  - A list of [Certificate]s for which to ignore verification errors, with their [ServerName].
 #[derive(Clone, Debug, Default)]
-pub struct CertificateErrorOverrideManager(Arc<Mutex<CertificateErrorOverrideManagerInternal>>);
+pub struct CertificateErrorOverrideManager {
+    internal: Arc<Mutex<CertificateErrorOverrideManagerInternal>>,
+    /// local patch: a host in here has no override
+    /// (<https://www.rfc-editor.org/rfc/rfc6797#section-12.1>).
+    hsts_list: Arc<RwLock<HstsList>>,
+}
+
+fn server_name(host: &str) -> Option<ServerName<'static>> {
+    match ServerName::try_from(host) {
+        Ok(name) => Some(name.to_owned()),
+        Err(error) => {
+            warn!("Could not convert host string into RustTLS ServerName: {error:?}");
+            None
+        },
+    }
+}
 
 impl CertificateErrorOverrideManager {
-    pub fn new() -> Self {
-        Self(Default::default())
+    pub fn new(hsts_list: Arc<RwLock<HstsList>>) -> Self {
+        Self {
+            internal: Default::default(),
+            hsts_list,
+        }
     }
 
-    /// Add a certificate to this manager's list of certificates for which to ignore
-    /// validation errors.
-    pub fn add_override(&self, certificate: &CertificateDer<'static>) {
-        self.0.lock().overrides.push(certificate.clone());
+    fn is_hsts(&self, host: &str) -> bool {
+        self.hsts_list.read().is_host_secure(host)
+    }
+
+    /// Ignore the validation errors of this certificate when `host` shows it. Returns whether it
+    /// will be: not for a host with HSTS.
+    pub fn add_override(&self, host: &str, certificate: &CertificateDer<'static>) -> bool {
+        let Some(name) = server_name(host).filter(|_| !self.is_hsts(host)) else {
+            return false;
+        };
+        let mut internal = self.internal.lock();
+        let certificates = internal.overrides.entry(name).or_default();
+        if !certificates.contains(certificate) {
+            certificates.push(certificate.clone());
+        }
+        true
+    }
+
+    /// Whether a certificate with validation errors is accepted for `host`: its connections are
+    /// not to be called secure, whatever they show later.
+    pub fn has_override(&self, host: &str) -> bool {
+        let internal = self.internal.lock();
+        !internal.overrides.is_empty() &&
+            server_name(host).is_some_and(|name| internal.overrides.contains_key(&name))
+    }
+
+    pub fn clear_overrides(&self) {
+        self.internal.lock().overrides.clear();
     }
 
     /// Given the a string representation of a sever host name, remove information about
     /// a [Certificate] with verification errors. If a certificate with
-    /// verification errors was found, return it, otherwise None.
+    /// verification errors was found, return it, otherwise None. It is empty when there can be
+    /// no override for it.
     pub(crate) fn remove_certificate_failing_verification(
         &self,
         host: &str,
     ) -> Option<CertificateDer<'static>> {
-        let server_name = match ServerName::try_from(host) {
-            Ok(name) => name.to_owned(),
-            Err(error) => {
-                warn!("Could not convert host string into RustTLS ServerName: {error:?}");
-                return None;
-            },
-        };
-        self.0
+        let certificate = self
+            .internal
             .lock()
             .certificates_failing_to_verify
-            .remove(&server_name)
+            .remove(&server_name(host)?)?;
+        if self.is_hsts(host) {
+            return Some(CertificateDer::from(Vec::new()));
+        }
+        Some(certificate)
     }
 }
 
@@ -567,17 +609,21 @@ impl rustls::client::danger::ServerCertVerifier for CertificateVerificationOverr
             return Ok(rustls::client::danger::ServerCertVerified::assertion());
         }
 
-        // If there's an override for this certificate, just accept it.
-        for cert_with_exception in &*self.override_manager.0.lock().overrides {
-            if *end_entity == *cert_with_exception {
-                return Ok(rustls::client::danger::ServerCertVerified::assertion());
-            }
+        // If there's an override for this certificate and this host, just accept it.
+        let server_name = server_name.to_owned();
+        let hsts = self.override_manager.is_hsts(&server_name.to_str());
+        let mut internal = self.override_manager.internal.lock();
+        if !hsts &&
+            internal
+                .overrides
+                .get(&server_name)
+                .is_some_and(|certificates| certificates.contains(end_entity))
+        {
+            return Ok(rustls::client::danger::ServerCertVerified::assertion());
         }
-        self.override_manager
-            .0
-            .lock()
+        internal
             .certificates_failing_to_verify
-            .insert(server_name.to_owned(), end_entity.clone().into_owned());
+            .insert(server_name, end_entity.clone().into_owned());
         Err(error)
     }
 }

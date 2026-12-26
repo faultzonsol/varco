@@ -24,7 +24,6 @@ use parking_lot::RwLock;
 use pixels::CorsStatus;
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use profile_traits::mem::ReportsChan;
-use rand::{Rng, rng};
 use request::RequestId;
 use rustc_hash::FxHashMap;
 use rustls::{CipherSuite, NamedGroup, ProtocolVersion};
@@ -1471,4 +1470,3 @@ pub fn set_default_accept_language(headers: &mut HeaderMap) {
     headers.insert(header::ACCEPT_LANGUAGE, get_current_locale().1.clone());
 }
 
-pub static PRIVILEGED_SECRET: LazyLock<u32> = LazyLock::new(|| rng().next_u32());

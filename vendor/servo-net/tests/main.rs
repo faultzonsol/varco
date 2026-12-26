@@ -109,9 +109,11 @@ fn receive_credential_prompt_msgs(
 fn create_http_state(fc: Option<GenericEmbedderProxy<NetToEmbedderMsg>>) -> HttpState {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
-    let override_manager = net::connector::CertificateErrorOverrideManager::new();
+    let hsts_list = Arc::new(RwLock::new(net::hsts::HstsList::default()));
+    let override_manager =
+        net::connector::CertificateErrorOverrideManager::new(hsts_list.clone());
     HttpState {
-        hsts_list: RwLock::new(net::hsts::HstsList::default()),
+        hsts_list,
         cookie_jar: RwLock::new(net::cookie_storage::CookieStorage::new(150)),
         auth_cache: RwLock::new(net::resource_thread::AuthCache::default()),
         cors_cache: RwLock::new(net::fetch::cors_cache::CorsCache::default()),

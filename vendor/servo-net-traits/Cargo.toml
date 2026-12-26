@@ -121,9 +121,6 @@ path = "../servo-profile-traits"
 version = "=0.9.0"
 package = "servo-profile-traits"
 
-[dependencies.rand]
-version = "0.10"
-
 [dependencies.resvg]
 version = "0.50.0"
 

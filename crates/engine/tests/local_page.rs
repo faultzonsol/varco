@@ -28,6 +28,9 @@ use serde_json::{Value, json};
 
 const SMALL_PAGES: &str = include_str!("small_pages.json");
 
+/// Hosts that are this machine, for the engine (`HOST_FILE`). The last is one with HSTS, as every `.dev` is.
+const HOSTS: [&str; 3] = ["one.test", "two.test", "example.dev"];
+
 const FRAME: &str = r#"<!doctype html><body style="margin:0">
 <button id="b" style="position:absolute;left:30px;top:20px;width:100px;height:40px;border:2px solid;padding:0;transform:scale(2);transform-origin:0 0">x</button>
 <script>
@@ -1441,12 +1444,14 @@ impl Engine {
         self.browser.send(Command::Close { tab });
     }
 
-    /// A site whose certificate nobody vouches for: back from it, then on to it.
+    /// A certificate that is not good: back; on all the same, for that host with that certificate, and no tab
+    /// calls it secure; for a host with HSTS there is only back. HOSTS gives the names to this machine.
     fn bad_certificate(&self, tab: TabId, dir: &std::path::Path) {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let names = HOSTS.map(|name| format!("DNS:{name}")).join(",");
         let made = std::process::Command::new("openssl")
-            .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost"])
-            .args(["-addext", "subjectAltName=DNS:localhost", "-keyout", "key.pem", "-out", "cert.pem"])
+            .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=one.test"])
+            .args(["-addext", &format!("subjectAltName={names}"), "-keyout", "key.pem", "-out", "cert.pem"])
             .current_dir(dir)
             .output();
         if !made.is_ok_and(|made| made.status.success()) {
@@ -1459,21 +1464,48 @@ impl Engine {
             .spawn()
             .unwrap();
         std::thread::sleep(Duration::from_secs(1));
-        let url = format!("https://localhost:{port}/");
-        for proceed in [false, true] {
-            self.browser.send(Command::Navigate { tab, url: url.clone() });
-            let asked = self.until("certificate", |event| match event {
-                Event::Certificate { url, host, .. } => Some((url.clone(), host.clone())),
+        let [one, two, pinned] = HOSTS.map(|name| format!("https://{name}:{port}/"));
+        let go = |tab: TabId, url: &str| self.browser.send(Command::Navigate { tab, url: url.into() });
+        let asks = |on: TabId, wanted: &str| {
+            self.until("certificate", |event| match event {
+                Event::Certificate { tab, url, fatal, .. } if *tab == on && url == wanted => Some(*fatal),
+                Event::Security { tab, secure: true } if *tab == on => panic!("{wanted} is called secure"),
+                _ => None,
+            })
+        };
+        let answer = |tab: TabId, proceed: bool| self.browser.send(Command::CertificateDone { tab, proceed });
+        let opens = |on: TabId| {
+            self.until("page", |event| match event {
+                Event::Certificate { url, .. } => panic!("{url} asks again"),
+                Event::Security { secure: true, .. } => panic!("called secure"),
+                Event::Load { tab, state: LoadState::Complete } => (*tab == on).then_some(()),
                 _ => None,
             });
-            assert_eq!(asked, (url.clone(), "localhost".to_owned()));
-            self.browser.send(Command::CertificateDone { tab, proceed });
-            let (script, wanted) = if proceed {
-                ("String(document.body.textContent.includes('s_server'))", "true")
-            } else {
-                ("location.pathname", "/again.html")
-            };
-            self.becomes(tab, script, wanted);
+            self.becomes(on, "String(document.body.textContent.includes('Ciphers'))", "true");
+        };
+        go(tab, &one);
+        assert!(!asks(tab, &one));
+        answer(tab, false);
+        self.becomes(tab, "location.pathname", "/again.html");
+        go(tab, &one);
+        assert!(!asks(tab, &one));
+        answer(tab, true);
+        opens(tab);
+        // Another tab has it too, and doesn't call it secure either.
+        self.browser.send(Command::Open { tab: tab + 100, url: one.clone(), width: 800, height: 600, scale: 1.0, private: false });
+        opens(tab + 100);
+        // Another host with the same certificate does not, nor the same host in a private tab.
+        go(tab, &two);
+        assert!(!asks(tab, &two));
+        self.browser.send(Command::Open { tab: tab + 101, url: one.clone(), width: 800, height: 600, scale: 1.0, private: true });
+        assert!(!asks(tab + 101, &one));
+        go(tab, &pinned);
+        assert!(asks(tab, &pinned));
+        answer(tab, true);
+        self.browser.send(Command::Reload { tab });
+        assert!(asks(tab, &pinned));
+        for tab in [tab + 100, tab + 101] {
+            self.browser.send(Command::Close { tab });
         }
         let _ = server.kill();
         let _ = server.wait();
@@ -1560,6 +1592,10 @@ fn clicks_in_an_iframe_and_webdriver() {
     // written as the language does.
     // SAFETY: no other thread runs yet that could read the environment.
     unsafe { std::env::set_var("LANGUAGE", "en-US") };
+    let hosts = dir.path().join("hosts");
+    std::fs::write(&hosts, format!("127.0.0.1 {}", HOSTS.join(" "))).unwrap();
+    // SAFETY: as above.
+    unsafe { std::env::set_var("HOST_FILE", hosts) };
     let (tx, rx) = channel();
     let browser = Browser::start(None, Some(ffmpeg()), move |incoming| {
         let _ = tx.send(incoming);

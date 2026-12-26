@@ -123,7 +123,7 @@ pub enum HttpCacheEntryState {
 }
 
 pub struct HttpState {
-    pub hsts_list: RwLock<HstsList>,
+    pub hsts_list: StdArc<RwLock<HstsList>>,
     pub cookie_jar: RwLock<CookieStorage>,
     pub http_cache: HttpCache,
     pub auth_cache: RwLock<AuthCache>,
@@ -2691,11 +2691,18 @@ async fn http_network_fetch(
         };
         set_cookies_from_headers(&url, from, &response.headers, &context.state.cookie_jar);
     }
-    context
-        .state
-        .hsts_list
-        .write()
-        .update_hsts_list_from_response(&url, &response.headers);
+    // local patch: not over a connection whose certificate was let pass
+    // (<https://www.rfc-editor.org/rfc/rfc6797#section-8.1>).
+    if !url
+        .host_str()
+        .is_some_and(|host| context.state.override_manager.has_override(host))
+    {
+        context
+            .state
+            .hsts_list
+            .write()
+            .update_hsts_list_from_response(&url, &response.headers);
+    }
 
     // TODO these steps
     // Step 16

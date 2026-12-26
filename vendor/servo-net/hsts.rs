@@ -138,28 +138,21 @@ impl HstsPreloadList {
     }
 
     pub fn is_host_secure(&self, host: &str) -> bool {
-        let base_domain = reg_suffix(host);
-        let parts = host[..host.len() - base_domain.len()].rsplit_terminator('.');
-        let mut domain_to_test = base_domain.to_owned();
-
-        if self.get(&domain_to_test).is_some_and(|id| {
-            // The FST map ids were constructed such that the parity represents the includeSubdomain flag
-            id % 2 == 1 || domain_to_test == host
-        }) {
-            return true;
-        }
-
-        // Check all further subdomains up to the passed host
-        for part in parts {
-            domain_to_test = format!("{}.{}", part, domain_to_test);
-            if self.get(&domain_to_test).is_some_and(|id| {
+        // local patch: from the host up to its last label. Upstream stops at the registrable
+        // domain, and leaves out the suffixes that are in the list whole ("dev", "app").
+        let mut domain_to_test = host;
+        loop {
+            if self.get(domain_to_test).is_some_and(|id| {
                 // The FST map ids were constructed such that the parity represents the includeSubdomain flag
                 id % 2 == 1 || domain_to_test == host
             }) {
                 return true;
             }
+            match domain_to_test.split_once('.') {
+                Some((_, parent)) => domain_to_test = parent,
+                None => return false,
+            }
         }
-        false
     }
 }
 

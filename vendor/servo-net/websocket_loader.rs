@@ -161,10 +161,16 @@ fn process_ws_response(
         }
     }
 
-    http_state
-        .hsts_list
-        .write()
-        .update_hsts_list_from_response(resource_url, response.headers());
+    // local patch: as in http_loader.rs.
+    if !resource_url
+        .host_str()
+        .is_some_and(|host| http_state.override_manager.has_override(host))
+    {
+        http_state
+            .hsts_list
+            .write()
+            .update_hsts_list_from_response(resource_url, response.headers());
+    }
 
     Ok(protocol_in_use)
 }

@@ -56,8 +56,8 @@ pub fn media_page() -> Option<WebViewId> {
 pub struct Failure {
     pub url: String,
     pub reason: String,
-    /// The site's certificate is not good: the page shown instead can let it pass.
-    pub certificate: bool,
+    /// The site's certificate, when that is what is not good; empty when it can't be let pass.
+    pub certificate: Option<Vec<u8>>,
 }
 
 static FAILURES: Mutex<Option<HashMap<WebViewId, Failure>>> = Mutex::new(None);
