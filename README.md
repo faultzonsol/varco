@@ -31,7 +31,7 @@ the C++ library is newer than that Clang takes, `BINDGEN_EXTRA_CLANG_ARGS=-D_ALL
 macOS wants Xcode's command line tools; the engine there is WebKit, which lays its own views over the app's window
 instead of giving pictures (`Browser::place`): `probe`, the page tests and, for now, `varco-view` are not for it.
 
-Servo is large: have 8 GB of memory. Videos and sounds in pages play through the `ffmpeg` program, when the app names one.
+Servo is large: a first build takes up to 6 GB of memory and 4 GB of disk. Have 8 GB of memory. Videos and sounds in pages play through the `ffmpeg` program, when the app names one.
 
 ## Use it in your app
 
