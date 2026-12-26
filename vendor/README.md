@@ -104,6 +104,7 @@ What each one changes:
 - A soft hyphen is seen only where the line breaks (flow/inline/).
 - What a script reads and sets under a `zoom` is in the element's own pixels (query.rs).
 - Text at `font-size: 0` has no underline (display_list/stacking_context.rs).
+- An underline is a pixel or more below the letters, and only those that cross it cut it, as in Firefox (display_list/mod.rs; platform/freetype/font.rs in servo-fonts).
 - `sub` and `super` move by a part of the font's size, not of the line's height (flow/inline/mod.rs).
 - An inline box is as high as its letters, without the font's line gap (flow/inline/), and `<sup>` and `<sub>` keep the line's height (stylesheets/user-agent.css).
 - `content-visibility: hidden`, and `hidden="until-found"` with it (dom_traversal.rs, style_ext.rs, stylesheets/user-agent.css; stylo has the property on).

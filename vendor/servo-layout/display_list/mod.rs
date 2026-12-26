@@ -1890,14 +1890,14 @@ impl Fragment {
                 TextDecorationLine::SPELLING_ERROR => (
                     AbsoluteColor::srgb_legacy(255, 0, 0, 1.0),
                     ComputedTextDecorationStyle::Wavy,
-                    font_metrics.ascent - font_metrics.underline_offset,
+                    font_metrics.ascent + automatic_underline_offset(font_metrics),
                     resolve_thickness(&TextDecorationThickness::Auto),
                 ),
                 // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-grammar-error>
                 TextDecorationLine::GRAMMAR_ERROR => (
                     AbsoluteColor::srgb_legacy(0, 128, 0, 1.0),
                     ComputedTextDecorationStyle::Wavy,
-                    font_metrics.ascent - font_metrics.underline_offset,
+                    font_metrics.ascent + automatic_underline_offset(font_metrics),
                     resolve_thickness(&TextDecorationThickness::Auto),
                 ),
                 // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-line-through>
@@ -3381,13 +3381,20 @@ fn parts_without_ink(
     // Fonts remember where their glyphs are crossed: the same place must not come out different
     // for a rounding.
     let to_eighth = |length: f32| (length * 8.).round() / 8.;
+    // As in Firefox: a line of one pixel meets only the letters that cross it, a thicker one also
+    // those that come close.
+    let near = if thickness > 1. {
+        (thickness / 4.).min(0.75)
+    } else {
+        0.
+    };
     let mut parts = Vec::new();
     let mut start = line.min.x;
     for glyph in glyphs {
         let Some((ink_start, ink_end)) = fragment.info.font_info.font.glyph_crossing(
             glyph.index,
-            to_eighth(top - 1. - glyph.point.y),
-            to_eighth(line.max.y + 1. - glyph.point.y),
+            to_eighth(top - near - glyph.point.y),
+            to_eighth(line.max.y + near - glyph.point.y),
         ) else {
             continue;
         };
@@ -3436,9 +3443,15 @@ fn underline_position(
     let zero_position = font_metrics.ascent;
     zero_position +
         match underline_offset {
-            AuOrAuto::Auto => -font_metrics.underline_offset,
+            AuOrAuto::Auto => automatic_underline_offset(font_metrics),
             AuOrAuto::LengthPercentage(offset) => offset,
         }
+}
+
+/// local patch: how far under the baseline an underline is when the page doesn't say it: where
+/// the font wants it, and a pixel at least, as in Firefox.
+fn automatic_underline_offset(font_metrics: &FontMetrics) -> Au {
+    (-font_metrics.underline_offset).max(Au::from_px(1))
 }
 
 /// Given a set of corner radii for a rectangle, this function returns the corresponding radii

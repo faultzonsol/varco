@@ -271,7 +271,9 @@ impl PlatformFontMethods for PlatformFont {
         }
 
         let underline_size = face.as_ref().underline_thickness as f64 * y_scale;
-        let underline_offset = face.as_ref().underline_position as f64 * y_scale + 0.5;
+        // local patch: FreeType's position is the middle of the line, and ours is its top.
+        let underline_offset =
+            face.as_ref().underline_position as f64 * y_scale + 0.5 * underline_size;
 
         // The default values for strikeout size and offset. Use OpenType spec's suggested position
         // for Roman font as the default for offset.
