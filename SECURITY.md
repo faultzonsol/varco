@@ -29,6 +29,6 @@ main accounts.
 - There are no automatic updates: watch this repository's releases.
 - The packages are not signed. Each release has a `SHA256SUMS` file to check them against.
 
-What it does: certificates are checked against the authorities built into the browser, HSTS is respected, including the
+What it does: certificates are checked against the authorities your system trusts, HSTS is respected, including the
 preload list, and a site with HSTS and a bad certificate cannot be opened at all. Private windows keep cookies and
 storage in memory, apart from the others, and forget them when the last one closes.
