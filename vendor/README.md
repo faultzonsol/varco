@@ -229,6 +229,7 @@ What each one changes:
 - LockManager and Lock.
 - PerformanceServerTiming, the rest of PerformanceResourceTiming and PerformanceEventTiming, getTotalLength, getPointAtLength and getRotationOfChar; toJSON() without what a preference hides (codegen.py).
 - IDBIndex's get, getKey, getAll, getAllKeys and count, and what IDBRequest.source is.
+- The media backend can ask whose page a player is for (automation.rs), so that a tab can be muted.
 - `<a download>` (dom/html/links/relations.rs): a file, by servo-net's downloads.
 - A page that could not be loaded is told to the app too (dom/servoparser/mod.rs, automation.rs), with why and whether it was its certificate.
 

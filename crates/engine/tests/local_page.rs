@@ -1335,6 +1335,54 @@ impl Engine {
         self.browser.send(Command::Close { tab });
     }
 
+    /// Words of the page, over the bounds of its elements but not of its blocks, one after the other
+    /// and round; and the sound of a video, where there are speakers.
+    fn finds_and_hears(&self, tab: TabId, dir: &std::path::Path) {
+        let page = "<!doctype html><p>One two\n  <b>T</b>wo</p><div>t</div><div>wo</div><p hidden>two</p><p style='margin-top:3000px'>TWO</p>";
+        std::fs::write(dir.join("find.html"), page).unwrap();
+        self.open(tab, &address(&dir.join("find.html")));
+        let find = |text: &str, forward: bool, again: bool, match_case: bool| {
+            self.browser.send(Command::Find { tab, text: text.into(), forward, again, match_case });
+            let found = self.until("found", |event| match event {
+                Event::Found { current, total, .. } => Some((*current, *total)),
+                _ => None,
+            });
+            (found, self.eval(tab, "String(getSelection())"))
+        };
+        assert_eq!(find("tw", true, false, false), ((1, 3), "tw".into()));
+        assert_eq!(find("two", true, false, false), ((1, 3), "two".into()));
+        assert_eq!(find("two", true, true, false), ((2, 3), "Two".into()));
+        assert_eq!(find("two", true, true, false), ((3, 3), "TWO".into()));
+        assert_eq!(self.eval(tab, "String(scrollY > 1000)"), "true");
+        assert_eq!(find("two", true, true, false), ((1, 3), "two".into()));
+        assert_eq!(self.eval(tab, "String(scrollY < 1000)"), "true");
+        assert_eq!(find("two", false, true, false), ((3, 3), "TWO".into()));
+        assert_eq!(find("two", true, false, true), ((1, 1), "two".into()));
+        assert_eq!(find("e two tw", true, false, false), ((1, 1), "e two\nTw".replace('\n', " ")));
+        assert_eq!(find("three", true, false, false), ((0, 0), String::new()));
+
+        use cpal::traits::{DeviceTrait, HostTrait};
+        let speakers = cpal::default_host().default_output_device().is_some_and(|speakers| speakers.default_output_config().is_ok());
+        let made = std::process::Command::new(ffmpeg())
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=30", "-c:a", "aac"])
+            .arg(dir.join("tone.mp4"))
+            .status();
+        if !speakers || !made.is_ok_and(|made| made.success()) {
+            eprintln!("no speakers or no ffmpeg here: sound not tested");
+        } else {
+            let hears = |wanted: bool| self.until("sound", |event| matches!(event, Event::Audible { on, .. } if *on == wanted).then_some(()));
+            std::fs::write(dir.join("tone.html"), "<!doctype html><audio id=a src=tone.mp4></audio>").unwrap();
+            self.browser.send(Command::Navigate { tab, url: format!("{}/tone.html", serve(dir.to_owned())) });
+            self.becomes(tab, "location.pathname + document.readyState", "/tone.htmlcomplete");
+            self.browser.send(Command::Mute { tab, on: true });
+            self.eval(tab, "a.play(); ''");
+            hears(true);
+            self.eval(tab, "a.pause(); ''");
+            hears(false);
+        }
+        self.browser.send(Command::Close { tab });
+    }
+
     /// Files to keep: what the server says is one, what the link says (from memory too, let go of at once),
     /// what the app asks for; refused, and gone wrong. The page stays where it is.
     fn downloads(&self, tab: TabId, dir: &std::path::Path) {
@@ -1610,6 +1658,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     assert_eq!((&seen["webdriver"], &seen["frame"]), (&json!(false), &json!(false)));
 
     engine.asks_the_person(9, dir.path());
+    engine.finds_and_hears(31, dir.path());
     engine.downloads(30, dir.path());
     engine.private_tabs(20, dir.path());
     engine.sandboxes(8, dir.path());

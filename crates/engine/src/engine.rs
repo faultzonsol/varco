@@ -30,7 +30,7 @@ use servo::{
     MouseLeftViewportEvent, MouseMoveEvent, OffscreenRenderingContext, PermissionFeature,
     PermissionRequest, PixelFormat, RenderingContext, RgbColor, SelectElement,
     SelectElementOptionOrOptgroup, Servo, ServoBuilder, SimpleDialog, WebView, WebViewBuilder,
-    WebViewPoint, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
+    WebViewId, WebViewPoint, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
 };
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -38,6 +38,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{Window, WindowId};
 
+use crate::sound;
 use crate::{
     AskId, Command, DialogKind, DownloadState, EditAction, Event, Frame, Incoming, LoadState,
     MouseAction, MouseButton, PermissionKind, SelectOption, TILE, TabId, Tile,
@@ -55,6 +56,8 @@ enum Wake {
     Servo,
     /// A command from the app.
     Command(Command),
+    /// A tab's sound begins, or ends.
+    Audible(WebViewId, bool),
     /// Something of a download, from the network's threads.
     Download(downloads::Told),
     /// The app is done with the engine: shut down.
@@ -264,6 +267,7 @@ impl ApplicationHandler<Wake> for App {
         match wake {
             Wake::Command(command) => engine.handle(command),
             Wake::Download(told) => engine.download(told),
+            Wake::Audible(webview, on) => engine.audible(webview, on),
             _ => {}
         }
         engine.pump();
@@ -495,6 +499,10 @@ impl Engine {
             let proxy = downloads.lock().unwrap_or_else(|e| e.into_inner());
             let _ = proxy.send_event(Wake::Download(told));
         });
+        let sounds = proxy.clone();
+        sound::listen(move |webview, on| {
+            let _ = sounds.send_event(Wake::Audible(webview, on));
+        });
         diagnostic(Step::ServoStarting, None);
         let servo = ServoBuilder::default()
             .opts(opts)
@@ -621,6 +629,7 @@ impl Engine {
                 self.sandboxed.remove(&tab);
                 if let Some(t) = self.tabs.remove(&tab) {
                     script::set_automated(t.webview.id(), false);
+                    sound::mute(t.webview.id(), false);
                     script::set_page_on_screen(t.webview.id(), None);
                 }
                 if self.private.remove(&tab) && self.private.is_empty() {
@@ -974,8 +983,49 @@ impl Engine {
                 self.downloads.remove(&id);
                 downloads::cancel(id);
             }
-            // Those the engine does not do yet: varco-api names them.
-            _ => {}
+            Command::Find {
+                tab,
+                text,
+                forward,
+                again,
+                match_case,
+            } => {
+                if let Some(t) = self.tabs.get(&tab) {
+                    let out = self.out.clone();
+                    let script = crate::find_script(&text, forward, again, match_case);
+                    t.webview.evaluate_javascript(script, move |answer| {
+                        let (current, total) = match answer {
+                            Ok(JSValue::String(answer)) => crate::found(&answer),
+                            _ => (0, 0),
+                        };
+                        out(Incoming::Event(Event::Found {
+                            tab,
+                            current,
+                            total,
+                        }));
+                    });
+                }
+            }
+            // The one found stays selected.
+            Command::FindEnd { .. } => {}
+            Command::Mute { tab, on } => {
+                if let Some(t) = self.tabs.get(&tab) {
+                    sound::mute(t.webview.id(), on);
+                }
+            }
+        }
+    }
+
+    fn tab_of(&self, webview: WebViewId) -> Option<TabId> {
+        self.tabs
+            .iter()
+            .find(|(_, t)| t.webview.id() == webview)
+            .map(|(tab, _)| *tab)
+    }
+
+    fn audible(&self, webview: WebViewId, on: bool) {
+        if let Some(tab) = self.tab_of(webview) {
+            (self.out)(Incoming::Event(Event::Audible { tab, on }));
         }
     }
 
@@ -990,13 +1040,8 @@ impl Engine {
                 mime,
                 size,
             } => {
-                let tab = self
-                    .tabs
-                    .iter()
-                    .find(|(_, t)| Some(t.webview.id()) == webview)
-                    .map(|(tab, _)| *tab);
                 // Its tab has closed meanwhile: there is nobody to ask.
-                let Some(tab) = tab else {
+                let Some(tab) = webview.and_then(|webview| self.tab_of(webview)) else {
                     return downloads::cancel(id);
                 };
                 self.downloads.insert(id, tab);

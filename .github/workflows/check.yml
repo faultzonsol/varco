@@ -50,7 +50,10 @@ jobs:
       - name: tests
         run: cargo test --locked -p varco-api -p media-source -p varco-engine 2>&1 | tee log
       - name: page tests
-        run: xvfb-run -a -s "-screen 0 1920x1080x24" cargo test --locked -p varco-engine --test local_page -- --ignored 2>&1 | tee log
+        run: |
+          # Speakers that nobody hears.
+          echo 'pcm.!default { type null }' > ~/.asoundrc
+          xvfb-run -a -s "-screen 0 1920x1080x24" cargo test --locked -p varco-engine --test local_page -- --ignored 2>&1 | tee log
       - name: what went wrong
         if: failure()
         run: &wrong |

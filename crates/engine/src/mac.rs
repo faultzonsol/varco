@@ -182,6 +182,14 @@ impl Handle {
                     out.call(Incoming::Event(Event::Evaluated { tab, id, result: Ok(value_text(json)) }));
                 })
             }
+            Command::Find { text, forward, again, match_case, .. } => {
+                let out = MainThread(self.out.clone());
+                let script = crate::find_script(&text, forward, again, match_case);
+                view.evaluate_script_with_callback(&script, move |json| {
+                    let (current, total) = crate::found(&value_text(json));
+                    out.call(Incoming::Event(Event::Found { tab, current, total }));
+                })
+            }
             Command::Inspect { x, y, pick, .. } => {
                 let out = MainThread(self.out.clone());
                 view.evaluate_script_with_callback(&crate::inspect_script(x, y, pick), move |json| {

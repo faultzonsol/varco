@@ -34,6 +34,24 @@ pub(crate) fn take_wanted_download(webview: WebViewId, url: &str) -> bool {
         .is_some()
 }
 
+std::thread_local! {
+    static MEDIA_PAGE: std::cell::Cell<Option<WebViewId>> = const { std::cell::Cell::new(None) };
+}
+
+/// local patch: runs `make`, which has the media backend make a player for `webview`: the backend is
+/// told of the page only a number that says nothing of its tab.
+pub(crate) fn making_media_of<R>(webview: WebViewId, make: impl FnOnce() -> R) -> R {
+    MEDIA_PAGE.set(Some(webview));
+    let made = make();
+    MEDIA_PAGE.set(None);
+    made
+}
+
+/// Whose page the player is that is being made on this thread.
+pub fn media_page() -> Option<WebViewId> {
+    MEDIA_PAGE.get()
+}
+
 /// local patch: a page that could not be loaded, for the app to say so by its own means.
 pub struct Failure {
     pub url: String,

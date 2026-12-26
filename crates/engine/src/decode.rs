@@ -258,8 +258,22 @@ pub struct Sound {
     pub drained: Arc<AtomicBool>,
 }
 
-/// The sound from `from` on, to the default speakers.
+/// The sound from `from` on, to the default speakers, as loud as `volume` (an `f32`'s bits) says.
 pub fn spawn_audio(ffmpeg: &Path, source: &str, from: f64, stop: Arc<AtomicBool>, volume: Arc<AtomicU32>) -> Result<Sound, String> {
+    spawn_audio_with(ffmpeg, source, from, stop, move |samples| {
+        let gain = f32::from_bits(volume.load(Ordering::Relaxed));
+        samples.iter_mut().for_each(|s| *s *= gain);
+    })
+}
+
+/// The same, with `volume` giving the samples theirs.
+pub(crate) fn spawn_audio_with(
+    ffmpeg: &Path,
+    source: &str,
+    from: f64,
+    stop: Arc<AtomicBool>,
+    volume: impl Fn(&mut [f32]) + Send + 'static,
+) -> Result<Sound, String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let host = cpal::default_host();
     let device = host.default_output_device().ok_or("No speakers found.")?;
@@ -287,18 +301,18 @@ pub fn spawn_audio(ffmpeg: &Path, source: &str, from: f64, stop: Arc<AtomicBool>
     // The stream lives on its own thread (it is not Send on every system).
     std::thread::spawn(move || {
         let fill = move |data: &mut [f32]| {
-            let gain = f32::from_bits(volume.load(Ordering::Relaxed));
             let mut b = buf.lock().unwrap_or_else(|e| e.into_inner());
             let mut n = 0u64;
             for s in data.iter_mut() {
                 *s = match b.pop_front() {
                     Some(v) => {
                         n += 1;
-                        v * gain
+                        v
                     }
                     None => 0.0,
                 };
             }
+            volume(data);
             count.fetch_add(n / channels as u64, Ordering::Relaxed);
             if b.is_empty() && eof_seen.load(Ordering::Relaxed) {
                 drained_set.store(true, Ordering::Relaxed);

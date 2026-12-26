@@ -25,6 +25,8 @@ pub mod mac;
 mod media;
 #[cfg(not(target_os = "macos"))]
 mod mse;
+#[cfg(not(target_os = "macos"))]
+mod sound;
 pub mod steps;
 
 use std::path::PathBuf;
@@ -112,6 +114,18 @@ fn inspect_script(x: f32, y: f32, pick: bool) -> String {
         .replace("__X__", &format!("{:.2}", finite(x)))
         .replace("__Y__", &format!("{:.2}", finite(y)))
         .replace("__PICK__", if pick { "true" } else { "false" })
+}
+
+/// Find in the page (find.js), which answers what [`found`] reads.
+fn find_script(text: &str, forward: bool, again: bool, match_case: bool) -> String {
+    let asked = serde_json::json!({ "text": text, "forward": forward, "again": again, "matchCase": match_case });
+    include_str!("find.js").trim_end().replace("__ASKED__", &asked.to_string())
+}
+
+/// "3/12": the one shown, and how many there are.
+fn found(answer: &str) -> (usize, usize) {
+    let number = |text: &str| text.parse().unwrap_or(0);
+    answer.split_once('/').map_or((0, 0), |(which, all)| (number(which), number(all)))
 }
 
 #[cfg(test)]

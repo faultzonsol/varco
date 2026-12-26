@@ -2366,14 +2366,17 @@ impl HTMLMediaElement {
             }));
         })
         .unwrap();
-        let player = ServoMedia::get().create_player(
-            &client_context_id,
-            stream_type,
-            action_callback,
-            video_renderer,
-            audio_renderer,
-            Box::new(window.get_player_context()),
-        );
+        // local patch: whose page it is, for a tab's sound.
+        let player = crate::automation::making_media_of(window.webview_id(), || {
+            ServoMedia::get().create_player(
+                &client_context_id,
+                stream_type,
+                action_callback,
+                video_renderer,
+                audio_renderer,
+                Box::new(window.get_player_context()),
+            )
+        });
 
         let player_id = {
             let player_guard = player.lock().unwrap();

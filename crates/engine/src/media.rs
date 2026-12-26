@@ -15,7 +15,7 @@ use std::fs::File;
 use std::io::Write;
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -38,6 +38,7 @@ use servo_media::{Backend, ClientContextId, MediaInstance, MediaInstanceError, S
 use servo_media_dummy::DummyBackend;
 
 use crate::decode::{self, FPS, Info, Pixels, Session};
+use crate::sound::Volume;
 
 /// The widest picture decoded.
 const WIDEST: u32 = 1920;
@@ -152,8 +153,8 @@ pub(crate) struct Shared {
     pub(crate) paused: AtomicBool,
     muted: AtomicBool,
     level: Mutex<f64>,
-    /// What the speakers get: the level, 0 while muted.
-    pub(crate) gain: Arc<AtomicU32>,
+    /// What the speakers get.
+    pub(crate) volume: Arc<Volume>,
     duration: Mutex<f64>,
 }
 
@@ -175,7 +176,8 @@ impl FfmpegPlayer {
             paused: AtomicBool::new(true),
             muted: AtomicBool::new(false),
             level: Mutex::new(1.0),
-            gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            // (Servo makes a player on the thread of its page.)
+            volume: Volume::new(script::media_page()),
             duration: Mutex::new(0.0),
         });
         let path = std::env::temp_dir().join(format!("browser-media-{}-{id}", std::process::id()));
@@ -210,7 +212,7 @@ impl FfmpegPlayer {
 
     fn set_gain(&self) {
         let level = if self.shared.muted.load(Ordering::Relaxed) { 0.0 } else { *lock(&self.shared.level) };
-        self.shared.gain.store((level as f32).to_bits(), Ordering::Relaxed);
+        self.shared.volume.set(level as f32);
     }
 }
 
@@ -641,7 +643,8 @@ impl Worker {
         }
         let mut played = None;
         if self.playing && info.audio {
-            match decode::spawn_audio(&self.ffmpeg, &source, self.position, stop.clone(), self.shared.gain.clone()) {
+            let volume = self.shared.volume.clone();
+            match decode::spawn_audio_with(&self.ffmpeg, &source, self.position, stop.clone(), move |s| volume.apply(s)) {
                 Ok(sound) => played = Some(sound),
                 // No speakers: the pictures go on the wall clock.
                 Err(why) => tracing::warn!(target: "browser", "media sound: {why}"),

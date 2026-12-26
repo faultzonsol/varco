@@ -10,9 +10,8 @@
 //! What the engine asks ([`Event::Dialog`], `SignIn`, `Permission`, `Certificate`) wants its answer: the page
 //! waits for it.
 //!
-//! The engine does not do these yet: [`Command::Find`], `FindEnd` and `Mute` are ignored, and [`Event::Found`]
-//! and `Audible` never come. On macOS, where the engine is the system's WebKit, none of the events after
-//! [`Event::Inspected`] come.
+//! On macOS, where the engine is the system's WebKit, none of the events after [`Event::Inspected`] come but
+//! [`Event::Found`], and [`Command::Mute`] does nothing.
 
 pub mod keys;
 
@@ -196,7 +195,8 @@ pub enum Command {
         tab: TabId,
         factor: f32,
     },
-    /// Find `text` in the page and go to the next place it is, answered with [`Event::Found`].
+    /// Find `text` in the page (not in its frames, nor in what is written in its fields) and select the next
+    /// place it is at, answered with [`Event::Found`].
     Find {
         tab: TabId,
         text: String,
@@ -205,6 +205,7 @@ pub enum Command {
         again: bool,
         match_case: bool,
     },
+    /// What was found stays selected.
     FindEnd {
         tab: TabId,
     },
@@ -499,7 +500,7 @@ pub enum Event {
         tab: TabId,
         on: bool,
     },
-    /// The page plays sound, or stops.
+    /// The page plays sound, or stops: also while the tab is muted.
     Audible {
         tab: TabId,
         on: bool,

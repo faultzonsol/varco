@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -25,6 +25,7 @@ use servo_media::player::video::VideoFrame;
 
 use crate::decode;
 use crate::media::{Ask, Events, Picture as Image, Pictures, Renderer, Shared, lock};
+use crate::sound::Volume;
 
 /// The widest picture decoded.
 const WIDEST: u32 = 1920;
@@ -341,13 +342,14 @@ impl Ring {
         Some((at + past * speed).min(end))
     }
 
-    fn fill(&mut self, out: &mut [f32], format: Format, latency: Duration, gain: f32) {
+    fn fill(&mut self, out: &mut [f32], format: Format, latency: Duration, volume: &Volume) {
         let channels = format.channels.max(1) as usize;
         let moments = if self.hold { 0 } else { (out.len() / channels).min(self.samples.len() / channels) };
         let sound = moments * channels;
         for (o, s) in out.iter_mut().zip(self.samples.drain(..sound)) {
-            *o = s * gain;
+            *o = s;
         }
+        volume.apply(&mut out[..sound]);
         out[sound..].fill(0.0);
         if moments == 0 {
             return;
@@ -433,7 +435,7 @@ impl Speakers {
         Some(Format { rate: config.sample_rate, channels: config.channels.max(1) as u32 })
     }
 
-    fn open(ring: Arc<Mutex<Ring>>, format: Format, gain: Arc<AtomicU32>) -> Result<Speakers, String> {
+    fn open(ring: Arc<Mutex<Ring>>, format: Format, volume: Arc<Volume>) -> Result<Speakers, String> {
         use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
         let ring = Arc::new(Mutex::new(ring));
         let quit = Arc::new(AtomicBool::new(false));
@@ -458,7 +460,7 @@ impl Speakers {
                     let time = info.timestamp();
                     let latency = time.playback.duration_since(time.callback);
                     let ring = lock(&shared).clone();
-                    lock(&ring).fill(out, format, latency, f32::from_bits(gain.load(Ordering::Relaxed)));
+                    lock(&ring).fill(out, format, latency, &volume);
                 };
                 let on_error = |e| tracing::warn!(target: "browser", "media sound: {e}");
                 let stream = match supported.sample_format() {
@@ -696,7 +698,7 @@ impl Player {
         if let (Some(audio), Some(format)) = (&self.audio, format) {
             match &self.speakers {
                 Some(speakers) => *lock(&speakers.ring) = audio.ring.clone(),
-                None => match Speakers::open(audio.ring.clone(), format, self.shared.gain.clone()) {
+                None => match Speakers::open(audio.ring.clone(), format, self.shared.volume.clone()) {
                     Ok(speakers) => self.speakers = Some(speakers),
                     // The pictures go on by the clock on the wall.
                     Err(why) => {
@@ -917,13 +919,15 @@ mod tests {
         ring.marks.push_back((0, 10.0, 0.001));
         ring.marks.push_back((150, 20.0, 0.002));
         let mut out = [1.0; 200];
-        ring.fill(&mut out, format, Duration::from_millis(500), 0.5);
+        let volume = Volume::new(None);
+        volume.set(0.5);
+        ring.fill(&mut out, format, Duration::from_millis(500), &volume);
         assert_eq!(out[199], 0.25);
         let now = ring.now().unwrap();
         assert!((9.49..9.6).contains(&now), "{now}");
         assert_eq!(ring.time(160).map(|t| (t.0 * 1000.0).round()), Some(20020.0));
         ring.hold = true;
-        ring.fill(&mut out, format, Duration::ZERO, 1.0);
+        ring.fill(&mut out, format, Duration::ZERO, &volume);
         assert_eq!((out[0], ring.read), (0.0, 100));
     }
 }
