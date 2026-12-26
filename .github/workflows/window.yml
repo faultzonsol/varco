@@ -1,0 +1,62 @@
+# The browser's window and the view of a page, without Servo.
+name: window
+
+on:
+  push:
+    branches: [main]
+    paths: ["crates/window/**", "crates/view/**", "crates/api/**", "Cargo.*", ".github/workflows/window.yml"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  # The machines have little disk.
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  window:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    concurrency:
+      group: window-${{ matrix.os }}-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v5
+      - name: system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential cmake pkg-config libfontconfig1-dev libfreetype-dev \
+            libx11-dev libxcb1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: build and test
+        run: |
+          cargo test --locked -p varco-view -p varco-window --no-default-features 2>&1 | tee log
+          cargo build --locked -p varco-window --no-default-features 2>&1 | tee -a log
+      - name: what went wrong
+        if: failure()
+        run: |
+          say() {
+            text=$(cat)
+            text=${text//'%'/'%25'}
+            text=${text//$'\r'/}
+            echo "::error::${text//$'\n'/'%0A'}"
+          }
+          # First what the compiler or a tool calls an error, then how it ended.
+          grep -n -i -A12 '^error\|: error\|: fatal\|panicked at' log | cut -c1-400 | head -c 12000 | say || true
+          grep -v '^ *Compiling\|^ *Downloaded\| = None$\|PATH = \|rerun-if' log | cut -c1-400 | tail -n 60 | tail -c 8000 | say

@@ -1,9 +1,10 @@
+# The engine, with Servo: long. The window and the view alone are in window.yml.
 name: check
 
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md", "docs/**"]
+    paths-ignore: ["**.md", "docs/**", "crates/window/**", "crates/view/**", ".github/workflows/window.yml"]
   pull_request:
   workflow_dispatch:
 
@@ -24,9 +25,10 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    # What has begun ends: a build is long. Of those that wait, the newest stays.
     concurrency:
       group: linux-${{ github.ref }}
-      cancel-in-progress: true
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v5
       - name: room on the disk
@@ -77,7 +79,7 @@ jobs:
     timeout-minutes: 240
     concurrency:
       group: windows-${{ github.ref }}
-      cancel-in-progress: true
+      cancel-in-progress: false
     env:
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
       # The C++ library of these machines wants a newer Clang than theirs: its own switch lets it read the headers.
@@ -130,7 +132,7 @@ jobs:
     timeout-minutes: 90
     concurrency:
       group: macos-${{ github.ref }}
-      cancel-in-progress: true
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v5
       - run: rustup show active-toolchain || rustup toolchain install
@@ -145,32 +147,3 @@ jobs:
         run: *wrong
 
   # The browser's window, with pictures in place of pages: without Servo it takes minutes.
-  window:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    concurrency:
-      group: window-${{ matrix.os }}-${{ github.ref }}
-      cancel-in-progress: true
-    steps:
-      - uses: actions/checkout@v5
-      - name: system packages
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential cmake pkg-config libfontconfig1-dev libfreetype-dev \
-            libx11-dev libxcb1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
-      - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-      - name: build and test
-        run: |
-          cargo test --locked -p varco-view -p varco-window --no-default-features 2>&1 | tee log
-          cargo build --locked -p varco-window --no-default-features 2>&1 | tee -a log
-      - name: what went wrong
-        if: failure()
-        run: *wrong
