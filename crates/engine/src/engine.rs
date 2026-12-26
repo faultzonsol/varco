@@ -260,6 +260,8 @@ impl ApplicationHandler<Wake> for App {
             // Dropping the tabs, then Servo, shuts the engine down cleanly
             // (storage flushed) before the loop ends.
             if let App::Running(engine) = std::mem::replace(self, App::Stopped) {
+                // A pop-up that never went anywhere holds itself, and Servo with it.
+                drop(engine.popups.take());
                 drop(engine);
             }
             event_loop.exit();

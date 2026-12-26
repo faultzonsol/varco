@@ -1913,4 +1913,14 @@ fn clicks_in_an_iframe_and_webdriver() {
     let begun = Instant::now();
     drop(engine);
     assert!(begun.elapsed() < Duration::from_secs(9), "the engine does not stop");
+    #[cfg(target_os = "linux")]
+    {
+        let left: Vec<String> = std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
+            .map(|name| name.trim().to_owned())
+            .filter(|name| name.starts_with("JS") || name.starts_with("Script"))
+            .collect();
+        assert!(left.is_empty(), "the engine left {left:?}");
+    }
 }
