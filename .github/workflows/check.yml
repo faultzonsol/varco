@@ -28,7 +28,7 @@ jobs:
     # What has begun ends: a build is long. Of those that wait, the newest stays.
     concurrency:
       group: linux-${{ github.ref }}
-      cancel-in-progress: true
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v5
       - name: room on the disk
@@ -79,7 +79,7 @@ jobs:
     timeout-minutes: 240
     concurrency:
       group: windows-${{ github.ref }}
-      cancel-in-progress: true
+      cancel-in-progress: false
     env:
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
       # The C++ library of these machines wants a newer Clang than theirs: its own switch lets it read the headers.
@@ -135,7 +135,7 @@ jobs:
     timeout-minutes: 90
     concurrency:
       group: macos-${{ github.ref }}
-      cancel-in-progress: true
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v5
       - run: rustup show active-toolchain || rustup toolchain install
