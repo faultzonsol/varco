@@ -1,0 +1,1300 @@
+//! The engine on pages of our own: where a click inside an iframe lands, and
+//! `navigator.webdriver` in the tabs an agent drives, the audio compressor and
+//! the screen's orientation, when and where on the screen a click is and what the console runs of a page
+//!, a page left before its frames came, tabs that open while another starts workers
+//!, videos that ended, sandboxes, dead keys, input
+//! methods and dragged elements, and small_pages.json: a page for each
+//! thing our patches add to layout and drawing, with what Firefox answers on it
+//! (measures by a script, and the color of some pixels); those that need an origin
+//! ("http": true) come from a small server, "mouse" (where it is pressed, where it is let go
+//! and, if it is held, for how many milliseconds) and "keys" are pressed before its script runs,
+//! and "dark" is for who prefers it. It needs a
+//! display and GL, so it is asked for by name:
+//! `xvfb-run -a cargo test -p varco-engine --test local_page -- --ignored`
+
+#![cfg(target_os = "linux")]
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use varco_engine::{Browser, Command, Event, Frame, Incoming, LoadState, Modifiers, MouseAction, MouseButton, Picture, TabId};
+use serde_json::{Value, json};
+
+const SMALL_PAGES: &str = include_str!("small_pages.json");
+
+const FRAME: &str = r#"<!doctype html><body style="margin:0">
+<button id="b" style="position:absolute;left:30px;top:20px;width:100px;height:40px;border:2px solid;padding:0;transform:scale(2);transform-origin:0 0">x</button>
+<script>
+// Once painted: a click finds the frame only where it has been drawn.
+requestAnimationFrame(() => requestAnimationFrame(() => parent.postMessage({ webdriver: navigator.webdriver }, '*')));
+const at = {}, entered = [];
+for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) addEventListener(t, e => { at[t] = e.timeStamp; }, true);
+addEventListener('pointerenter', e => entered.push(e.target.nodeName), true);
+b.addEventListener('click', e => parent.postMessage({ click: {
+  held: Math.round(at.pointerup - at.pointerdown), entered,
+  sameTime: [at.mousedown === at.pointerdown, at.mouseup === at.pointerup, e.timeStamp === at.pointerup],
+  client: [e.clientX, e.clientY], screen: [e.screenX, e.screenY], offset: [e.offsetX, e.offsetY],
+  layer: [e.layerX, e.layerY], made: new MouseEvent('click', { clientX: 5 }).layerX,
+  trusted: e.isTrusted, pointer: e instanceof PointerEvent } }, '*'));
+b.addEventListener('pointermove', e => parent.postMessage({ move: {
+  detail: e.detail, last: e.getCoalescedEvents().slice(-1).map(c => [c.type, c.clientX, c.clientY, c.isTrusted, c.target === b]) } }, '*'));
+</script>"#;
+
+const PAGE: &str = r#"<!doctype html><body style="margin:0">
+<iframe src="frame.html" style="position:absolute;left:200px;top:150px;width:300px;height:200px;border:0"></iframe>
+<script>
+window.seen = { webdriver: navigator.webdriver, edges: [] };
+for (const t of ['pointerover', 'pointerenter', 'pointerout', 'pointerleave'])
+  addEventListener(t, e => seen.edges.push([t, e.target.nodeName, e.relatedTarget && e.relatedTarget.nodeName].join(' ')), true);
+// (A data: worker: the engine refuses a blob: one to a page from a file.)
+new Worker('data:text/javascript,postMessage([navigator.userAgent, navigator.languages])')
+  .onmessage = e => { seen.identity = [e.data, [navigator.userAgent, navigator.languages]]; };
+addEventListener('message', e => {
+  if ('webdriver' in e.data) seen.frame = e.data.webdriver;
+  if (e.data.click) seen.click = e.data.click;
+  if (e.data.move) seen.move = e.data.move;
+});
+seen.orientation = [screen.orientation.type, screen.orientation.angle, screen.width > screen.height];
+// A second of a sine through a compressor (threshold -20 dB, ratio 4, no knee).
+const compress = async amplitude => {
+  const c = new OfflineAudioContext(1, 48000, 48000);
+  const o = new OscillatorNode(c, { frequency: 440 }), g = new GainNode(c, { gain: amplitude });
+  const d = new DynamicsCompressorNode(c, { threshold: -20, knee: 0, ratio: 4 });
+  o.connect(g).connect(d).connect(c.destination);
+  o.start();
+  const out = (await c.startRendering()).getChannelData(0);
+  return { first: out.findIndex(v => v), peak: Math.max(...out.slice(40000)), reduction: d.reduction };
+};
+const compressor = async () => { seen.compressor = [await compress(1), await compress(0.05)]; };
+</script>"#;
+
+/// A field for a date, one for files, a menu, a field for a color and one for a day and its time.
+const FIELDS: &str = r##"<!doctype html><style>input,select{position:absolute;left:10px;box-sizing:border-box;width:200px;height:30px}</style>
+<input type="date" id="d" value="2026-12-25" min="2026-12-01" style="top:10px"><input type="file" id="f" multiple style="top:50px"><select id="s" style="top:90px"><option>one<option>two</select><input type="color" id="c" value="#563d7c" style="top:130px"><input type="datetime-local" id="l" value="2026-12-25T15:05" style="top:170px">
+<script>
+window.seen = [];
+for (const t of ['input', 'change'])
+  addEventListener(t, e => seen.push([e.target.id, t, ...e.target.files ? [...e.target.files].map(f => f.name) : [e.target.value]].join(' ')), true);
+</script>"##;
+
+/// Videos that play to their end and then again.
+const ENDED: &str = r#"<!doctype html><video id="a" muted></video><video id="b" muted></video><video id="c" muted></video><video id="d" muted autoplay></video>
+<script>
+// What a video says once it ended, and once it plays again.
+const next = (v, name) => new Promise((yes, no) => {
+  v.addEventListener(name, yes, { once: true });
+  setTimeout(() => no(Error('no ' + name)), 15000);
+});
+const state = v => [v.ended, v.paused, v.readyState, v.currentTime === v.duration];
+const again = async (v, start) => {
+  const ended = next(v, 'ended'), playing = next(v, 'playing');
+  await start();
+  await playing;
+  const early = v.currentTime < v.duration - .3;
+  await ended;
+  return [early, ...state(v)];
+};
+const seek = async (v, time) => {
+  const seeked = next(v, 'seeked');
+  v.currentTime = time;
+  await seeked;
+  return [v.ended, v.paused, v.readyState > 2, v.currentTime];
+};
+const toEnd = async v => {
+  const ended = next(v, 'ended');
+  v.currentTime = v.duration;
+  await ended;
+  return state(v);
+};
+const file = async v => {
+  v.src = 'clip.mp4';
+  return {
+    first: await again(v, () => v.play()),
+    play: await again(v, () => v.play()),
+    back: await seek(v, .2),
+    'play from there': await again(v, () => v.play()),
+    'to the end': await toEnd(v),
+    'and play': await again(v, () => v.play()),
+  };
+};
+const loop = async v => {
+  v.src = 'clip.mp4';
+  v.loop = true;
+  await v.play();
+  await next(v, 'seeked');
+  await next(v, 'seeked');
+  const looping = [v.ended, v.paused];
+  v.loop = false;
+  await next(v, 'ended');
+  v.loop = true;
+  await v.play();
+  await next(v, 'seeked');
+  await next(v, 'seeked');
+  v.pause();
+  const paused = [v.ended, v.paused];
+  v.currentTime = v.duration;
+  await next(v, 'seeked');
+  await new Promise(yes => setTimeout(yes, 500));
+  return [looping, ...paused, [v.ended, v.paused, v.currentTime === 0]];
+};
+const media = async v => {
+  const source = new MediaSource();
+  v.src = URL.createObjectURL(source);
+  await next(source, 'sourceopen');
+  const buffer = source.addSourceBuffer('video/webm; codecs="vp9"');
+  buffer.appendBuffer(await (await fetch('clip.webm')).arrayBuffer());
+  await next(buffer, 'updateend');
+  source.endOfStream();
+  return {
+    first: await again(v, () => v.play()),
+    play: await again(v, () => v.play()),
+    back: await seek(v, .2),
+    'play from there': await again(v, () => v.play()),
+    'to the end': await toEnd(v),
+    'and play': await again(v, () => v.play()),
+  };
+};
+// One that began by itself, moved back after its end.
+const autoplay = async v => {
+  v.src = 'clip.mp4';
+  await next(v, 'ended');
+  const back = await seek(v, .2);
+  await new Promise(yes => setTimeout(yes, 500));
+  return [back.slice(0, 1), v.paused, v.currentTime < .3];
+};
+const seen = {};
+const all = { file: [file, a], loop: [loop, b], 'media source': [media, c], autoplay: [autoplay, d] };
+Promise.all(Object.entries(all).map(async ([name, [run, v]]) => {
+  seen[name] = await run(v).catch(String);
+})).then(() => { window.answer = JSON.stringify(seen); });
+</script>"#;
+
+fn ffmpeg() -> std::path::PathBuf {
+    std::env::var_os("TEST_FFMPEG").unwrap_or("ffmpeg".into()).into()
+}
+
+/// The files of `dir` on a port of this machine: its address.
+fn serve(dir: std::path::PathBuf) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let here = address.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0; 4096];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let request = String::from_utf8_lossy(&request[..read]);
+            let name = request.split(' ').nth(1).unwrap_or("/").trim_start_matches('/');
+            let name = name.split('?').next().unwrap_or(name);
+            let (status, body) = match std::fs::read(dir.join(name)) {
+                Ok(body) => ("200 OK", body),
+                Err(_) => ("404 Not Found", Vec::new()),
+            };
+            let kind = match name.rsplit('.').next() {
+                Some("mp4") => "video/mp4",
+                Some("webm") => "video/webm",
+                Some("js" | "ahead") => "text/javascript",
+                _ => "text/html",
+            };
+            // "/cookies" gives five; "/sent" says which came with it to any site that asks, "/told"
+            // to the page that holds it; "/timed" says how long the server took; "/boxed" is a sandboxed page that goes there. A file
+            // named ".boxed.html" is a sandboxed page too. "/away/name", asked at another
+            // name of this machine, sends back here.
+            let sent = request.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("cookie: ").map(str::to_owned));
+            let sent = sent.unwrap_or_default();
+            let (status, body, extra) = match name {
+                "cookies" => {
+                    let set = ["strict=1; SameSite=Strict", "lax=1; SameSite=Lax", "plain=1", "bare=1; SameSite=None", "part=1; Partitioned"];
+                    ("200 OK", Vec::new(), set.map(|cookie| format!("Set-Cookie: {cookie}\r\n")).concat())
+                }
+                "sent" => ("200 OK", sent.into_bytes(), String::new()),
+                // Kept a minute by the cache, and a while in coming.
+                "script.ahead" => {
+                    std::thread::sleep(Duration::from_millis(100));
+                    ("200 OK", b"window.ran = 1".to_vec(), "Cache-Control: max-age=60\r\n".into())
+                }
+                "worker.js" => ("200 OK", b"postMessage(1)".to_vec(), String::new()),
+                "timed" => {
+                    let times = "Server-Timing: db;dur=53.2;desc=\"my, db\", cache;desc=hit, x;dur=bad;dur=3\r\n";
+                    ("200 OK", b"timed".to_vec(), times.into())
+                }
+                "told" => {
+                    let tell = format!("window.out = '{sent}'; parent.postMessage({{ told: window.out }}, '*');");
+                    ("200 OK", format!("<script>{tell}</script>").into_bytes(), String::new())
+                }
+                "boxed" => {
+                    let go = "<script>location = '/told'</script>";
+                    ("200 OK", go.into(), "Content-Security-Policy: sandbox allow-scripts\r\n".into())
+                }
+                name if name.starts_with("away/") => {
+                    ("302 Found", Vec::new(), format!("Location: {here}/{}\r\n", &name["away/".len()..]))
+                }
+                name if name.ends_with(".boxed.html") => {
+                    (status, body, "Content-Security-Policy: sandbox allow-scripts allow-popups\r\n".into())
+                }
+                _ => (status, body, String::new()),
+            };
+            let origin = request.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("origin: ").map(str::to_owned));
+            let origin = origin.unwrap_or("*".into());
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n{extra}Access-Control-Allow-Origin: {origin}\r\n\
+                 Access-Control-Allow-Credentials: true\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(&body));
+        }
+    });
+    address
+}
+
+/// Pages at both of this machine's names (two hosts, so a page and its frame live on
+/// threads of their own): its port, and the frames of `/left` that have been asked for.
+/// They are answered once `go` says so.
+fn serve_late(go: Arc<AtomicBool>) -> (u16, Arc<AtomicUsize>) {
+    const FRAME: &str = "<!doctype html><script>const say = () => parent.postMessage({ who: location.pathname, ancestors: [...location.ancestorOrigins] }, '*'); addEventListener('message', say); say()</script>";
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let (go, count) = (go.clone(), count.clone());
+            std::thread::spawn(move || {
+                let mut request = [0; 4096];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..read]);
+                let page = |frames: &[&str]| {
+                    let frames: String =
+                        frames.iter().map(|f| format!("<iframe src='http://localhost:{port}/{f}'></iframe>")).collect();
+                    format!(
+                        "<!doctype html><script>window.seen = {{}}; addEventListener('message', e => {{ \
+                         seen[e.data.who] = e.data.ancestors }})</script>{frames}"
+                    )
+                };
+                let (barred, body) = match request.split(' ').nth(1) {
+                    Some("/left") => ("", page(&["late", "barred"])),
+                    Some("/next") => ("", page(&[])),
+                    Some("/late") => ("", FRAME.to_owned()),
+                    Some("/barred") => ("Content-Security-Policy: frame-ancestors 'none'\r\n", FRAME.to_owned()),
+                    _ => ("", FRAME.to_owned()),
+                };
+                if request.starts_with("GET /late ") || request.starts_with("GET /barred ") {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    while !go.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                }
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{barred}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    (port, asked)
+}
+
+const CONSOLE: &str = r#"(() => {
+  let ran = new Set();
+  const get = n => ({ get() { ran.add('get ' + n); return 'x'; }, enumerable: true });
+  const call = n => () => { ran.add(n); return 1; };
+  const all = o => {
+    for (const k of ['stack', 'message', 'name', 'id', 'length', 'source', 'constructor', 'a', '0', Symbol.toStringTag])
+      try { Object.defineProperty(o, k, get(String(k))); } catch (e) {}
+    return Object.assign(o, { toString: call('toString'), valueOf: call('valueOf'), toSource: call('toSource'), toJSON: call('toJSON') });
+  };
+  const trap = () => new Proxy({}, { get(t, k) { return (...args) => { ran.add('trap ' + k); return Reflect[k](...args); }; } });
+  const things = () => [all(new Error('e')), all({ in: all({}) }), all([1, 2]), all(() => 1), all(/a/), all(new Date(0)),
+    all(new Map([[1, 2]])), all(Promise.resolve()), all(document.createElement('p')), document.querySelectorAll('body'),
+    new DOMException('d'), new Proxy({}, trap()), Object.create(new Proxy({}, trap())), Symbol('s'), 1n, null];
+  for (const m of ['log', 'debug', 'info', 'warn', 'error', 'dir', 'dirxml', 'table', 'trace', 'group'])
+    for (const x of things()) { console[m](x); m == 'table' ? console.table([x]) : m == 'dir' || console[m]('%o %O', x, x); }
+  for (const x of things()) { console.assert(false, x); console.groupEnd(); console.groupEnd(); }
+  const plain = [...ran];
+  ran = new Set();
+  console.log('%s %d', all({}), all({}));
+  const formats = [...ran];
+  ran = new Set();
+  Promise.reject(all(new Error('e')));
+  Promise.reject(new Proxy({}, trap()));
+  setTimeout(() => { seen.rejected = [...ran]; }, 200);
+  return JSON.stringify({ plain, formats });
+})()"#;
+
+/// A page that asks for each of forty files twice at once, and some more times while the
+/// first answer is on its way; that one ends when the second one comes. And for one more file
+/// twice: the first time with a check that it doesn't pass.
+fn serve_together() -> u16 {
+    const PAGE: &str = "<!doctype html><script>const text = file => file.then(answer => answer.text()); let left = 41;
+        const ask = async file => { const two = [fetch(file), fetch(file)]; await Promise.race(two);
+            const more = [1, 2, 3, 4].map(() => text(fetch(file))); await new Promise(done => setTimeout(done, 30));
+            fetch('/open' + file); await Promise.all([...two.map(text), ...more]); left--; };
+        for (let i = 0; i < 40; i++) ask('/' + i);
+        const refused = fetch('/40', { integrity: 'sha256-' + 'A'.repeat(43) + '=' }).catch(() => 0);
+        setTimeout(() => { Promise.all([refused, text(fetch('/40'))]).then(() => left--); }, 300);
+        setTimeout(() => fetch('/open/40'), 500)</script>";
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let asked = asked.clone();
+            std::thread::spawn(move || {
+                let mut request = [0; 4096];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..read]);
+                let name = request.split(' ').nth(1).unwrap_or_default().to_owned();
+                let times = {
+                    let mut asked = asked.lock().unwrap();
+                    asked.push(name.clone());
+                    asked.iter().filter(|other| **other == name).count()
+                };
+                let head = |length| {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: max-age=60\r\n\
+                         Content-Length: {length}\r\nConnection: close\r\n\r\n"
+                    )
+                };
+                let Ok(file) = name[1..].parse::<u64>() else {
+                    let body = if name == "/" { PAGE } else { "" };
+                    let _ = write!(stream, "{}{body}", head(body.len()));
+                    return;
+                };
+                let body = " ".repeat(200_000);
+                if times == 1 {
+                    let _ = write!(stream, "{} ", head(body.len()));
+                }
+                while !asked.lock().unwrap().contains(&format!("/open{name}")) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                if times == 1 {
+                    let _ = write!(stream, "{}", &body[1..]);
+                } else {
+                    std::thread::sleep(Duration::from_micros(file * 50));
+                    let _ = write!(stream, "{}{body}", head(body.len()));
+                }
+            });
+        }
+    });
+    port
+}
+
+/// A page with two frames of another host: one that loads whole, and one whose second half
+/// waits for `go`. The port, and what was asked for.
+fn serve_half(go: Arc<AtomicBool>) -> (u16, Arc<Mutex<Vec<String>>>) {
+    const DONE: &str = "<!doctype html><script>const born = Math.random(); let asked = 0; \
+        const say = () => parent.postMessage({ who: 'done', born, asked }, '*'); addEventListener('message', () => { asked++; say() }); say()</script>";
+    const FIRST: &str = "<!doctype html><script>const say = part => parent.postMessage({ who: 'half', part }, '*'); say(1)</script>";
+    const SECOND: &str = "<script>say(2)</script>";
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let list = asked.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let (go, list) = (go.clone(), list.clone());
+            std::thread::spawn(move || {
+                let mut request = [0; 4096];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..read]);
+                let name = request.split(' ').nth(1).unwrap_or_default().to_owned();
+                list.lock().unwrap().push(name.clone());
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n";
+                let body = match name.as_str() {
+                    "/holder" => format!(
+                        "<!doctype html><script>window.seen = {{}}; addEventListener('message', e => {{ seen[e.data.who] = e.data }})</script>\
+                         <iframe src='http://localhost:{port}/done'></iframe><iframe src='http://localhost:{port}/half'></iframe>"
+                    ),
+                    "/done" => DONE.to_owned(),
+                    // Long enough for the engine to begin with it.
+                    "/half" => format!("{FIRST}{}", " ".repeat(4000)),
+                    _ => "<!doctype html>next".to_owned(),
+                };
+                let _ = write!(stream, "{head}{body}");
+                if name == "/half" {
+                    while !go.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    let _ = write!(stream, "{SECOND}");
+                }
+            });
+        }
+    });
+    (port, asked)
+}
+
+struct Engine {
+    browser: Browser,
+    rx: Receiver<Incoming>,
+    /// Each tab's picture, as its frames left it.
+    pictures: RefCell<HashMap<TabId, Picture>>,
+}
+
+impl Engine {
+    /// Frames acknowledged, until `found` answers.
+    fn until<T>(&self, what: &str, mut found: impl FnMut(&Event) -> Option<T>) -> T {
+        let end = Instant::now() + Duration::from_secs(20);
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            match self.rx.recv_timeout(left) {
+                Ok(Incoming::Frame(frame)) => self.shown(&frame),
+                Ok(Incoming::Event(event)) => {
+                    if let Some(value) = found(&event) {
+                        return value;
+                    }
+                }
+                Ok(Incoming::Exited(why)) => panic!("{why}"),
+                Err(_) => break,
+            }
+        }
+        panic!("no {what} in 20 s");
+    }
+
+    fn shown(&self, frame: &Frame) {
+        self.browser.send(Command::FrameShown { tab: frame.tab });
+        self.pictures.borrow_mut().entry(frame.tab).or_default().update(frame);
+    }
+
+    fn open(&self, tab: TabId, url: &str) {
+        self.open_at(tab, url, 1.0);
+    }
+
+    fn open_at(&self, tab: TabId, url: &str, scale: f32) {
+        self.browser.send(Command::Open { tab, url: url.into(), width: 800, height: 600, scale });
+        self.until("load", |event| {
+            matches!(event, Event::Load { tab: t, state: LoadState::Complete } if *t == tab).then_some(())
+        });
+    }
+
+    fn eval(&self, tab: TabId, script: &str) -> String {
+        self.try_eval(tab, script).expect("the script runs")
+    }
+
+    fn try_eval(&self, tab: TabId, script: &str) -> Result<String, String> {
+        self.browser.send(Command::Eval { tab, id: 1, script: script.into() });
+        self.until("answer", |event| match event {
+            Event::Evaluated { result, .. } => Some(result.clone()),
+            _ => None,
+        })
+    }
+
+    /// Whether the tab shows these pixels (`[x, y, "rrggbb"]`), within a while: what
+    /// it does show there.
+    fn shows(&self, tab: TabId, pixels: &Value) -> Result<(), Value> {
+        let pixels = pixels.as_array().unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut shown = Value::Null;
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            if let Some(picture) = self.pictures.borrow().get(&tab) {
+                shown = pixels
+                    .iter()
+                    .map(|pixel| {
+                        let (x, y) = (pixel[0].as_u64().unwrap(), pixel[1].as_u64().unwrap());
+                        let at = (y as usize * picture.width as usize + x as usize) * 4;
+                        let [b, g, r] = picture.bgra[at..at + 3] else { unreachable!() };
+                        json!([x, y, format!("{r:02x}{g:02x}{b:02x}")])
+                    })
+                    .collect();
+                if shown.as_array() == Some(pixels) {
+                    return Ok(());
+                }
+            }
+            if let Ok(Incoming::Frame(frame)) = self.rx.recv_timeout(left) {
+                self.shown(&frame);
+            }
+        }
+        Err(shown)
+    }
+
+    /// A key as a person presses it, "Shift+ArrowLeft" too, with the time a page has between
+    /// one and the next.
+    fn press(&self, tab: TabId, chord: &str) {
+        let (held, key) = chord.rsplit_once('+').map_or((None, chord), |(held, key)| (Some(held), key));
+        let send = |down: bool, key: &str, held: Option<&str>| {
+            let code = match key {
+                " " => "Space".to_owned(),
+                "Shift" | "Control" => format!("{key}Left"),
+                letter if letter.len() == 1 => format!("Key{}", letter.to_uppercase()),
+                named => named.to_owned(),
+            };
+            let modifiers = Modifiers { shift: held == Some("Shift"), ctrl: held == Some("Control"), ..Default::default() };
+            self.browser.send(Command::Key { tab, down, key: key.into(), code, modifiers, repeat: false });
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        if let Some(held) = held {
+            send(true, held, Some(held));
+        }
+        send(true, key, held);
+        if let Some(held) = held {
+            send(false, held, None);
+        }
+        send(false, key, None);
+    }
+
+    /// The mouse pressed in one place and let go in another, or in the same: a click. Once the
+    /// page is there to see: before, nothing is under the mouse.
+    fn drag(&self, tab: TabId, from: (f32, f32), to: (f32, f32)) {
+        self.hold(tab, from, to, 30);
+    }
+
+    /// The same, held for some milliseconds where it is pressed.
+    fn hold(&self, tab: TabId, from: (f32, f32), to: (f32, f32), milliseconds: u64) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !self.pictures.borrow().get(&tab).is_some_and(|picture| picture.bgra.iter().any(|byte| *byte != 255)) {
+            let left = end.checked_duration_since(Instant::now()).expect("the page is drawn");
+            if let Ok(Incoming::Frame(frame)) = self.rx.recv_timeout(left) {
+                self.shown(&frame);
+            }
+        }
+        for (action, (x, y)) in [
+            (MouseAction::Move, from),
+            (MouseAction::Down, from),
+            (MouseAction::Move, to),
+            (MouseAction::Up, to),
+        ] {
+            self.browser.send(Command::Mouse { tab, action, button: MouseButton::Left, x, y, at: None });
+            let wait = if action == MouseAction::Down { milliseconds } else { 30 };
+            std::thread::sleep(Duration::from_millis(wait));
+        }
+    }
+
+    /// A date's calendar, the dialog for files, a menu's options and the panel of colours are the
+    /// app's: the page asks, and has what was chosen.
+    fn fields_the_app_fills(&self, tab: TabId, dir: &std::path::Path) {
+        std::fs::write(dir.join("fields.html"), FIELDS).unwrap();
+        self.open(tab, &format!("file://{}", dir.join("fields.html").display()));
+
+        // The calendar's button is at the end of the field.
+        self.drag(tab, (195.0, 25.0), (195.0, 25.0));
+        let asked = self.until("the calendar", |event| match event {
+            Event::Date { time, value, min, max, x, y, height, .. } => {
+                Some((*time, value.clone(), min.clone(), max.clone(), *x, *y, *height))
+            }
+            _ => None,
+        });
+        assert_eq!(asked, (false, "2026-12-25".into(), "2026-12-01".into(), "".into(), 10, 10, 30));
+        self.browser.send(Command::DateDone { tab, value: Some("2026-12-31".into()) });
+
+        self.drag(tab, (20.0, 65.0), (20.0, 65.0));
+        let asked = self.until("the dialog", |event| match event {
+            Event::Files { multiple, directory, .. } => Some((*multiple, *directory)),
+            _ => None,
+        });
+        assert_eq!(asked, (true, false));
+        let files = ["one.txt", "two.txt"].map(|name| dir.join(name));
+        for file in &files {
+            std::fs::write(file, "text").unwrap();
+        }
+        self.browser.send(Command::FilesDone { tab, paths: Some(files.into()) });
+
+        // The first click also gives the menu the focus, a moment later: the choice still counts.
+        self.drag(tab, (20.0, 105.0), (20.0, 105.0));
+        let asked = self.until("the menu", |event| match event {
+            Event::Select { options, selected, .. } => Some((options.len(), *selected)),
+            _ => None,
+        });
+        assert_eq!(asked, (2, Some(0)));
+        std::thread::sleep(Duration::from_millis(300));
+        self.browser.send(Command::SelectDone { tab, chosen: Some(1) });
+
+        // The colours one goes over, and the last; then others, and Esc.
+        let color = |value, done| self.browser.send(Command::Color { tab, value, done });
+        for (opened, last) in [([0x56, 0x3d, 0x7c], Some([4, 5, 6])), ([4, 5, 6], None)] {
+            self.drag(tab, (100.0, 145.0), (100.0, 145.0));
+            let asked = self.until("the colours", |event| match event {
+                Event::Color { value, x, y, height, .. } => Some((*value, *x, *y, *height)),
+                _ => None,
+            });
+            assert_eq!(asked, (opened, 10, 130, 30));
+            color(Some([1, 2, 3]), false);
+            color(last, true);
+        }
+
+        // Another day, at the same hour of the afternoon.
+        self.drag(tab, (195.0, 185.0), (195.0, 185.0));
+        self.until("the calendar", |event| matches!(event, Event::Date { .. }).then_some(()));
+        self.browser.send(Command::DateDone { tab, value: Some("2026-12-31".into()) });
+
+        let end = Instant::now() + Duration::from_secs(5);
+        let wanted = r##"["d input 2026-12-31","d change 2026-12-31","f input one.txt two.txt","f change one.txt two.txt","s input two","s change two","c input #010203","c input #040506","c change #040506","c input #010203","c input #040506","l input 2026-12-31T15:05","l change 2026-12-31T15:05"]"##;
+        loop {
+            let seen = self.eval(tab, "JSON.stringify(seen)");
+            if seen == wanted {
+                break;
+            }
+            assert!(Instant::now() < end, "{seen}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.browser.send(Command::Close { tab });
+    }
+
+    /// The pages of small_pages.json, as in Firefox.
+    fn small_pages(&self, dir: &std::path::Path) {
+        let pages: Vec<Value> = serde_json::from_str(SMALL_PAGES).unwrap();
+        let mut wrong = Vec::new();
+        let served = serve(dir.to_owned());
+        for (page, tab) in pages.iter().zip(100..) {
+            let name = page["name"].as_str().unwrap();
+            let file = dir.join(format!("{tab}.html"));
+            let html = page["html"].as_str().unwrap();
+            let style = "*{margin:0}body{font:16px/20px sans-serif}";
+            std::fs::write(&file, format!("<!doctype html><meta charset=utf-8><style>{style}</style>{html}")).unwrap();
+            let at = if page["http"] == true { format!("{served}/{tab}.html") } else { format!("file://{}", file.display()) };
+            self.open_at(tab, &at, page["scale"].as_f64().unwrap_or(1.0) as f32);
+            if page["dark"] == true {
+                self.browser.send(Command::Theme { tab, dark: true });
+            }
+            for drag in page["mouse"].as_array().into_iter().flatten() {
+                let at: Vec<f32> = drag.as_array().unwrap().iter().map(|at| at.as_f64().unwrap() as f32).collect();
+                self.hold(tab, (at[0], at[1]), (at[2], at[3]), at.get(4).map_or(30, |held| *held as u64));
+            }
+            for key in page["keys"].as_array().into_iter().flatten() {
+                self.press(tab, key.as_str().unwrap());
+            }
+            if let Some(script) = page["script"].as_str() {
+                // What a page finds out by asking a server takes it a moment. One that goes
+                // to another origin is refused its own window for an instant.
+                let end = Instant::now() + Duration::from_secs(5);
+                let answer = loop {
+                    let answer = match self.try_eval(tab, &format!("JSON.stringify({script})")) {
+                        Ok(answer) => serde_json::from_str(&answer).unwrap_or_default(),
+                        Err(error) => Value::String(error),
+                    };
+                    if answer == page["firefox"] || Instant::now() > end {
+                        break answer;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                };
+                if answer != page["firefox"] {
+                    wrong.push(format!("{name}: {answer}, in Firefox {}", page["firefox"]));
+                }
+            }
+            if !page["pixels"].is_null() &&
+                let Err(shown) = self.shows(tab, &page["pixels"])
+            {
+                wrong.push(format!("{name}: {shown}, in Firefox {}", page["pixels"]));
+            }
+            self.browser.send(Command::Close { tab });
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Videos play again after their end: files, one that loops, and a media
+    /// source, as in Firefox. The clips are made by the FFmpeg at hand.
+    fn ended_videos(&self, tab: TabId, dir: &std::path::Path) {
+        for (name, codec) in [("clip.mp4", &["libx264", "-pix_fmt", "yuv420p"][..]), ("clip.webm", &["libvpx-vp9", "-g", "25"][..])] {
+            let made = std::process::Command::new(ffmpeg())
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=64x48:rate=25:duration=1.2", "-c:v"])
+                .args(codec)
+                .arg(dir.join(name))
+                .status();
+            if !made.is_ok_and(|status| status.success()) {
+                eprintln!("no ffmpeg here that makes {name}: videos not tested");
+                return;
+            }
+        }
+        std::fs::write(dir.join("ended.html"), ENDED).unwrap();
+        self.open(tab, &format!("{}/ended.html", serve(dir.to_owned())));
+        let end = Instant::now() + Duration::from_secs(90);
+        let answer = loop {
+            let answer = self.eval(tab, "String(window.answer)");
+            if answer != "undefined" {
+                break serde_json::from_str::<Value>(&answer).unwrap();
+            }
+            assert!(Instant::now() < end, "the videos never finished");
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        let ended = json!([true, true, true, 2, true]);
+        let back = json!([false, true, true, 0.2]);
+        assert_eq!(
+            answer,
+            json!({
+                "file": {
+                    "first": ended, "play": ended, "back": back, "play from there": ended,
+                    "to the end": [true, true, 2, true], "and play": ended,
+                },
+                "loop": [[false, false], false, true, [false, true, false]],
+                "media source": {
+                    "first": ended, "play": ended, "back": back, "play from there": ended,
+                    "to the end": [true, true, 2, true], "and play": ended,
+                },
+                "autoplay": [[false], true, true],
+            })
+        );
+        self.browser.send(Command::Close { tab });
+    }
+
+    /// A page left before its frames have come: the next one works, frames from
+    /// the same host too; and after Back a frame knows who holds it, so one that no page
+    /// may hold is still not shown.
+    fn left_early(&self, tab: TabId) {
+        let go = Arc::new(AtomicBool::new(false));
+        let (port, asked) = serve_late(go.clone());
+        let holder = format!("http://127.0.0.1:{port}");
+        let open = |page| Command::Open { tab, url: format!("{holder}/{page}"), width: 800, height: 600, scale: 1.0 };
+        self.browser.send(open("left"));
+        for _ in 0..200 {
+            if asked.load(Ordering::SeqCst) == 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 2, "the frames are asked for");
+        self.browser.send(Command::Navigate { tab, url: format!("{holder}/next") });
+        self.until("the next page", |event| {
+            matches!(event, Event::Load { state: LoadState::Complete, .. }).then_some(())
+        });
+        go.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_secs(1));
+        let frame = format!("http://localhost:{port}/frame");
+        self.eval(tab, &format!("document.body.append(Object.assign(document.createElement('iframe'), {{ src: '{frame}' }})); ''"));
+        assert_eq!(self.seen(tab, "/frame")["/frame"], json!([holder]), "the next page's frame lives");
+
+        self.browser.send(Command::Back { tab });
+        self.until("the page left", |event| {
+            matches!(event, Event::Url { url, .. } if url.ends_with("/left")).then_some(())
+        });
+        // Asked again and again: the page may still be the next one for a moment.
+        let mut seen = Value::Null;
+        for _ in 0..50 {
+            self.eval(tab, "for (let i = 0; i < frames.length; i++) frames[i].postMessage('', '*'); ''");
+            std::thread::sleep(Duration::from_millis(100));
+            seen = serde_json::from_str(&self.eval(tab, "JSON.stringify(seen)")).unwrap();
+            if !seen["/late"].is_null() {
+                break;
+            }
+        }
+        assert_eq!(seen, json!({ "/late": [holder] }), "who holds the late frame, and no barred one");
+        self.browser.send(Command::Close { tab });
+    }
+
+    /// A page left with one frame loaded and one half way: after Back the first is
+    /// as it was, and the other goes on from where it had stopped.
+    fn left_half_way(&self, tab: TabId) {
+        let go = Arc::new(AtomicBool::new(false));
+        let (port, asked) = serve_half(go.clone());
+        let holder = format!("http://127.0.0.1:{port}");
+        self.browser.send(Command::Open { tab, url: format!("{holder}/holder"), width: 800, height: 600, scale: 1.0 });
+        for _ in 0..200 {
+            if asked.lock().unwrap().iter().any(|name| name == "/half") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let so_far = asked.lock().unwrap().clone();
+        assert!(so_far.iter().any(|name| name == "/half"), "the half frame is asked for: {so_far:?}");
+        assert_eq!(self.seen(tab, "half")["half"]["part"], 1);
+        let before = self.seen(tab, "done")["done"].clone();
+        self.eval(tab, "window.typed = 'kept'; ''");
+
+        self.browser.send(Command::Navigate { tab, url: format!("{holder}/next") });
+        self.until("the next page", |event| {
+            matches!(event, Event::Load { state: LoadState::Complete, .. }).then_some(())
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        go.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_secs(1));
+
+        self.browser.send(Command::Back { tab });
+        self.until("the page left", |event| {
+            matches!(event, Event::Url { url, .. } if url.ends_with("/holder")).then_some(())
+        });
+        let mut now = Value::Null;
+        for _ in 0..50 {
+            self.eval(tab, "if (window.typed) frames[0].postMessage('', '*'); ''");
+            std::thread::sleep(Duration::from_millis(100));
+            now = serde_json::from_str(&self.eval(tab, "JSON.stringify([window.typed, seen])")).unwrap();
+            if now[1]["half"]["part"] == 2 && now[1]["done"]["asked"].as_u64() > Some(0) {
+                break;
+            }
+        }
+        assert_eq!((&now[0], &now[1]["done"]["born"]), (&json!("kept"), &before["born"]), "the same page and frame");
+        assert!(now[1]["done"]["asked"].as_u64() > Some(0), "the loaded frame answers: {now}");
+        assert_eq!(now[1]["half"]["part"], 2, "the other goes on");
+        let mut asked = asked.lock().unwrap().clone();
+        asked.retain(|name| name != "/favicon.ico");
+        asked.sort();
+        assert_eq!(asked, ["/done", "/half", "/holder", "/next"], "nothing is loaded again");
+        self.browser.send(Command::Close { tab });
+    }
+
+    /// Tabs opened while a page keeps starting workers: each of them loads.
+    fn beside_workers(&self, dir: &std::path::Path) {
+        let page = dir.join("workers.html");
+        let script = "setInterval(() => new Worker('data:text/javascript,close()'), 2)";
+        std::fs::write(&page, format!("<!doctype html><script>{script}</script>")).unwrap();
+        self.open(50, &format!("file://{}", page.display()));
+        for tab in 51..81 {
+            self.open(tab, &format!("file://{}/frame.html", dir.display()));
+            self.browser.send(Command::Close { tab });
+        }
+        self.browser.send(Command::Close { tab: 50 });
+    }
+
+    /// A file asked for again while it is on its way comes to all who asked, also when
+    /// another answer takes its place in the cache as it ends, and when the one who
+    /// asked first turns it down.
+    fn asked_together(&self, tab: TabId) {
+        self.open(tab, &format!("http://127.0.0.1:{}/", serve_together()));
+        let mut left = String::new();
+        for _ in 0..100 {
+            left = self.eval(tab, "String(left)");
+            if left == "0" {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(left, "0", "the files that never came whole");
+        self.browser.send(Command::Close { tab });
+    }
+
+    /// A sandbox ends with the page that has it, but the window it opened keeps it for good,
+    /// whoever writes its address, unless `allow-popups-to-escape-sandbox`. The answers
+    /// are Firefox's.
+    fn sandboxes(&self, tab: TabId, dir: &std::path::Path) {
+        const OWN: &str = "own storage";
+        const BOXED: &str = "null SecurityError";
+        let here = serve(dir.to_owned());
+        let there = here.replace("127.0.0.1", "localhost");
+        let who = "const who = () => { let kept = 'storage'; try { sessionStorage.length } catch (e) { kept = e.name } \
+                   return (self.origin == 'null' ? 'null ' : 'own ') + kept };";
+        let page = |name: &str, body: &str| std::fs::write(dir.join(name), format!("<!doctype html><script>{who}</script>{body}")).unwrap();
+        let frame = |sandbox: &str, script: &str| format!("<iframe {sandbox} srcdoc=\"<script>{script}</script>\"></iframe>");
+        page("plain.html", "<script>parent.postMessage(who(), '*')</script>");
+        page("again.html", "");
+        page("still.html", "");
+        page("still.boxed.html", "");
+        page("goes.boxed.html", &format!("<script>location = '{there}/plain.html'</script>"));
+        page("opens.boxed.html", &format!("<script>open('{there}/plain.html')</script>"));
+        page("kept.html", &frame("sandbox='allow-scripts allow-popups'", &format!("open('{there}/plain.html')")));
+        page("free.html", &frame("sandbox='allow-scripts allow-popups allow-popups-to-escape-sandbox'", &format!("open('{there}/plain.html')")));
+        let told = "<script>onmessage = e => { window.told = e.data }</script>";
+        page("inner.html", &format!("{told}{}", frame("sandbox='allow-scripts'", &format!("location = '{there}/plain.html'"))));
+        page("step.html", "<script>onload = () => setTimeout(() => parent.postMessage(location.search + ' ' + who(), '*'), 20); onmessage = e => { location.search = e.data }</script>");
+        for (name, sandbox) in [("past.html", "sandbox='allow-scripts'"), ("open.html", "")] {
+            page(name, &format!("{told}<iframe {sandbox} src='{here}/step.html?1'></iframe>"));
+        }
+        page("outer.html", &format!("{told}<iframe src='{there}/goes.boxed.html'></iframe>"));
+
+        let wrong = RefCell::new(Vec::new());
+        let is = |tab: TabId, script: &str, at: &str, wanted: &str, what: &str| {
+            // (`location` says no to a page being left; one that has just come has not run yet.)
+            let script = format!("document.URL.endsWith('{at}') && document.readyState == 'complete' ? String({script}) : 'at ' + document.URL");
+            let mut answer = String::new();
+            for _ in 0..100 {
+                answer = self.eval(tab, &script);
+                if answer == wanted {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            wrong.borrow_mut().push(format!("{what}: {answer}, in Firefox {wanted}"));
+        };
+        let go = |tab: TabId, page: &str| self.browser.send(Command::Navigate { tab, url: format!("{there}/{page}") });
+
+        self.open(tab, &format!("{here}/goes.boxed.html"));
+        is(tab, "who()", "/plain.html", OWN, "the page a sandboxed one goes to");
+        go(tab, "still.boxed.html");
+        is(tab, "who()", "/still.boxed.html", BOXED, "a page with a sandbox of its own");
+        go(tab, "again.html");
+        is(tab, "who()", "/again.html", OWN, "an address written after a sandboxed page");
+        go(tab, "outer.html");
+        is(tab, "window.told", "/outer.html", OWN, "in a frame, the page a sandboxed one goes to");
+        go(tab, "inner.html");
+        is(tab, "window.told", "/inner.html", BOXED, "the page a sandboxed frame goes to");
+        // Back to a page the history has thrown away (it keeps three), with the sandbox the frame
+        // has by then.
+        for (at, before, change, after) in [
+            ("past.html", BOXED, "", BOXED),
+            ("past.html", BOXED, "document.querySelector('iframe').removeAttribute('sandbox');", OWN),
+            ("open.html", OWN, "document.querySelector('iframe').sandbox = 'allow-scripts';", BOXED),
+        ] {
+            go(tab, "again.html");
+            is(tab, "1", "/again.html", "1", "a page in between");
+            go(tab, at);
+            is(tab, "window.told", at, &format!("?1 {before}"), "the first page of a frame");
+            for step in 2..=6 {
+                self.eval(tab, &format!("document.querySelector('iframe').contentWindow.postMessage('?{step}', '*'); ''"));
+                is(tab, "window.told", at, &format!("?{step} {before}"), "the next page of a frame");
+            }
+            self.eval(tab, &format!("{change} history.go(-5); ''"));
+            is(tab, "window.told", at, &format!("?1 {after}"), &format!("a frame of {at} back at its first page, after «{change}»"));
+        }
+        self.browser.send(Command::Close { tab });
+
+        for (opener, wanted) in [("kept.html", BOXED), ("opens.boxed.html", BOXED), ("free.html", OWN)] {
+            self.browser.send(Command::Open { tab, url: format!("{here}/{opener}"), width: 800, height: 600, scale: 1.0 });
+            let (url, flags) = self.until("window", |event| match event {
+                Event::OpenTab { url, sandbox, .. } => Some((url.clone(), *sandbox)),
+                _ => None,
+            });
+            // As the app does.
+            let window = tab + 1;
+            if flags != 0 {
+                self.browser.send(Command::Sandboxed { tab: window, flags });
+            }
+            self.open(window, &url);
+            is(window, "who()", "/plain.html", wanted, &format!("the window opened by {opener}"));
+            self.eval(window, "location = '/still.html'; ''");
+            is(window, "who()", "/still.html", wanted, &format!("the window opened by {opener}, gone elsewhere"));
+            go(window, "again.html");
+            is(window, "who()", "/again.html", wanted, &format!("the window opened by {opener}, at a written address"));
+            self.browser.send(Command::Reload { tab: window });
+            std::thread::sleep(Duration::from_millis(300));
+            is(window, "who()", "/again.html", wanted, &format!("the window opened by {opener}, loaded again"));
+            for tab in [tab, window] {
+                self.browser.send(Command::Close { tab });
+            }
+        }
+        assert!(wrong.borrow().is_empty(), "{}", wrong.borrow().join("\n"));
+    }
+
+    /// A dead key and an input method, in a field, in one of many lines and in an editable
+    /// element, as the app says them. The order is Firefox's, but for the `input` it adds
+    /// after `compositionend`, which the standard has not.
+    fn composes(&self, tab: TabId, dir: &std::path::Path) {
+        const PAGE: &str = "<!doctype html><meta charset=utf-8><input value=x><textarea>x</textarea>\
+            <div contenteditable>x</div><input value=x readonly><script>
+            const text = e => e.value ?? e.textContent, log = [];
+            const [one, many, free, fixed] = document.querySelectorAll('input, textarea, div');
+            for (const t of ['keydown', 'keypress', 'beforeinput', 'input', 'compositionstart', 'compositionupdate', 'compositionend'])
+              addEventListener(t, e => log.push([t, e.key ?? e.data, e.inputType ?? '', e.isComposing ?? '', text(e.target)].join(' ')));
+            const go = e => { e.focus(); e.value ? e.setSelectionRange(1, 1) : getSelection().collapse(e.firstChild, 1); log.length = 0; return ''; };
+            </script>";
+        std::fs::write(dir.join("composes.html"), PAGE).unwrap();
+        self.open(tab, &format!("file://{}/composes.html", dir.display()));
+        let key = |down: bool, key: &str| {
+            let (key, code) = (key.to_owned(), "Unidentified".to_owned());
+            self.browser.send(Command::Key { tab, down, key, code, modifiers: Modifiers::default(), repeat: false });
+        };
+        let compose = |text: &str, done: bool| self.browser.send(Command::Compose { tab, text: text.into(), done });
+        for field in ["one", "many", "free"] {
+            self.eval(tab, &format!("go({field})"));
+            // The accent, then the letter under it.
+            key(true, "Dead");
+            compose("´", false);
+            key(false, "Dead");
+            key(true, "é");
+            compose("é", true);
+            key(false, "é");
+            compose("に", false);
+            compose("日本", false);
+            compose("日本", true);
+            // Given up.
+            compose("ご", false);
+            compose("", true);
+            let wanted = [
+                "keydown Dead  false x",
+                "compositionstart    x",
+                "compositionupdate ´   x",
+                "beforeinput ´ insertCompositionText true x",
+                "input ´ insertCompositionText true x´",
+                "keydown é  true x´",
+                "compositionupdate é   x´",
+                "beforeinput é insertCompositionText true x´",
+                "input é insertCompositionText true xé",
+                "compositionend é   xé",
+                "compositionstart    xé",
+                "compositionupdate に   xé",
+                "beforeinput に insertCompositionText true xé",
+                "input に insertCompositionText true xéに",
+                "compositionupdate 日本   xéに",
+                "beforeinput 日本 insertCompositionText true xéに",
+                "input 日本 insertCompositionText true xé日本",
+                "compositionend 日本   xé日本",
+                "compositionstart    xé日本",
+                "compositionupdate ご   xé日本",
+                "beforeinput ご insertCompositionText true xé日本",
+                "input ご insertCompositionText true xé日本ご",
+                "compositionupdate    xé日本ご",
+                "beforeinput  insertCompositionText true xé日本ご",
+                "input  insertCompositionText true xé日本",
+                "compositionend    xé日本",
+            ];
+            let end = Instant::now() + Duration::from_secs(5);
+            let mut log = Vec::new();
+            while log.len() < wanted.len() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(50));
+                log = serde_json::from_str::<Vec<String>>(&self.eval(tab, "JSON.stringify(log)")).unwrap();
+            }
+            assert_eq!(log, wanted, "in {field}");
+            // What was composed is not selected: more goes after it.
+            self.press(tab, "y");
+            for _ in 0..40 {
+                if self.eval(tab, &format!("text({field})")).ends_with('y') {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert_eq!(self.eval(tab, &format!("text({field})")), "xé日本y", "in {field}");
+        }
+        self.eval(tab, "go(fixed)");
+        compose("é", true);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(self.eval(tab, "log.join() + text(fixed)"), "x", "in a field that is only read");
+        self.browser.send(Command::Close { tab });
+    }
+
+    /// The arrows in an editable element, as in Firefox. Out of one they scroll the page.
+    fn arrows(&self, tab: TabId, dir: &std::path::Path) {
+        const PAGE: &str = "<!doctype html><style>p{margin:0;font:20px/24px DejaVu Sans Mono,monospace}#wide{width:11ch}</style>\
+            <div contenteditable><p>ab <b>cd</b></p><p><br></p><p>one two</p><p id=wide>alpha beta gamma</p></div><p style='height:2000px'>";
+        std::fs::write(dir.join("arrows.html"), PAGE).unwrap();
+        self.open(tab, &format!("file://{}/arrows.html", dir.display()));
+        self.eval(tab, "const s = getSelection(); document.querySelector('div').focus(); s.collapse(document.querySelector('p').firstChild, 0); ''");
+        let is = |wanted: &str, what: &str| {
+            let mut at = String::new();
+            for _ in 0..40 {
+                at = self.eval(tab, "(s.focusNode.data ?? s.focusNode.nodeName) + ' ' + s.focusOffset + ' «' + s + '»'");
+                if at == wanted {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            panic!("{what}: {at}, in Firefox {wanted}");
+        };
+        let key = |key: &str, modifiers: Modifiers| {
+            for down in [true, false] {
+                let (key, code) = (key.to_owned(), key.to_owned());
+                self.browser.send(Command::Key { tab, down, key, code, modifiers, repeat: false });
+            }
+        };
+        let none = Modifiers::default();
+        let shift = Modifiers { shift: true, ..none };
+        let control = Modifiers { ctrl: true, ..none };
+        for (name, modifiers, wanted) in [
+            ("ArrowRight", none, "ab  1 «»"),
+            ("End", none, "cd 2 «»"),
+            ("ArrowRight", none, "P 0 «»"),
+            ("ArrowDown", none, "one two 0 «»"),
+            ("ArrowRight", control, "one two 3 «»"),
+            ("ArrowLeft", shift, "one two 2 «e»"),
+            ("ArrowLeft", shift, "one two 1 «ne»"),
+            ("ArrowRight", none, "one two 3 «»"),
+            ("ArrowDown", none, "alpha beta gamma 3 «»"),
+            ("ArrowDown", none, "alpha beta gamma 14 «»"),
+            ("ArrowUp", none, "alpha beta gamma 3 «»"),
+            ("ArrowLeft", control, "alpha beta gamma 0 «»"),
+            ("ArrowLeft", none, "one two 7 «»"),
+            ("Home", none, "one two 0 «»"),
+            ("ArrowUp", none, "P 0 «»"),
+            ("ArrowUp", none, "ab  0 «»"),
+        ] {
+            key(name, modifiers);
+            is(wanted, &format!("{name}, after which"));
+        }
+        assert_eq!(self.eval(tab, "String(scrollY)"), "0");
+        self.browser.send(Command::Close { tab });
+    }
+
+    /// An element dragged onto another. The events are Firefox's; by the standard and
+    /// not as there, the data is only read at the drop, a drag that ends over an element that
+    /// does not want it leaves it, and the effect is "copy" unless the page says.
+    fn drags(&self, tab: TabId, dir: &std::path::Path) {
+        const PAGE: &str = "<!doctype html><style>*{margin:0}body{height:600px}\
+            div{position:absolute;width:60px;height:60px;background:#ccc}</style>\
+            <div id=a draggable=true style='left:20px;top:20px'>a</div><div id=b style='left:200px;top:20px'>b</div>\
+            <div id=c style='left:20px;top:200px'>c</div><script>
+            const log = [];
+            for (const t of ['mousedown', 'mouseup', 'click', 'pointercancel', 'dragstart', 'drag', 'dragenter', 'dragleave', 'dragover', 'drop', 'dragend'])
+              addEventListener(t, e => {
+                const d = e.dataTransfer, wants = e.target === b && t != 'dragstart';
+                if (t == 'dragstart') { if (window.no) e.preventDefault(); d.setData('text/plain', 'hi'); if (window.only) d.effectAllowed = only; }
+                if (wants) e.preventDefault();
+                const now = [t, e.target.id || e.target.nodeName, ...(d ? [d.getData('text/plain'), d.types.join(), d.dropEffect] : [])].join(' ');
+                if (!log.includes(now)) log.push(now);
+              });
+            </script>";
+        std::fs::write(dir.join("drags.html"), PAGE).unwrap();
+        self.open(tab, &format!("file://{}/drags.html", dir.display()));
+        assert_eq!(
+            self.eval(tab, "JSON.stringify([a.draggable, b.draggable, (b.draggable = true, b.getAttribute('draggable')), b.removeAttribute('draggable'), \
+                new DragEvent('drop').dataTransfer, new DragEvent('drop', { clientX: 3, dataTransfer: new DataTransfer }).clientX])"),
+            r#"[true,false,"true",null,null,3]"#
+        );
+        let mouse = |action: MouseAction, (x, y): (f32, f32)| {
+            self.browser.send(Command::Mouse { tab, action, button: MouseButton::Left, x, y, at: None });
+            std::thread::sleep(Duration::from_millis(60));
+        };
+        let drag = |to: (f32, f32)| {
+            self.eval(tab, "log.length = 0; ''");
+            let from = (50.0, 50.0);
+            mouse(MouseAction::Move, from);
+            mouse(MouseAction::Down, from);
+            for step in 1..=6 {
+                let part = step as f32 / 6.0;
+                mouse(MouseAction::Move, (from.0 + (to.0 - from.0) * part, from.1 + (to.1 - from.1) * part));
+            }
+            mouse(MouseAction::Up, to);
+            std::thread::sleep(Duration::from_millis(200));
+            serde_json::from_str::<Vec<String>>(&self.eval(tab, "JSON.stringify(log)")).unwrap()
+        };
+        let on_the_way = |effect: &str, to: &str| -> Vec<String> {
+            [
+                "mousedown a".to_owned(),
+                "dragstart a hi text/plain none".into(),
+                "pointercancel a".into(),
+                "drag a  text/plain none".into(),
+                format!("dragenter BODY  text/plain {effect}"),
+                format!("dragover BODY  text/plain {effect}"),
+                format!("dragenter {to}  text/plain {effect}"),
+                "dragleave BODY  text/plain none".into(),
+                format!("dragover {to}  text/plain {effect}"),
+            ]
+            .into()
+        };
+        let mut wanted = on_the_way("copy", "b");
+        wanted.extend(["drop b hi text/plain copy".into(), "dragend a  text/plain copy".into()]);
+        assert_eq!(drag((230.0, 50.0)), wanted);
+        let mut wanted = on_the_way("copy", "c");
+        wanted.extend(["dragleave c  text/plain none".into(), "dragend a  text/plain none".into()]);
+        assert_eq!(drag((50.0, 230.0)), wanted);
+        self.eval(tab, "window.only = 'move'; ''");
+        let mut wanted = on_the_way("move", "b");
+        wanted.extend(["drop b hi text/plain move".into(), "dragend a  text/plain move".into()]);
+        assert_eq!(drag((230.0, 50.0)), wanted);
+        // The page wants no drag: the mouse is a mouse.
+        self.eval(tab, "window.no = 1; ''");
+        assert_eq!(drag((230.0, 50.0)), ["mousedown a", "dragstart a hi text/plain none", "mouseup b"]);
+        self.browser.send(Command::Close { tab });
+    }
+
+    /// What the page has seen, once it has `key`.
+    fn seen(&self, tab: TabId, key: &str) -> Value {
+        let mut seen = Value::Null;
+        for _ in 0..50 {
+            seen = serde_json::from_str(&self.eval(tab, "JSON.stringify(seen)")).unwrap();
+            if !seen[key].is_null() {
+                return seen;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("the page never saw {key}: {seen}");
+    }
+}
+
+#[test]
+#[ignore = "needs a display and GL"]
+fn clicks_in_an_iframe_and_webdriver() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("frame.html"), FRAME).unwrap();
+    std::fs::write(dir.path().join("page.html"), PAGE).unwrap();
+    let url = format!("file://{}/page.html", dir.path().display());
+    // In American English, as the Firefox that answered small_pages.json: dates and times are
+    // written as the language does.
+    // SAFETY: no other thread runs yet that could read the environment.
+    unsafe { std::env::set_var("LANGUAGE", "en-US") };
+    let (tx, rx) = channel();
+    let browser = Browser::start(None, Some(ffmpeg()), move |incoming| {
+        let _ = tx.send(incoming);
+    })
+    .expect("start");
+    let engine = Engine { browser, rx, pictures: RefCell::default() };
+
+    // A person's tab.
+    engine.open(1, &url);
+    let seen = engine.seen(1, "frame");
+    assert_eq!((&seen["webdriver"], &seen["frame"]), (&json!(false), &json!(false)));
+
+    // A worker says the same browser and languages as its page.
+    let identity = &engine.seen(1, "identity")["identity"];
+    assert_eq!(identity[0], identity[1]);
+
+    // The button is at 230,170 in the page and 30,20 in its frame, twice its size: its own
+    // space gives offsetX (from inside its 2px border), the screen's gives layerX.
+    // The page begins at 120,130 on the screen. The button was held for 90 ms, though the
+    // app sends it all at once.
+    engine.browser.send(Command::Place { tab: 1, window: (100, 50, 1200, 900), page: (120, 130) });
+    let held = Duration::from_millis(90);
+    let begun = Instant::now().checked_sub(held);
+    for (action, x, y, at) in [
+        (MouseAction::Move, 100.0, 100.0, begun),
+        (MouseAction::Move, 250.0, 180.0, begun),
+        (MouseAction::Down, 250.0, 180.0, begun),
+        (MouseAction::Up, 250.0, 180.0, begun.map(|at| at + held)),
+    ] {
+        engine.browser.send(Command::Mouse { tab: 1, action, button: MouseButton::Left, x, y, at });
+    }
+    assert_eq!(
+        engine.seen(1, "click")["click"],
+        json!({
+            "client": [50, 30], "screen": [370, 310], "held": 90, "sameTime": [true, true, true],
+            "entered": ["HTML", "BODY", "BUTTON"], "offset": [8, 3], "layer": [20, 10], "made": 0,
+            "trusted": true, "pointer": true
+        })
+    );
+
+    // The page saw the pointer pass from itself to its frame's element.
+    assert_eq!(
+        engine.seen(1, "edges")["edges"],
+        json!([
+            "pointerover HTML ", "pointerenter HTML ", "pointerout HTML IFRAME", "pointerover IFRAME HTML",
+            "pointerenter BODY HTML", "pointerenter IFRAME HTML"
+        ])
+    );
+    assert_eq!(engine.eval(1, "[screenX, screenY, outerWidth, outerHeight].join()"), "100,50,1200,900");
+
+    // The move lists itself, and pointer events have no click count.
+    assert_eq!(
+        engine.seen(1, "move")["move"],
+        json!({ "detail": 0, "last": [["pointermove", 50, 30, true, true]] })
+    );
+
+    // The console is closed: writing to it runs nothing of the page's, except what the
+    // standard converts (%s, %d). Nor does a rejection that nobody handles.
+    let ran = engine.eval(1, CONSOLE);
+    assert_eq!(serde_json::from_str::<Value>(&ran).unwrap(), json!({ "plain": [], "formats": ["toString", "valueOf"] }));
+    assert_eq!(engine.seen(1, "rejected")["rejected"], json!([]));
+    assert_eq!(engine.eval(1, "Object.getOwnPropertyNames(window).filter(n => /^webdriver/.test(n)).join()"), "");
+
+    engine.eval(1, "compressor(); ''");
+    let seen = engine.seen(1, "compressor");
+    // xvfb-run's screen is wider than tall; so is an ordinary monitor.
+    assert_eq!(seen["orientation"], json!(["landscape-primary", 0, true]));
+    // 6 ms of look-ahead (288 frames; a sine starts at 0). At 0 dB the gain goes down
+    // by 15 dB at most (20 dB over the threshold become 5), less between the sine's
+    // peaks. Below the threshold there is only the makeup gain, 15 * 0.6 = 9 dB.
+    let (loud, quiet) = (&seen["compressor"][0], &seen["compressor"][1]);
+    assert_eq!((&loud["first"], &quiet["first"]), (&json!(289), &json!(289)));
+    let reduction = loud["reduction"].as_f64().unwrap();
+    assert!((-15.0..-13.0).contains(&reduction), "{loud}");
+    assert!((loud["peak"].as_f64().unwrap() - 0.53).abs() < 0.05, "{loud}");
+    assert_eq!(quiet["reduction"], json!(0));
+    assert!((quiet["peak"].as_f64().unwrap() - 0.05 * 10f64.powf(9.0 / 20.0)).abs() < 0.001, "{quiet}");
+
+    // An agent takes it: true at once, the next page's frames included.
+    engine.browser.send(Command::Automated { tab: 1 });
+    assert_eq!(engine.eval(1, "String(navigator.webdriver)"), "true");
+    engine.browser.send(Command::Navigate { tab: 1, url: format!("{url}?2") });
+    engine.until("second load", |event| {
+        matches!(event, Event::Load { state: LoadState::Complete, .. }).then_some(())
+    });
+    let seen = engine.seen(1, "frame");
+    assert_eq!((&seen["webdriver"], &seen["frame"]), (&json!(true), &json!(true)));
+
+    // A tab an agent opens says so from its first page; a person's next one doesn't.
+    engine.browser.send(Command::Automated { tab: 2 });
+    engine.open(2, &url);
+    let seen = engine.seen(2, "frame");
+    assert_eq!((&seen["webdriver"], &seen["frame"]), (&json!(true), &json!(true)));
+    engine.open(3, &url);
+    let seen = engine.seen(3, "frame");
+    assert_eq!((&seen["webdriver"], &seen["frame"]), (&json!(false), &json!(false)));
+
+    engine.sandboxes(8, dir.path());
+    engine.composes(10, dir.path());
+    engine.arrows(12, dir.path());
+    engine.drags(11, dir.path());
+    engine.beside_workers(dir.path());
+    engine.asked_together(7);
+    engine.left_early(4);
+    engine.left_half_way(6);
+    engine.ended_videos(5, dir.path());
+    engine.fields_the_app_fills(8, dir.path());
+    engine.small_pages(dir.path());
+}

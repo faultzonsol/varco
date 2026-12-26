@@ -1,0 +1,75 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+# Without Servo: a bare `cargo build` is quick. The engine is asked for by name, `-p varco-engine`.
+default-members = ["crates/api", "crates/media-source"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[workspace.dependencies]
+varco-api = { path = "crates/api" }
+varco-engine = { path = "crates/engine" }
+media-source = { path = "crates/media-source" }
+
+# The interface of the browser's window.
+gpui-kit = "=0.7.1"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Servo's crates with our changes: vendor/README.md says what each one changes.
+[patch.crates-io]
+servo-canvas = { path = "vendor/servo-canvas" }
+servo-canvas-traits = { path = "vendor/servo-canvas-traits" }
+servo-constellation = { path = "vendor/servo-constellation" }
+servo-fonts = { path = "vendor/servo-fonts" }
+servo-layout = { path = "vendor/servo-layout" }
+servo-layout-api = { path = "vendor/servo-layout-api" }
+servo-media-audio = { path = "vendor/servo-media-audio" }
+servo-media-player = { path = "vendor/servo-media-player" }
+servo-net = { path = "vendor/servo-net" }
+servo-net-traits = { path = "vendor/servo-net-traits" }
+servo-paint = { path = "vendor/servo-paint" }
+servo-paint-api = { path = "vendor/servo-paint-api" }
+servo-script = { path = "vendor/servo-script" }
+servo-script-bindings = { path = "vendor/servo-script-bindings" }
+servo-storage = { path = "vendor/servo-storage" }
+servo-storage-traits = { path = "vendor/servo-storage-traits" }
+stylo = { path = "vendor/stylo" }
+stylo_atoms = { path = "vendor/stylo_atoms" }
+stylo_derive = { path = "vendor/stylo_derive" }
+surfman = { path = "vendor/surfman" }
+taffy = { path = "vendor/taffy" }
+webrender = { path = "vendor/webrender" }
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# The browser's pixels (frames read back, pictures of videos).
+[profile.dev.package.varco-engine]
+opt-level = 2
+
+# Servo's largest crates without debug info in a dev build: theirs would be gigabytes.
+[profile.dev.package.servo-script]
+debug = 0
+[profile.dev.package.servo-script-bindings]
+debug = 0
+[profile.dev.package.servo-layout]
+debug = 0
+[profile.dev.package.stylo]
+debug = 0
+[profile.dev.package.mozjs]
+debug = 0
+[profile.dev.package.webrender]
+debug = 0

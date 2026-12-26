@@ -1,0 +1,283 @@
+//! WebKit in the app's window (macOS, where Servo has no GL context off the
+//! main thread): every tab is a `WKWebView` laid over the page's place.
+//!
+//! Everything runs on the app's main thread. A tab's view is made when the
+//! app first shows where it goes ([`Handle::place`]) and sits above what the
+//! app draws, so the app hides it while something of its own covers the page
+//! ([`Handle::hide`]). The person's mouse and keys reach the page natively;
+//! the mouse, key and wheel commands are an agent's, done by script.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io;
+use std::rc::Rc;
+
+use raw_window_handle::HasWindowHandle;
+use wry::dpi::{LogicalPosition, LogicalSize};
+use wry::{NewWindowResponse, PageLoadEvent, Rect, WebView, WebViewBuilder};
+
+use crate::{Command, EditAction, Event, Incoming, LoadState, MouseAction, TabId};
+
+type Out = Rc<dyn Fn(Incoming)>;
+
+/// A page's place in the window, in points from its top left.
+pub type Place = (f64, f64, f64, f64);
+
+struct Tab {
+    /// The page to load when the view is made.
+    url: String,
+    scale: f32,
+    view: Option<WebView>,
+    place: Option<Place>,
+    shown: bool,
+    /// The address and history last told to the app.
+    told: (String, bool, bool),
+}
+
+pub(crate) struct Handle {
+    tabs: RefCell<HashMap<TabId, Tab>>,
+    out: Out,
+}
+
+impl Handle {
+    pub(crate) fn start(on_incoming: impl Fn(Incoming) + 'static) -> Handle {
+        on_incoming(Incoming::Event(Event::Ready));
+        Handle {
+            tabs: RefCell::default(),
+            out: Rc::new(on_incoming),
+        }
+    }
+
+    /// Show the tab at `place` in `window`.
+    pub(crate) fn place(&self, tab: TabId, window: &impl HasWindowHandle, place: Place) -> io::Result<()> {
+        let mut tabs = self.tabs.borrow_mut();
+        let Some(t) = tabs.get_mut(&tab) else {
+            return Ok(());
+        };
+        if t.view.is_none() {
+            t.view = Some(build(tab, &t.url, window, place, &self.out).map_err(io::Error::other)?);
+            t.place = Some(place);
+            t.shown = true;
+            return Ok(());
+        }
+        let Some(view) = &t.view else {
+            return Ok(());
+        };
+        if t.place != Some(place) {
+            t.place = Some(place);
+            view.set_bounds(rect(place)).map_err(io::Error::other)?;
+        }
+        if !t.shown {
+            t.shown = true;
+            view.set_visible(true).map_err(io::Error::other)?;
+        }
+        // WebKit says nothing when a page moves in its own history.
+        let now = (
+            view.url().unwrap_or_default(),
+            view.can_go_back().unwrap_or_default(),
+            view.can_go_forward().unwrap_or_default(),
+        );
+        if t.told != now {
+            if !now.0.is_empty() && t.told.0 != now.0 {
+                (self.out)(Incoming::Event(Event::Url { tab, url: now.0.clone() }));
+            }
+            (self.out)(Incoming::Event(Event::History { tab, back: now.1, forward: now.2 }));
+            t.told = now;
+        }
+        Ok(())
+    }
+
+    /// Hide every tab shown but `keep`.
+    pub(crate) fn hide(&self, keep: &[TabId]) {
+        for (id, t) in self.tabs.borrow_mut().iter_mut() {
+            if t.shown && !keep.contains(id) {
+                t.shown = false;
+                if let Some(view) = &t.view {
+                    let _ = view.focus_parent();
+                    let _ = view.set_visible(false);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn send(&self, command: Command) {
+        let tab = command.tab();
+        match command {
+            Command::Open { url, scale, .. } => {
+                self.tabs.borrow_mut().insert(
+                    tab,
+                    Tab { url, scale: scale.max(0.5), view: None, place: None, shown: false, told: Default::default() },
+                );
+                return;
+            }
+            Command::Close { .. } => {
+                let gone = self.tabs.borrow_mut().remove(&tab);
+                drop(gone);
+                return;
+            }
+            _ => {}
+        }
+        let mut tabs = self.tabs.borrow_mut();
+        let Some(t) = tabs.get_mut(&tab) else {
+            return;
+        };
+        if let Command::Resize { scale, .. } = command {
+            t.scale = scale.max(0.5);
+            return;
+        }
+        let scale = t.scale;
+        let Some(view) = &t.view else {
+            match command {
+                Command::Navigate { url, .. } => t.url = url,
+                Command::Eval { id, .. } => (self.out)(Incoming::Event(Event::Evaluated {
+                    tab,
+                    id,
+                    result: Err("the page is not on screen yet".into()),
+                })),
+                _ => {}
+            }
+            return;
+        };
+        let done = match command {
+            Command::Navigate { url, .. } => view.load_url(&url),
+            Command::Back { .. } => view.go_back(),
+            Command::Forward { .. } => view.go_forward(),
+            Command::Reload { .. } => view.reload(),
+            Command::Mouse { action: MouseAction::Up, x, y, .. } => {
+                view.evaluate_script(&click_script(x / scale, y / scale))
+            }
+            Command::Wheel { dx, dy, .. } => {
+                let s = f64::from(scale);
+                view.evaluate_script(&format!("window.scrollBy({:.1}, {:.1})", -dx / s, -dy / s))
+            }
+            Command::Key { down: true, key, code, modifiers, .. } => view.evaluate_script(&key_script(
+                &key,
+                &code,
+                modifiers.ctrl || modifiers.alt || modifiers.meta,
+                modifiers.shift,
+            )),
+            Command::Edit { action, .. } => view.evaluate_script(match action {
+                EditAction::Copy => "document.execCommand('copy')",
+                EditAction::Cut => "document.execCommand('cut')",
+                EditAction::Paste => "document.execCommand('paste')",
+            }),
+            Command::Eval { id, script, .. } => {
+                let out = self.out.clone();
+                // wry hands the callback to WebKit as Send; it runs here, on
+                // the main thread.
+                let out = MainThread(out);
+                view.evaluate_script_with_callback(&script, move |json| {
+                    out.call(Incoming::Event(Event::Evaluated { tab, id, result: Ok(value_text(json)) }));
+                })
+            }
+            Command::Inspect { x, y, pick, .. } => {
+                let out = MainThread(self.out.clone());
+                view.evaluate_script_with_callback(&crate::inspect_script(x, y, pick), move |json| {
+                    let element = serde_json::from_str(&value_text(json)).ok();
+                    out.call(Incoming::Event(Event::Inspected { tab, pick, element }));
+                })
+            }
+            _ => Ok(()),
+        };
+        if let Err(e) = done {
+            tracing::warn!(target: "browser", tab, "webkit: {e}");
+        }
+    }
+}
+
+/// The app's callback, in a closure wry asks to be `Send`.
+struct MainThread(Out);
+
+// SAFETY: WebKit runs a script's completion handler on the main thread, the
+// only one that has the `Rc`.
+unsafe impl Send for MainThread {}
+
+impl MainThread {
+    fn call(&self, incoming: Incoming) {
+        (self.0)(incoming);
+    }
+}
+
+fn rect((x, y, w, h): Place) -> Rect {
+    Rect {
+        position: LogicalPosition::new(x, y).into(),
+        size: LogicalSize::new(w.max(1.0), h.max(1.0)).into(),
+    }
+}
+
+fn build(tab: TabId, url: &str, window: &impl HasWindowHandle, place: Place, out: &Out) -> wry::Result<WebView> {
+    let (title, load, popup) = (out.clone(), out.clone(), out.clone());
+    WebViewBuilder::new()
+        .with_url(url)
+        .with_bounds(rect(place))
+        .with_back_forward_navigation_gestures(true)
+        .with_accept_first_mouse(true)
+        .with_devtools(true)
+        .with_document_title_changed_handler(move |text| {
+            title(Incoming::Event(Event::Title { tab, title: Some(text) }));
+        })
+        .with_on_page_load_handler(move |event, url| {
+            let state = match event {
+                PageLoadEvent::Started => LoadState::Started,
+                PageLoadEvent::Finished => LoadState::Complete,
+            };
+            load(Incoming::Event(Event::Url { tab, url }));
+            load(Incoming::Event(Event::Load { tab, state }));
+        })
+        // `target=_blank` / `window.open`: a new tab of the app.
+        .with_new_window_req_handler(move |url, _| {
+            popup(Incoming::Event(Event::OpenTab { tab, url, sandbox: 0 }));
+            NewWindowResponse::Deny
+        })
+        .build_as_child(window)
+}
+
+/// wry's answer is the value as JSON: a string is its own text.
+fn value_text(json: String) -> String {
+    match serde_json::from_str::<serde_json::Value>(&json) {
+        Ok(serde_json::Value::String(s)) => s,
+        _ => json,
+    }
+}
+
+fn click_script(x: f32, y: f32) -> String {
+    format!(
+        r#"(function(){{
+  var x = {x:.1}, y = {y:.1}, e = document.elementFromPoint(x, y);
+  if (!e) return;
+  var o = {{ bubbles: true, cancelable: true, composed: true, view: window, clientX: x, clientY: y, button: 0, detail: 1 }};
+  e.dispatchEvent(new PointerEvent('pointerdown', o)); e.dispatchEvent(new MouseEvent('mousedown', o));
+  var f = e.closest('input,textarea,select,button,a[href],[contenteditable],[tabindex]'); if (f) f.focus();
+  e.dispatchEvent(new PointerEvent('pointerup', o)); e.dispatchEvent(new MouseEvent('mouseup', o));
+  if (typeof e.click === 'function') e.click(); else e.dispatchEvent(new MouseEvent('click', o));
+}})()"#
+    )
+}
+
+/// A key where the page's focus is: the page hears it, then what the key
+/// does by itself (a letter typed, Enter sending a form) is done.
+fn key_script(key: &str, code: &str, held: bool, shift: bool) -> String {
+    let key = serde_json::to_string(key).unwrap_or_default();
+    let code = serde_json::to_string(code).unwrap_or_default();
+    format!(
+        r#"(function(){{
+  var key = {key}, held = {held}, e = document.activeElement || document.body;
+  var o = {{ key: key, code: {code}, shiftKey: {shift}, bubbles: true, cancelable: true, composed: true }};
+  var go = e.dispatchEvent(new KeyboardEvent('keydown', o));
+  if (go && !held) {{
+    var area = e.tagName === 'TEXTAREA' || e.isContentEditable;
+    if (key.length === 1) document.execCommand('insertText', false, key);
+    else if (key === 'Backspace') document.execCommand('delete');
+    else if (key === 'Delete') document.execCommand('forwardDelete');
+    else if (key === 'Enter' && area) document.execCommand('insertLineBreak');
+    else if (key === 'Enter' && e.form && e.form.requestSubmit) e.form.requestSubmit();
+    else if (key === 'Enter' && e.click) e.click();
+    else if (key === 'Tab') {{
+      var all = Array.prototype.filter.call(document.querySelectorAll('a[href],button,input,select,textarea,[tabindex]:not([tabindex="-1"])'), function(n) {{ return !n.disabled && n.offsetParent; }});
+      var next = all[(all.indexOf(e) + ({shift} ? all.length - 1 : 1)) % all.length]; if (next) next.focus();
+    }}
+  }}
+  e.dispatchEvent(new KeyboardEvent('keyup', o));
+}})()"#
+    )
+}

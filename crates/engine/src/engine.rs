@@ -1,0 +1,1377 @@
+//! Servo on a thread of the app.
+//!
+//! The thread owns a winit event loop for a hidden 64×64 window: its GL
+//! context (the GPU, so WebGL works) is shared by every tab's offscreen
+//! framebuffer. Commands reach it through the loop's proxy; events and
+//! frames leave through the app's callback, on this thread.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io;
+use std::panic::{self, AssertUnwindSafe};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use crate::steps::{Step, tell as diagnostic};
+use euclid::{Point2D, Scale, Size2D};
+use servo::{
+    ClipboardAction, Code, ColorPicker, CompositionEvent, CompositionState,
+    CreateNewWebViewRequest, Cursor, DeviceIntRect, DevicePoint, EmbedderControl,
+    EmbedderControlId, FilePicker, ImeEvent, InputEvent, InputMethodType, JSValue, Key, KeyState,
+    KeyboardEvent, LoadStatus, Location, Modifiers, MouseButtonAction, MouseButtonEvent,
+    MouseLeftViewportEvent, MouseMoveEvent, OffscreenRenderingContext, RenderingContext, RgbColor,
+    SelectElement, SelectElementOptionOrOptgroup, Servo, ServoBuilder, WebView, WebViewBuilder,
+    WebViewPoint, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
+};
+use winit::application::ApplicationHandler;
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use winit::window::{Window, WindowId};
+
+use crate::{
+    Command, EditAction, Event, Frame, Incoming, LoadState, MouseAction, MouseButton,
+    SelectOption, TILE, TabId, Tile,
+};
+
+/// Servo (and winit's event loop) start once per process.
+static STARTED: AtomicBool = AtomicBool::new(false);
+
+/// How long dropping the engine waits for Servo to shut down.
+const SHUTDOWN_WITHIN: Duration = Duration::from_secs(3);
+
+/// What wakes the event loop.
+enum Wake {
+    /// Servo has work (its waker).
+    Servo,
+    /// A command from the app.
+    Command(Command),
+    /// The app is done with the engine: shut down.
+    Gone,
+}
+
+/// The app's callback, on the engine's thread.
+type Out = Rc<dyn Fn(Incoming)>;
+
+/// The app's side: the loop's proxy, and the thread's end.
+pub(crate) struct Handle {
+    proxy: EventLoopProxy<Wake>,
+    done: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Handle {
+    pub(crate) fn start(
+        profile: Option<PathBuf>,
+        ffmpeg: Option<PathBuf>,
+        on_incoming: impl Fn(Incoming) + Send + 'static,
+    ) -> io::Result<Handle> {
+        if STARTED.swap(true, Ordering::SeqCst) {
+            return Err(io::Error::other(
+                "the browser stopped: restart the app to browse again",
+            ));
+        }
+        diagnostic(Step::EngineStarting, None);
+        crate::media::sweep();
+        if let Some(ffmpeg) = ffmpeg {
+            crate::media::install(ffmpeg);
+        }
+        let (ready, proxy) = mpsc::channel::<io::Result<EventLoopProxy<Wake>>>();
+        let (finished, done) = mpsc::channel::<()>();
+        std::thread::Builder::new()
+            .name("browser".into())
+            .spawn(move || {
+                let out: Out = Rc::new(on_incoming);
+                let ended = panic::catch_unwind(AssertUnwindSafe(|| run(profile, &out, ready)));
+                let why = match ended {
+                    Ok(why) => why,
+                    Err(panic) => {
+                        diagnostic(Step::EnginePanicked, None);
+                        Some(format!("The browser stopped: {}", panic_text(&panic)))
+                    }
+                };
+                if let Some(why) = why {
+                    diagnostic(Step::EngineFailed, None);
+                    tracing::warn!(target: "browser", %why, "engine stopped");
+                    out(Incoming::Exited(why));
+                } else {
+                    diagnostic(Step::EngineStopped, None);
+                }
+                let _ = finished.send(());
+            })?;
+        let proxy = proxy
+            .recv()
+            .map_err(|_| io::Error::other("the browser didn't start"))??;
+        Ok(Handle {
+            proxy,
+            done: Mutex::new(done),
+        })
+    }
+
+    pub(crate) fn send(&self, command: Command) {
+        let _ = self.proxy.send_event(Wake::Command(command));
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if self.proxy.send_event(Wake::Gone).is_ok() {
+            let done = self.done.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = done.recv_timeout(SHUTDOWN_WITHIN);
+        }
+    }
+}
+
+/// The engine thread: the event loop until the app is done with it. Returns
+/// why it stopped when it wasn't asked to.
+fn run(
+    profile: Option<PathBuf>,
+    out: &Out,
+    ready: mpsc::Sender<io::Result<EventLoopProxy<Wake>>>,
+) -> Option<String> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let mut builder = EventLoop::<Wake>::with_user_event();
+    // the app owns the main thread.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use winit::platform::wayland::EventLoopBuilderExtWayland;
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        EventLoopBuilderExtX11::with_any_thread(&mut builder, true);
+        EventLoopBuilderExtWayland::with_any_thread(&mut builder, true);
+        // The GL window must stay hidden, and Wayland has no hidden windows:
+        // winit maps it anyway and the desktop shows it as a second app.
+        // Under X11 (XWayland too) an unmapped window is invisible, and the
+        // pixels reach the app all the same, so X11 wins whenever there is
+        // one.
+        if std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty()) {
+            builder.with_x11();
+        }
+    }
+    #[cfg(windows)]
+    {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        builder.with_any_thread(true);
+    }
+    let event_loop = match builder.build() {
+        Ok(event_loop) => event_loop,
+        Err(e) => {
+            diagnostic(Step::EventLoopFailed, None);
+            let _ = ready.send(Err(io::Error::other(format!(
+                "the browser didn't start: {e}"
+            ))));
+            return None;
+        }
+    };
+    let proxy = event_loop.create_proxy();
+    if ready.send(Ok(proxy.clone())).is_err() {
+        return None;
+    }
+    let mut app = App::Starting {
+        proxy,
+        out: out.clone(),
+        profile,
+    };
+    if let Err(e) = event_loop.run_app(&mut app) {
+        return Some(format!("The browser stopped: {e}"));
+    }
+    match app {
+        App::Failed(why) => Some(why),
+        _ => None,
+    }
+}
+
+fn panic_text(panic: &Box<dyn std::any::Any + Send>) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a crash in the engine".into())
+}
+
+#[derive(Clone)]
+struct Waker(EventLoopProxy<Wake>);
+
+impl servo::EventLoopWaker for Waker {
+    fn clone_box(&self) -> Box<dyn servo::EventLoopWaker> {
+        Box::new(self.clone())
+    }
+    fn wake(&self) {
+        let _ = self.0.send_event(Wake::Servo);
+    }
+}
+
+#[allow(clippy::large_enum_variant)]
+enum App {
+    Starting {
+        proxy: EventLoopProxy<Wake>,
+        out: Out,
+        profile: Option<PathBuf>,
+    },
+    Running(Engine),
+    Stopped,
+    /// Servo couldn't start (no GL): why.
+    Failed(String),
+}
+
+impl ApplicationHandler<Wake> for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        let App::Starting {
+            proxy,
+            out,
+            profile,
+        } = self
+        else {
+            return;
+        };
+        match Engine::start(event_loop, proxy.clone(), out.clone(), profile.take()) {
+            Ok(engine) => {
+                diagnostic(Step::EngineReady, None);
+                (engine.out)(Incoming::Event(Event::Ready));
+                *self = App::Running(engine);
+                event_loop.set_control_flow(ControlFlow::Wait);
+            }
+            Err(why) => {
+                *self = App::Failed(why);
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, wake: Wake) {
+        if let Wake::Gone = wake {
+            diagnostic(Step::EngineStopping, None);
+            // Dropping the tabs, then Servo, shuts the engine down cleanly
+            // (storage flushed) before the loop ends.
+            if let App::Running(engine) = std::mem::replace(self, App::Stopped) {
+                drop(engine);
+            }
+            event_loop.exit();
+            return;
+        }
+        let App::Running(engine) = self else {
+            return;
+        };
+        if let Wake::Command(command) = wake {
+            engine.handle(command);
+        }
+        engine.pump();
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let App::Running(engine) = self {
+            engine.pump();
+        }
+    }
+
+    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+}
+
+/// Servo, its GL, and the open tabs.
+struct Engine {
+    // Field order is drop order: tabs (and their webviews) before Servo,
+    // the window last.
+    tabs: HashMap<TabId, Tab>,
+    /// The tabs an agent drives ([`Command::Automated`]).
+    automated: HashSet<TabId>,
+    /// The tabs in a sandbox that isn't their page's ([`Command::Sandboxed`]).
+    sandboxed: HashMap<TabId, u32>,
+    popups: Rc<RefCell<Vec<WebView>>>,
+    servo: Servo,
+    gl: Rc<WindowRenderingContext>,
+    out: Out,
+    /// The GL buffer a page's pixels are read into, and its size ([`read_page`]).
+    pixels: (u32, usize),
+    window: Window,
+}
+
+struct Tab {
+    webview: WebView,
+    ctx: Rc<OffscreenRenderingContext>,
+    state: Rc<TabState>,
+}
+
+/// What a tab's delegate and the engine share.
+struct TabState {
+    id: TabId,
+    out: Out,
+    /// Servo painted a frame the app hasn't been sent.
+    dirty: Cell<bool>,
+    /// The app shows another tab: Servo draws this one all white.
+    hidden: Cell<bool>,
+    /// A frame is with the app, not yet shown.
+    in_flight: Cell<bool>,
+    // One breadcrumb per load, not on every animation frame.
+    first_paint: Cell<bool>,
+    first_readback: Cell<bool>,
+    /// An open `<select>` picker, waiting for the app's answer.
+    select: RefCell<Option<SelectElement>>,
+    /// The colour field whose panel is open.
+    color: RefCell<Option<ColorPicker>>,
+    /// The field for files whose dialog is open.
+    files: RefCell<Option<FilePicker>>,
+    /// The field the caret is in ([`Event::Editing`]), and what an input method has
+    /// written there so far.
+    field: Cell<Option<EmbedderControlId>>,
+    composing: RefCell<Option<String>>,
+    gl: Rc<WindowRenderingContext>,
+    popups: Rc<RefCell<Vec<WebView>>>,
+    /// The monitor's size, and the tab's own (device pixels): what
+    /// `screen.width` and `outerWidth` answer.
+    screen: Cell<Option<(i32, i32)>>,
+    size: Cell<(i32, i32)>,
+    /// The app's window on the screen ([`Command::Place`]).
+    window: Cell<Option<(i32, i32, i32, i32)>>,
+}
+
+impl Tab {
+    /// [`Command::Compose`], as the page hears it: `compositionstart`, an update at each change,
+    /// `compositionend`.
+    fn compose(&self, text: String, done: bool) {
+        let say = |state, data: &str| {
+            let event = CompositionEvent { state, data: data.to_owned() };
+            self.webview.notify_input_event(InputEvent::Ime(ImeEvent::Composition(event)));
+        };
+        let before = self.state.composing.take();
+        if before.is_none() {
+            if text.is_empty() {
+                return;
+            }
+            say(CompositionState::Start, "");
+        }
+        if before.as_ref() != Some(&text) {
+            say(CompositionState::Update, &text);
+        }
+        if done {
+            say(CompositionState::End, &text);
+        } else {
+            *self.state.composing.borrow_mut() = Some(text);
+        }
+    }
+}
+
+impl Engine {
+    fn start(
+        event_loop: &ActiveEventLoop,
+        proxy: EventLoopProxy<Wake>,
+        out: Out,
+        profile: Option<PathBuf>,
+    ) -> Result<Engine, String> {
+        diagnostic(Step::GlStarting, None);
+        let window = event_loop
+            .create_window(
+                Window::default_attributes()
+                    .with_visible(false)
+                    .with_inner_size(winit::dpi::PhysicalSize::new(64, 64)),
+            )
+            .map_err(|e| format!("The browser can't open its GL window: {e}"))?;
+        let display = event_loop
+            .display_handle()
+            .map_err(|e| format!("The browser can't reach the display: {e}"))?;
+        let handle = window
+            .window_handle()
+            .map_err(|e| format!("The browser can't reach its GL window: {e}"))?;
+        let gl = Rc::new(
+            WindowRenderingContext::new(display, handle, dpi::PhysicalSize::new(64, 64))
+                .map_err(|e| format!("The browser has no GL: {e:?}"))?,
+        );
+        let _ = gl.make_current();
+
+        let mut opts = servo::Opts::default();
+        if let Some(profile) = profile {
+            let _ = std::fs::create_dir_all(&profile);
+            opts.config_dir = Some(profile);
+        }
+        // CSS masks (`mask-image` & co.): Stylo parses them only behind this
+        // pref, which Servo's preferences don't expose; the vendored layout
+        // paints them (vendor/servo-layout/display_list/mask.rs).
+        stylo_static_prefs::set_pref!("layout.css.masking.enabled", true);
+        // `background-clip: text` (gradient headings): painted by the
+        // vendored layout (`build_text_fill` in display_list/mod.rs).
+        stylo_static_prefs::set_pref!("layout.css.background-clip.text.enabled", true);
+        // `-webkit-line-clamp`: lines are counted by the vendored layout
+        // (`line_ellipsis` in flow/inline/mod.rs).
+        stylo_static_prefs::set_pref!("layout.css.line-clamp.enabled", true);
+        stylo_static_prefs::set_pref!("layout.css.display-webkit-box.enabled", true);
+        // `text-wrap: balance`: titles in lines of about one length
+        // (`balanced_inline_size` in flow/inline/mod.rs).
+        stylo_static_prefs::set_pref!("layout.css.text-wrap-style.balance.enabled", true);
+        // `:has()`: kept up to date as the page changes by the
+        // vendored layout (relative_selectors.rs).
+        stylo_static_prefs::set_pref!("layout.css.has-selector.enabled", true);
+        // `subgrid`: laid out by the vendored layout (taffy/subgrid.rs).
+        stylo_static_prefs::set_pref!("layout.css.grid-template-subgrid-value.enabled", true);
+        // `word-break: break-word` and the text for readers after a `/` in
+        // `content`: without them the whole declaration was dropped.
+        stylo_static_prefs::set_pref!("layout.css.word-break.break-word.enabled", true);
+        stylo_static_prefs::set_pref!("layout.css.content.alt-text.enabled", true);
+        // Checkboxes that a page draws by itself (stylo style_resolver.rs).
+        stylo_static_prefs::set_pref!("layout.css.appearance.enabled", true);
+        // The colors of gradients and the like, when a page's CSS gives them to its
+        // inline SVGs (servo-script svgsvgelement.rs).
+        stylo_static_prefs::set_pref!("layout.css.svg-properties.enabled", true);
+        stylo_static_prefs::set_pref!("layout.css.transform-box.enabled", true);
+        // The numbers of lists, and a page's own (servo-layout counters.rs).
+        stylo_static_prefs::set_pref!("layout.css.counters.enabled", true);
+        // `@scope` (servo-script dom/css/cssscoperule.rs).
+        stylo_static_prefs::set_pref!("layout.css.at-scope.enabled", true);
+        // What needs nothing but the style engine.
+        stylo_static_prefs::set_pref!("layout.css.nth-child-of.enabled", true);
+        stylo_static_prefs::set_pref!("layout.css.style-queries.enabled", true);
+        stylo_static_prefs::set_pref!("layout.css.tree-counting-functions.enabled", true);
+        stylo_static_prefs::set_pref!("layout.css.zoom.enabled", true);
+        // `text-box-trim` (servo-layout flow/mod.rs).
+        stylo_static_prefs::set_pref!("layout.css.text-box.enabled", true);
+        // `contain`: a box cut off from what is around it, by itself or as a
+        // query container (servo-layout style_ext.rs).
+        stylo_static_prefs::set_pref!("layout.css.contain.enabled", true);
+        diagnostic(Step::ServoStarting, None);
+        let servo = ServoBuilder::default()
+            .opts(opts)
+            .preferences(preferences())
+            .event_loop_waker(Box::new(Waker(proxy)))
+            .build();
+        // No `servo.setup_logging()`: the app's tracing already takes the
+        // `log` records (Servo's too), and a second logger can't be set.
+        Ok(Engine {
+            tabs: HashMap::new(),
+            automated: HashSet::new(),
+            sandboxed: HashMap::new(),
+            popups: Rc::default(),
+            servo,
+            gl,
+            out,
+            pixels: (0, 0),
+            window,
+        })
+    }
+
+    /// The monitor's size in device pixels, for the pages' `screen`: the
+    /// hidden window sits on the desktop's monitor.
+    fn screen(&self) -> Option<(i32, i32)> {
+        self.window
+            .current_monitor()
+            .or_else(|| self.window.primary_monitor())
+            .map(|m| m.size())
+            .filter(|s| s.width > 0 && s.height > 0)
+            .map(|s| (s.width as i32, s.height as i32))
+    }
+
+    fn handle(&mut self, command: Command) {
+        match command {
+            Command::Open {
+                tab,
+                url,
+                width,
+                height,
+                scale,
+            } => self.open(tab, &url, width, height, scale),
+            Command::Resize {
+                tab,
+                width,
+                height,
+                scale,
+            } => {
+                if let Some(t) = self.tabs.get(&tab) {
+                    // Only the webview: its painter resizes the rendering
+                    // context itself, and skips the viewport update when it
+                    // finds the context already at the new size.
+                    let size = dpi::PhysicalSize::new(width.max(1), height.max(1));
+                    t.state.size.set((size.width as i32, size.height as i32));
+                    // The monitor may have been rotated or changed too.
+                    t.state.screen.set(self.screen());
+                    t.webview.resize(size);
+                    t.webview.set_hidpi_scale_factor(Scale::new(scale.max(0.5)));
+                }
+            }
+            Command::Navigate { tab, url } => {
+                diagnostic(Step::Navigate, tab);
+                if let Some(t) = self.tabs.get(&tab) {
+                    match parse_url(&url) {
+                        Some(url) => t.webview.load(url),
+                        None => (self.out)(Incoming::Event(Event::Load {
+                            tab,
+                            state: LoadState::Complete,
+                        })),
+                    }
+                }
+            }
+            Command::Back { tab } => {
+                diagnostic(Step::Back, tab);
+                if let Some(t) = self.tabs.get(&tab)
+                    && t.webview.can_go_back()
+                {
+                    t.webview.go_back(1);
+                }
+            }
+            Command::Forward { tab } => {
+                diagnostic(Step::Forward, tab);
+                if let Some(t) = self.tabs.get(&tab)
+                    && t.webview.can_go_forward()
+                {
+                    t.webview.go_forward(1);
+                }
+            }
+            Command::Reload { tab } => {
+                diagnostic(Step::Reload, tab);
+                if let Some(t) = self.tabs.get(&tab) {
+                    t.webview.reload();
+                }
+            }
+            Command::Automated { tab } => {
+                self.automated.insert(tab);
+                if let Some(t) = self.tabs.get(&tab) {
+                    script::set_automated(t.webview.id(), true);
+                }
+            }
+            Command::Sandboxed { tab, flags } => {
+                self.sandboxed.insert(tab, flags);
+            }
+            Command::Place { tab, window, page } => {
+                if let Some(t) = self.tabs.get(&tab) {
+                    t.state.window.set(Some(window));
+                    script::set_page_on_screen(t.webview.id(), Some(page));
+                }
+            }
+            Command::Close { tab } => {
+                diagnostic(Step::TabClosing, tab);
+                self.automated.remove(&tab);
+                self.sandboxed.remove(&tab);
+                if let Some(t) = self.tabs.remove(&tab) {
+                    script::set_automated(t.webview.id(), false);
+                    script::set_page_on_screen(t.webview.id(), None);
+                }
+            }
+            Command::Show { tab, shown } => {
+                if let Some(t) = self.tabs.get(&tab) {
+                    t.state.hidden.set(!shown);
+                    if shown {
+                        t.webview.show();
+                        // What it painted last was for a size or a moment gone by.
+                        t.state.dirty.set(true);
+                    } else {
+                        t.webview.hide();
+                    }
+                }
+            }
+            Command::Theme { tab, dark } => {
+                if let Some(t) = self.tabs.get(&tab) {
+                    t.webview.notify_theme_change(if dark {
+                        servo::Theme::Dark
+                    } else {
+                        servo::Theme::Light
+                    });
+                }
+            }
+            Command::Focus { tab, focused } => {
+                if let Some(t) = self.tabs.get(&tab) {
+                    t.webview.set_focused(focused);
+                }
+            }
+            Command::Mouse {
+                tab,
+                action,
+                button,
+                x,
+                y,
+                at,
+            } => {
+                if action == MouseAction::Up {
+                    diagnostic(Step::Click, tab);
+                }
+                if let Some(t) = self.tabs.get(&tab) {
+                    let point = WebViewPoint::Device(DevicePoint::new(x, y));
+                    let event = match action {
+                        MouseAction::Move => InputEvent::MouseMove(MouseMoveEvent::new(point)),
+                        MouseAction::Down | MouseAction::Up => {
+                            InputEvent::MouseButton(MouseButtonEvent::new(
+                                if action == MouseAction::Down {
+                                    MouseButtonAction::Down
+                                } else {
+                                    MouseButtonAction::Up
+                                },
+                                servo_button(button),
+                                point,
+                            ))
+                        }
+                    };
+                    let send = || t.webview.notify_input_event(event);
+                    match at {
+                        Some(at) => script::send_input_of(at, send),
+                        None => drop(send()),
+                    }
+                }
+            }
+            Command::MouseLeave { tab } => {
+                if let Some(t) = self.tabs.get(&tab) {
+                    t.webview.notify_input_event(InputEvent::MouseLeftViewport(
+                        MouseLeftViewportEvent::default(),
+                    ));
+                }
+            }
+            Command::Wheel { tab, dx, dy, x, y } => {
+                if let Some(t) = self.tabs.get(&tab) {
+                    t.webview
+                        .notify_input_event(InputEvent::Wheel(WheelEvent::new(
+                            WheelDelta {
+                                x: dx,
+                                y: dy,
+                                z: 0.0,
+                                mode: WheelMode::DeltaPixel,
+                            },
+                            WebViewPoint::Device(DevicePoint::new(x, y)),
+                            // Shift scrolls sideways already where the app reads the wheel.
+                            Modifiers::empty(),
+                        )));
+                }
+            }
+            Command::Key {
+                tab,
+                down,
+                key,
+                code,
+                modifiers,
+                repeat,
+            } => {
+                if let (Some(t), Ok(key)) = (self.tabs.get(&tab), Key::from_str(&key)) {
+                    let mut mods = Modifiers::empty();
+                    mods.set(Modifiers::CONTROL, modifiers.ctrl);
+                    mods.set(Modifiers::SHIFT, modifiers.shift);
+                    mods.set(Modifiers::ALT, modifiers.alt);
+                    mods.set(Modifiers::META, modifiers.meta);
+                    let code = Code::from_str(&code).unwrap_or(Code::Unidentified);
+                    let location = match code {
+                        Code::ControlLeft | Code::ShiftLeft | Code::AltLeft | Code::MetaLeft => {
+                            Location::Left
+                        }
+                        _ => Location::Standard,
+                    };
+                    let event = KeyboardEvent::new_without_event(
+                        if down { KeyState::Down } else { KeyState::Up },
+                        key,
+                        code,
+                        location,
+                        mods,
+                        repeat,
+                        t.state.composing.borrow().is_some(),
+                    );
+                    t.webview.notify_input_event(InputEvent::Keyboard(event));
+                }
+            }
+            Command::Compose { tab, text, done } => {
+                if let Some(t) = self.tabs.get(&tab) {
+                    t.compose(text, done);
+                }
+            }
+            Command::Edit { tab, action } => {
+                if let Some(t) = self.tabs.get(&tab) {
+                    t.webview
+                        .notify_input_event(InputEvent::EditingAction(match action {
+                            EditAction::Copy => ClipboardAction::Copy,
+                            EditAction::Cut => ClipboardAction::Cut,
+                            EditAction::Paste => ClipboardAction::Paste,
+                        }));
+                }
+            }
+            Command::FrameShown { tab } => {
+                if let Some(t) = self.tabs.get(&tab) {
+                    t.state.in_flight.set(false);
+                }
+            }
+            Command::SelectDone { tab, chosen } => {
+                if let Some(t) = self.tabs.get(&tab)
+                    && let Some(mut select) = t.state.select.borrow_mut().take()
+                {
+                    if let Some(id) = chosen {
+                        select.select(vec![id]);
+                    }
+                    select.submit();
+                }
+            }
+            Command::FilesDone { tab, paths } => {
+                if let Some(t) = self.tabs.get(&tab)
+                    && let Some(mut files) = t.state.files.borrow_mut().take()
+                    && let Some(paths) = paths
+                {
+                    files.select(&paths);
+                    files.submit();
+                }
+            }
+            Command::DateDone { tab, value } => {
+                if let Some(t) = self.tabs.get(&tab) {
+                    script::date_picked(t.webview.id(), value);
+                }
+            }
+            Command::Color { tab, value, done } => {
+                let Some(t) = self.tabs.get(&tab) else {
+                    return;
+                };
+                if !done {
+                    if let Some(color) = value {
+                        script::color_passed(t.webview.id(), color);
+                    }
+                } else if let Some(mut picker) = t.state.color.borrow_mut().take() {
+                    if let Some([red, green, blue]) = value {
+                        picker.select(Some(RgbColor { red, green, blue }));
+                    }
+                    picker.submit();
+                }
+            }
+            Command::Eval { tab, id, script } => {
+                diagnostic(Step::Evaluation, tab);
+                let Some(t) = self.tabs.get(&tab) else {
+                    (self.out)(Incoming::Event(Event::Evaluated {
+                        tab,
+                        id,
+                        result: Err("the tab is gone".into()),
+                    }));
+                    return;
+                };
+                let out = self.out.clone();
+                t.webview.evaluate_javascript(script, move |result| {
+                    diagnostic(
+                        if result.is_ok() {
+                            Step::EvaluationReturned
+                        } else {
+                            Step::EvaluationFailed
+                        },
+                        tab,
+                    );
+                    let result = match result {
+                        Ok(JSValue::String(s)) => Ok(s),
+                        Ok(value) => Ok(js_json(&value).to_string()),
+                        Err(e) => Err(format!("{e:?}")),
+                    };
+                    out(Incoming::Event(Event::Evaluated { tab, id, result }));
+                });
+            }
+            Command::Inspect { tab, x, y, pick } => {
+                let Some(t) = self.tabs.get(&tab) else {
+                    return;
+                };
+                let out = self.out.clone();
+                t.webview
+                    .evaluate_javascript(crate::inspect_script(x, y, pick), move |result| {
+                        let element = match result {
+                            Ok(JSValue::String(json)) => serde_json::from_str(&json)
+                                .map_err(|e| tracing::debug!(target: "browser", tab, "inspect: {e}"))
+                                .ok(),
+                            Ok(_) => None,
+                            Err(e) => {
+                                tracing::debug!(target: "browser", tab, "inspect: {e:?}");
+                                None
+                            }
+                        };
+                        out(Incoming::Event(Event::Inspected { tab, pick, element }));
+                    });
+            }
+        }
+    }
+
+    fn open(&mut self, tab: TabId, url: &str, width: u32, height: u32, scale: f32) {
+        diagnostic(Step::TabOpening, tab);
+        let size = dpi::PhysicalSize::new(width.max(1), height.max(1));
+        let ctx = Rc::new(self.gl.offscreen_context(size));
+        let state = Rc::new(TabState {
+            id: tab,
+            out: self.out.clone(),
+            dirty: Cell::new(false),
+            hidden: Cell::new(false),
+            in_flight: Cell::new(false),
+            first_paint: Cell::new(true),
+            first_readback: Cell::new(true),
+            select: RefCell::new(None),
+            color: RefCell::new(None),
+            files: RefCell::new(None),
+            field: Cell::new(None),
+            composing: RefCell::new(None),
+            gl: self.gl.clone(),
+            popups: self.popups.clone(),
+            screen: Cell::new(self.screen()),
+            size: Cell::new((size.width as i32, size.height as i32)),
+            window: Cell::new(None),
+        });
+        let mut builder = WebViewBuilder::new(&self.servo, ctx.clone())
+            .hidpi_scale_factor(Scale::new(scale.max(0.5)))
+            .delegate(Rc::new(TabDelegate(state.clone())));
+        if let Some(url) = parse_url(url) {
+            builder = builder.url(url);
+        }
+        let webview = match self.sandboxed.get(&tab) {
+            Some(&flags) => script::open_in_sandbox(flags, || {
+                let webview = builder.build();
+                (webview.id(), webview)
+            }),
+            None => builder.build(),
+        };
+        if self.automated.contains(&tab) {
+            script::set_automated(webview.id(), true);
+        }
+        webview.show();
+        self.tabs.insert(
+            tab,
+            Tab {
+                webview,
+                ctx,
+                state,
+            },
+        );
+        diagnostic(Step::TabOpened, tab);
+    }
+
+    /// Let Servo work, then send every tab's new frame the app is ready for.
+    fn pump(&mut self) {
+        self.servo.spin_event_loop();
+        for tab in self.tabs.values() {
+            let state = &tab.state;
+            if !state.dirty.get() || state.in_flight.get() || state.hidden.get() {
+                continue;
+            }
+            if state.first_readback.replace(false) {
+                diagnostic(Step::FirstFrameReadback, state.id);
+            }
+            tab.webview.paint();
+            let size = tab.ctx.size();
+            let Some(tiles) = read_page(&tab.ctx, &mut self.pixels) else {
+                continue;
+            };
+            state.dirty.set(false);
+            // Painted again, and nothing looks different.
+            if tiles.is_empty() {
+                continue;
+            }
+            state.in_flight.set(true);
+            (self.out)(Incoming::Frame(Frame {
+                tab: state.id,
+                width: size.width,
+                height: size.height,
+                tiles,
+            }));
+        }
+    }
+}
+
+/// What changed of the page since the last call, in tiles. `buffer`: where the graphics card
+/// puts the pixels, and its size; the tiles are cut straight out of it. Servo's own reading
+/// gives RGBA, always the whole page, and went over it three times more: a playing video was
+/// a third of a core in here alone.
+fn read_page(ctx: &OffscreenRenderingContext, buffer: &mut (u32, usize)) -> Option<Vec<Tile>> {
+    const BGRA: u32 = 0x80E1;
+    const RGBA: u32 = 0x1908;
+    const UNSIGNED_BYTE: u32 = 0x1401;
+    const PIXEL_PACK_BUFFER: u32 = 0x88EB;
+    const STREAM_READ: u32 = 0x88E1;
+    const MAP_READ_BIT: u32 = 1;
+    let size = ctx.size();
+    let gl = ctx.gleam_gl_api();
+    ctx.prepare_for_rendering();
+    if buffer.0 == 0 {
+        buffer.0 = gl.gen_buffers(1)[0];
+    }
+    gl.bind_buffer(PIXEL_PACK_BUFFER, buffer.0);
+    let _ = gl.get_error();
+    let mut tiles = Some(Vec::new());
+    for block in blocks(&ctx.take_changed(), size.width, size.height) {
+        let (width, height) = (block.width() as usize, block.height() as usize);
+        let bytes = width * height * 4;
+        if buffer.1 < bytes {
+            gl.buffer_data_untyped(PIXEL_PACK_BUFFER, bytes as isize, std::ptr::null(), STREAM_READ);
+            buffer.1 = bytes;
+        }
+        // GL counts the rows from the bottom.
+        let bottom = size.height as i32 - block.max.y;
+        let read = |format| {
+            // SAFETY: a buffer with room for these pixels is bound.
+            unsafe {
+                gl.read_pixels_into_pbo(block.min.x, bottom, width as i32, height as i32, format, UNSIGNED_BYTE);
+            }
+            gl.get_error() == 0
+        };
+        // A GL ES may not read BGRA.
+        let swap = !read(BGRA) && read(RGBA);
+        let mapped = gl.map_buffer_range(PIXEL_PACK_BUFFER, 0, bytes as isize, MAP_READ_BIT);
+        if mapped.is_null() || gl.get_error() != 0 {
+            let whole = Size2D::new(size.width as i32, size.height as i32);
+            ctx.painted(&[DeviceIntRect::from_size(whole)]);
+            tiles = None;
+            break;
+        }
+        // SAFETY: GL mapped this many bytes, and nobody writes there until they are unmapped.
+        let pixels = unsafe { std::slice::from_raw_parts(mapped.cast::<u8>(), bytes) };
+        for y in (0..height).step_by(TILE as usize) {
+            for x in (0..width).step_by(TILE as usize) {
+                let (w, h) = ((width - x).min(TILE as usize), (height - y).min(TILE as usize));
+                let mut bgra = Vec::with_capacity(w * h * 4);
+                for row in y..y + h {
+                    let at = ((height - 1 - row) * width + x) * 4;
+                    bgra.extend_from_slice(&pixels[at..at + w * 4]);
+                }
+                if swap {
+                    for px in bgra.chunks_exact_mut(4) {
+                        px.swap(0, 2);
+                    }
+                }
+                tiles.get_or_insert_default().push(Tile {
+                    x: block.min.x as u32 + x as u32,
+                    y: block.min.y as u32 + y as u32,
+                    width: w as u32,
+                    height: h as u32,
+                    bgra,
+                });
+            }
+        }
+        gl.unmap_buffer(PIXEL_PACK_BUFFER);
+    }
+    gl.bind_buffer(PIXEL_PACK_BUFFER, 0);
+    tiles
+}
+
+/// The tiles that `changed` touches, together where they make a rectangle.
+fn blocks(changed: &[DeviceIntRect], width: u32, height: u32) -> Vec<DeviceIntRect> {
+    let tile = TILE as i32;
+    let page = DeviceIntRect::from_size(Size2D::new(width as i32, height as i32));
+    let mut touched = BTreeSet::new();
+    for rect in changed.iter().filter_map(|rect| rect.intersection(&page)) {
+        for row in rect.min.y / tile..=(rect.max.y - 1) / tile {
+            touched.extend((rect.min.x / tile..=(rect.max.x - 1) / tile).map(|column| (row, column)));
+        }
+    }
+    // In tiles, until the end: the runs of each row, joined to the same run of the row above.
+    let mut blocks: Vec<DeviceIntRect> = Vec::new();
+    for (row, column) in touched {
+        match blocks.last_mut() {
+            Some(run) if run.max.y == row + 1 && run.max.x == column => run.max.x += 1,
+            _ => blocks.push(DeviceIntRect::new(Point2D::new(column, row), Point2D::new(column + 1, row + 1))),
+        }
+    }
+    let mut joined: Vec<DeviceIntRect> = Vec::new();
+    for run in blocks {
+        match joined.iter_mut().find(|b| b.max.y == run.min.y && (b.min.x, b.max.x) == (run.min.x, run.max.x)) {
+            Some(above) => above.max.y = run.max.y,
+            None => joined.push(run),
+        }
+    }
+    joined.iter().filter_map(|block| (*block * tile).intersection(&page)).collect()
+}
+
+/// servoshell's `--enable-experimental-web-platform-features`, less the
+/// ones a browser inside an app has no use for (notifications, protocol handlers,
+/// WebGPU). Without IntersectionObserver most React / Vite / Next sites
+/// throw on load.
+fn preferences() -> servo::Preferences {
+    let mut p = servo::Preferences::default();
+    p.dom_intersection_observer_enabled = true;
+    // Sites made of web components throw without it.
+    p.dom_adoptedstylesheet_enabled = true;
+    p.dom_fontface_enabled = true;
+    p.dom_indexeddb_enabled = true;
+    p.dom_async_clipboard_enabled = true;
+    p.dom_exec_command_enabled = true;
+    p.dom_entries_api_enabled = true;
+    p.dom_offscreen_canvas_enabled = true;
+    p.dom_permissions_enabled = true;
+    p.dom_sanitizer_enabled = true;
+    p.dom_storage_manager_api_enabled = true;
+    p.dom_webgl2_enabled = true;
+    // Windows: no WebGL. With an NVIDIA driver and its overlay on, a page
+    // that opens a WebGL context closes the whole process, with an access
+    // violation inside a DLL on a thread that is neither the app's nor the
+    // engine's: Servo's WebGL thread drives WGL contexts of its own. Pages
+    // see no WebGL, as on a machine without it; the page itself still
+    // renders on GL.
+    p.webgl_testing_context_creation_error = cfg!(windows);
+    // The pages behind Back and Forward kept alive, scripts and all: Servo's
+    // 20 per tab left 2.6 GB after some twenty heavy pages in one tab. Further back, Back loads the page again.
+    p.session_history_max_length = 3;
+    p.layout_css_columns_enabled = true;
+    p.dom_composition_event_enabled = true;
+    // Modern layouts lean on these; Servo ships them off.
+    p.layout_css_container_queries_enabled = true;
+    p.layout_css_backdrop_filter_enabled = true;
+    p.layout_css_font_variations_enabled = true;
+    // Without it the box of an image not loaded yet has no height.
+    p.layout_css_aspect_ratio_enabled = true;
+    // The keys that drawn icons take, asked for ten at a time: a page has
+    // many more, and each round was one more frame without them.
+    p.image_key_batch_size = 100;
+    // The gradient headings that use `-webkit-text-fill-color` came out in
+    // their fallback color.
+    p.layout_css_webkit_text_fill_color_enabled = true;
+    // Vertical text: servo-layout and servo-fonts in vendor/ have what
+    // Servo lacks of it.
+    p.layout_css_writing_mode_enabled = true;
+    // The visual viewport and cookieStore work. Notifications and
+    // geolocation stay off: nothing in the app shows or answers them.
+    p.dom_visual_viewport_enabled = true;
+    // Script files are read by the engine's other threads, as in other browsers:
+    // a big site's were 40% of the page's thread for its first half minute.
+    p.dom_script_asynch = true;
+    p.dom_cookiestore_enabled = true;
+    // `element.animate()`: pages call it without asking whether it is there,
+    // and the script stopped at that point.
+    p.dom_web_animations_enabled = true;
+    p
+}
+
+fn parse_url(url: &str) -> Option<url::Url> {
+    url::Url::parse(url).ok()
+}
+
+/// A script's value as JSON (elements, frames and windows as their ids).
+fn js_json(value: &JSValue) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        JSValue::Undefined | JSValue::Null => Value::Null,
+        JSValue::Boolean(b) => Value::Bool(*b),
+        JSValue::Number(n) => serde_json::Number::from_f64(*n).map_or(Value::Null, Value::Number),
+        JSValue::String(s)
+        | JSValue::Element(s)
+        | JSValue::ShadowRoot(s)
+        | JSValue::Frame(s)
+        | JSValue::Window(s) => Value::String(s.clone()),
+        JSValue::Array(items) => Value::Array(items.iter().map(js_json).collect()),
+        JSValue::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), js_json(v))).collect()),
+    }
+}
+
+fn servo_button(button: MouseButton) -> servo::MouseButton {
+    match button {
+        MouseButton::Left => servo::MouseButton::Primary,
+        MouseButton::Middle => servo::MouseButton::Auxiliary,
+        MouseButton::Right => servo::MouseButton::Secondary,
+        MouseButton::Back => servo::MouseButton::Back,
+        MouseButton::Forward => servo::MouseButton::Forward,
+    }
+}
+
+struct TabDelegate(Rc<TabState>);
+
+impl TabDelegate {
+    fn send(&self, event: Event) {
+        (self.0.out)(Incoming::Event(event));
+    }
+}
+
+impl servo::WebViewDelegate for TabDelegate {
+    fn notify_new_frame_ready(&self, webview: WebView) {
+        if self.0.first_paint.replace(false) {
+            diagnostic(Step::FirstPaint, self.0.id);
+        }
+        // Painted when the app is ready for it (`pump`): a page that moves
+        // faster than the app draws costs nothing more.
+        let _ = webview;
+        self.0.dirty.set(true);
+    }
+
+    fn notify_url_changed(&self, _webview: WebView, url: url::Url) {
+        diagnostic(Step::UrlChanged, self.0.id);
+        self.send(Event::Url {
+            tab: self.0.id,
+            url: url.to_string(),
+        });
+    }
+
+    fn notify_page_title_changed(&self, webview: WebView, title: Option<String>) {
+        // A file the engine can't show (servoparser's "local patch",
+        //): the app opens it, and the page before it comes back.
+        if let Some((mime, url)) = title.as_deref().and_then(crate::unshown_file) {
+            let back = webview.can_go_back();
+            if back {
+                webview.go_back(1);
+            }
+            self.send(Event::File {
+                tab: self.0.id,
+                url,
+                mime,
+                back,
+            });
+            return;
+        }
+        self.send(Event::Title {
+            tab: self.0.id,
+            title,
+        });
+    }
+
+    fn notify_load_status_changed(&self, _webview: WebView, status: LoadStatus) {
+        let (state, step) = match status {
+            LoadStatus::Started => {
+                self.0.first_paint.set(true);
+                self.0.first_readback.set(true);
+                (LoadState::Started, Step::LoadStarted)
+            }
+            LoadStatus::HeadParsed => (LoadState::HeadParsed, Step::HeadParsed),
+            // Stopped (by the user, or a failed load) ends the spinner too.
+            LoadStatus::Complete => (LoadState::Complete, Step::LoadComplete),
+            LoadStatus::Stopped => (LoadState::Complete, Step::LoadStopped),
+        };
+        diagnostic(step, self.0.id);
+        self.send(Event::Load {
+            tab: self.0.id,
+            state,
+        });
+    }
+
+    fn notify_history_changed(&self, _webview: WebView, entries: Vec<url::Url>, current: usize) {
+        self.send(Event::History {
+            tab: self.0.id,
+            back: current > 0,
+            forward: current + 1 < entries.len(),
+        });
+    }
+
+    fn notify_cursor_changed(&self, _webview: WebView, cursor: Cursor) {
+        self.send(Event::Cursor {
+            tab: self.0.id,
+            cursor: css_cursor(cursor).to_owned(),
+        });
+    }
+
+    /// `screen.width`, `availWidth`, `outerWidth` and the like: without it
+    /// Servo answers 0 for all of them, which breaks pages that size things
+    /// by the screen. The window is the app's; a page shown in the
+    /// size of a phone is a window of its own at the screen's corner.
+    fn screen_geometry(&self, _webview: WebView) -> Option<servo::ScreenGeometry> {
+        let (w, h) = self.0.size.get();
+        let (x, y, w, h) = self.0.window.get().unwrap_or((0, 0, w, h));
+        let (sw, sh) = self.0.screen.get().unwrap_or((w, h));
+        let screen = servo::DeviceIntSize::new(sw.max(w), sh.max(h));
+        Some(servo::ScreenGeometry {
+            size: screen,
+            available_size: screen,
+            window_rect: servo::DeviceIntRect::from_origin_and_size(
+                euclid::Point2D::new(x, y),
+                servo::DeviceIntSize::new(w, h),
+            ),
+        })
+    }
+
+    fn notify_crashed(&self, _webview: WebView, reason: String, _backtrace: Option<String>) {
+        diagnostic(Step::PageCrashed, self.0.id);
+        tracing::warn!(target: "browser", tab = self.0.id, "page crashed: {reason}");
+        self.send(Event::Crashed {
+            tab: self.0.id,
+            reason,
+        });
+    }
+
+    /// `target=_blank` / `window.open`: load it in a hidden webview just
+    /// long enough to learn where it goes, then hand that URL to the app as
+    /// a new tab.
+    fn request_create_new(&self, _parent: WebView, request: CreateNewWebViewRequest) {
+        diagnostic(Step::PopupRequested, self.0.id);
+        let ctx = Rc::new(self.0.gl.offscreen_context(dpi::PhysicalSize::new(1, 1)));
+        let popup = request
+            .builder(ctx)
+            .delegate(Rc::new(PopupDelegate {
+                tab: self.0.id,
+                out: self.0.out.clone(),
+                popups: self.0.popups.clone(),
+            }))
+            .build();
+        self.0.popups.borrow_mut().push(popup);
+    }
+
+    fn show_embedder_control(&self, _webview: WebView, control: EmbedderControl) {
+        // The vendored script asks for a calendar as for a keyboard of dates, whose text is
+        // the value, the least and the most it can be, a line each (its date_picker.rs).
+        if let EmbedderControl::InputMethod(asked) = &control
+            && let [value, min, max] = asked.text().split('\n').collect::<Vec<_>>()[..]
+            && matches!(
+                asked.input_method_type(),
+                InputMethodType::Date | InputMethodType::Time | InputMethodType::DatetimeLocal
+            )
+        {
+            let at = asked.position();
+            self.send(Event::Date {
+                tab: self.0.id,
+                time: matches!(asked.input_method_type(), InputMethodType::Time),
+                value: value.into(),
+                min: min.into(),
+                max: max.into(),
+                x: at.min.x,
+                y: at.min.y,
+                height: at.height(),
+            });
+            return;
+        }
+        if let EmbedderControl::FilePicker(files) = control {
+            self.send(Event::Files {
+                tab: self.0.id,
+                multiple: files.allow_select_multiple(),
+                directory: files.select_directory(),
+            });
+            *self.0.files.borrow_mut() = Some(files);
+            return;
+        }
+        if let EmbedderControl::ColorPicker(picker) = control {
+            let at = picker.position();
+            let value = picker.current_color().map_or([0; 3], |c| [c.red, c.green, c.blue]);
+            *self.0.color.borrow_mut() = Some(picker);
+            self.send(Event::Color {
+                tab: self.0.id,
+                value,
+                x: at.min.x,
+                y: at.min.y,
+                height: at.height(),
+            });
+            return;
+        }
+        // Other controls (dialogs, context menus) are dismissed when dropped
+        // here.
+        if let EmbedderControl::InputMethod(field) = &control {
+            let at = field.position();
+            self.0.field.set(Some(field.id()));
+            self.0.composing.take();
+            self.send(Event::Editing {
+                tab: self.0.id,
+                field: Some((at.min.x, at.min.y, at.width(), at.height())),
+            });
+        }
+        if let EmbedderControl::SelectElement(select) = control {
+            let mut options = Vec::new();
+            for item in select.options() {
+                match item {
+                    SelectElementOptionOrOptgroup::Option(o) => options.push(SelectOption {
+                        id: o.id,
+                        label: o.label.clone(),
+                        disabled: o.is_disabled,
+                        group: None,
+                    }),
+                    SelectElementOptionOrOptgroup::Optgroup {
+                        label,
+                        options: group,
+                    } => options.extend(group.iter().map(|o| SelectOption {
+                        id: o.id,
+                        label: o.label.clone(),
+                        disabled: o.is_disabled,
+                        group: Some(label.clone()),
+                    })),
+                }
+            }
+            let at = select.position();
+            let selected = select.selected_options().first().copied();
+            self.send(Event::Select {
+                tab: self.0.id,
+                options,
+                selected,
+                x: at.min.x,
+                y: at.min.y,
+                width: at.width(),
+                height: at.height(),
+            });
+            *self.0.select.borrow_mut() = Some(select);
+        }
+    }
+
+    fn hide_embedder_control(&self, _webview: WebView, id: EmbedderControlId) {
+        if self.0.field.get() == Some(id) {
+            self.0.field.set(None);
+            self.0.composing.take();
+            self.send(Event::Editing { tab: self.0.id, field: None });
+        }
+        let mut select = self.0.select.borrow_mut();
+        if select.as_ref().is_some_and(|s| s.id() == id) {
+            select.take();
+        }
+        let mut color = self.0.color.borrow_mut();
+        if color.as_ref().is_some_and(|c| c.id() == id) {
+            color.take();
+        }
+    }
+
+    fn show_console_message(
+        &self,
+        _webview: WebView,
+        level: servo::ConsoleLogLevel,
+        message: String,
+    ) {
+        let short: String = message.chars().take(400).collect();
+        tracing::debug!(target: "browser", tab = self.0.id, "console {level:?}: {short}");
+    }
+}
+
+/// A popup's stand-in: forwards the first real URL and closes.
+struct PopupDelegate {
+    tab: TabId,
+    out: Out,
+    popups: Rc<RefCell<Vec<WebView>>>,
+}
+
+impl servo::WebViewDelegate for PopupDelegate {
+    fn notify_url_changed(&self, webview: WebView, url: url::Url) {
+        if url.as_str() == "about:blank" {
+            return;
+        }
+        diagnostic(Step::PopupNavigated, self.tab);
+        (self.out)(Incoming::Event(Event::OpenTab {
+            tab: self.tab,
+            url: url.to_string(),
+            sandbox: script::popup_sandbox(webview.id()),
+        }));
+        self.popups.borrow_mut().retain(|w| w.id() != webview.id());
+    }
+}
+
+fn css_cursor(cursor: Cursor) -> &'static str {
+    match cursor {
+        Cursor::None => "none",
+        Cursor::Default => "default",
+        Cursor::Pointer => "pointer",
+        Cursor::ContextMenu => "context-menu",
+        Cursor::Help => "help",
+        Cursor::Progress => "progress",
+        Cursor::Wait => "wait",
+        Cursor::Cell => "cell",
+        Cursor::Crosshair => "crosshair",
+        Cursor::Text => "text",
+        Cursor::VerticalText => "vertical-text",
+        Cursor::Alias => "alias",
+        Cursor::Copy => "copy",
+        Cursor::Move => "move",
+        Cursor::NoDrop => "no-drop",
+        Cursor::NotAllowed => "not-allowed",
+        Cursor::Grab => "grab",
+        Cursor::Grabbing => "grabbing",
+        Cursor::EResize => "e-resize",
+        Cursor::NResize => "n-resize",
+        Cursor::NeResize => "ne-resize",
+        Cursor::NwResize => "nw-resize",
+        Cursor::SResize => "s-resize",
+        Cursor::SeResize => "se-resize",
+        Cursor::SwResize => "sw-resize",
+        Cursor::WResize => "w-resize",
+        Cursor::EwResize => "ew-resize",
+        Cursor::NsResize => "ns-resize",
+        Cursor::NeswResize => "nesw-resize",
+        Cursor::NwseResize => "nwse-resize",
+        Cursor::ColResize => "col-resize",
+        Cursor::RowResize => "row-resize",
+        Cursor::AllScroll => "all-scroll",
+        Cursor::ZoomIn => "zoom-in",
+        Cursor::ZoomOut => "zoom-out",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_changed_is_read_by_tiles() {
+        let rect = |x0, y0, x1, y1| DeviceIntRect::new(Point2D::new(x0, y0), Point2D::new(x1, y1));
+        assert_eq!(blocks(&[], 800, 600), []);
+        // The whole page, as large as it is.
+        assert_eq!(blocks(&[rect(0, 0, 800, 600)], 800, 600), [rect(0, 0, 800, 600)]);
+        // A caret, and one that is out of the page.
+        assert_eq!(blocks(&[rect(300, 10, 301, 30), rect(900, 0, 950, 9)], 800, 600), [rect(256, 0, 512, 256)]);
+        // Two far corners: not what is between them.
+        assert_eq!(
+            blocks(&[rect(0, 0, 10, 10), rect(790, 590, 800, 600)], 800, 600),
+            [rect(0, 0, 256, 256), rect(768, 512, 800, 600)]
+        );
+    }
+}

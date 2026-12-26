@@ -1,0 +1,10 @@
+[package]
+name = "varco-api"
+description = "What an app and the Varco browser engine say to each other, without the engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true

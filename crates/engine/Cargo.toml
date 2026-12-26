@@ -1,0 +1,57 @@
+[package]
+name = "varco-engine"
+description = "A browser engine for Rust apps: Servo, rendered offscreen on a thread of its own"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+varco-api.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+# The sound of videos (src/decode.rs), to the speakers.
+cpal = "0.18"
+
+# Servo needs a GL context from a hidden winit window, and winit runs only on
+# the main thread on macOS (the app's): Servo is on Linux and Windows only.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# subtlecrypto: crypto.subtle, which every browser has.
+servo = { version = "0.9", features = ["webgl", "subtlecrypto"] }
+# The vendored one: which tabs an agent drives (`navigator.webdriver`).
+servo-script = "0.9"
+winit = "0.30"
+dpi = "0.1"
+euclid = "0.22"
+url = "2"
+# The pages' player (src/media.rs): the same versions Servo is built with.
+servo-base = "=0.9.0"
+servo-media = "=0.9.0"
+servo-media-dummy = "=0.9.0"
+servo-malloc-size-of = "=0.9.0"
+media-source.workspace = true
+# FFmpeg's pictures to the page's (src/mse.rs); the version Servo's tree has.
+yuv = "0.8"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
+# Stylo's own prefs: CSS masking has no Servo preference.
+stylo_static_prefs = "0.25"
+
+# macOS: the system's WebKit, its views laid over the app's window (src/mac.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+raw-window-handle = "0.6"
+wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+
+# Servo sets the process's global allocator (servo_allocator), and its memory
+# reports measure blocks with that allocator's own calls. On Linux it is
+# jemalloc, which hands freed pages back to the OS (the app's own reason for
+# leaving system malloc); on Windows, the system heap.
+[target.'cfg(target_os = "linux")'.dependencies]
+servo-allocator = { version = "0.9", features = ["use-jemalloc"] }
+
+[dev-dependencies]
+# The probe example saves a frame as PNG.
+image = { version = "0.25", default-features = false, features = ["png"] }
+# The pages of tests/local_page.rs.
+tempfile.workspace = true
+# And prints the engine's log when RUST_LOG is set.
+tracing-subscriber.workspace = true
