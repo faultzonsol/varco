@@ -21,7 +21,9 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use varco_engine::{Browser, Command, Event, Frame, Incoming, LoadState, Modifiers, MouseAction, MouseButton, Picture, TabId};
+use varco_engine::{
+    Browser, Command, DialogKind, EditAction, Event, Frame, Incoming, LoadState, Modifiers, MouseAction, MouseButton, PermissionKind, Picture, TabId,
+};
 use serde_json::{Value, json};
 
 const SMALL_PAGES: &str = include_str!("small_pages.json");
@@ -223,6 +225,10 @@ fn serve(dir: std::path::PathBuf) -> String {
                     ("200 OK", b"window.ran = 1".to_vec(), "Cache-Control: max-age=60\r\n".into())
                 }
                 "worker.js" => ("200 OK", b"postMessage(1)".to_vec(), String::new()),
+                "locked" if request.to_ascii_lowercase().contains("authorization: basic zm94omrlbg==") => {
+                    ("200 OK", b"<body>open".to_vec(), String::new())
+                }
+                "locked" => ("401 Unauthorized", b"<body>shut".to_vec(), "WWW-Authenticate: Basic realm=\"den\"\r\n".into()),
                 "timed" => {
                     let times = "Server-Timing: db;dur=53.2;desc=\"my, db\", cache;desc=hit, x;dur=bad;dur=3\r\n";
                     ("200 OK", b"timed".to_vec(), times.into())
@@ -1168,6 +1174,214 @@ impl Engine {
         self.browser.send(Command::Close { tab });
     }
 
+    /// What the page needs the person for, and what a browser shows of it: dialogs, sign-in,
+    /// permissions, certificates, the menu, the icon, the address of a link, zoom, the whole
+    /// screen and the way through the history.
+    fn asks_the_person(&self, tab: TabId, dir: &std::path::Path) {
+        const ICON: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8AAQg0AD3oDfnfpf5cAAAAASUVORK5CYII=";
+        let here = serve(dir.to_owned());
+        let page = format!(
+            "<!doctype html><link rel=icon href='data:image/png;base64,{ICON}'><style>body{{margin:0}}a,input,div{{position:absolute;\
+             left:0;width:200px;height:40px;background:#ddd}}</style><a href='/again.html' style='top:0'>link</a>\
+             <input id=i value='some words' style='top:50px'><div id=d style='top:100px'>x</div>\
+             <div id=own oncontextmenu='return false' style='top:150px'>y</div>\
+             <script>d.onclick = () => d.requestFullscreen(); history.replaceState(0, '')</script>"
+        );
+        std::fs::write(dir.join("asks.html"), page).unwrap();
+        std::fs::write(dir.join("again.html"), "<!doctype html><body>again").unwrap();
+        let url = format!("{here}/asks.html");
+        self.browser.send(Command::Open { tab, url: url.clone(), width: 800, height: 600, scale: 1.0, private: false });
+        let (mut icon, mut secure, mut complete) = (None, None, false);
+        self.until("the icon and the end of the load", |event| {
+            match event {
+                Event::Icon { width, height, rgba, .. } if !rgba.is_empty() => icon = Some((*width, *height, rgba.clone())),
+                Event::Security { secure: is, .. } => secure = Some(*is),
+                Event::Load { state: LoadState::Complete, .. } => complete = true,
+                _ => {}
+            }
+            (complete && icon.is_some()).then_some(())
+        });
+        assert_eq!(icon, Some((2, 1, vec![255, 0, 0, 255, 0, 0, 255, 128])));
+        assert_eq!(secure, Some(false));
+
+        // Dialogs: the page waits for each.
+        self.eval(tab, "setTimeout(() => { window.said = [alert('a'), confirm('b'), confirm('c'), prompt('d', 'old'), prompt('e')] }); ''");
+        let old = || DialogKind::Prompt("old".into());
+        for (kind, text, accept, answer) in [
+            (DialogKind::Alert, "a", true, ""),
+            (DialogKind::Confirm, "b", true, ""),
+            (DialogKind::Confirm, "c", false, ""),
+            (old(), "d", true, "new"),
+            (DialogKind::Prompt(String::new()), "e", false, "no"),
+        ] {
+            let (id, asked) = self.until("dialog", |event| match event {
+                Event::Dialog { id, kind, message, origin, .. } => Some((*id, (kind.clone(), message.clone(), origin.clone()))),
+                _ => None,
+            });
+            assert_eq!(asked, (kind, text.to_owned(), here.clone()));
+            self.browser.send(Command::DialogDone { tab, id, accept, text: answer.into() });
+        }
+        assert_eq!(self.eval(tab, "JSON.stringify(said)"), r#"[null,true,false,"new",null]"#);
+
+        // Permissions, asked for and given.
+        self.eval(tab, "navigator.permissions.request({ name: 'geolocation' }).then(s => { window.may = s.state }); ''");
+        let (id, kind) = self.until("permission", |event| match event {
+            Event::Permission { id, kind, .. } => Some((*id, *kind)),
+            _ => None,
+        });
+        assert_eq!(kind, PermissionKind::Location);
+        self.browser.send(Command::PermissionDone { tab, id, allow: true });
+        self.becomes(tab, "String(window.may)", "granted");
+
+        // The address of a link under the mouse, the menu, and the page that has its own.
+        let click = |button: MouseButton, x: f32, y: f32| {
+            for action in [MouseAction::Move, MouseAction::Down, MouseAction::Up] {
+                self.browser.send(Command::Mouse { tab, action, button, x, y, at: None });
+            }
+        };
+        let again = format!("{here}/again.html");
+        self.drag(tab, (300.0, 300.0), (300.0, 300.0));
+        self.browser.send(Command::Mouse { tab, action: MouseAction::Move, button: MouseButton::Left, x: 20.0, y: 20.0, at: None });
+        self.until("the link's address", |event| matches!(event, Event::Hover { url: Some(url), .. } if *url == again).then_some(()));
+        self.eval(tab, "i.focus(); i.setSelectionRange(0, 4); ''");
+        let menu = || {
+            self.until("menu", |event| match event {
+                Event::Menu { x, y, link, selection, editable, .. } => {
+                    Some(((*x, *y), link.clone(), selection.clone(), *editable))
+                }
+                _ => None,
+            })
+        };
+        click(MouseButton::Right, 20.0, 160.0);
+        click(MouseButton::Right, 20.0, 70.0);
+        let (at, link, selection, editable) = menu();
+        assert_eq!((at, link, editable), ((20, 70), None, true), "the first is the page's own");
+        assert_eq!(selection, "some");
+        click(MouseButton::Right, 20.0, 20.0);
+        let (at, link, _, editable) = menu();
+        assert_eq!((at, link, editable), ((20, 20), Some(again.clone()), false));
+        // What Servo shows for a menu, or a page waits for, does not hold the next click.
+        click(MouseButton::Middle, 20.0, 20.0);
+        let opened = self.until("a tab behind", |event| match event {
+            Event::OpenTab { url, background, .. } => Some((url.clone(), *background)),
+            _ => None,
+        });
+        assert_eq!(opened, (again.clone(), true));
+
+        self.browser.send(Command::Edit { tab, action: EditAction::SelectAll });
+        self.becomes(tab, "[i.selectionStart, i.selectionEnd].join()", "0,10");
+
+        self.browser.send(Command::Zoom { tab, factor: 2.0 });
+        self.becomes(tab, "[innerWidth, devicePixelRatio].join()", "400,2");
+        self.browser.send(Command::Zoom { tab, factor: 1.0 });
+        self.becomes(tab, "[innerWidth, devicePixelRatio].join()", "800,1");
+
+        let fullscreen = |wanted: bool| {
+            self.until("the whole screen", |event| matches!(event, Event::Fullscreen { on, .. } if *on == wanted).then_some(()))
+        };
+        click(MouseButton::Left, 20.0, 120.0);
+        fullscreen(true);
+        self.browser.send(Command::LeaveFullscreen { tab });
+        fullscreen(false);
+
+        // Two pages on, two back, and no further than the first.
+        for name in ["again.html", "again.html?2"] {
+            self.browser.send(Command::Navigate { tab, url: format!("{here}/{name}") });
+            self.becomes(tab, "location.pathname + location.search", &format!("/{name}"));
+        }
+        self.browser.send(Command::Go { tab, delta: -9 });
+        self.becomes(tab, "location.pathname", "/asks.html");
+        self.browser.send(Command::Go { tab, delta: 2 });
+        self.becomes(tab, "location.search", "?2");
+
+        // Name and password: given up, then given.
+        for (with, shown) in [(None, "shut"), (Some(("fox".to_owned(), "den".to_owned())), "open")] {
+            self.browser.send(Command::Navigate { tab, url: format!("{here}/locked") });
+            let (id, host, proxy) = self.until("sign-in", |event| match event {
+                Event::SignIn { id, host, proxy, .. } => Some((*id, host.clone(), *proxy)),
+                _ => None,
+            });
+            assert_eq!((format!("http://{host}"), proxy), (here.clone(), false));
+            self.browser.send(Command::SignInDone { tab, id, with });
+            self.becomes(tab, "document.body.textContent", shown);
+        }
+
+        // Nobody answers there.
+        let nobody = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        self.browser.send(Command::Navigate { tab, url: format!("http://127.0.0.1:{nobody}/") });
+        let failed = self.until("failure", |event| match event {
+            Event::Failed { url, reason, .. } => Some((url.clone(), !reason.is_empty())),
+            _ => None,
+        });
+        assert_eq!(failed, (format!("http://127.0.0.1:{nobody}/"), true));
+
+        // A page that would rather not be left.
+        self.browser.send(Command::Navigate { tab, url });
+        self.becomes(tab, "location.pathname + document.readyState", "/asks.htmlcomplete");
+        self.eval(tab, "onbeforeunload = e => { e.preventDefault(); return 'x' }; ''");
+        click(MouseButton::Left, 20.0, 70.0);
+        self.eval(tab, "setTimeout(() => { location = '/again.html' }); ''");
+        let id = self.until("whether to leave", |event| match event {
+            Event::Dialog { id, kind: DialogKind::Leave, .. } => Some(*id),
+            _ => None,
+        });
+        self.browser.send(Command::DialogDone { tab, id, accept: true, text: String::new() });
+        self.becomes(tab, "location.pathname", "/again.html");
+        self.bad_certificate(tab, dir);
+        self.browser.send(Command::Close { tab });
+    }
+
+    /// A site whose certificate nobody vouches for: back from it, then on to it.
+    fn bad_certificate(&self, tab: TabId, dir: &std::path::Path) {
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let made = std::process::Command::new("openssl")
+            .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost"])
+            .args(["-addext", "subjectAltName=DNS:localhost", "-keyout", "key.pem", "-out", "cert.pem"])
+            .current_dir(dir)
+            .output();
+        if !made.is_ok_and(|made| made.status.success()) {
+            eprintln!("no openssl here: certificates not tested");
+            return;
+        }
+        let mut server = std::process::Command::new("openssl")
+            .args(["s_server", "-quiet", "-www", "-key", "key.pem", "-cert", "cert.pem", "-accept", &port.to_string()])
+            .current_dir(dir)
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        let url = format!("https://localhost:{port}/");
+        for proceed in [false, true] {
+            self.browser.send(Command::Navigate { tab, url: url.clone() });
+            let asked = self.until("certificate", |event| match event {
+                Event::Certificate { url, host, .. } => Some((url.clone(), host.clone())),
+                _ => None,
+            });
+            assert_eq!(asked, (url.clone(), "localhost".to_owned()));
+            self.browser.send(Command::CertificateDone { tab, proceed });
+            let (script, wanted) = if proceed {
+                ("String(document.body.textContent.includes('s_server'))", "true")
+            } else {
+                ("location.pathname", "/again.html")
+            };
+            self.becomes(tab, script, wanted);
+        }
+        let _ = server.kill();
+        let _ = server.wait();
+    }
+
+    /// Waits until `script` answers this.
+    fn becomes(&self, tab: TabId, script: &str, wanted: &str) {
+        let mut answer = Ok(String::new());
+        for _ in 0..100 {
+            answer = self.try_eval(tab, script);
+            if answer.as_deref() == Ok(wanted) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("{script} is {answer:?}, not {wanted}");
+    }
+
     /// What the page has seen, once it has `key`.
     fn seen(&self, tab: TabId, key: &str) -> Value {
         let mut seen = Value::Null;
@@ -1290,6 +1504,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     let seen = engine.seen(3, "frame");
     assert_eq!((&seen["webdriver"], &seen["frame"]), (&json!(false), &json!(false)));
 
+    engine.asks_the_person(9, dir.path());
     engine.sandboxes(8, dir.path());
     engine.composes(10, dir.path());
     engine.arrows(12, dir.path());

@@ -7,10 +7,13 @@
 //! - [`Frame`]: engine → app, a tab's rendered page as BGRA pixels.
 //! - [`keys`]: GPUI's key names to the W3C key/code values the engine takes.
 //!
-//! The engine does not do these yet, and ignores them: [`Command::Stop`], `Go`, `Zoom`, `Find`, `FindEnd`,
-//! `Mute`, `Download` and the answers to the events it does not send, which are [`Event::Failed`] (but for a
-//! private tab, refused with it), `Icon`, `Hover`, `Security`, `Found`, `Fullscreen`, `Audible`, `Download`,
-//! `DownloadProgress`, `Dialog`, `Menu`, `SignIn`, `Certificate` and `Permission`.
+//! What the engine asks ([`Event::Dialog`], `SignIn`, `Permission`, `Certificate`) wants its answer: the page
+//! waits for it.
+//!
+//! The engine does not do these yet: [`Command::Find`], `FindEnd`, `Mute`, `Download`, `DownloadTo` and
+//! `DownloadCancel` are ignored, [`Event::Found`], `Audible`, `Download` and `DownloadProgress` never come, and a
+//! private tab is refused with [`Event::Failed`]. On macOS, where the engine is the system's WebKit, none of the
+//! events after [`Event::Inspected`] come but that one.
 
 pub mod keys;
 
@@ -208,6 +211,10 @@ pub enum Command {
         tab: TabId,
         on: bool,
     },
+    /// Out of [`Event::Fullscreen`], as with Esc.
+    LeaveFullscreen {
+        tab: TabId,
+    },
     /// Download `url` as the page would.
     Download {
         tab: TabId,
@@ -240,7 +247,7 @@ pub enum Command {
         id: AskId,
         allow: bool,
     },
-    /// Go on to a site whose certificate is not good.
+    /// The answer to [`Event::Certificate`]: go on to the site all the same, or back.
     CertificateDone {
         tab: TabId,
         proceed: bool,
@@ -289,6 +296,7 @@ impl Command {
             | Command::Find { tab, .. }
             | Command::FindEnd { tab }
             | Command::Mute { tab, .. }
+            | Command::LeaveFullscreen { tab }
             | Command::Download { tab, .. }
             | Command::DownloadTo { tab, .. }
             | Command::DownloadCancel { tab, .. }
@@ -444,13 +452,13 @@ pub enum Event {
         pick: bool,
         element: Option<Element>,
     },
-    /// The page can't be loaded: why, in a few words.
+    /// The page can't be loaded: why, in a few words. The tab shows a plain page that says it.
     Failed {
         tab: TabId,
         url: String,
         reason: String,
     },
-    /// The page's icon, RGBA.
+    /// The page's icon, RGBA; 0 wide and high when it has none.
     Icon {
         tab: TabId,
         width: u32,
@@ -523,10 +531,12 @@ pub enum Event {
         tab: TabId,
         id: AskId,
         host: String,
+        /// What the server calls the place, "" when the engine doesn't say.
         realm: String,
         proxy: bool,
     },
-    /// The site's certificate is not good: answered with [`Command::CertificateDone`].
+    /// The site's certificate is not good, and the tab shows a page that says it: answered with
+    /// [`Command::CertificateDone`].
     Certificate {
         tab: TabId,
         url: String,

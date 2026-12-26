@@ -18,6 +18,27 @@ use servo_base::id::{BrowsingContextId, WebViewId};
 static AUTOMATED: RwLock<Option<HashSet<WebViewId>>> = RwLock::new(None);
 static ON_SCREEN: RwLock<Option<HashMap<WebViewId, (i32, i32)>>> = RwLock::new(None);
 
+/// local patch: a page that could not be loaded, for the app to say so by its own means.
+pub struct Failure {
+    pub url: String,
+    pub reason: String,
+    /// The site's certificate is not good: the page shown instead can let it pass.
+    pub certificate: bool,
+}
+
+static FAILURES: Mutex<Option<HashMap<WebViewId, Failure>>> = Mutex::new(None);
+
+pub(crate) fn set_failure(webview: WebViewId, failure: Failure) {
+    let mut failures = FAILURES.lock().unwrap_or_else(|e| e.into_inner());
+    failures.get_or_insert_default().insert(webview, failure);
+}
+
+/// The failure of the page that `webview` shows, told once.
+pub fn take_failure(webview: WebViewId) -> Option<Failure> {
+    let mut failures = FAILURES.lock().unwrap_or_else(|e| e.into_inner());
+    failures.as_mut()?.remove(&webview)
+}
+
 /// local patch: the popup sandboxing flag set of the webviews that a sandboxed page
 /// opened. It stays with the window whatever page it goes to, and whoever sends it there (no
 /// id comes twice, so nothing is taken out when one closes).

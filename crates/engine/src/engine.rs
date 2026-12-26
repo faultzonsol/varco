@@ -12,20 +12,22 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use crate::steps::{Step, tell as diagnostic};
 use euclid::{Point2D, Scale, Size2D};
 use servo::{
-    ClipboardAction, Code, ColorPicker, CompositionEvent, CompositionState,
+    AllowOrDenyRequest, AuthenticationRequest, ClipboardAction, Code, ColorPicker,
+    CompositionEvent, CompositionState, ContextMenuElementInformationFlags,
     CreateNewWebViewRequest, Cursor, DeviceIntRect, DevicePoint, EmbedderControl,
     EmbedderControlId, FilePicker, ImeEvent, InputEvent, InputMethodType, JSValue, Key, KeyState,
     KeyboardEvent, LoadStatus, Location, Modifiers, MouseButtonAction, MouseButtonEvent,
-    MouseLeftViewportEvent, MouseMoveEvent, OffscreenRenderingContext, RenderingContext, RgbColor,
-    SelectElement, SelectElementOptionOrOptgroup, Servo, ServoBuilder, WebView, WebViewBuilder,
+    MouseLeftViewportEvent, MouseMoveEvent, OffscreenRenderingContext, PermissionFeature,
+    PermissionRequest, PixelFormat, RenderingContext, RgbColor, SelectElement,
+    SelectElementOptionOrOptgroup, Servo, ServoBuilder, SimpleDialog, WebView, WebViewBuilder,
     WebViewPoint, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
 };
 use winit::application::ApplicationHandler;
@@ -35,8 +37,8 @@ use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{Window, WindowId};
 
 use crate::{
-    Command, EditAction, Event, Frame, Incoming, LoadState, MouseAction, MouseButton,
-    SelectOption, TILE, TabId, Tile,
+    AskId, Command, DialogKind, EditAction, Event, Frame, Incoming, LoadState, MouseAction,
+    MouseButton, PermissionKind, SelectOption, TILE, TabId, Tile,
 };
 
 /// Servo (and winit's event loop) start once per process.
@@ -294,10 +296,34 @@ struct Tab {
     state: Rc<TabState>,
 }
 
+/// What a page asks of the person, until the app answers.
+enum Ask {
+    Dialog(EmbedderControlId, SimpleDialog),
+    Leave(AllowOrDenyRequest),
+    SignIn(AuthenticationRequest),
+    Permission(PermissionRequest),
+}
+
+fn next_ask() -> AskId {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
+
 /// What a tab's delegate and the engine share.
 struct TabState {
     id: TabId,
     out: Out,
+    asks: RefCell<HashMap<AskId, Ask>>,
+    /// The pages of the tab's history before the one shown, and after it.
+    around: Cell<(usize, usize)>,
+    /// Ctrl or Cmd is down, and the last click was with it or with the middle button: what it
+    /// opens goes behind the page.
+    command_key: Cell<bool>,
+    behind: Cell<bool>,
+    /// The hosts whose certificate the person let pass.
+    let_pass: RefCell<HashSet<String>>,
+    /// The page of a certificate that is not good is shown: its host.
+    certificate: RefCell<Option<String>>,
     /// Servo painted a frame the app hasn't been sent.
     dirty: Cell<bool>,
     /// The app shows another tab: Servo draws this one all white.
@@ -328,12 +354,38 @@ struct TabState {
 }
 
 impl Tab {
+    /// Ctrl and a key (Cmd on macOS), pressed and let go.
+    fn chord(&self, key: &str, code: &str) {
+        let modifiers = if cfg!(target_os = "macos") {
+            Modifiers::META
+        } else {
+            Modifiers::CONTROL
+        };
+        for state in [KeyState::Down, KeyState::Up] {
+            self.webview.notify_input_event(InputEvent::Keyboard(
+                KeyboardEvent::new_without_event(
+                    state,
+                    Key::Character(key.into()),
+                    code.parse().unwrap_or(Code::Unidentified),
+                    Location::Standard,
+                    modifiers,
+                    false,
+                    false,
+                ),
+            ));
+        }
+    }
+
     /// [`Command::Compose`], as the page hears it: `compositionstart`, an update at each change,
     /// `compositionend`.
     fn compose(&self, text: String, done: bool) {
         let say = |state, data: &str| {
-            let event = CompositionEvent { state, data: data.to_owned() };
-            self.webview.notify_input_event(InputEvent::Ime(ImeEvent::Composition(event)));
+            let event = CompositionEvent {
+                state,
+                data: data.to_owned(),
+            };
+            self.webview
+                .notify_input_event(InputEvent::Ime(ImeEvent::Composition(event)));
         };
         let before = self.state.composing.take();
         if before.is_none() {
@@ -591,6 +643,11 @@ impl Engine {
                     diagnostic(Step::Click, tab);
                 }
                 if let Some(t) = self.tabs.get(&tab) {
+                    if action != MouseAction::Move {
+                        t.state
+                            .behind
+                            .set(button == MouseButton::Middle || t.state.command_key.get());
+                    }
                     let point = WebViewPoint::Device(DevicePoint::new(x, y));
                     let event = match action {
                         MouseAction::Move => InputEvent::MouseMove(MouseMoveEvent::new(point)),
@@ -650,6 +707,12 @@ impl Engine {
                     mods.set(Modifiers::SHIFT, modifiers.shift);
                     mods.set(Modifiers::ALT, modifiers.alt);
                     mods.set(Modifiers::META, modifiers.meta);
+                    let command = if cfg!(target_os = "macos") {
+                        modifiers.meta
+                    } else {
+                        modifiers.ctrl
+                    };
+                    t.state.command_key.set(command);
                     let code = Code::from_str(&code).unwrap_or(Code::Unidentified);
                     let location = match code {
                         Code::ControlLeft | Code::ShiftLeft | Code::AltLeft | Code::MetaLeft => {
@@ -680,9 +743,13 @@ impl Engine {
                         EditAction::Copy => ClipboardAction::Copy,
                         EditAction::Cut => ClipboardAction::Cut,
                         EditAction::Paste => ClipboardAction::Paste,
-                        EditAction::SelectAll | EditAction::Undo | EditAction::Redo => return,
+                        // The keys of these, which the page may take for itself.
+                        EditAction::SelectAll => return t.chord("a", "KeyA"),
+                        EditAction::Undo => return t.chord("z", "KeyZ"),
+                        EditAction::Redo => return t.chord("y", "KeyY"),
                     };
-                    t.webview.notify_input_event(InputEvent::EditingAction(action));
+                    t.webview
+                        .notify_input_event(InputEvent::EditingAction(action));
                 }
             }
             Command::FrameShown { tab } => {
@@ -766,7 +833,9 @@ impl Engine {
                     .evaluate_javascript(crate::inspect_script(x, y, pick), move |result| {
                         let element = match result {
                             Ok(JSValue::String(json)) => serde_json::from_str(&json)
-                                .map_err(|e| tracing::debug!(target: "browser", tab, "inspect: {e}"))
+                                .map_err(
+                                    |e| tracing::debug!(target: "browser", tab, "inspect: {e}"),
+                                )
                                 .ok(),
                             Ok(_) => None,
                             Err(e) => {
@@ -777,9 +846,87 @@ impl Engine {
                         out(Incoming::Event(Event::Inspected { tab, pick, element }));
                     });
             }
+            Command::Stop { tab } => {
+                if let Some(t) = self.tabs.get(&tab) {
+                    t.webview.evaluate_javascript("window.stop()", |_| {});
+                }
+            }
+            Command::Go { tab, delta } => {
+                if let Some(t) = self.tabs.get(&tab) {
+                    let (back, forward) = t.state.around.get();
+                    let steps = delta.unsigned_abs() as usize;
+                    match delta {
+                        0 => t.webview.reload(),
+                        ..0 if back > 0 => drop(t.webview.go_back(steps.min(back))),
+                        1.. if forward > 0 => drop(t.webview.go_forward(steps.min(forward))),
+                        _ => {}
+                    }
+                }
+            }
+            Command::Zoom { tab, factor } => {
+                if let Some(t) = self.tabs.get(&tab)
+                    && factor.is_finite()
+                {
+                    t.webview.set_page_zoom(factor);
+                }
+            }
+            Command::LeaveFullscreen { tab } => {
+                if let Some(t) = self.tabs.get(&tab) {
+                    t.webview.exit_fullscreen();
+                }
+            }
+            Command::DialogDone {
+                tab,
+                id,
+                accept,
+                text,
+            } => match self.answered(tab, id) {
+                Some(Ask::Dialog(_, SimpleDialog::Prompt(mut prompt))) if accept => {
+                    prompt.set_current_value(&text);
+                    prompt.confirm();
+                }
+                Some(Ask::Dialog(_, dialog)) if accept => dialog.confirm(),
+                Some(Ask::Dialog(_, dialog)) => dialog.dismiss(),
+                Some(Ask::Leave(leave)) if accept => leave.allow(),
+                Some(Ask::Leave(leave)) => leave.deny(),
+                _ => {}
+            },
+            // Given up: the request goes on without, and the page says what the server says.
+            Command::SignInDone { tab, id, with } => {
+                if let Some(Ask::SignIn(asked)) = self.answered(tab, id)
+                    && let Some((name, password)) = with
+                {
+                    asked.authenticate(name, password);
+                }
+            }
+            Command::PermissionDone { tab, id, allow } => match self.answered(tab, id) {
+                Some(Ask::Permission(asked)) if allow => asked.allow(),
+                Some(Ask::Permission(asked)) => asked.deny(),
+                _ => {}
+            },
+            Command::CertificateDone { tab, proceed } => {
+                let Some(t) = self.tabs.get(&tab) else {
+                    return;
+                };
+                let Some(host) = t.state.certificate.take() else {
+                    return;
+                };
+                if proceed {
+                    t.state.let_pass.borrow_mut().insert(host);
+                    // The button of Servo's own page (badcert.html).
+                    t.webview
+                        .evaluate_javascript("document.getElementById('allow').click()", |_| {});
+                } else if t.webview.can_go_back() {
+                    t.webview.go_back(1);
+                }
+            }
             // Those the engine does not do yet: varco-api names them.
             _ => {}
         }
+    }
+
+    fn answered(&self, tab: TabId, id: AskId) -> Option<Ask> {
+        self.tabs.get(&tab)?.state.asks.borrow_mut().remove(&id)
     }
 
     fn open(&mut self, tab: TabId, url: &str, width: u32, height: u32, scale: f32) {
@@ -789,6 +936,12 @@ impl Engine {
         let state = Rc::new(TabState {
             id: tab,
             out: self.out.clone(),
+            asks: RefCell::default(),
+            around: Cell::new((0, 0)),
+            command_key: Cell::new(false),
+            behind: Cell::new(false),
+            let_pass: RefCell::default(),
+            certificate: RefCell::new(None),
             dirty: Cell::new(false),
             hidden: Cell::new(false),
             in_flight: Cell::new(false),
@@ -889,7 +1042,12 @@ fn read_page(ctx: &OffscreenRenderingContext, buffer: &mut (u32, usize)) -> Opti
         let (width, height) = (block.width() as usize, block.height() as usize);
         let bytes = width * height * 4;
         if buffer.1 < bytes {
-            gl.buffer_data_untyped(PIXEL_PACK_BUFFER, bytes as isize, std::ptr::null(), STREAM_READ);
+            gl.buffer_data_untyped(
+                PIXEL_PACK_BUFFER,
+                bytes as isize,
+                std::ptr::null(),
+                STREAM_READ,
+            );
             buffer.1 = bytes;
         }
         // GL counts the rows from the bottom.
@@ -897,7 +1055,14 @@ fn read_page(ctx: &OffscreenRenderingContext, buffer: &mut (u32, usize)) -> Opti
         let read = |format| {
             // SAFETY: a buffer with room for these pixels is bound.
             unsafe {
-                gl.read_pixels_into_pbo(block.min.x, bottom, width as i32, height as i32, format, UNSIGNED_BYTE);
+                gl.read_pixels_into_pbo(
+                    block.min.x,
+                    bottom,
+                    width as i32,
+                    height as i32,
+                    format,
+                    UNSIGNED_BYTE,
+                );
             }
             gl.get_error() == 0
         };
@@ -914,7 +1079,10 @@ fn read_page(ctx: &OffscreenRenderingContext, buffer: &mut (u32, usize)) -> Opti
         let pixels = unsafe { std::slice::from_raw_parts(mapped.cast::<u8>(), bytes) };
         for y in (0..height).step_by(TILE as usize) {
             for x in (0..width).step_by(TILE as usize) {
-                let (w, h) = ((width - x).min(TILE as usize), (height - y).min(TILE as usize));
+                let (w, h) = (
+                    (width - x).min(TILE as usize),
+                    (height - y).min(TILE as usize),
+                );
                 let mut bgra = Vec::with_capacity(w * h * 4);
                 for row in y..y + h {
                     let at = ((height - 1 - row) * width + x) * 4;
@@ -947,7 +1115,8 @@ fn blocks(changed: &[DeviceIntRect], width: u32, height: u32) -> Vec<DeviceIntRe
     let mut touched = BTreeSet::new();
     for rect in changed.iter().filter_map(|rect| rect.intersection(&page)) {
         for row in rect.min.y / tile..=(rect.max.y - 1) / tile {
-            touched.extend((rect.min.x / tile..=(rect.max.x - 1) / tile).map(|column| (row, column)));
+            touched
+                .extend((rect.min.x / tile..=(rect.max.x - 1) / tile).map(|column| (row, column)));
         }
     }
     // In tiles, until the end: the runs of each row, joined to the same run of the row above.
@@ -955,17 +1124,26 @@ fn blocks(changed: &[DeviceIntRect], width: u32, height: u32) -> Vec<DeviceIntRe
     for (row, column) in touched {
         match blocks.last_mut() {
             Some(run) if run.max.y == row + 1 && run.max.x == column => run.max.x += 1,
-            _ => blocks.push(DeviceIntRect::new(Point2D::new(column, row), Point2D::new(column + 1, row + 1))),
+            _ => blocks.push(DeviceIntRect::new(
+                Point2D::new(column, row),
+                Point2D::new(column + 1, row + 1),
+            )),
         }
     }
     let mut joined: Vec<DeviceIntRect> = Vec::new();
     for run in blocks {
-        match joined.iter_mut().find(|b| b.max.y == run.min.y && (b.min.x, b.max.x) == (run.min.x, run.max.x)) {
+        match joined
+            .iter_mut()
+            .find(|b| b.max.y == run.min.y && (b.min.x, b.max.x) == (run.min.x, run.max.x))
+        {
             Some(above) => above.max.y = run.max.y,
             None => joined.push(run),
         }
     }
-    joined.iter().filter_map(|block| (*block * tile).intersection(&page)).collect()
+    joined
+        .iter()
+        .filter_map(|block| (*block * tile).intersection(&page))
+        .collect()
 }
 
 /// servoshell's `--enable-experimental-web-platform-features`, less the
@@ -1044,7 +1222,9 @@ fn js_json(value: &JSValue) -> serde_json::Value {
         | JSValue::Frame(s)
         | JSValue::Window(s) => Value::String(s.clone()),
         JSValue::Array(items) => Value::Array(items.iter().map(js_json).collect()),
-        JSValue::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), js_json(v))).collect()),
+        JSValue::Object(map) => {
+            Value::Object(map.iter().map(|(k, v)| (k.clone(), js_json(v))).collect())
+        }
     }
 }
 
@@ -1060,7 +1240,54 @@ fn servo_button(button: MouseButton) -> servo::MouseButton {
 
 struct TabDelegate(Rc<TabState>);
 
+/// What is selected, in a field too, but not a password.
+const SELECTION: &str = "(() => { const a = document.activeElement; \
+    return a && typeof a.selectionStart == 'number' && a.type != 'password' \
+        ? a.value.slice(a.selectionStart, a.selectionEnd) : a && a.type == 'password' ? '' : String(getSelection()) })()";
+
+/// Who asks, for a dialog to say.
+fn origin(webview: &WebView) -> String {
+    webview
+        .url()
+        .map_or_else(String::new, |url| match url.host_str() {
+            Some(_) => format!("{}://{}", url.scheme(), host_and_port(&url)),
+            None => format!("{}:", url.scheme()),
+        })
+}
+
+fn host_and_port(url: &url::Url) -> String {
+    let host = url.host_str().unwrap_or_default();
+    url.port()
+        .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"))
+}
+
+fn to_rgba(data: &[u8], format: PixelFormat) -> Vec<u8> {
+    match format {
+        PixelFormat::K8 => data.iter().flat_map(|&k| [k, k, k, 255]).collect(),
+        PixelFormat::KA8 => data
+            .chunks_exact(2)
+            .flat_map(|p| [p[0], p[0], p[0], p[1]])
+            .collect(),
+        PixelFormat::RGB8 => data
+            .chunks_exact(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
+        PixelFormat::RGBA8 => data.to_vec(),
+        PixelFormat::BGRA8 => data
+            .chunks_exact(4)
+            .flat_map(|p| [p[2], p[1], p[0], p[3]])
+            .collect(),
+    }
+}
+
 impl TabDelegate {
+    /// Keeps what the page asks until the app answers with this number.
+    fn ask(&self, ask: Ask) -> AskId {
+        let id = next_ask();
+        self.0.asks.borrow_mut().insert(id, ask);
+        id
+    }
+
     fn send(&self, event: Event) {
         (self.0.out)(Incoming::Event(event));
     }
@@ -1079,9 +1306,15 @@ impl servo::WebViewDelegate for TabDelegate {
 
     fn notify_url_changed(&self, _webview: WebView, url: url::Url) {
         diagnostic(Step::UrlChanged, self.0.id);
+        let host = url.host_str().unwrap_or_default();
+        let secure = url.scheme() == "https" && !self.0.let_pass.borrow().contains(host);
         self.send(Event::Url {
             tab: self.0.id,
             url: url.to_string(),
+        });
+        self.send(Event::Security {
+            tab: self.0.id,
+            secure,
         });
     }
 
@@ -1107,7 +1340,27 @@ impl servo::WebViewDelegate for TabDelegate {
         });
     }
 
-    fn notify_load_status_changed(&self, _webview: WebView, status: LoadStatus) {
+    fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
+        if status == LoadStatus::Started {
+            self.0.certificate.take();
+        } else if let Some(failure) = script::take_failure(webview.id()) {
+            let (tab, url, reason) = (self.0.id, failure.url, failure.reason);
+            self.send(Event::Security { tab, secure: false });
+            self.send(if failure.certificate {
+                let host = parse_url(&url)
+                    .and_then(|url| Some(url.host_str()?.to_owned()))
+                    .unwrap_or_default();
+                *self.0.certificate.borrow_mut() = Some(host.clone());
+                Event::Certificate {
+                    tab,
+                    url,
+                    host,
+                    reason,
+                }
+            } else {
+                Event::Failed { tab, url, reason }
+            });
+        }
         let (state, step) = match status {
             LoadStatus::Started => {
                 self.0.first_paint.set(true);
@@ -1127,6 +1380,9 @@ impl servo::WebViewDelegate for TabDelegate {
     }
 
     fn notify_history_changed(&self, _webview: WebView, entries: Vec<url::Url>, current: usize) {
+        self.0
+            .around
+            .set((current, entries.len().saturating_sub(current + 1)));
         self.send(Event::History {
             tab: self.0.id,
             back: current > 0,
@@ -1160,6 +1416,74 @@ impl servo::WebViewDelegate for TabDelegate {
         })
     }
 
+    fn notify_favicon_changed(&self, webview: WebView) {
+        let (mut width, mut height, mut rgba) = (0, 0, Vec::new());
+        if let Some(icon) = webview.favicon() {
+            (width, height) = (icon.width, icon.height);
+            rgba = to_rgba(icon.data(), icon.format);
+            rgba.truncate(width as usize * height as usize * 4);
+        }
+        self.send(Event::Icon {
+            tab: self.0.id,
+            width,
+            height,
+            rgba,
+        });
+    }
+
+    fn notify_status_text_changed(&self, _webview: WebView, status: Option<String>) {
+        self.send(Event::Hover {
+            tab: self.0.id,
+            url: status,
+        });
+    }
+
+    fn notify_fullscreen_state_changed(&self, _webview: WebView, on: bool) {
+        self.send(Event::Fullscreen { tab: self.0.id, on });
+    }
+
+    /// The page has something not saved (`beforeunload`): whether to leave it.
+    fn request_unload(&self, webview: WebView, asked: AllowOrDenyRequest) {
+        let id = self.ask(Ask::Leave(asked));
+        self.send(Event::Dialog {
+            tab: self.0.id,
+            id,
+            kind: DialogKind::Leave,
+            message: String::new(),
+            origin: origin(&webview),
+        });
+    }
+
+    fn request_permission(&self, webview: WebView, asked: PermissionRequest) {
+        let kind = match asked.feature() {
+            PermissionFeature::Camera => PermissionKind::Camera,
+            PermissionFeature::Microphone => PermissionKind::Microphone,
+            PermissionFeature::Geolocation => PermissionKind::Location,
+            PermissionFeature::Notifications => PermissionKind::Notifications,
+            // Not there to give: dropped, it is refused.
+            _ => return,
+        };
+        let id = self.ask(Ask::Permission(asked));
+        self.send(Event::Permission {
+            tab: self.0.id,
+            id,
+            origin: origin(&webview),
+            kind,
+        });
+    }
+
+    fn request_authentication(&self, _webview: WebView, asked: AuthenticationRequest) {
+        let (host, proxy) = (host_and_port(asked.url()), asked.for_proxy());
+        let id = self.ask(Ask::SignIn(asked));
+        self.send(Event::SignIn {
+            tab: self.0.id,
+            id,
+            host,
+            realm: String::new(),
+            proxy,
+        });
+    }
+
     fn notify_crashed(&self, _webview: WebView, reason: String, _backtrace: Option<String>) {
         diagnostic(Step::PageCrashed, self.0.id);
         tracing::warn!(target: "browser", tab = self.0.id, "page crashed: {reason}");
@@ -1179,6 +1503,7 @@ impl servo::WebViewDelegate for TabDelegate {
             .builder(ctx)
             .delegate(Rc::new(PopupDelegate {
                 tab: self.0.id,
+                background: self.0.behind.get(),
                 out: self.0.out.clone(),
                 popups: self.0.popups.clone(),
             }))
@@ -1186,7 +1511,55 @@ impl servo::WebViewDelegate for TabDelegate {
         self.0.popups.borrow_mut().push(popup);
     }
 
-    fn show_embedder_control(&self, _webview: WebView, control: EmbedderControl) {
+    fn show_embedder_control(&self, webview: WebView, control: EmbedderControl) {
+        let control_id = control.id();
+        if let EmbedderControl::SimpleDialog(dialog) = control {
+            let kind = match &dialog {
+                SimpleDialog::Alert(_) => DialogKind::Alert,
+                SimpleDialog::Confirm(_) => DialogKind::Confirm,
+                SimpleDialog::Prompt(prompt) => {
+                    DialogKind::Prompt(prompt.current_value().to_owned())
+                }
+            };
+            let message = dialog.message().to_owned();
+            let id = self.ask(Ask::Dialog(control_id, dialog));
+            self.send(Event::Dialog {
+                tab: self.0.id,
+                id,
+                kind,
+                message,
+                origin: origin(&webview),
+            });
+            return;
+        }
+        // The app's own menu, whose entries are commands of its: Servo's is let go.
+        if let EmbedderControl::ContextMenu(menu) = control {
+            let at = menu.position();
+            let about = menu.element_info();
+            let (tab, x, y) = (self.0.id, at.min.x, at.min.y);
+            let link = about.link_url.as_ref().map(ToString::to_string);
+            let image = about.image_url.as_ref().map(ToString::to_string);
+            let editable = about
+                .flags
+                .contains(ContextMenuElementInformationFlags::EditableText);
+            let out = self.0.out.clone();
+            webview.evaluate_javascript(SELECTION, move |text| {
+                let selection = match text {
+                    Ok(JSValue::String(text)) => text,
+                    _ => String::new(),
+                };
+                out(Incoming::Event(Event::Menu {
+                    tab,
+                    x,
+                    y,
+                    link,
+                    image,
+                    selection,
+                    editable,
+                }));
+            });
+            return;
+        }
         // The vendored script asks for a calendar as for a keyboard of dates, whose text is
         // the value, the least and the most it can be, a line each (its date_picker.rs).
         if let EmbedderControl::InputMethod(asked) = &control
@@ -1220,7 +1593,9 @@ impl servo::WebViewDelegate for TabDelegate {
         }
         if let EmbedderControl::ColorPicker(picker) = control {
             let at = picker.position();
-            let value = picker.current_color().map_or([0; 3], |c| [c.red, c.green, c.blue]);
+            let value = picker
+                .current_color()
+                .map_or([0; 3], |c| [c.red, c.green, c.blue]);
             *self.0.color.borrow_mut() = Some(picker);
             self.send(Event::Color {
                 tab: self.0.id,
@@ -1231,8 +1606,7 @@ impl servo::WebViewDelegate for TabDelegate {
             });
             return;
         }
-        // Other controls (dialogs, context menus) are dismissed when dropped
-        // here.
+        // Other controls are dismissed when dropped here.
         if let EmbedderControl::InputMethod(field) = &control {
             let at = field.position();
             self.0.field.set(Some(field.id()));
@@ -1279,10 +1653,17 @@ impl servo::WebViewDelegate for TabDelegate {
     }
 
     fn hide_embedder_control(&self, _webview: WebView, id: EmbedderControlId) {
+        self.0
+            .asks
+            .borrow_mut()
+            .retain(|_, ask| !matches!(ask, Ask::Dialog(control, _) if *control == id));
         if self.0.field.get() == Some(id) {
             self.0.field.set(None);
             self.0.composing.take();
-            self.send(Event::Editing { tab: self.0.id, field: None });
+            self.send(Event::Editing {
+                tab: self.0.id,
+                field: None,
+            });
         }
         let mut select = self.0.select.borrow_mut();
         if select.as_ref().is_some_and(|s| s.id() == id) {
@@ -1308,6 +1689,7 @@ impl servo::WebViewDelegate for TabDelegate {
 /// A popup's stand-in: forwards the first real URL and closes.
 struct PopupDelegate {
     tab: TabId,
+    background: bool,
     out: Out,
     popups: Rc<RefCell<Vec<WebView>>>,
 }
@@ -1322,7 +1704,7 @@ impl servo::WebViewDelegate for PopupDelegate {
             tab: self.tab,
             url: url.to_string(),
             sandbox: script::popup_sandbox(webview.id()),
-            background: false,
+            background: self.background,
         }));
         self.popups.borrow_mut().retain(|w| w.id() != webview.id());
     }
@@ -1377,9 +1759,15 @@ mod tests {
         let rect = |x0, y0, x1, y1| DeviceIntRect::new(Point2D::new(x0, y0), Point2D::new(x1, y1));
         assert_eq!(blocks(&[], 800, 600), []);
         // The whole page, as large as it is.
-        assert_eq!(blocks(&[rect(0, 0, 800, 600)], 800, 600), [rect(0, 0, 800, 600)]);
+        assert_eq!(
+            blocks(&[rect(0, 0, 800, 600)], 800, 600),
+            [rect(0, 0, 800, 600)]
+        );
         // A caret, and one that is out of the page.
-        assert_eq!(blocks(&[rect(300, 10, 301, 30), rect(900, 0, 950, 9)], 800, 600), [rect(256, 0, 512, 256)]);
+        assert_eq!(
+            blocks(&[rect(300, 10, 301, 30), rect(900, 0, 950, 9)], 800, 600),
+            [rect(256, 0, 512, 256)]
+        );
         // Two far corners: not what is between them.
         assert_eq!(
             blocks(&[rect(0, 0, 10, 10), rect(790, 590, 800, 600)], 800, 600),

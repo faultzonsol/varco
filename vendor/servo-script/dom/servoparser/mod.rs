@@ -1564,6 +1564,26 @@ impl ParserContext {
         // navigationParams's navigable, navigationParams's id, navigationParams's navigation timing type,
         // and navigationParams's user involvement.
         if let Some(error) = error {
+            // local patch: the app hears of it too (automation.rs).
+            let window = document.window();
+            if window.is_top_level() && !matches!(error, NetworkError::LoadCancelled) {
+                crate::automation::set_failure(
+                    window.webview_id(),
+                    crate::automation::Failure {
+                        url: document.url().as_str().to_owned(),
+                        reason: match &error {
+                            NetworkError::SslValidation(reason, _) |
+                            NetworkError::BlobURLStoreError(reason) |
+                            NetworkError::WebsocketConnectionFailure(reason) |
+                            NetworkError::HttpError(reason) |
+                            NetworkError::ResourceLoadError(reason) |
+                            NetworkError::MimeType(reason) => reason.clone(),
+                            error => format!("{error:?}"),
+                        },
+                        certificate: matches!(error, NetworkError::SslValidation(..)),
+                    },
+                );
+            }
             let page = match error {
                 NetworkError::SslValidation(reason, bytes) => {
                     let bytes_resource = resources::read_bytes(Resource::BadCertHTML);
