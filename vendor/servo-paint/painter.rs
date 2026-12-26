@@ -1461,6 +1461,28 @@ impl Painter {
         Ok(())
     }
 
+    /// local patch: gives back the graphics memory that WebRender keeps for pages that nobody sees:
+    /// its textures, tiles and render targets, all made again when one is shown.
+    pub(crate) fn free_hidden_memory(&mut self) {
+        if self.webview_renderers.values().any(|renderer| !renderer.hidden()) ||
+            self.rendering_context.make_current().is_err()
+        {
+            return;
+        }
+        self.webrender_api.notify_memory_pressure();
+        // It answers in order: after this one it has let go of all of it.
+        let _ = self
+            .webrender_api
+            .request_hit_tester(self.webrender_document)
+            .resolve();
+        self.rendering_context.prepare_for_rendering();
+        if let Some(renderer) = self.webrender_renderer.as_mut() {
+            renderer.update();
+        }
+        // No other frame until one is painted: a hidden page would only fill it again.
+        self.set_needs_repaint(RepaintReason::NewWebRenderFrame);
+    }
+
     pub(crate) fn set_hidpi_scale_factor(
         &mut self,
         webview_id: WebViewId,

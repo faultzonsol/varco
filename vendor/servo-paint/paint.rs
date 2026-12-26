@@ -716,6 +716,11 @@ impl Paint {
             .set_webview_hidden(webview_id, true)
     }
 
+    /// See [`Painter::free_hidden_memory`] (local patch).
+    pub fn free_hidden_memory(&self, webview_id: WebViewId) {
+        self.painter_mut(webview_id.into()).free_hidden_memory();
+    }
+
     pub fn set_hidpi_scale_factor(
         &self,
         webview_id: WebViewId,

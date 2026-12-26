@@ -15,7 +15,7 @@ use std::str::FromStr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use net::downloads;
 use net::resource_thread::certificate_overrides;
@@ -51,6 +51,8 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 /// How long dropping the engine waits for Servo to shut down. An app that ends before it has can
 /// crash on its way out: JavaScript's threads still run while what they use is taken down.
 const SHUTDOWN_WITHIN: Duration = Duration::from_secs(10);
+/// How long a hidden tab keeps its graphics memory.
+const FREED_AFTER: Duration = Duration::from_secs(5);
 
 /// What wakes the event loop.
 enum Wake {
@@ -280,9 +282,13 @@ impl ApplicationHandler<Wake> for App {
         engine.pump();
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if let App::Running(engine) = self {
             engine.pump();
+            event_loop.set_control_flow(match engine.free_hidden() {
+                Some(next) => ControlFlow::WaitUntil(next),
+                None => ControlFlow::Wait,
+            });
         }
     }
 
@@ -351,6 +357,8 @@ struct TabState {
     dirty: Cell<bool>,
     /// The app shows another tab: Servo draws this one all white.
     hidden: Cell<bool>,
+    /// Hidden since then, with its graphics memory still taken ([`Engine::free_hidden`]).
+    hidden_since: Cell<Option<Instant>>,
     /// A frame is with the app, not yet shown.
     in_flight: Cell<bool>,
     // One breadcrumb per load, not on every animation frame.
@@ -665,13 +673,22 @@ impl Engine {
                 .clear_public(cookies, storage, cache),
             Command::Show { tab, shown } => {
                 if let Some(t) = self.tabs.get(&tab) {
-                    t.state.hidden.set(!shown);
+                    let was_hidden = t.state.hidden.replace(!shown);
                     if shown {
+                        t.state.hidden_since.set(None);
                         t.webview.show();
+                        if was_hidden {
+                            // The white it has from when it was hidden is not for the app: the
+                            // frame that shows the page comes after it.
+                            t.webview.paint();
+                        }
                         // What it painted last was for a size or a moment gone by.
-                        t.state.dirty.set(true);
+                        t.state.dirty.set(!was_hidden);
                     } else {
                         t.webview.hide();
+                        if !was_hidden {
+                            t.state.hidden_since.set(Some(Instant::now()));
+                        }
                     }
                 }
             }
@@ -1165,6 +1182,7 @@ impl Engine {
             certificate: RefCell::new(None),
             dirty: Cell::new(false),
             hidden: Cell::new(false),
+            hidden_since: Cell::new(None),
             in_flight: Cell::new(false),
             no_player: Cell::new(false),
             first_paint: Cell::new(true),
@@ -1207,6 +1225,25 @@ impl Engine {
             },
         );
         diagnostic(Step::TabOpened, tab);
+    }
+
+    /// The tabs hidden for a while give back their graphics memory, 100 to 300 MB each: not at
+    /// once, for who goes back and forth between two. When the next one will.
+    fn free_hidden(&self) -> Option<Instant> {
+        let now = Instant::now();
+        let mut next = None;
+        for tab in self.tabs.values() {
+            let Some(at) = tab.state.hidden_since.get().map(|since| since + FREED_AFTER) else {
+                continue;
+            };
+            if at <= now {
+                tab.state.hidden_since.set(None);
+                tab.webview.free_hidden_memory();
+            } else {
+                next = Some(next.map_or(at, |next: Instant| next.min(at)));
+            }
+        }
+        next
     }
 
     /// Let Servo work, then send every tab's new frame the app is ready for.

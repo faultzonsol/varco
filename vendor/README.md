@@ -133,6 +133,7 @@ What each one changes:
 - servo-paint and servo-paint-api 0.9.0 with the message that says what moved in a page, and where it is until the next display list.
 - One frame asked from WebRender at a time: those it made while one was being drawn were all drawn too, and the wheel waited for them (painter.rs).
 - Only what changed is painted, over the last picture, and the app reads only that (painter.rs, rendering_context.rs).
+- A hidden page gives back its graphics memory, 100 to 300 MB, when the app asks: `free_hidden_memory()` (painter.rs, paint.rs; webview.rs in servo).
 
 ## servo-paint-api 0.9.0
 
@@ -241,6 +242,7 @@ What each one changes:
 - PerformanceServerTiming, the rest of PerformanceResourceTiming and PerformanceEventTiming, getTotalLength, getPointAtLength and getRotationOfChar; toJSON() without what a preference hides (codegen.py).
 - IDBIndex's get, getKey, getAll, getAllKeys and count, and what IDBRequest.source is.
 - The media backend can ask whose page a player is for (automation.rs), so that a tab can be muted.
+- A page that says why another did not come, or that it is a file, is told to the app as a page that loads (dom/servoparser/mod.rs).
 - `<a download>` (dom/html/links/relations.rs): a file, by servo-net's downloads.
 - A page that could not be loaded is told to the app too (dom/servoparser/mod.rs, automation.rs), with why, in a sentence for the person, and, if that was what is wrong, its certificate; so is a file that the engine can't show.
 - A page of a site does not go to a file of this computer, nor open a window with one (navigation.rs, document_event_handler.rs).

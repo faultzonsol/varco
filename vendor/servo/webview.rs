@@ -524,6 +524,12 @@ impl WebView {
             .expect("BUG: invalid WebView instance");
     }
 
+    /// Gives back the graphics memory of a hidden [`WebView`], which takes it again when it is
+    /// shown (local patch).
+    pub fn free_hidden_memory(&self) {
+        self.servo().paint().free_hidden_memory(self.id());
+    }
+
     /// Notify this [`WebView`] of a change to the system theme (e.g. light or dark mode).
     pub fn notify_theme_change(&self, theme: Theme) {
         self.servo()

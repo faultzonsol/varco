@@ -677,6 +677,10 @@ impl Engine {
         let served = serve(dir.to_owned());
         for (page, tab) in pages.iter().zip(100..) {
             let name = page["name"].as_str().unwrap();
+            // Its answer has the height of lines in pixels, which Firefox rounds in another way elsewhere.
+            if page["linux"] == true && !cfg!(target_os = "linux") {
+                continue;
+            }
             let file = dir.join(format!("{tab}.html"));
             let html = page["html"].as_str().unwrap();
             let style = "*{margin:0}body{font:16px/20px sans-serif}";
@@ -825,6 +829,36 @@ impl Engine {
             _ => None,
         });
         self.browser.send(Command::Close { tab });
+    }
+
+    /// A tab shown again, after a moment and after its graphics memory was given back, shows the page
+    /// as it is now, and nothing white before it.
+    fn hidden_for_a_while(&self, tab: TabId, dir: &std::path::Path) {
+        let page = dir.join("hidden.html");
+        std::fs::write(&page, "<!doctype html><body style='margin: 0; height: 100vh; background: #d2b48c'>A tab").unwrap();
+        self.open(tab, &address(&page));
+        self.shows(tab, &json!([[400, 300, "d2b48c"]])).unwrap();
+        for (hidden, color) in [(1, "228b22"), (7, "4169e1")] {
+            self.browser.send(Command::Show { tab, shown: false });
+            std::thread::sleep(Duration::from_secs(hidden));
+            self.eval(tab, &format!("document.body.style.background = '#{color}'; ''"));
+            self.browser.send(Command::Show { tab, shown: true });
+            let end = Instant::now() + Duration::from_secs(10);
+            loop {
+                let left = end.checked_duration_since(Instant::now()).expect("the page is shown again");
+                let Ok(Incoming::Frame(frame)) = self.rx.recv_timeout(left) else {
+                    continue;
+                };
+                self.shown(&frame);
+                let picture = &self.pictures.borrow()[&tab];
+                let at = (300 * picture.width as usize + 400) * 4;
+                let [b, g, r] = picture.bgra[at..at + 3] else { unreachable!() };
+                assert_ne!((r, g, b), (255, 255, 255), "white after {hidden} s");
+                if format!("{r:02x}{g:02x}{b:02x}") == color {
+                    break;
+                }
+            }
+        }
     }
 
     /// A page left with one frame loaded and one half way: after Back the first is
@@ -1904,6 +1938,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     part("asked_together", &|| engine.asked_together(7));
     part("left_early", &|| engine.left_early(4));
     part("makes_documents", &|| engine.makes_documents(4));
+    part("hidden_for_a_while", &|| engine.hidden_for_a_while(70, dir.path()));
     part("left_half_way", &|| engine.left_half_way(6));
     part("ended_videos", &|| engine.ended_videos(5, dir.path()));
     part("fields_the_app_fills", &|| engine.fields_the_app_fills(8, dir.path()));
