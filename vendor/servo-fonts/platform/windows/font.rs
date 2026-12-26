@@ -239,7 +239,11 @@ impl PlatformFontMethods for PlatformFont {
         // Values may be negative, so we convert to signed integers, see
         // <https://learn.microsoft.com/en-us/windows/win32/api/dwrite/ns-dwrite-dwrite_font_metrics>
         let leading = i32::from(dm.lineGap);
-        let line_height = i32::from(dm.ascent) + i32::from(dm.descent) + leading;
+        // local patch: in whole pixels, as Firefox has them here (gfxDWriteFonts.cpp): in fractions
+        // a line of `line-height: normal` was up to 2px short.
+        let whole = |du: i32| (du as f32 * self.scaled_du_to_px).round();
+        let (ascent, descent) = (whole(dm.ascent.into()), whole(dm.descent.into()));
+        let line_height = ascent + descent + (leading as f32 * self.scaled_du_to_px).ceil();
 
         let zero_horizontal_advance = self
             .glyph_index('0')
@@ -269,11 +273,11 @@ impl PlatformFontMethods for PlatformFont {
             leading: au_from_du_s(leading),
             x_height: au_from_du_s(dm.xHeight as i32),
             em_size: au_from_em(self.em_size as f64),
-            ascent: au_from_du_s(dm.ascent as i32),
-            descent: au_from_du_s(dm.descent as i32),
+            ascent: Au::from_f32_px(ascent),
+            descent: Au::from_f32_px(descent),
             max_advance,
             average_advance,
-            line_gap: au_from_du_s(line_height),
+            line_gap: Au::from_f32_px(line_height),
             zero_horizontal_advance,
             ic_horizontal_advance,
             space_advance,
