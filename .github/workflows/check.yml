@@ -68,7 +68,7 @@ jobs:
             echo "::error::${text//$'\n'/'%0A'}"
           }
           # First what the compiler or a tool calls an error, then how it ended.
-          grep -n -i -A12 '^error\|: error\|: fatal\|panicked at' log | cut -c1-400 | head -c 12000 | say
+          grep -n -i -A12 '^error\|: error\|: fatal\|panicked at' log | cut -c1-400 | head -c 12000 | say || true
           grep -v '^ *Compiling\|^ *Downloaded\| = None$\|PATH = \|rerun-if' log | cut -c1-400 | tail -n 60 | tail -c 8000 | say
 
   windows:
@@ -92,6 +92,32 @@ jobs:
           cargo test --locked -p varco-api -p media-source -p varco-engine --no-run 2>&1 | tee log
       - name: tests
         run: cargo test --locked -p varco-api -p media-source -p varco-engine 2>&1 | tee log
+      # The machines have no graphics card: Mesa draws, beside the program. And the fonts and the FFmpeg of
+      # the Linux machines.
+      - name: what the page tests need
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          function Get-Checked($url, $sha, $to) {
+            Invoke-WebRequest $url -OutFile $to
+            if ((Get-FileHash $to -Algorithm SHA256).Hash -ne $sha) { throw "$url is not what it was" }
+          }
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/get" | Set-Location
+          Get-Checked https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z 13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c mesa.7z
+          7z e mesa.7z x64/opengl32.dll x64/libgallium_wgl.dll "-o$env:GITHUB_WORKSPACE/target/debug/deps" -y | Out-Null
+          Get-Checked https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2 fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7 dejavu.tar.bz2
+          Get-Checked https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz 7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0 liberation.tar.gz
+          tar -xf dejavu.tar.bz2
+          tar -xf liberation.tar.gz
+          Get-ChildItem -Recurse -Filter *.ttf | ForEach-Object {
+            Copy-Item $_.FullName "$env:WINDIR/Fonts"
+            New-ItemProperty "HKLM:/SOFTWARE/Microsoft/Windows NT/CurrentVersion/Fonts" "$($_.BaseName) (TrueType)" -Value $_.Name -Force | Out-Null
+          }
+          choco install ffmpeg -y --no-progress | Select-Object -Last 3
+      - name: page tests
+        env:
+          GALLIUM_DRIVER: llvmpipe
+        run: cargo test --locked -p varco-engine --test local_page -- --ignored 2>&1 | tee log
       - name: what went wrong
         if: failure()
         run: *wrong
