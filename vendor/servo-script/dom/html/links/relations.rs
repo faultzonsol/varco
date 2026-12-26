@@ -448,7 +448,7 @@ pub(crate) fn download_hyperlink(
         .download(Download::Wanted(name.unwrap_or_default()));
     // What comes is the download's (net's downloads.rs): nothing is for the page.
     fetch_async(
-        global.core_resource_thread(),
+        &global.core_resource_thread(),
         request,
         None,
         Box::new(|_| {}),
