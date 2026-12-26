@@ -3,7 +3,7 @@
 
     packaging/licenses.py <target triple> > LICENSES.txt
 
-Reads what Cargo has already downloaded: no network.
+Cargo downloads what it has not yet: also packages that only tests use.
 """
 
 import json
@@ -14,7 +14,7 @@ import sys
 NAMES = ("license", "licence", "copying", "notice", "unlicense", "copyright")
 
 target = sys.argv[1]
-run = ["cargo", "metadata", "--format-version", "1", "--locked", "--offline", "--filter-platform", target]
+run = ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target]
 data = json.loads(subprocess.run(run, check=True, stdout=subprocess.PIPE).stdout)
 packages = {package["id"]: package for package in data["packages"]}
 nodes = {node["id"]: node for node in data["resolve"]["nodes"]}
