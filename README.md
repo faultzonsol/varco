@@ -25,6 +25,35 @@ cargo run --release -p varco-engine --example probe -- https://servo.org
 
 Servo is large: have 8 GB of memory. Videos and sounds in pages play through the `ffmpeg` program, when the app names one.
 
+## Use it in your app
+
+```toml
+[dependencies]
+varco-engine = { git = "https://github.com/faultzonsol/varco" }
+```
+
+```rust
+use varco_engine::{Browser, Command, Event, Incoming, Picture};
+
+let (tx, incoming) = std::sync::mpsc::channel();
+let browser = Browser::start(None, None, move |what| drop(tx.send(what)))?;
+browser.send(Command::Open { tab: 1, url: "https://servo.org".into(), width: 1200, height: 800, scale: 1.0, private: false });
+let mut page = Picture::default();
+for what in incoming {
+    match what {
+        Incoming::Frame(frame) => {
+            page.update(&frame); // BGRA pixels, to draw where you like.
+            browser.send(Command::FrameShown { tab: 1 });
+        }
+        Incoming::Event(Event::Title { title, .. }) => println!("{title:?}"),
+        _ => {}
+    }
+}
+```
+
+No `[patch]` is needed. Two things to know: Servo sets the program's global allocator, so an app can't set another, and
+on Linux the engine uses the system's FreeType.
+
 ## Test
 
 The page tests open small pages in the engine and compare them with what Firefox does. They need a display and OpenGL,
