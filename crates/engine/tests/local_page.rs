@@ -1893,4 +1893,8 @@ fn clicks_in_an_iframe_and_webdriver() {
     part("fields_the_app_fills", &|| engine.fields_the_app_fills(8, dir.path()));
     part("small_pages", &|| engine.small_pages(dir.path()));
     assert!(failed.is_empty(), "failed: {failed:?}");
+    // It stops by itself, all of it: an app that ended before would crash on its way out.
+    let begun = Instant::now();
+    drop(engine);
+    assert!(begun.elapsed() < Duration::from_secs(9), "the engine does not stop");
 }

@@ -48,8 +48,9 @@ use crate::{
 /// Servo (and winit's event loop) start once per process.
 static STARTED: AtomicBool = AtomicBool::new(false);
 
-/// How long dropping the engine waits for Servo to shut down.
-const SHUTDOWN_WITHIN: Duration = Duration::from_secs(3);
+/// How long dropping the engine waits for Servo to shut down. An app that ends before it has can
+/// crash on its way out: JavaScript's threads still run while what they use is taken down.
+const SHUTDOWN_WITHIN: Duration = Duration::from_secs(10);
 
 /// What wakes the event loop.
 enum Wake {
@@ -131,7 +132,9 @@ impl Drop for Handle {
     fn drop(&mut self) {
         if self.proxy.send_event(Wake::Gone).is_ok() {
             let done = self.done.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = done.recv_timeout(SHUTDOWN_WITHIN);
+            if done.recv_timeout(SHUTDOWN_WITHIN).is_err() {
+                tracing::warn!(target: "browser", "the engine did not stop in time");
+            }
         }
     }
 }
