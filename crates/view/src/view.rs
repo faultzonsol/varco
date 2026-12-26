@@ -77,6 +77,8 @@ pub struct PageView {
     target: String,
     url: String,
     title: Option<String>,
+    /// Whether the title came after the last load began.
+    titled: bool,
     icon: Option<Arc<RenderImage>>,
     hover: Option<String>,
     secure: bool,
@@ -193,6 +195,7 @@ impl PageView {
             target: url.clone(),
             url,
             title: None,
+            titled: false,
             icon: None,
             hover: None,
             secure: false,
@@ -606,6 +609,9 @@ impl PageView {
             Event::Url { url, .. } => {
                 if site(&url) != site(&self.arrived) {
                     self.icon = None;
+                    if !self.titled {
+                        self.title = None;
+                    }
                     if self.frame.is_some() {
                         self.uncover_soon(cx);
                     }
@@ -615,6 +621,7 @@ impl PageView {
                 self.hover = None;
                 // A page that was there comes back as it was, and says nothing of a load.
                 if std::mem::take(&mut self.moving) {
+                    self.loading = false;
                     if matches!(self.failure, Some(Failure::Load { .. } | Failure::Certificate { .. })) {
                         self.failure = None;
                     }
@@ -627,6 +634,7 @@ impl PageView {
             }
             Event::Title { title, .. } => {
                 self.title = title;
+                self.titled = true;
                 self.changed(cx);
             }
             Event::Icon { width, height, rgba, .. } => {
@@ -640,6 +648,7 @@ impl PageView {
                     self.moving = false;
                     // The next page says its own.
                     self.icon = None;
+                    self.titled = false;
                     self.close_menus();
                     self.drop_asks(window, cx);
                 }
