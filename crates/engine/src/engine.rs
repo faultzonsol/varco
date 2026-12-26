@@ -1328,8 +1328,18 @@ fn blocks(changed: &[DeviceIntRect], width: u32, height: u32) -> Vec<DeviceIntRe
 /// ones a browser inside an app has no use for (notifications, protocol handlers,
 /// WebGPU). Without IntersectionObserver most React / Vite / Next sites
 /// throw on load.
+/// Servo's name for itself, "Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Servo/0.9.0 Firefox/153.0", with ours in
+/// place of Firefox's: "Mozilla/5.0 (X11; Linux x86_64) Servo/0.9.0 Varco/0.1.0".
+fn user_agent(servo: &str) -> String {
+    let (system, engine) = servo.split_once(") ").unwrap_or((servo, ""));
+    let system = system.split("; rv:").next().unwrap_or_default();
+    let engine = engine.split(" Firefox/").next().unwrap_or_default();
+    format!("{system}) {engine} Varco/{}", env!("CARGO_PKG_VERSION"))
+}
+
 fn preferences() -> servo::Preferences {
     let mut p = servo::Preferences::default();
+    p.user_agent = user_agent(&p.user_agent);
     p.dom_intersection_observer_enabled = true;
     // Sites made of web components throw without it.
     p.dom_adoptedstylesheet_enabled = true;
@@ -1931,6 +1941,17 @@ fn css_cursor(cursor: Cursor) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_says_its_own_name() {
+        let varco = concat!("Varco/", env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            user_agent("Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Servo/0.9.0 Firefox/153.0"),
+            format!("Mozilla/5.0 (X11; Linux x86_64) Servo/0.9.0 {varco}")
+        );
+        let ours = preferences().user_agent;
+        assert!(ours.ends_with(varco) && !ours.contains("Firefox"), "{ours}");
+    }
 
     #[test]
     fn what_changed_is_read_by_tiles() {

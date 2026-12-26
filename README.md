@@ -23,6 +23,10 @@ cargo build --release -p varco-engine --example probe
 cargo run --release -p varco-engine --example probe -- https://servo.org
 ```
 
+Windows wants Visual Studio's C++ tools, [LLVM](https://llvm.org) (`LIBCLANG_PATH` its `bin` folder), Python 3 and, when
+the C++ library is newer than that Clang takes, `BINDGEN_EXTRA_CLANG_ARGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`.
+macOS wants Xcode's command line tools.
+
 Servo is large: have 8 GB of memory. Videos and sounds in pages play through the `ffmpeg` program, when the app names one.
 
 ## Use it in your app
@@ -63,6 +67,11 @@ the DejaVu and Liberation fonts, and `ffmpeg`:
 sudo apt install xvfb ffmpeg fonts-dejavu fonts-liberation
 xvfb-run -a cargo test -p varco-engine --test local_page -- --ignored
 ```
+
+## What it says to sites
+
+Its own name: `Mozilla/5.0 (X11; Linux x86_64) Servo/0.9.0 Varco/0.1.0`. It does not pass for another browser, in that
+or in anything else it sends.
 
 ## Licence
 

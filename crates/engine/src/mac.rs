@@ -246,6 +246,11 @@ fn build(tab: TabId, t: &Tab, window: &impl HasWindowHandle, place: Place, out: 
     WebViewBuilder::new()
         .with_url(&t.url)
         .with_incognito(t.private)
+        // WebKit's own, and our name: by itself it ends at the engine's.
+        .with_user_agent(concat!(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Varco/",
+            env!("CARGO_PKG_VERSION")
+        ))
         .with_bounds(rect(place))
         .with_back_forward_navigation_gestures(true)
         .with_accept_first_mouse(true)
