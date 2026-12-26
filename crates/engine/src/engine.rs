@@ -81,6 +81,7 @@ pub(crate) struct Handle {
 
 impl Handle {
     pub(crate) fn start(
+        user_agent: Option<String>,
         profile: Option<PathBuf>,
         ffmpeg: Option<PathBuf>,
         on_incoming: impl Fn(Incoming) + Send + 'static,
@@ -99,7 +100,7 @@ impl Handle {
             .name("browser".into())
             .spawn(move || {
                 let out: Out = Rc::new(on_incoming);
-                let ended = panic::catch_unwind(AssertUnwindSafe(|| run(profile, &out, ready)));
+                let ended = panic::catch_unwind(AssertUnwindSafe(|| run(user_agent, profile, &out, ready)));
                 let why = match ended {
                     Ok(why) => why,
                     Err(panic) => {
@@ -144,6 +145,7 @@ impl Drop for Handle {
 /// The engine thread: the event loop until the app is done with it. Returns
 /// why it stopped when it wasn't asked to.
 fn run(
+    user_agent: Option<String>,
     profile: Option<PathBuf>,
     out: &Out,
     ready: mpsc::Sender<io::Result<EventLoopProxy<Wake>>>,
@@ -188,6 +190,7 @@ fn run(
     let mut app = App::Starting {
         proxy,
         out: out.clone(),
+        user_agent,
         profile,
     };
     if let Err(e) = event_loop.run_app(&mut app) {
@@ -224,6 +227,7 @@ enum App {
     Starting {
         proxy: EventLoopProxy<Wake>,
         out: Out,
+        user_agent: Option<String>,
         profile: Option<PathBuf>,
     },
     Running(Engine),
@@ -237,12 +241,13 @@ impl ApplicationHandler<Wake> for App {
         let App::Starting {
             proxy,
             out,
+            user_agent,
             profile,
         } = self
         else {
             return;
         };
-        match Engine::start(event_loop, proxy.clone(), out.clone(), profile.take()) {
+        match Engine::start(event_loop, proxy.clone(), out.clone(), user_agent.take(), profile.take()) {
             Ok(engine) => {
                 diagnostic(Step::EngineReady, None);
                 (engine.out)(Incoming::Event(Event::Ready));
@@ -441,6 +446,7 @@ impl Engine {
         event_loop: &ActiveEventLoop,
         proxy: EventLoopProxy<Wake>,
         out: Out,
+        user_agent: Option<String>,
         profile: Option<PathBuf>,
     ) -> Result<Engine, String> {
         diagnostic(Step::GlStarting, None);
@@ -531,7 +537,7 @@ impl Engine {
         diagnostic(Step::ServoStarting, None);
         let servo = ServoBuilder::default()
             .opts(opts)
-            .preferences(preferences())
+            .preferences(preferences(user_agent))
             .event_loop_waker(Box::new(Waker(proxy)))
             .build();
         // No `servo.setup_logging()`: the app's tracing already takes the
@@ -1406,10 +1412,6 @@ fn blocks(changed: &[DeviceIntRect], width: u32, height: u32) -> Vec<DeviceIntRe
         .collect()
 }
 
-/// servoshell's `--enable-experimental-web-platform-features`, less the
-/// ones a browser inside an app has no use for (notifications, protocol handlers,
-/// WebGPU). Without IntersectionObserver most React / Vite / Next sites
-/// throw on load.
 /// Servo's name for itself, "Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Servo/0.9.0 Firefox/153.0", with ours in
 /// place of Firefox's: "Mozilla/5.0 (X11; Linux x86_64) Servo/0.9.0 Varco/0.1.0".
 fn user_agent(servo: &str) -> String {
@@ -1419,9 +1421,14 @@ fn user_agent(servo: &str) -> String {
     format!("{system}) {engine} Varco/{}", env!("CARGO_PKG_VERSION"))
 }
 
-fn preferences() -> servo::Preferences {
+/// servoshell's `--enable-experimental-web-platform-features`, less the
+/// ones a browser inside an app has no use for (notifications, protocol handlers,
+/// WebGPU). Without IntersectionObserver most React / Vite / Next sites
+/// throw on load.
+/// `named` is what the app calls the browser, when it does.
+fn preferences(named: Option<String>) -> servo::Preferences {
     let mut p = servo::Preferences::default();
-    p.user_agent = user_agent(&p.user_agent);
+    p.user_agent = named.unwrap_or_else(|| user_agent(&p.user_agent));
     p.dom_intersection_observer_enabled = true;
     // Sites made of web components throw without it.
     p.dom_adoptedstylesheet_enabled = true;
@@ -2066,8 +2073,9 @@ mod tests {
             user_agent("Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Servo/0.9.0 Firefox/153.0"),
             format!("Mozilla/5.0 (X11; Linux x86_64) Servo/0.9.0 {varco}")
         );
-        let ours = preferences().user_agent;
+        let ours = preferences(None).user_agent;
         assert!(ours.ends_with(varco) && !ours.contains("Firefox"), "{ours}");
+        assert_eq!(preferences(Some("An app/1.0".into())).user_agent, "An app/1.0");
     }
 
     #[test]

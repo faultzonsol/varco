@@ -55,10 +55,24 @@ impl Browser {
         ffmpeg: Option<PathBuf>,
         on_incoming: impl Fn(Incoming) + Send + 'static,
     ) -> std::io::Result<Browser> {
+        Self::start_as(None, profile, ffmpeg, on_incoming)
+    }
+
+    /// The same, and what the browser calls itself to sites, in requests and to scripts (`User-Agent`): for an
+    /// app that has a name of its own. `None` is Varco's.
+    pub fn start_as(
+        user_agent: Option<String>,
+        profile: Option<PathBuf>,
+        ffmpeg: Option<PathBuf>,
+        on_incoming: impl Fn(Incoming) + Send + 'static,
+    ) -> std::io::Result<Browser> {
+        if user_agent.as_ref().is_some_and(|name| name.is_empty() || !name.bytes().all(|b| (b' '..=b'~').contains(&b))) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "a user agent is one line of plain ASCII"));
+        }
         #[cfg(not(target_os = "macos"))]
         {
             Ok(Browser {
-                inner: engine::Handle::start(profile, ffmpeg, on_incoming)?,
+                inner: engine::Handle::start(user_agent, profile, ffmpeg, on_incoming)?,
             })
         }
         #[cfg(target_os = "macos")]
@@ -66,7 +80,7 @@ impl Browser {
             // WebKit keeps cookies and site storage in the app's own store.
             let _ = (profile, ffmpeg);
             Ok(Browser {
-                inner: mac::Handle::start(on_incoming),
+                inner: mac::Handle::start(user_agent, on_incoming),
             })
         }
     }

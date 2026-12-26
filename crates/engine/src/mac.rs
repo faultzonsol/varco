@@ -38,14 +38,23 @@ struct Tab {
 pub(crate) struct Handle {
     tabs: RefCell<HashMap<TabId, Tab>>,
     out: Out,
+    user_agent: String,
 }
 
 impl Handle {
-    pub(crate) fn start(on_incoming: impl Fn(Incoming) + 'static) -> Handle {
+    pub(crate) fn start(user_agent: Option<String>, on_incoming: impl Fn(Incoming) + 'static) -> Handle {
         on_incoming(Incoming::Event(Event::Ready));
         Handle {
             tabs: RefCell::default(),
             out: Rc::new(on_incoming),
+            // WebKit's own, and our name: by itself it ends at the engine's.
+            user_agent: user_agent.unwrap_or_else(|| {
+                concat!(
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Varco/",
+                    env!("CARGO_PKG_VERSION")
+                )
+                .into()
+            }),
         }
     }
 
@@ -56,7 +65,7 @@ impl Handle {
             return Ok(());
         };
         if t.view.is_none() {
-            t.view = Some(build(tab, t, window, place, &self.out).map_err(io::Error::other)?);
+            t.view = Some(build(tab, t, window, place, &self.user_agent, &self.out).map_err(io::Error::other)?);
             t.place = Some(place);
             t.shown = true;
             return Ok(());
@@ -241,16 +250,12 @@ fn rect((x, y, w, h): Place) -> Rect {
     }
 }
 
-fn build(tab: TabId, t: &Tab, window: &impl HasWindowHandle, place: Place, out: &Out) -> wry::Result<WebView> {
+fn build(tab: TabId, t: &Tab, window: &impl HasWindowHandle, place: Place, user_agent: &str, out: &Out) -> wry::Result<WebView> {
     let (title, load, popup) = (out.clone(), out.clone(), out.clone());
     WebViewBuilder::new()
         .with_url(&t.url)
         .with_incognito(t.private)
-        // WebKit's own, and our name: by itself it ends at the engine's.
-        .with_user_agent(concat!(
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Varco/",
-            env!("CARGO_PKG_VERSION")
-        ))
+        .with_user_agent(user_agent)
         .with_bounds(rect(place))
         .with_back_forward_navigation_gestures(true)
         .with_accept_first_mouse(true)

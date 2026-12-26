@@ -80,6 +80,8 @@ xvfb-run -a cargo test -p varco-engine --test local_page -- --ignored
 Its own name: `Mozilla/5.0 (X11; Linux x86_64) Servo/0.9.0 Varco/0.1.0`. It does not pass for another browser, in that
 or in anything else it sends.
 
+An app with a name of its own can put it there, with `Browser::start_as` in place of `Browser::start`.
+
 ## Licence
 
 [MPL-2.0](LICENSE), as Servo. The crates in `vendor` keep their own.
