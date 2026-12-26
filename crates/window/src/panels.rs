@@ -1,0 +1,368 @@
+//! What opens over the page: the menu, a tab's menu, the downloads, what a site is and may do,
+//! its questions, and the search in the page.
+
+use gpui_kit::component::input::Input;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use varco_view::DownloadProgress;
+use varco_view::api::{Command, DownloadState, PermissionKind};
+
+use crate::actions::*;
+use crate::shell::{Own, Panel, Shell};
+use crate::store::{Download, store};
+use crate::ui::{button, bytes, icon, menu_row, panel, rule, small};
+use crate::{address, theme::Palette};
+
+pub fn permission_words(kind: &str) -> (&'static str, &'static str) {
+    match kind {
+        "Camera" => ("camera", "use your camera"),
+        "Microphone" => ("mic", "use your microphone"),
+        "Location" => ("map-pin", "know where you are"),
+        "Notifications" => ("bell", "show notifications"),
+        _ => ("clipboard", "read what you copied"),
+    }
+}
+
+impl Shell {
+    pub fn render_panel(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.panel?;
+        let content = match open {
+            Panel::Menu => self.render_menu(cx),
+            Panel::Downloads => self.render_downloads(cx),
+            Panel::Site => self.render_site(cx),
+            Panel::Tab { id, .. } => self.render_tab_menu(id, cx)?,
+        };
+        let shade = div().id("panel-out").absolute().inset_0().occlude().on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                this.panel = None;
+                cx.notify();
+            }),
+        );
+        let field = self.field.get();
+        let at = |at| anchored().position(at).snap_to_window_with_margin(px(8.0));
+        let placed = match open {
+            Panel::Tab { at: pointer, .. } => at(pointer).child(content).into_any_element(),
+            Panel::Site => at(point(field.left(), field.bottom() + px(5.0))).child(content).into_any_element(),
+            _ => div().absolute().right(px(10.0)).top(px(84.0)).child(content).into_any_element(),
+        };
+        Some(deferred(div().absolute().inset_0().child(shade).child(placed)).with_priority(2).into_any_element())
+    }
+
+    fn render_menu(&mut self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let zoom = self.page().map(|page| page.read(cx).zoom());
+        let act = |el: Stateful<Div>, action: Box<dyn Action>, cx: &mut Context<Self>| {
+            el.on_click(cx.listener(move |this, _, window, cx| {
+                this.panel = None;
+                window.dispatch_action(action.boxed_clone(), cx);
+                cx.notify();
+            }))
+        };
+        let row = |id: &'static str, name: &str, label: &'static str, key: &str| menu_row(id, Some(name), label, key, &p);
+        let bar = store(cx).read(cx).settings.bookmarks_bar;
+        panel(&p)
+            .w(px(272.0))
+            .p(px(6.0))
+            .child(act(row("m-tab", "plus", "New tab", "Ctrl+T"), Box::new(NewTab), cx))
+            .child(act(row("m-window", "app-window", "New window", "Ctrl+N"), Box::new(NewWindow), cx))
+            .child(act(row("m-private", "eye-off", "New private window", "Ctrl+Shift+N"), Box::new(NewPrivateWindow), cx))
+            .when(self.can_reopen(), |el| el.child(act(row("m-reopen", "undo-2", "Reopen closed tab", "Ctrl+Shift+T"), Box::new(ReopenTab), cx)))
+            .child(rule(&p))
+            .when_some(zoom, |el, zoom| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .h(px(34.0))
+                        .pl(px(10.0))
+                        .child(icon("zoom-in", 16.0, p.muted))
+                        .child(div().flex_1().pl(px(6.0)).child("Zoom"))
+                        .child(small("z-out", "minus", "Zoom out", &p).on_click(cx.listener(|this, _, _, cx| this.zoom_by(-1, cx))))
+                        .child(div().w(px(44.0)).text_center().child(format!("{}%", (zoom * 100.0).round())))
+                        .child(small("z-in", "plus", "Zoom in", &p).on_click(cx.listener(|this, _, _, cx| this.zoom_by(1, cx))))
+                        .child(small("z-full", "maximize", "Full screen", &p).on_click(cx.listener(|this, _, window, cx| {
+                            this.panel = None;
+                            window.toggle_fullscreen();
+                            cx.notify();
+                        }))),
+                )
+                .child(act(row("m-find", "search", "Find in page", "Ctrl+F"), Box::new(Find), cx))
+                .child(rule(&p))
+            })
+            .child(act(row("m-history", "history", "History", if cfg!(target_os = "macos") { "Ctrl+Y" } else { "Ctrl+H" }), Box::new(ShowHistory), cx))
+            .child(act(row("m-bookmarks", "star", "Bookmarks", "Ctrl+Shift+O"), Box::new(ShowBookmarks), cx))
+            .child(act(row("m-downloads", "download", "Downloads", "Ctrl+J"), Box::new(ShowDownloads), cx))
+            .child(act(
+                row("m-bar", if bar { "check" } else { "panel-top" }, "Bookmarks bar", "Ctrl+Shift+B"),
+                Box::new(ToggleBookmarksBar),
+                cx,
+            ))
+            .child(rule(&p))
+            .child(act(row("m-settings", "settings", "Settings", "Ctrl+,"), Box::new(ShowSettings), cx))
+    }
+
+    fn render_tab_menu(&mut self, id: u64, cx: &mut Context<Self>) -> Option<Div> {
+        let p = self.palette;
+        let at = self.tabs.iter().position(|tab| tab.id == id)?;
+        let tab = &self.tabs[at];
+        let (pinned, web) = (tab.pinned, tab.page().is_some());
+        let muted = tab.page().is_some_and(|page| page.read(cx).is_muted());
+        let last = at + 1 == self.tabs.len();
+        type Do = fn(&mut Shell, u64, &mut Window, &mut Context<Shell>);
+        let row = |key: &'static str, name: &str, label: &'static str, keys: &str, act: Do| {
+            menu_row(key, Some(name), label, keys, &p).on_click(cx.listener(move |this, _, window, cx| {
+                this.panel = None;
+                act(this, id, window, cx);
+                cx.notify();
+            }))
+        };
+        let mut menu = panel(&p).w(px(248.0)).p(px(6.0));
+        if web {
+            menu = menu
+                .child(row("t-reload", "rotate-cw", "Reload", "", |this, id, _, cx| {
+                    if let Some(page) = this.tabs.iter().find(|tab| tab.id == id).and_then(|tab| tab.page()).cloned() {
+                        page.update(cx, |page, cx| page.reload(cx));
+                    }
+                }))
+                .child(row("t-copy", "copy", "Duplicate", "", |this, id, window, cx| this.duplicate(id, window, cx)))
+                .child(row("t-pin", if pinned { "pin-off" } else { "pin" }, if pinned { "Unpin" } else { "Pin" }, "", |this, id, _, cx| this.pin(id, cx)))
+                .child(row("t-mute", if muted { "volume-2" } else { "volume-x" }, if muted { "Unmute" } else { "Mute" }, "", |this, id, _, cx| this.mute(id, cx)))
+                .child(rule(&p));
+        }
+        menu = menu.child(row("t-close", "x", "Close", "Ctrl+W", |this, id, window, cx| this.close(id, window, cx)));
+        if self.tabs.len() > 1 {
+            menu = menu.child(row("t-others", "circle-x", "Close other tabs", "", |this, id, window, cx| this.close_where(|_, tab| tab.id != id, window, cx)));
+        }
+        if !last {
+            menu = menu.child(row("t-right", "chevron-right", "Close tabs to the right", "", |this, id, window, cx| {
+                let at = this.tabs.iter().position(|tab| tab.id == id).unwrap_or(0);
+                this.close_where(|n, _| n > at, window, cx);
+            }));
+        }
+        if self.can_reopen() {
+            menu = menu.child(rule(&p)).child(row("t-reopen", "undo-2", "Reopen closed tab", "Ctrl+Shift+T", |this, _, window, cx| this.reopen(window, cx)));
+        }
+        Some(menu)
+    }
+
+    fn render_downloads(&mut self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let rows: Vec<AnyElement> = {
+            let the_store = store(cx);
+            let n = the_store.read(cx).downloads.len().min(5);
+            (0..n).map(|n| self.render_download(n, cx)).collect()
+        };
+        panel(&p)
+            .w(px(380.0))
+            .p(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pl(px(10.0))
+                    .pr(px(4.0))
+                    .h(px(36.0))
+                    .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).child("Downloads"))
+                    .child(small("d-folder", "folder-open", "Open folder", &p).on_click(cx.listener(|_, _, _, cx| {
+                        let dir = store(cx).read(cx).downloads_dir();
+                        cx.open_with_system(&dir);
+                    }))),
+            )
+            .children(rows)
+            .child(rule(&p))
+            .child(menu_row("d-all", None, "Show all downloads", "Ctrl+J", &p).on_click(cx.listener(|this, _, window, cx| this.open_own(Own::Downloads, window, cx))))
+    }
+
+    /// A download, in the panel and in the page of all of them.
+    pub fn render_download(&self, n: usize, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let the_store = store(cx);
+        let store = the_store.read(cx);
+        let Download { id, tab, url, path, received, total, state } = &store.downloads[n];
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let of = total.map(|total| format!("{} of {}", bytes(*received), bytes(total))).unwrap_or_else(|| bytes(*received));
+        let site = address::host(url);
+        let words = match state {
+            DownloadState::Running => format!("{of} · {site}"),
+            DownloadState::Done => format!("{} · {site}", bytes(*received)),
+            DownloadState::Failed(why) => why.clone(),
+        };
+        let running = *state == DownloadState::Running;
+        let done = *state == DownloadState::Done;
+        let part = total.filter(|total| *total > 0).map(|total| (*received as f32 / total as f32).min(1.0));
+        let (id, tab, file, folder) = (*id, *tab, path.clone(), path.clone());
+        let hover = p.hover;
+        div()
+            .id(("download", n))
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .min_h(px(54.0))
+            .px(px(10.0))
+            .py(px(7.0))
+            .rounded(px(8.0))
+            .hover(move |s| s.bg(hover))
+            .child(icon(if matches!(state, DownloadState::Failed(_)) { "circle-alert" } else { "file" }, 20.0, if done || running { p.muted } else { p.danger }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .child(div().truncate().child(name))
+                    .when(running, |el| {
+                        el.child(div().h(px(4.0)).rounded(px(2.0)).bg(p.pressed).child(div().h_full().w(relative(part.unwrap_or(0.08))).rounded(px(2.0)).bg(p.accent)))
+                    })
+                    .child(div().truncate().text_size(px(12.0)).text_color(p.muted).child(words)),
+            )
+            .when(running, |el| {
+                el.child(small("d-stop", "x", "Cancel", &p).on_click(cx.listener(move |_, _, _, cx| {
+                    // The engine says nothing more of it.
+                    let _ = varco_view::send(Command::DownloadCancel { tab, id }, cx);
+                    let state = DownloadState::Failed("Cancelled".into());
+                    crate::store::store(cx).update(cx, |store, cx| store.progress(DownloadProgress { id, received: 0, total: None, state }, cx));
+                })))
+            })
+            .when(done, |el| {
+                el.child(small("d-show", "folder", "Show in folder", &p).on_click(cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.reveal_path(&folder);
+                })))
+                .on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&file)))
+            })
+            .into_any_element()
+    }
+
+    /// What the site is and what it may do.
+    fn render_site(&mut self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let url = self.tab().url.clone();
+        let (host, origin) = (address::host(&url), address::origin(&url));
+        let secure = self.page().is_some_and(|page| page.read(cx).is_secure());
+        let (name, color, title, words) = if secure {
+            ("lock", p.success, "The connection is private", "What you send to this site and what it answers can’t be read on the way.")
+        } else if url.starts_with("http://") {
+            ("lock-open", p.warning, "The connection is not private", "Anyone on the way can read or change what you send here. Don’t type passwords or cards.")
+        } else {
+            ("info", p.muted, "Nothing to say of this connection yet", "The page has not loaded.")
+        };
+        let answers: Vec<(String, bool)> =
+            store(cx).read(cx).permissions.get(&origin).map(|kinds| kinds.iter().map(|(k, v)| (k.clone(), *v)).collect()).unwrap_or_default();
+        panel(&p)
+            .w(px(340.0))
+            .p(px(16.0))
+            .gap(px(12.0))
+            .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).truncate().child(host))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(12.0))
+                    .child(div().pt(px(1.0)).child(icon(name, 17.0, color)))
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.0)).child(div().font_weight(FontWeight::MEDIUM).child(title)).child(
+                        div().text_size(px(12.5)).text_color(p.muted).child(words),
+                    )),
+            )
+            .when(!answers.is_empty(), |el| el.child(rule(&p)).children(answers.into_iter().map(|(kind, allow)| self.render_answer(origin.clone(), kind, allow, cx))))
+    }
+
+    /// A site's permission, with its switch and the way to forget it.
+    pub fn render_answer(&self, origin: String, kind: String, allow: bool, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let (name, _) = permission_words(&kind);
+        let id = SharedString::from(format!("{origin}-{kind}"));
+        let (o, k) = (origin.clone(), kind.clone());
+        div()
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .h(px(32.0))
+            .child(icon(name, 16.0, p.muted))
+            .child(div().flex_1().child(kind))
+            .child(switch(id.clone(), allow, &p).on_click(cx.listener(move |_, _, _, cx| {
+                store(cx).update(cx, |store, cx| {
+                    store.permit(&o, &k, Some(!allow));
+                    cx.notify();
+                });
+            })))
+            .into_any_element()
+    }
+
+    /// The question of a site, under the address field.
+    pub fn render_permission(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = self.palette;
+        let ask = self.tab().asks.front()?;
+        let (name, words) = permission_words(&format!("{:?}", ask.kind));
+        let only_now = matches!(ask.kind, PermissionKind::Camera | PermissionKind::Microphone | PermissionKind::Location);
+        let host = address::host(&ask.origin);
+        let card = panel(&p)
+            .w(px(380.0))
+            .p(px(16.0))
+            .gap(px(14.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(div().flex().flex_none().items_center().justify_center().size(px(36.0)).rounded(px(10.0)).bg(p.wash).child(icon(name, 18.0, p.accent)))
+                    .child(div().flex_1().min_w_0().text_size(px(14.0)).child(div().font_weight(FontWeight::SEMIBOLD).child(host)).child(div().text_color(p.muted).child(format!("wants to {words}")))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(button("no", "Block", false, &p).on_click(cx.listener(|this, _, _, cx| this.answer_permission(false, true, cx))))
+                    .when(only_now, |el| el.child(button("once", "Only now", false, &p).on_click(cx.listener(|this, _, _, cx| this.answer_permission(true, false, cx)))))
+                    .child(button("yes", "Allow", true, &p).on_click(cx.listener(|this, _, _, cx| this.answer_permission(true, true, cx)))),
+            );
+        Some(deferred(div().absolute().top(px(10.0)).left_0().right_0().flex().justify_center().child(card)).with_priority(1).into_any_element())
+    }
+
+    pub fn render_find(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = self.palette;
+        let find = self.find.as_ref()?;
+        let typed = !self.find_text.read(cx).value().is_empty();
+        let none = typed && find.total == 0;
+        let case = find.match_case;
+        let count = if typed { format!("{} of {}", find.current, find.total) } else { String::new() };
+        let bar = panel(&p)
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .h(px(44.0))
+            .pl(px(6.0))
+            .pr(px(8.0))
+            .child(div().w(px(210.0)).child(Input::new(&self.find_text).appearance(false).text_size(px(13.5))))
+            .child(div().min_w(px(58.0)).text_right().pr(px(8.0)).text_size(px(12.5)).text_color(if none { p.danger } else { p.muted }).child(count))
+            .child(div().w(px(1.0)).h(px(20.0)).mr(px(4.0)).bg(p.line))
+            .child(small("f-prev", "chevron-up", "Previous", &p).size(px(28.0)).on_click(cx.listener(|this, _, _, cx| this.find_next(false, true, cx))))
+            .child(small("f-next", "chevron-down", "Next", &p).size(px(28.0)).on_click(cx.listener(|this, _, _, cx| this.find_next(true, true, cx))))
+            .child(small("f-case", "case-sensitive", "Match case", &p).size(px(28.0)).when(case, |el| el.bg(p.wash)).on_click(cx.listener(|this, _, _, cx| {
+                if let Some(find) = &mut this.find {
+                    find.match_case = !find.match_case;
+                }
+                this.find_next(true, false, cx);
+            })))
+            .child(small("f-close", "x", "Close", &p).size(px(28.0)).on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))));
+        Some(deferred(div().absolute().top(px(10.0)).right(px(20.0)).child(bar)).with_priority(1).into_any_element())
+    }
+}
+
+pub fn switch(id: impl Into<ElementId>, on: bool, p: &Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .w(px(36.0))
+        .h(px(20.0))
+        .p(px(2.0))
+        .rounded(px(10.0))
+        .bg(if on { p.accent } else { p.faint.opacity(0.55) })
+        .when(on, |el| el.justify_end())
+        .child(div().size(px(16.0)).rounded(px(8.0)).bg(if on { p.on_accent } else { white() }))
+}

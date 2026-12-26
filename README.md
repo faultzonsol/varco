@@ -3,11 +3,13 @@
 A web browser in Rust, on the [Servo](https://servo.org) engine, and the engine by itself, for other Rust apps to show
 web pages in.
 
-Work in progress: the engine is here, the browser's own window is on its way.
+Work in progress: the engine and the browser's window are here, and have not run together yet. There is nothing to download so far.
 
 | Folder | What it is |
 | --- | --- |
 | `crates/engine` | `varco-engine`: Servo on a thread of its own. Commands go in, events and pictures of the page come out; no GUI toolkit is needed. On macOS it goes through the system's WebKit. |
+| `crates/view` | `varco-view`: a page as a [GPUI](https://www.gpui.rs) view, for the window of any GPUI app. |
+| `crates/window` | `varco-window`: the browser, its tabs, address field, history, downloads and settings. |
 | `crates/api` | `varco-api`: those commands, events and pictures, without the engine. |
 | `crates/media-source` | `media-source`: what a page's `MediaSource` holds, for the engine's player. |
 | `vendor` | Servo's crates with our changes: [what each one changes](vendor/README.md). |

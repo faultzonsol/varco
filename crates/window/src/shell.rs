@@ -1,0 +1,968 @@
+//! A window: its tabs, what is typed in the address field, what is open over the page. How each
+//! part looks is in the modules beside this one.
+
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use varco_view::api::{AskId, Command, DownloadState, PermissionKind, TabId};
+use varco_view::{Failure, PageEvent, PageView};
+
+use crate::actions::*;
+use crate::store::{Appearance, Download, Saved, Session, free_name, store};
+use crate::suggest::{Suggestion, complete, suggest};
+use crate::theme::{self, Palette};
+use crate::{address, brand};
+
+/// The browser's own pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Own {
+    History,
+    Bookmarks,
+    Downloads,
+    Settings,
+}
+
+impl Own {
+    pub const ALL: [Own; 4] = [Own::History, Own::Bookmarks, Own::Downloads, Own::Settings];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Own::History => "History",
+            Own::Bookmarks => "Bookmarks",
+            Own::Downloads => "Downloads",
+            Own::Settings => "Settings",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Own::History => "history",
+            Own::Bookmarks => "star",
+            Own::Downloads => "download",
+            Own::Settings => "settings",
+        }
+    }
+
+    pub fn url(self) -> String {
+        format!("{}://{}", brand::SCHEME, self.name().to_lowercase())
+    }
+
+    fn of(url: &str) -> Option<Own> {
+        Own::ALL.into_iter().find(|own| own.url() == url.trim_end_matches('/'))
+    }
+}
+
+pub enum Place {
+    /// A new tab.
+    Start,
+    Own(Own),
+    Web(Entity<PageView>),
+}
+
+/// A site's question that waits for the person.
+pub struct Permission {
+    pub id: AskId,
+    pub origin: String,
+    pub kind: PermissionKind,
+}
+
+/// What Settings can delete.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Clearing {
+    History,
+    Sites,
+}
+
+pub struct Tab {
+    pub id: u64,
+    pub place: Place,
+    pub pinned: bool,
+    pub title: String,
+    pub url: String,
+    pub icon: Option<Arc<RenderImage>>,
+    pub asks: VecDeque<Permission>,
+    /// A page opened it, not the person.
+    opened: bool,
+    /// The address last written in the history.
+    recorded: String,
+    _page: Option<Subscription>,
+}
+
+impl Tab {
+    pub fn page(&self) -> Option<&Entity<PageView>> {
+        match &self.place {
+            Place::Web(page) => Some(page),
+            _ => None,
+        }
+    }
+
+    pub fn shown_title(&self) -> String {
+        match &self.place {
+            Place::Start => "New tab".into(),
+            Place::Own(own) => own.name().into(),
+            Place::Web(_) if self.title.is_empty() => address::short(&self.url),
+            Place::Web(_) => self.title.clone(),
+        }
+    }
+
+    fn saved(&self) -> Saved {
+        Saved { url: self.url.clone(), title: self.title.clone(), pinned: self.pinned }
+    }
+}
+
+/// What is open over the page, one at a time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Panel {
+    Menu,
+    Downloads,
+    Site,
+    Tab { id: u64, at: Point<Pixels> },
+}
+
+pub struct Finding {
+    pub current: usize,
+    pub total: usize,
+    pub match_case: bool,
+}
+
+pub struct Shell {
+    pub private: bool,
+    pub focus: FocusHandle,
+    pub tabs: Vec<Tab>,
+    pub active: usize,
+    next: u64,
+    closed: Vec<(usize, Saved)>,
+    pub address: Entity<InputState>,
+    /// The address field has the keys, with what it offers.
+    pub addressing: bool,
+    pub suggestions: Vec<Suggestion>,
+    /// The one the arrows are on.
+    pub chosen: usize,
+    typed: String,
+    pub panel: Option<Panel>,
+    pub find: Option<Finding>,
+    pub find_text: Entity<InputState>,
+    pub look: Entity<InputState>,
+    pub palette: Palette,
+    /// Where the address field is in the window, as last drawn.
+    pub field: Rc<Cell<Bounds<Pixels>>>,
+    /// The page fills the screen: nothing of the window over it.
+    pub page_fullscreen: bool,
+    /// What is about to be deleted, once the person says so.
+    pub clearing: Option<Clearing>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Shell {
+    pub fn new(private: bool, open: Session, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let address = cx.new(|cx| InputState::new(window, cx).placeholder("Search or enter an address"));
+        let find_text = cx.new(|cx| InputState::new(window, cx).placeholder("Find in page"));
+        let look = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let subscriptions = vec![
+            cx.subscribe_in(&address, window, |this, _, event, window, cx| this.on_address(event, window, cx)),
+            cx.subscribe_in(&find_text, window, |this, _, event: &InputEvent, _, cx| match event {
+                InputEvent::Change => this.find_next(true, false, cx),
+                InputEvent::PressEnter { shift, .. } => this.find_next(!shift, true, cx),
+                _ => {}
+            }),
+            cx.observe(&look, |_, _, cx| cx.notify()),
+            cx.observe(&store(cx), |_, _, cx| cx.notify()),
+            cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
+        ];
+        let mut shell = Shell {
+            private,
+            focus: cx.focus_handle(),
+            tabs: Vec::new(),
+            active: 0,
+            next: 1,
+            closed: Vec::new(),
+            address,
+            addressing: false,
+            suggestions: Vec::new(),
+            chosen: 0,
+            typed: String::new(),
+            panel: None,
+            find: None,
+            find_text,
+            look,
+            palette: Palette::light(),
+            field: Rc::default(),
+            page_fullscreen: false,
+            clearing: None,
+            _subscriptions: subscriptions,
+        };
+        for saved in &open.tabs {
+            shell.add(saved, shell.tabs.len(), window, cx);
+        }
+        if shell.tabs.is_empty() {
+            shell.new_tab(window, cx);
+        } else {
+            shell.show(open.active.min(shell.tabs.len() - 1), window, cx);
+        }
+        shell
+    }
+
+    // ---- tabs ----
+
+    pub fn tab(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+
+    pub fn page(&self) -> Option<Entity<PageView>> {
+        self.tab().page().cloned()
+    }
+
+    fn index(&self, id: u64) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id == id)
+    }
+
+    /// A tab on `saved`, at `at`; not shown yet, so its page does not load.
+    fn add(&mut self, saved: &Saved, at: usize, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        let id = self.next;
+        self.next += 1;
+        let tab = Tab {
+            id,
+            place: Place::Start,
+            pinned: saved.pinned,
+            title: saved.title.clone(),
+            url: String::new(),
+            icon: None,
+            asks: VecDeque::new(),
+            opened: false,
+            recorded: String::new(),
+            _page: None,
+        };
+        let at = at.min(self.tabs.len());
+        self.tabs.insert(at, tab);
+        if at <= self.active && self.tabs.len() > 1 {
+            self.active += 1;
+        }
+        self.go_in(at, &saved.url, 0, window, cx);
+        self.tabs[at].title = saved.title.clone();
+        at
+    }
+
+    /// The tab at `at` goes to `url`.
+    fn go_in(&mut self, at: usize, url: &str, sandbox: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let url = url.to_owned();
+        let (own, private) = (Own::of(&url), self.private);
+        if let (None, false, Place::Web(page)) = (own, url.is_empty(), &self.tabs[at].place) {
+            page.update(cx, |page, cx| page.navigate(url, cx));
+            return;
+        }
+        let page = (own.is_none() && !url.is_empty()).then(|| cx.new(|cx| PageView::new(url.clone(), window, cx).sandboxed(sandbox).private(private)));
+        let heard = page.as_ref().map(|page| cx.subscribe_in(page, window, Self::on_page));
+        store(cx).update(cx, |store, _| store.load_icons([url.clone()]));
+        let icon = store(cx).read(cx).icon(&url);
+        let tab = &mut self.tabs[at];
+        tab.place = match (own, page) {
+            (Some(own), _) => Place::Own(own),
+            (None, Some(page)) => Place::Web(page),
+            (None, None) => Place::Start,
+        };
+        (tab.url, tab.title, tab.icon, tab._page) = (url, String::new(), icon, heard);
+        cx.notify();
+    }
+
+    /// The tab on screen goes to `url`.
+    pub fn go(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel = None;
+        self.end_find(cx);
+        self.go_in(self.active, url, 0, window, cx);
+        self.leave_address(window, cx);
+        self.save(cx);
+    }
+
+    pub fn open_tab(&mut self, url: &str, sandbox: u32, background: bool, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        // Beside the one it comes from, after the ones it opened before.
+        let saved = Saved { url: String::new(), title: String::new(), pinned: false };
+        let mut at = self.active + 1;
+        while background && self.tabs.get(at).is_some_and(|tab| tab.page().is_some_and(|page| !page.read(cx).was_seen())) {
+            at += 1;
+        }
+        let at = at.max(self.tabs.iter().filter(|tab| tab.pinned).count());
+        let at = self.add(&saved, at, window, cx);
+        self.go_in(at, url, sandbox, window, cx);
+        if !background {
+            self.show(at, window, cx);
+        }
+        self.save(cx);
+        at
+    }
+
+    /// Shows one of the browser's pages: the tab that has it, the one on screen if it is new, or
+    /// another.
+    pub fn open_own(&mut self, own: Own, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel = None;
+        self.look.update(cx, |look, cx| look.set_value("", window, cx));
+        let here = self.tabs.iter().position(|tab| matches!(tab.place, Place::Own(o) if o == own));
+        match here {
+            Some(at) => self.show(at, window, cx),
+            None if !matches!(self.tab().place, Place::Web(_)) => self.go(&own.url(), window, cx),
+            None => {
+                self.open_tab(&own.url(), 0, false, window, cx);
+            }
+        }
+    }
+
+    pub fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.add(&Saved { url: String::new(), title: String::new(), pinned: false }, self.tabs.len(), window, cx);
+        self.show(at, window, cx);
+        self.focus_address(window, cx);
+        self.save(cx);
+    }
+
+    pub fn show(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_find(cx);
+        self.leave_fullscreen(window, cx);
+        self.panel = None;
+        self.active = at.min(self.tabs.len() - 1);
+        for (n, tab) in self.tabs.iter().enumerate() {
+            if let Some(page) = tab.page() {
+                let shown = n == self.active;
+                page.update(cx, |page, cx| page.set_shown(shown, cx));
+            }
+        }
+        store(cx).update(cx, |store, _| {
+            let bookmarks: Vec<String> = store.bookmarks.iter().map(|b| b.url.clone()).collect();
+            store.load_icons(bookmarks);
+        });
+        self.leave_address(window, cx);
+        self.set_title(window);
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// The page gives the screen back; true if it had it.
+    fn leave_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let had = std::mem::take(&mut self.page_fullscreen);
+        if had {
+            for tab in &self.tabs {
+                if let Some(page) = tab.page() {
+                    page.update(cx, |page, cx| page.leave_fullscreen(cx));
+                }
+            }
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+            cx.notify();
+        }
+        had
+    }
+
+    pub fn show_id(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(at) = self.index(id) {
+            self.show(at, window, cx);
+        }
+    }
+
+    pub fn close(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.index(id) else { return };
+        let tab = self.tabs.remove(at);
+        if !tab.url.is_empty() {
+            self.closed.push((at, tab.saved()));
+        }
+        if self.tabs.is_empty() {
+            // The last one closes the window, as everywhere.
+            self.tabs.push(tab);
+            window.remove_window();
+            return;
+        }
+        // The one that took its place, or the last.
+        let next = if at < self.active { self.active - 1 } else { self.active.min(self.tabs.len() - 1) };
+        self.show(next, window, cx);
+    }
+
+    pub fn close_where(&mut self, gone: impl Fn(usize, &Tab) -> bool, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<u64> = self.tabs.iter().enumerate().filter(|(n, tab)| !tab.pinned && gone(*n, tab)).map(|(_, tab)| tab.id).collect();
+        for id in ids {
+            self.close(id, window, cx);
+        }
+    }
+
+    pub fn can_reopen(&self) -> bool {
+        !self.closed.is_empty()
+    }
+
+    pub fn closed(&self) -> impl Iterator<Item = &Saved> {
+        self.closed.iter().rev().map(|(_, saved)| saved)
+    }
+
+    pub fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((at, saved)) = self.closed.pop() {
+            let at = self.add(&saved, at, window, cx);
+            self.show(at, window, cx);
+        }
+    }
+
+    pub fn duplicate(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(at) = self.index(id) {
+            let saved = self.tabs[at].saved();
+            let at = self.add(&saved, at + 1, window, cx);
+            self.show(at, window, cx);
+        }
+    }
+
+    pub fn pin(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(at) = self.index(id) else { return };
+        let on_screen = self.tab().id;
+        let mut tab = self.tabs.remove(at);
+        tab.pinned = !tab.pinned;
+        let pinned = self.tabs.iter().filter(|tab| tab.pinned).count();
+        self.tabs.insert(pinned, tab);
+        self.active = self.index(on_screen).unwrap_or(0);
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// Puts a tab at the place of another, among the pinned ones or among the rest.
+    pub fn move_tab(&mut self, id: u64, to: usize, cx: &mut Context<Self>) {
+        let (Some(from), on_screen) = (self.index(id), self.tab().id) else { return };
+        if from == to || self.tabs.get(to).is_none_or(|tab| tab.pinned != self.tabs[from].pinned) {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = self.index(on_screen).unwrap_or(0);
+        self.save(cx);
+        cx.notify();
+    }
+
+    fn step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let n = self.tabs.len() as isize;
+        self.show((self.active as isize + by).rem_euclid(n) as usize, window, cx);
+    }
+
+    fn save(&self, cx: &mut Context<Self>) {
+        if self.private {
+            return;
+        }
+        let kept: Vec<(usize, &Tab)> = self.tabs.iter().enumerate().filter(|(_, tab)| !tab.url.is_empty()).collect();
+        let active = kept.iter().position(|(n, _)| *n == self.active).unwrap_or(kept.len().saturating_sub(1));
+        let session = Session { tabs: kept.iter().map(|(_, tab)| tab.saved()).collect(), active };
+        store(cx).update(cx, |store, _| store.save_session(&session));
+    }
+
+    fn set_title(&self, window: &mut Window) {
+        window.set_window_title(&format!("{} - {}", self.tab().shown_title(), brand::NAME));
+    }
+
+    // ---- what the page says ----
+
+    fn on_page(&mut self, page: &Entity<PageView>, event: &PageEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.tabs.iter().position(|tab| tab.page() == Some(page)) else { return };
+        match event.clone() {
+            PageEvent::Changed => self.page_changed(at, window, cx),
+            PageEvent::OpenTab { url, sandbox, background } => {
+                let at = self.open_tab(&url, sandbox, background, window, cx);
+                self.tabs[at].opened = true;
+            }
+            PageEvent::Search(words) => {
+                let url = address::search_url(&store(cx).read(cx).settings.search, &words);
+                self.open_tab(&url, 0, false, window, cx);
+            }
+            PageEvent::Found { current, total } => {
+                if let Some(find) = &mut self.find {
+                    (find.current, find.total) = (current, total);
+                }
+            }
+            PageEvent::Fullscreen(on) if at != self.active => {
+                if on {
+                    page.update(cx, |page, cx| page.leave_fullscreen(cx));
+                }
+            }
+            PageEvent::Fullscreen(on) => {
+                self.page_fullscreen = on;
+                if window.is_fullscreen() != on {
+                    window.toggle_fullscreen();
+                }
+            }
+            PageEvent::Permission { id, origin, kind } => match store(cx).read(cx).permission(&origin, kind) {
+                Some(allow) => page.update(cx, |page, cx| page.permit(id, allow, cx)),
+                None => self.tabs[at].asks.push_back(Permission { id, origin, kind }),
+            },
+            PageEvent::Download { id, url, name, .. } => {
+                self.download(page.read(cx).tab(), id, url, name, cx);
+                // A tab opened for the file alone has nothing to show.
+                let several = self.tabs.len() > 1;
+                let tab = &mut self.tabs[at];
+                if tab.opened && several && page.read(cx).title().is_none() && !page.read(cx).can_go_back() {
+                    // Not one to reopen.
+                    tab.url.clear();
+                    let id = tab.id;
+                    self.close(id, window, cx);
+                    self.panel = Some(Panel::Downloads);
+                }
+            }
+            // A file the engine can't show: kept, as any browser does.
+            PageEvent::File { url, .. } => page.update(cx, |page, cx| {
+                let tab = page.tab();
+                page.send(Command::Download { tab, url }, cx);
+            }),
+        }
+        cx.notify();
+    }
+
+    fn page_changed(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self.tabs[at].page().cloned() else { return };
+        let (url, title, icon, loading, zoom, failed) = {
+            let page = page.read(cx);
+            (page.url().to_owned(), page.title().map(str::to_owned), page.icon(), page.is_loading(), page.zoom(), page.failure().is_some())
+        };
+        let tab = &mut self.tabs[at];
+        let moved = tab.url != url;
+        let site = address::host(&tab.url) != address::host(&url);
+        if moved {
+            tab.url = url.clone();
+            tab.asks.clear();
+        }
+        if site {
+            tab.icon = store(cx).read(cx).icon(&url);
+        }
+        if let Some(title) = title {
+            tab.title = title;
+        } else if moved {
+            tab.title.clear();
+        }
+        if let Some(icon) = icon {
+            tab.icon = Some(icon.clone());
+            if !self.private {
+                store(cx).update(cx, |store, _| store.keep_icon(&url, icon));
+            }
+        }
+        let wanted = store(cx).read(cx).zoom(&url);
+        if wanted != zoom {
+            page.update(cx, |page, cx| page.set_zoom(wanted, cx));
+        }
+        let web = url.starts_with("http://") || url.starts_with("https://");
+        let tab = &mut self.tabs[at];
+        if !self.private && web && !loading && !failed && tab.recorded != url {
+            tab.recorded = url.clone();
+            let title = tab.title.clone();
+            store(cx).update(cx, |store, _| store.visited(&url, &title));
+        }
+        if at == self.active {
+            self.set_title(window);
+            if !self.addressing {
+                self.write_address(window, cx);
+            }
+        }
+        if moved {
+            self.save(cx);
+        }
+        cx.notify();
+    }
+
+    fn download(&mut self, tab: TabId, id: AskId, url: String, name: String, cx: &mut Context<Self>) {
+        let the_store = store(cx);
+        let (dir, ask) = {
+            let store = the_store.read(cx);
+            (store.downloads_dir(), store.settings.ask_where)
+        };
+        let _ = std::fs::create_dir_all(&dir);
+        let path = {
+            let store = the_store.read(cx);
+            free_name(&dir, &name, |path| path.exists() || store.downloads.iter().any(|d| d.state == DownloadState::Running && d.path == path))
+        };
+        let begin = move |shell: &mut Shell, path: PathBuf, cx: &mut Context<Shell>| {
+            let download = Download { id, tab, url, path: path.clone(), received: 0, total: None, state: DownloadState::Running };
+            store(cx).update(cx, |store, cx| {
+                store.downloads.insert(0, download);
+                cx.notify();
+            });
+            let _ = varco_view::send(Command::DownloadTo { tab, id, path: Some(path) }, cx);
+            shell.panel = Some(Panel::Downloads);
+            cx.notify();
+        };
+        if !ask {
+            return begin(self, path, cx);
+        }
+        let suggested = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let asked = cx.prompt_for_new_path(&dir, suggested.as_deref());
+        cx.spawn(async move |this, cx| {
+            let path = asked.await.ok().and_then(Result::ok).flatten();
+            let _ = this.update(cx, |this, cx| match path {
+                Some(path) => begin(this, path, cx),
+                None => {
+                    let _ = varco_view::send(Command::DownloadTo { tab, id, path: None }, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The person's answer to the site's question, kept for the site unless `keep` is off.
+    pub fn answer_permission(&mut self, allow: bool, keep: bool, cx: &mut Context<Self>) {
+        let at = self.active;
+        let Some(ask) = self.tabs[at].asks.pop_front() else { return };
+        if keep && !self.private {
+            store(cx).update(cx, |store, _| store.permit(&ask.origin, &format!("{:?}", ask.kind), Some(allow)));
+        }
+        if let Some(page) = self.page() {
+            page.update(cx, |page, cx| page.permit(ask.id, allow, cx));
+        }
+        cx.notify();
+    }
+
+    // ---- the address field ----
+
+    /// What the field has when nobody types in it: the whole address.
+    fn write_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = self.tab().url.clone();
+        self.address.update(cx, |address, cx| address.set_value(url, window, cx));
+    }
+
+    pub fn focus_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel = None;
+        self.write_address(window, cx);
+        self.addressing = true;
+        self.suggestions.clear();
+        self.typed = String::new();
+        self.address.update(cx, |address, cx| {
+            address.focus(window, cx);
+            address.select_all(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Back to the page, with its address in the field.
+    pub fn leave_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.addressing = false;
+        self.suggestions.clear();
+        self.write_address(window, cx);
+        let focus = match self.page() {
+            Some(page) if page.read(cx).failure().is_none() => page.focus_handle(cx),
+            _ => self.focus.clone(),
+        };
+        focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn on_address(&mut self, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            InputEvent::Change => self.typing(window, cx),
+            InputEvent::PressEnter { secondary, .. } => self.accept(self.chosen, *secondary, window, cx),
+            // Not when it is the window that lost the keys: what one typed waits there.
+            InputEvent::Blur if self.addressing && !self.address.focus_handle(cx).is_focused(window) => {
+                self.addressing = false;
+                self.suggestions.clear();
+                self.write_address(window, cx);
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    fn typing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.address.read(cx).value().to_string();
+        let longer = typed.len() > self.typed.len() && typed.starts_with(&self.typed);
+        self.typed = typed.clone();
+        self.addressing = true;
+        self.chosen = 0;
+        let the_store = store(cx);
+        // The rest of the site's name, selected: the next letter takes its place.
+        let at_end = self.address.read(cx).cursor() == typed.len();
+        let rest = (longer && at_end).then(|| complete(&typed, the_store.read(cx).known.values())).flatten();
+        if let Some((rest, _)) = &rest {
+            let whole = format!("{typed}{rest}");
+            self.address.update(cx, |address, cx| {
+                address.set_value(whole.clone(), window, cx);
+                address.set_selected_range(typed.len()..whole.len(), cx);
+            });
+        }
+        let on_screen = self.tab().id;
+        let tabs: Vec<_> = self.tabs.iter().filter(|tab| tab.id != on_screen).map(|tab| (tab.id, tab.shown_title(), tab.url.clone())).collect();
+        self.suggestions = suggest(&typed, the_store.read(cx).known.values(), &tabs);
+        if let Some((_, url)) = rest {
+            // Enter goes to the site the field now names.
+            self.suggestions.retain(|s| !matches!(s, Suggestion::Page(page) if page.url == url));
+            self.suggestions.insert(0, Suggestion::Go(url));
+        }
+        let sites: Vec<String> = self.suggestions.iter().filter_map(|s| match s {
+            Suggestion::Page(page) => Some(page.url.clone()),
+            Suggestion::Tab { url, .. } | Suggestion::Go(url) => Some(url.clone()),
+            Suggestion::Search(_) => None,
+        }).collect();
+        the_store.update(cx, |store, _| store.load_icons(sites));
+        cx.notify();
+    }
+
+    /// The arrows go through what the field offers, and write it in the field.
+    pub fn choose(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let n = self.suggestions.len() as isize;
+        if n == 0 {
+            return;
+        }
+        self.chosen = (self.chosen as isize + by).rem_euclid(n) as usize;
+        let text = match &self.suggestions[self.chosen] {
+            _ if self.chosen == 0 => self.typed.clone(),
+            Suggestion::Go(url) | Suggestion::Tab { url, .. } => url.clone(),
+            Suggestion::Page(page) => page.url.clone(),
+            Suggestion::Search(words) => words.clone(),
+        };
+        self.address.update(cx, |address, cx| address.set_value(text, window, cx));
+        cx.notify();
+    }
+
+    /// Goes where the suggestion says; `aside`, in a tab of its own.
+    pub fn accept(&mut self, chosen: usize, aside: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let engine = store(cx).read(cx).settings.search.clone();
+        let url = match self.suggestions.get(chosen) {
+            Some(Suggestion::Tab { id, .. }) => {
+                let (id, empty) = (*id, matches!(self.tab().place, Place::Start).then(|| self.tab().id));
+                self.show_id(id, window, cx);
+                if let Some(empty) = empty {
+                    self.close(empty, window, cx);
+                }
+                return;
+            }
+            Some(Suggestion::Go(url)) => url.clone(),
+            Some(Suggestion::Page(page)) => page.url.clone(),
+            Some(Suggestion::Search(words)) => address::search_url(&engine, words),
+            None => {
+                let text = self.address.read(cx).value().to_string();
+                if text.trim().is_empty() {
+                    return self.leave_address(window, cx);
+                }
+                if Own::of(&text).is_some() { text } else { address::resolve(&text, &engine) }
+            }
+        };
+        if aside {
+            self.open_tab(&url, 0, false, window, cx);
+        } else {
+            self.go(&url, window, cx);
+        }
+    }
+
+    // ---- find in the page ----
+
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page().is_none() {
+            return;
+        }
+        self.panel = None;
+        if self.find.is_none() {
+            self.find = Some(Finding { current: 0, total: 0, match_case: false });
+        }
+        self.find_text.update(cx, |text, cx| {
+            text.focus(window, cx);
+            text.select_all(window, cx);
+        });
+        self.find_next(true, false, cx);
+        cx.notify();
+    }
+
+    pub fn find_next(&mut self, forward: bool, again: bool, cx: &mut Context<Self>) {
+        let (Some(find), Some(page)) = (&mut self.find, self.tabs[self.active].page().cloned()) else { return };
+        let text = self.find_text.read(cx).value().to_string();
+        if text.is_empty() {
+            (find.current, find.total) = (0, 0);
+            page.update(cx, |page, cx| page.find_end(cx));
+        } else {
+            let case = find.match_case;
+            page.update(cx, |page, cx| page.find(&text, forward, again, case, cx));
+        }
+        cx.notify();
+    }
+
+    fn end_find(&mut self, cx: &mut Context<Self>) {
+        if self.find.take().is_some()
+            && let Some(page) = self.page()
+        {
+            page.update(cx, |page, cx| page.find_end(cx));
+        }
+    }
+
+    pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_find(cx);
+        self.leave_address(window, cx);
+    }
+
+    // ---- the rest ----
+
+    pub fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        self.panel = if self.panel == Some(panel) { None } else { Some(panel) };
+        cx.notify();
+    }
+
+    pub fn zoom_by(&mut self, by: i32, cx: &mut Context<Self>) {
+        const STEPS: [f32; 15] = [0.3, 0.5, 0.67, 0.8, 0.9, 1.0, 1.1, 1.2, 1.33, 1.5, 1.7, 2.0, 2.4, 3.0, 4.0];
+        let Some(page) = self.page() else { return };
+        let now = page.read(cx).zoom();
+        let at = STEPS.iter().position(|step| *step >= now - 0.01).unwrap_or(5) as i32;
+        let zoom = if by == 0 { 1.0 } else { STEPS[(at + by).clamp(0, STEPS.len() as i32 - 1) as usize] };
+        page.update(cx, |page, cx| page.set_zoom(zoom, cx));
+        if !self.private {
+            let url = self.tab().url.clone();
+            store(cx).update(cx, |store, _| store.set_zoom(&url, zoom));
+        }
+        cx.notify();
+    }
+
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        if let Some(page) = self.page() {
+            page.update(cx, |page, cx| if page.is_loading() { page.stop(cx) } else { page.reload(cx) });
+        }
+    }
+
+    pub fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
+        if self.page().is_some() {
+            let (url, title) = (self.tab().url.clone(), self.tab().title.clone());
+            store(cx).update(cx, |store, cx| {
+                store.toggle_bookmark(&url, &title);
+                cx.notify();
+            });
+        }
+    }
+
+    fn back(&mut self, by: i32, cx: &mut Context<Self>) {
+        if let Some(page) = self.page() {
+            page.update(cx, |page, cx| if by < 0 { page.back(cx) } else { page.forward(cx) });
+        }
+    }
+
+    /// Escape: closes what is open, else it is the page's; a page that loads stops.
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.leave_fullscreen(window, cx) {
+        } else if self.panel.take().is_some() {
+            cx.notify();
+        } else if self.addressing {
+            self.leave_address(window, cx);
+        } else if self.find.is_some() {
+            self.close_find(window, cx);
+        } else if self.page().is_some_and(|page| page.read(cx).is_loading()) {
+            self.reload(cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    fn settle_palette(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let dark = match store(cx).read(cx).settings.appearance {
+            Appearance::Dark => true,
+            Appearance::Light => false,
+            Appearance::System => matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
+        };
+        self.palette = match (self.private, dark) {
+            (true, _) => Palette::private(),
+            (false, true) => Palette::dark(),
+            (false, false) => Palette::light(),
+        };
+        theme::apply(&self.palette, cx);
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settle_palette(window, cx);
+        if window.focused(cx).is_none() {
+            self.focus.focus(window, cx);
+        }
+        let p = self.palette;
+        let bare = self.page_fullscreen;
+        let bookmarks = store(cx).read(cx).settings.bookmarks_bar;
+        let body = match &self.tab().place {
+            Place::Start => self.render_start(cx),
+            Place::Own(own) => self.render_own(*own, window, cx),
+            Place::Web(page) => match page.read(cx).failure().cloned() {
+                Some(failure) => self.render_failure(&failure, cx),
+                None => page.clone().into_any_element(),
+            },
+        };
+        macro_rules! on {
+            ($el:expr, $($action:ty => $do:expr),* $(,)?) => {
+                $el$(.on_action(cx.listener(|this: &mut Shell, _: &$action, window: &mut Window, cx: &mut Context<Shell>| {
+                    let act: fn(&mut Shell, &mut Window, &mut Context<Shell>) = $do;
+                    act(this, window, cx)
+                })))*
+            };
+        }
+        let root = div().id("shell").key_context("Shell").track_focus(&self.focus).size_full().relative().flex().flex_col();
+        let root = on!(root,
+            NewTab => |this, window, cx| this.new_tab(window, cx),
+            NewWindow => |_, _, cx| crate::open_window(false, Session::default(), cx),
+            NewPrivateWindow => |_, _, cx| crate::open_window(true, Session::default(), cx),
+            CloseTab => |this, window, cx| this.close(this.tab().id, window, cx),
+            CloseWindow => |_, window, _| window.remove_window(),
+            ReopenTab => |this, window, cx| this.reopen(window, cx),
+            NextTab => |this, window, cx| this.step(1, window, cx),
+            PrevTab => |this, window, cx| this.step(-1, window, cx),
+            MoveTabLeft => |this, _, cx| if this.active > 0 { this.move_tab(this.tab().id, this.active - 1, cx) },
+            MoveTabRight => |this, _, cx| this.move_tab(this.tab().id, this.active + 1, cx),
+            Tab1 => |this, window, cx| this.show(0, window, cx),
+            Tab2 => |this, window, cx| this.show(1, window, cx),
+            Tab3 => |this, window, cx| this.show(2, window, cx),
+            Tab4 => |this, window, cx| this.show(3, window, cx),
+            Tab5 => |this, window, cx| this.show(4, window, cx),
+            Tab6 => |this, window, cx| this.show(5, window, cx),
+            Tab7 => |this, window, cx| this.show(6, window, cx),
+            Tab8 => |this, window, cx| this.show(7, window, cx),
+            LastTab => |this, window, cx| this.show(usize::MAX, window, cx),
+            FocusAddress => |this, window, cx| this.focus_address(window, cx),
+            Back => |this, _, cx| this.back(-1, cx),
+            Forward => |this, _, cx| this.back(1, cx),
+            Reload => |this, _, cx| this.reload(cx),
+            Find => |this, window, cx| this.open_find(window, cx),
+            FindNext => |this, _, cx| this.find_next(true, true, cx),
+            FindPrev => |this, _, cx| this.find_next(false, true, cx),
+            ZoomIn => |this, _, cx| this.zoom_by(1, cx),
+            ZoomOut => |this, _, cx| this.zoom_by(-1, cx),
+            ZoomReset => |this, _, cx| this.zoom_by(0, cx),
+            Bookmark => |this, _, cx| this.toggle_bookmark(cx),
+            ToggleBookmarksBar => |_, _, cx| store(cx).update(cx, |store, cx| {
+                store.settings.bookmarks_bar = !store.settings.bookmarks_bar;
+                store.save_settings();
+                cx.notify();
+            }),
+            ShowHistory => |this, window, cx| this.open_own(Own::History, window, cx),
+            ShowBookmarks => |this, window, cx| this.open_own(Own::Bookmarks, window, cx),
+            ShowDownloads => |this, window, cx| this.open_own(Own::Downloads, window, cx),
+            ShowSettings => |this, window, cx| this.open_own(Own::Settings, window, cx),
+            ShowMenu => |this, _, cx| this.toggle_panel(Panel::Menu, cx),
+            Fullscreen => |this, window, cx| if !this.leave_fullscreen(window, cx) {
+                window.toggle_fullscreen();
+            },
+            Dismiss => |this, window, cx| this.dismiss(window, cx),
+        );
+        root.bg(p.bar)
+            .text_color(p.text)
+            .text_size(px(13.0))
+            .font_family(crate::assets::FONT)
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| match event.button {
+                MouseButton::Navigate(NavigationDirection::Back) => this.back(-1, cx),
+                MouseButton::Navigate(NavigationDirection::Forward) => this.back(1, cx),
+                _ => {}
+            }))
+            .when(!bare, |el| el.child(self.render_strip(window, cx)).child(self.render_toolbar(window, cx)))
+            .when(!bare && bookmarks, |el| el.child(self.render_bookmarks_bar(cx)))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .when(!bare, |el| el.border_t_1().border_color(p.line))
+                    .child(body)
+                    .children(self.render_find(window, cx))
+                    .children(self.render_permission(cx))
+                    .children(self.render_hovered(cx)),
+            )
+            .children(self.render_panel(cx))
+            .children(self.render_suggestions(cx))
+    }
+}
+
+/// What to say of a page that is not there.
+pub fn failure_words(failure: &Failure) -> (&'static str, String, String) {
+    match failure {
+        Failure::Load { url, reason } => ("wifi-off", format!("{} can’t be reached", address::host(url)), reason.clone()),
+        Failure::Certificate { host, reason, .. } => ("shield-alert", format!("The connection to {host} is not safe"), reason.clone()),
+        Failure::Crashed(reason) => ("circle-alert", "This page stopped".into(), reason.clone()),
+        Failure::Engine(reason) => ("circle-alert", "The engine stopped".into(), reason.clone()),
+    }
+}

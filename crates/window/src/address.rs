@@ -1,0 +1,141 @@
+//! What is typed in the address field: where it goes, and what it may mean.
+
+use url::Url;
+
+/// The engines one can search with: the name, and the address with `%s` for the words.
+pub const SEARCH: &[(&str, &str)] = &[
+    ("DuckDuckGo", "https://duckduckgo.com/?q=%s"),
+    ("Google", "https://www.google.com/search?q=%s"),
+    ("Bing", "https://www.bing.com/search?q=%s"),
+    ("Brave Search", "https://search.brave.com/search?q=%s"),
+    ("Startpage", "https://www.startpage.com/do/search?q=%s"),
+    ("Ecosia", "https://www.ecosia.org/search?q=%s"),
+    ("Wikipedia", "https://en.wikipedia.org/w/index.php?search=%s"),
+];
+
+pub fn search_url(engine: &str, words: &str) -> String {
+    let template = SEARCH.iter().find(|(name, _)| *name == engine).unwrap_or(&SEARCH[0]).1;
+    let words: String = url::form_urlencoded::byte_serialize(words.trim().as_bytes()).collect();
+    template.replace("%s", &words)
+}
+
+/// The address `typed` is, if it is one; words to search for are not. `localhost`, an IP address
+/// and a name with a port go over plain HTTP, as nothing else would answer there; any other name
+/// over HTTPS.
+pub fn as_url(typed: &str) -> Option<String> {
+    let typed = typed.trim();
+    if typed.is_empty() || typed.starts_with('?') {
+        return None;
+    }
+    if typed.starts_with("about:") || typed.starts_with("data:") {
+        return Some(typed.to_owned());
+    }
+    if typed.contains("://") {
+        return Url::parse(typed).ok().filter(|u| u.has_host() || u.scheme() == "file").map(|u| u.to_string());
+    }
+    if typed.contains(char::is_whitespace) {
+        return None;
+    }
+    let host = typed.split(['/', '?', '#']).next().unwrap_or(typed);
+    let (name, port) = match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => (name, true),
+        Some(_) if !host.starts_with('[') => return None,
+        _ => (host, false),
+    };
+    let ip = name.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok();
+    let local = name == "localhost" || name.ends_with(".localhost") || ip;
+    let last = name.rsplit('.').next().unwrap_or_default();
+    let domain = name.contains('.') && !name.starts_with('.') && last.len() > 1 && last.chars().all(|c| c.is_alphabetic() || c == '-');
+    if !(local || port || domain) {
+        return None;
+    }
+    let scheme = if local || (port && !domain) { "http" } else { "https" };
+    Url::parse(&format!("{scheme}://{typed}")).ok().map(|u| u.to_string())
+}
+
+/// Where `typed` goes: an address, or a search.
+pub fn resolve(typed: &str, engine: &str) -> String {
+    as_url(typed).unwrap_or_else(|| search_url(engine, typed.trim().trim_start_matches('?')))
+}
+
+/// The site's name, without `www.`; "" for none.
+pub fn host(url: &str) -> String {
+    let host = Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
+    host.strip_prefix("www.").map(str::to_owned).unwrap_or(host)
+}
+
+/// Scheme, host and port: what a permission is for.
+pub fn origin(url: &str) -> String {
+    Url::parse(url).map(|u| u.origin().ascii_serialization()).unwrap_or_default()
+}
+
+/// An address as the field shows it at rest: the site, and the rest of it, dimmer.
+pub fn shown(url: &str) -> (String, String) {
+    let Ok(parsed) = Url::parse(url) else { return (url.to_owned(), String::new()) };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return (url.to_owned(), String::new());
+    }
+    let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let rest = match &parsed[url::Position::BeforePath..] {
+        "/" => String::new(),
+        rest => percent(rest),
+    };
+    (format!("{}{port}", host(url)), rest)
+}
+
+/// A page's address in a list: without the scheme, `www.` and the last slash.
+pub fn short(url: &str) -> String {
+    let (host, rest) = shown(url);
+    format!("{host}{}", rest.trim_end_matches('/'))
+}
+
+/// `%C3%A8` as `è`, where that is text.
+fn percent(text: &str) -> String {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&b, after)) = rest.split_first() {
+        let hex = || u8::from_str_radix(std::str::from_utf8(after.get(..2)?).ok()?, 16).ok();
+        // Only what is not ASCII: a `%2F` or a `%20` means something else once written out.
+        match (b == b'%').then(hex).flatten().filter(|b| *b >= 0x80) {
+            Some(byte) => {
+                bytes.push(byte);
+                rest = &after[2..];
+            }
+            None => {
+                bytes.push(b);
+                rest = after;
+            }
+        }
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| text.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_and_searches() {
+        let url = |t: &str| as_url(t);
+        assert_eq!(url("servo.org").as_deref(), Some("https://servo.org/"));
+        assert_eq!(url("en.wikipedia.org/wiki/Arch#Types").as_deref(), Some("https://en.wikipedia.org/wiki/Arch#Types"));
+        assert_eq!(url("localhost:3000/a").as_deref(), Some("http://localhost:3000/a"));
+        assert_eq!(url("192.168.1.1").as_deref(), Some("http://192.168.1.1/"));
+        assert_eq!(url("[::1]:8080").as_deref(), Some("http://[::1]:8080/"));
+        assert_eq!(url("nas:5000").as_deref(), Some("http://nas:5000/"));
+        assert_eq!(url("http://a.b/c d").as_deref(), Some("http://a.b/c%20d"));
+        for words in ["rust", "what is servo.org", "3.14", "a.b.", "std::vec", "?servo.org", "", "note: this"] {
+            assert_eq!(url(words), None, "{words}");
+        }
+        assert_eq!(resolve("caffè & tè", "DuckDuckGo"), "https://duckduckgo.com/?q=caff%C3%A8+%26+t%C3%A8");
+        assert_eq!(resolve("?servo.org", "Google"), "https://www.google.com/search?q=servo.org");
+    }
+
+    #[test]
+    fn addresses_as_they_are_read() {
+        assert_eq!(shown("https://www.example.com/"), ("example.com".into(), "".into()));
+        assert_eq!(shown("https://it.wikipedia.org/wiki/Citt%C3%A0?a=%2F"), ("it.wikipedia.org".into(), "/wiki/Città?a=%2F".into()));
+        assert_eq!(short("http://localhost:3000/docs/"), "localhost:3000/docs");
+        assert_eq!(origin("https://x.com/home"), "https://x.com");
+    }
+}
