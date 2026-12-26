@@ -1250,7 +1250,8 @@ impl Engine {
         assert_eq!(self.eval(tab, "JSON.stringify(said)"), r#"[null,true,false,"new",null]"#);
 
         // Permissions, asked for and given.
-        self.eval(tab, "navigator.permissions.request({ name: 'geolocation' }).then(s => { window.may = s.state }); ''");
+        // (The page waits for the answer.)
+        self.eval(tab, "setTimeout(() => navigator.permissions.request({ name: 'geolocation' }).then(s => { window.may = s.state })); ''");
         let (id, kind) = self.until("permission", |event| match event {
             Event::Permission { id, kind, .. } => Some((*id, *kind)),
             _ => None,
@@ -1457,7 +1458,7 @@ impl Engine {
         assert_eq!(self.eval(tab, "location.pathname"), "/reads.html");
 
         // One window for a click, not two.
-        page("opens.html", "<body style='background: tan' onclick=\"window.open('/a.html'); window.second = window.open('/b.html')\">");
+        page("opens.html", "<body style='background: tan; height: 100vh' onclick=\"window.open('/a.html'); window.second = window.open('/b.html')\">");
         self.browser.send(Command::Navigate { tab, url: format!("{here}/opens.html") });
         self.becomes(tab, "location.pathname + document.readyState", "/opens.htmlcomplete");
         std::thread::sleep(Duration::from_millis(300));
@@ -1748,7 +1749,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     // SAFETY: no other thread runs yet that could read the environment.
     unsafe { std::env::set_var("LANGUAGE", "en-US") };
     let hosts = dir.path().join("hosts");
-    std::fs::write(&hosts, format!("127.0.0.1 {}", HOSTS.join(" "))).unwrap();
+    std::fs::write(&hosts, format!("127.0.0.1 localhost {}", HOSTS.join(" "))).unwrap();
     // SAFETY: as above.
     unsafe { std::env::set_var("HOST_FILE", hosts) };
     let (tx, rx) = channel();

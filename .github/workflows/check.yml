@@ -70,9 +70,15 @@ jobs:
             text=${text//$'\r'/}
             echo "::error::${text//$'\n'/'%0A'}"
           }
-          # First what the compiler or a tool calls an error, then how it ended.
-          grep -n -i -A12 '^error\|: error\|: fatal\|panicked at' log | cut -c1-400 | head -c 12000 | say || true
-          grep -v '^ *Compiling\|^ *Downloaded\| = None$\|PATH = \|rerun-if' log | cut -c1-400 | tail -n 60 | tail -c 8000 | say
+          if grep -q '^failures:' log; then
+            # Of a test, all it says: an annotation holds 4 KB.
+            sed -n '/^failures:/,$p' log | cut -c1-300 | split -C 3900 - part.
+            for part in $(ls part.* | head -n 9); do say < "$part"; done
+          else
+            # First what the compiler or a tool calls an error, then how it ended.
+            grep -n -i -A12 '^error\|: error\|: fatal\|panicked at' log | cut -c1-400 | head -c 12000 | say || true
+            grep -v '^ *Compiling\|^ *Downloaded\| = None$\|PATH = \|rerun-if' log | cut -c1-400 | tail -n 60 | tail -c 8000 | say
+          fi
 
   windows:
     runs-on: windows-2025

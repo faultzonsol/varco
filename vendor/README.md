@@ -153,7 +153,7 @@ What each one changes:
 - Which fonts of `@font-face` rules came and which did not (font_context.rs).
 - The font of a `@font-face` rule is fetched when some text needs it, not when it is declared (font_context.rs, font.rs; layout_impl.rs in servo-layout, dom/css/ in servo-script).
 - On Linux a letter is as wide as its font says, and goes where it falls, also between two pixels (platform/freetype/font.rs).
-- A line with no `line-height` is a whole number of pixels high, by Firefox's rule (platform/freetype/font.rs).
+- A line with no `line-height` is a whole number of pixels high, by Firefox's rule on each system (platform/freetype/font.rs, platform/windows/font.rs).
 - Text at `font-size: 0` takes no room: FreeType has no size under one pixel (platform/freetype/).
 - `size-adjust`, `ascent-override`, `descent-override` and `line-gap-override` of a `@font-face` rule (font.rs).
 - `local()` in it is one font by its name, not any of a family (system_font_service.rs).
@@ -226,7 +226,7 @@ What each one changes:
 
 - With the interfaces of the above (webidls/): navigator's webdriver and maxTouchPoints; MouseEvent's movementX/Y.
 - Screen.availLeft/availTop; crossOriginIsolated (always false); SVG's getBBox, getCTM, getScreenCTM and text measures. `Atomics` defined in every global, the SharedArrayBuffer constructor still hidden (interface.rs).
-- Element's checkVisibility.
+- Element's checkVisibility, and the `download` of links.
 - CSSContainerRule.
 - CSSCounterStyleRule.
 - CSSScopeRule.
