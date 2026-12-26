@@ -44,6 +44,18 @@ impl JointSessionHistory {
         std::mem::take(&mut self.future)
     }
 
+    /// local patch: Go back to the entry a traversal of so many `steps` (forward when
+    /// positive) started from.
+    pub fn undo_traversal(&mut self, steps: isize) {
+        let (from, to) = if steps > 0 {
+            (&mut self.past, &mut self.future)
+        } else {
+            (&mut self.future, &mut self.past)
+        };
+        let kept = from.len().saturating_sub(steps.unsigned_abs());
+        to.extend(from.drain(kept..).rev());
+    }
+
     pub fn replace_reloader(&mut self, old_reloader: NeedsToReload, new_reloader: NeedsToReload) {
         for diff in self.past.iter_mut().chain(self.future.iter_mut()) {
             diff.replace_reloader(&old_reloader, &new_reloader);
@@ -128,6 +140,10 @@ pub struct SessionHistoryChange {
 
     /// The size and hidpi scale factor of the viewport for the browsing context.
     pub viewport_details: ViewportDetails,
+
+    /// local patch: Whether the page itself asked to go there, and not the person: another
+    /// navigation of the page takes its place.
+    pub by_page: bool,
 }
 
 /// Represents a pipeline or discarded pipeline in a history entry.

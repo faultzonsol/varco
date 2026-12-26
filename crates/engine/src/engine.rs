@@ -929,7 +929,13 @@ impl Engine {
             }
             Command::Stop { tab } => {
                 if let Some(t) = self.tabs.get(&tab) {
+                    t.webview.stop_pending_load();
                     t.webview.evaluate_javascript("window.stop()", |_| {});
+                    // Of a page that never came, nothing else says so.
+                    (self.out)(Incoming::Event(Event::Load {
+                        tab,
+                        state: LoadState::Complete,
+                    }));
                 }
             }
             Command::Go { tab, delta } => {

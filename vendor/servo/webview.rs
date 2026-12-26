@@ -566,6 +566,13 @@ impl WebView {
             ))
     }
 
+    /// local patch: Leave the page that is still to come: the one on screen stays.
+    pub fn stop_pending_load(&self) {
+        self.servo()
+            .constellation_proxy()
+            .send(EmbedderToConstellationMessage::StopPendingLoad(self.id()))
+    }
+
     /// Reload the currently loaded page in this [`WebView`].
     pub fn reload(&self) {
         self.inner_mut().load_status = LoadStatus::Started;

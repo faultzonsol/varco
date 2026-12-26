@@ -53,6 +53,8 @@ pub enum EmbedderToConstellationMessage {
     AllowNavigationResponse(PipelineId, bool),
     /// Request to load a page, with optionally additional data in [`URLRequest`].
     LoadUrl(WebViewId, UrlRequest),
+    /// local patch: Leave the page that is still to come: the one on screen stays.
+    StopPendingLoad(WebViewId),
     /// Request to traverse the joint session history of the provided browsing context.
     TraverseHistory(SessionHistoryTraversalRequest),
     /// Inform the Constellation that a `WebView`'s [`ViewportDetails`] have changed.
@@ -188,6 +190,25 @@ pub enum TraversalDirection {
     Forward(usize),
     /// Travel backward the given number of documents.
     Back(usize),
+}
+
+impl TraversalDirection {
+    /// local patch: The number of documents, forward when positive.
+    pub fn steps(self) -> isize {
+        match self {
+            Self::Forward(steps) => steps as isize,
+            Self::Back(steps) => -(steps as isize),
+        }
+    }
+
+    /// local patch: So many documents, forward when positive.
+    pub fn from_steps(steps: isize) -> Self {
+        if steps > 0 {
+            Self::Forward(steps.unsigned_abs())
+        } else {
+            Self::Back(steps.unsigned_abs())
+        }
+    }
 }
 
 /// The source of a [`HistoryTraversalRequest`].

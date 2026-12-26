@@ -1347,8 +1347,8 @@ where
                 self.handle_allow_navigation_response(pipeline_id, allowed);
             },
             // Load a new page from a typed url
-            // If there is already a pending page (self.pending_changes), it will not be overridden;
-            // However, if the id is not encompassed by another change, it will be.
+            // local patch: It takes the place of a page that is still to come. Upstream ignored
+            // it, and a site that never answers held the tab.
             EmbedderToConstellationMessage::LoadUrl(webview_id, url_request) => {
                 let mut load_data = LoadData::new_for_new_unrelated_webview(url_request.url);
 
@@ -1356,12 +1356,11 @@ where
                     load_data.headers.extend(url_request.headers);
                 }
 
+                self.drop_pending_load(webview_id);
                 let ctx_id = BrowsingContextId::from(webview_id);
                 let pipeline_id = match self.browsing_contexts.get(&ctx_id) {
                     Some(ctx) => ctx.pipeline_id,
-                    None => {
-                        return warn!("{}: LoadUrl for unknown browsing context", webview_id);
-                    },
+                    None => return self.start_first_load_again(webview_id, load_data),
                 };
                 // Since this is a top-level load, initiated by the embedder, go straight to load_url,
                 // bypassing schedule_navigation.
@@ -1371,7 +1370,12 @@ where
                     load_data,
                     NavigationHistoryBehavior::Push,
                     TargetSnapshotParams::default(),
+                    false,
                 );
+            },
+            // local patch: The person stopped the page that is still to come.
+            EmbedderToConstellationMessage::StopPendingLoad(webview_id) => {
+                self.drop_pending_load(webview_id);
             },
             // Create a new top level browsing context. Will use response_chan to return
             // the browsing context id.
@@ -1389,7 +1393,16 @@ where
                 self.handle_set_has_system_focus(webview_id, has_system_focus);
             },
             // Handle a forward or back request
-            EmbedderToConstellationMessage::TraverseHistory(request) => {
+            EmbedderToConstellationMessage::TraverseHistory(mut request) => {
+                // local patch: A page that is still to come is left. When it was itself a step
+                // in the history, this one goes on from there.
+                let steps =
+                    self.drop_pending_load(request.webview_id) + request.direction.steps();
+                if steps == 0 {
+                    return self
+                        .notify_embedder_of_completed_session_history_traversal_request(&request);
+                }
+                request.direction = TraversalDirection::from_steps(steps);
                 self.handle_traverse_session_history_msg(request);
             },
             EmbedderToConstellationMessage::ChangeViewportDetails(
@@ -3274,6 +3287,7 @@ where
             replace: Some(NeedsToReload::Yes(old_pipeline_id, old_load_data)),
             new_browsing_context_info: None,
             viewport_details,
+            by_page: false,
         });
     }
 
@@ -3516,6 +3530,7 @@ where
                 upgrade_insecure_navigations_set: HashSet::new(),
             }),
             viewport_details,
+            by_page: false,
         });
         self.webviews.insert(webview_id, new_webview);
 
@@ -3753,6 +3768,7 @@ where
             // Browsing context for iframe already exists.
             new_browsing_context_info: None,
             viewport_details: load_info.viewport_details,
+            by_page: false,
         });
         for change in superseded_pending_changes {
             self.close_pipeline(change.new_pipeline_id, DiscardBrowsingContext::No);
@@ -4307,6 +4323,7 @@ where
                         pending.load_data,
                         pending.history_behaviour,
                         pending.target_snapshot_params,
+                        true,
                     );
                 } else {
                     let pipeline_is_top_level_pipeline = self
@@ -4348,6 +4365,7 @@ where
         mut load_data: LoadData,
         history_handling: NavigationHistoryBehavior,
         target_snapshot_params: TargetSnapshotParams,
+        by_page: bool,
     ) -> Option<PipelineId> {
         debug!(
             "{}: Loading ({}replacing): {}",
@@ -4434,10 +4452,12 @@ where
                 None
             },
             None => {
-                // Make sure no pending page would be overridden.
+                // Make sure no pending page would be overridden, except (local patch) one that
+                // the page asked for itself.
                 if let Some(webview) = self.webviews.get(&webview_id) &&
                     webview.pending_changes.iter().any(|pending_change| {
-                        pending_change.browsing_context_id == browsing_context_id
+                        pending_change.browsing_context_id == browsing_context_id &&
+                            !pending_change.by_page
                     })
                 {
                     // id that sent load msg is being changed already; abort
@@ -4479,7 +4499,10 @@ where
                     None,
                 );
 
+                let mut superseded = Vec::new();
                 if let Some(webview) = self.webviews.get_mut(&webview_id) {
+                    superseded = webview
+                        .remove_pending_changes_for_browsing_context_id(browsing_context_id);
                     webview.add_pending_change(SessionHistoryChange {
                         webview_id,
                         browsing_context_id,
@@ -4488,14 +4511,110 @@ where
                         // `load_url` is always invoked on an existing browsing context.
                         new_browsing_context_info: None,
                         viewport_details,
+                        by_page,
                     });
                 } else {
                     warn!("Could not find WebView for URL load: ({webview_id:?})");
+                }
+                for change in superseded {
+                    self.close_pipeline(change.new_pipeline_id, DiscardBrowsingContext::No);
                 }
 
                 Some(new_pipeline_id)
             },
         }
+    }
+
+    /// local patch: Leave the page that is still to come at the top of a `WebView`, and a step
+    /// in its history that waits for a page: the page on screen stays, and the history is
+    /// again where that page is. Returns the steps undone, forward when positive.
+    fn drop_pending_load(&mut self, webview_id: WebViewId) -> isize {
+        let Some(webview) = self.webviews.get_mut(&webview_id) else {
+            return 0;
+        };
+        let mut dropped = webview
+            .remove_pending_changes_for_browsing_context_id(BrowsingContextId::from(webview_id));
+        let mut steps = 0;
+        let mut traversals = Vec::new();
+        if let Some(ongoing) = webview.ongoing_history_traversal_request.take() {
+            for pipeline_id in ongoing.pipelines_awaiting_activation {
+                dropped.extend(webview.remove_pending_change_for_pipeline(pipeline_id));
+            }
+            steps = ongoing.traversal_request.direction.steps();
+            webview.session_history.undo_traversal(steps);
+            traversals.push(ongoing.traversal_request);
+            traversals.extend(webview.session_history_traversal_request_queue.drain(..));
+        }
+
+        let pipeline_ids: Vec<_> = dropped
+            .iter()
+            .map(|change| change.new_pipeline_id)
+            .collect();
+        if let Some(first) = dropped
+            .into_iter()
+            .find(|change| change.new_browsing_context_info.is_some())
+        {
+            webview.stopped_first_load = Some(first);
+        }
+        for pipeline_id in &pipeline_ids {
+            self.close_pipeline(*pipeline_id, DiscardBrowsingContext::No);
+        }
+
+        if !traversals.is_empty() {
+            self.notify_history_changed(webview_id);
+        }
+        for request in &traversals {
+            self.notify_embedder_of_completed_session_history_traversal_request(request);
+        }
+        if !pipeline_ids.is_empty() && !self.webview_is_navigating(webview_id) {
+            self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStop);
+        }
+        steps
+    }
+
+    /// local patch: Open a page in a `WebView` whose first one was left before it came.
+    fn start_first_load_again(&mut self, webview_id: WebViewId, load_data: LoadData) {
+        let browsing_context_id = BrowsingContextId::from(webview_id);
+        let Some(webview) = self.webviews.get_mut(&webview_id) else {
+            return warn!("{webview_id}: LoadUrl for unknown WebView");
+        };
+        let Some(stopped) = webview.stopped_first_load.take() else {
+            return warn!("{webview_id}: LoadUrl for unknown browsing context");
+        };
+        let viewport_details = webview
+            .take_pending_viewport_details(&browsing_context_id)
+            .unwrap_or(stopped.viewport_details);
+        let is_private = stopped
+            .new_browsing_context_info
+            .is_some_and(|info| info.is_private);
+        let new_pipeline_id = PipelineId::new();
+        webview.add_pending_change(SessionHistoryChange {
+            webview_id,
+            browsing_context_id,
+            new_pipeline_id,
+            replace: None,
+            new_browsing_context_info: Some(NewBrowsingContextInfo {
+                parent_pipeline_id: None,
+                is_private,
+                inherited_secure_context: None,
+                upgrade_insecure_navigations_set: HashSet::new(),
+            }),
+            viewport_details,
+            by_page: false,
+        });
+        self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStart);
+        self.new_pipeline(
+            new_pipeline_id,
+            browsing_context_id,
+            webview_id,
+            None,
+            None,
+            viewport_details,
+            load_data,
+            is_private,
+            TargetSnapshotParams::default(),
+            None,
+        );
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -4973,6 +5092,7 @@ where
                     // Browsing context must exist at this point.
                     new_browsing_context_info: None,
                     viewport_details,
+                    by_page: false,
                 });
                 return Some(new_pipeline_id);
             },
@@ -5152,6 +5272,8 @@ where
                 return warn!("{}: Got reload event after closure", browsing_context_id);
             },
         };
+        // local patch: The page on screen is asked for, not the one still to come.
+        self.drop_pending_load(webview_id);
 
         self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStart);
         if !self.send_message_to_pipeline(
@@ -5919,6 +6041,14 @@ where
 
         let mut dead_pipelines = vec![];
         for evicted_id in pipelines_to_evict {
+            // local patch: Not the page on screen, which stays until the one asked for comes.
+            if self.pipelines.get(&evicted_id).is_some_and(|pipeline| {
+                self.browsing_contexts
+                    .get(&pipeline.browsing_context_id)
+                    .is_some_and(|context| context.pipeline_id == evicted_id)
+            }) {
+                continue;
+            }
             let Some(load_data) = self.refresh_load_data(evicted_id) else {
                 continue;
             };
