@@ -807,6 +807,22 @@ impl Engine {
         self.browser.send(Command::Close { tab });
     }
 
+    /// The documents that a script makes are not a page that loads.
+    fn makes_documents(&self, tab: TabId) {
+        self.open(tab, "data:text/html,<title>before</title>");
+        self.eval(
+            tab,
+            "new DOMParser().parseFromString('<p>x', 'text/html'); document.implementation.createHTMLDocument('y'); \
+             setTimeout(() => document.title = 'after', 500); ''",
+        );
+        self.until("the title", |event| match event {
+            Event::Load { state, .. } => panic!("a load is told: {state:?}"),
+            Event::Title { title, .. } => (title.as_deref() == Some("after")).then_some(()),
+            _ => None,
+        });
+        self.browser.send(Command::Close { tab });
+    }
+
     /// A page left with one frame loaded and one half way: after Back the first is
     /// as it was, and the other goes on from where it had stopped.
     fn left_half_way(&self, tab: TabId) {
@@ -1871,6 +1887,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     part("beside_workers", &|| engine.beside_workers(dir.path()));
     part("asked_together", &|| engine.asked_together(7));
     part("left_early", &|| engine.left_early(4));
+    part("makes_documents", &|| engine.makes_documents(4));
     part("left_half_way", &|| engine.left_half_way(6));
     part("ended_videos", &|| engine.ended_videos(5, dir.path()));
     part("fields_the_app_fills", &|| engine.fields_the_app_fills(8, dir.path()));

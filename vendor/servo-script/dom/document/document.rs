@@ -1646,7 +1646,8 @@ impl Document {
     }
 
     pub(crate) fn notify_embedder_of_load_completion(&self) {
-        if self.window().is_top_level() && !self.loader().aborted() {
+        // local patch: only what the tab shows, as below.
+        if self.has_browsing_context && self.window().is_top_level() && !self.loader().aborted() {
             if !self.in_place.get() {
                 self.completed_before_in_place.set(true);
                 return;
@@ -1676,7 +1677,9 @@ impl Document {
         // > current document readiness to "loading".
         update_with_current_instant(&self.navigation_timing.dom_loading);
 
-        if self.window.is_top_level() {
+        // local patch: a document that a script makes (DOMParser, createHTMLDocument()) has the window
+        // of its page, and is not a page that loads.
+        if self.has_browsing_context && self.window.is_top_level() {
             let webview_id = self.webview_id();
             self.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
                 webview_id,
