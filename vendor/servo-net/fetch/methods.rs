@@ -40,7 +40,7 @@ use servo_url::{Host, ImmutableOrigin, ServoUrl};
 use tokio::sync::Mutex as TokioMutex;
 use tokio::sync::mpsc::{UnboundedReceiver as TokioReceiver, UnboundedSender as TokioSender};
 
-use crate::connector::CACertificates;
+use crate::connector::{CACertificates, CertificateErrorOverrideManager};
 #[cfg(feature = "devtools")]
 use crate::devtools::{DevtoolsBodyBuffer, body_for_devtools};
 use crate::devtools::{
@@ -561,7 +561,9 @@ pub async fn main_fetch(
     if should_request_be_blocked_due_to_a_bad_port(&request.current_url()) {
         response = Some(Response::network_error(NetworkError::InvalidPort));
     }
-    if should_request_be_blocked_as_mixed_content(request, &context.protocols) {
+    if should_request_be_blocked_as_mixed_content(request, &context.protocols) ||
+        should_request_be_blocked_for_certificate(request, &context.state.override_manager)
+    {
         response = Some(Response::network_error(NetworkError::MixedContent));
     }
 
@@ -1318,6 +1320,24 @@ pub fn should_request_be_blocked_as_mixed_content(
     }
 
     true
+}
+
+/// local patch: a page gets nothing from a host whose certificate has errors and was let pass,
+/// as with mixed content, unless the page's own host was let pass too: it would go on being
+/// called secure with somebody else's scripts in it.
+fn should_request_be_blocked_for_certificate(
+    request: &Request,
+    overrides: &CertificateErrorOverrideManager,
+) -> bool {
+    let let_pass = |host: Option<String>| host.is_some_and(|host| overrides.has_override(&host));
+    request.destination != Destination::Document &&
+        let_pass(request.current_url().host_str().map(str::to_owned)) &&
+        do_settings_prohibit_mixed_security_contexts(request) ==
+            MixedSecurityProhibited::Prohibited &&
+        !request.client.as_ref().is_some_and(|client| {
+            matches!(&client.origin, Origin::Origin(origin)
+                if let_pass(origin.host().map(ToString::to_string)))
+        })
 }
 
 /// <https://w3c.github.io/webappsec-mixed-content/#should-block-response>

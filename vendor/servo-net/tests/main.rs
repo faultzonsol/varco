@@ -120,11 +120,11 @@ fn create_http_state(fc: Option<GenericEmbedderProxy<NetToEmbedderMsg>>) -> Http
         history_states: RwLock::new(FxHashMap::default()),
         prefetched: Default::default(),
         http_cache: net::http_cache::HttpCache::new(net::http_cache::HttpCacheAssignment::Public),
-        client: create_http_client(create_tls_config(
+        client: RwLock::new(create_http_client(create_tls_config(
             net::connector::CACertificates::Default,
             false, /* ignore_certificate_errors */
             override_manager.clone(),
-        )),
+        ))),
         override_manager,
         embedder_proxy: fc.unwrap_or_else(|| create_generic_embedder_proxy()),
     }

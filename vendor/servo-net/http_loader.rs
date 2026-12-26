@@ -132,7 +132,7 @@ pub struct HttpState {
     /// local patch: the timing of the files that a page's parser asked for ahead, until
     /// the page itself asks for them.
     pub prefetched: Mutex<FxHashMap<(Option<PipelineId>, ServoUrl), ResourceFetchTimingContainer>>,
-    pub client: ServoClient,
+    pub client: RwLock<ServoClient>,
     pub override_manager: CertificateErrorOverrideManager,
     pub embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
 }
@@ -2450,9 +2450,10 @@ async fn http_network_fetch(
         // Let connection be the result of obtaining a connection, given networkPartitionKey,
         // request’s current URL, includeCredentials, and newConnection.
         _ => {
+            let client = context.state.client.read().clone();
             let response_future = obtain_response(
                 fetch_params,
-                &context.state.client,
+                &client,
                 &url,
                 body,
                 Some(&request_id),

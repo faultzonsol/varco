@@ -215,9 +215,11 @@ fn create_http_states(
     ignore_certificate_errors: bool,
     embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
 ) -> (Arc<HttpState>, Arc<HttpState>) {
-    let auth_cache = config_dir
-        .and_then(|config_dir| servo_base::read_json_from_file(config_dir, "auth_cache.json").ok())
-        .unwrap_or_default();
+    // local patch: the names and passwords given to servers last until the browser quits.
+    // Upstream keeps them in this file, as they are.
+    if let Some(config_dir) = config_dir {
+        let _ = std::fs::remove_file(config_dir.join("auth_cache.json"));
+    }
     let hsts_list = config_dir
         .and_then(|config_dir| servo_base::read_json_from_file(config_dir, "hsts_list.json").ok())
         .unwrap_or_default();
@@ -231,16 +233,16 @@ fn create_http_states(
     let http_state = HttpState {
         hsts_list,
         cookie_jar: RwLock::new(cookie_jar),
-        auth_cache: RwLock::new(auth_cache),
+        auth_cache: RwLock::new(AuthCache::default()),
         cors_cache: RwLock::new(CorsCache::default()),
         history_states: RwLock::new(FxHashMap::default()),
         prefetched: Mutex::new(FxHashMap::default()),
         http_cache: HttpCache::new(HttpCacheAssignment::Public),
-        client: create_http_client(create_tls_config(
+        client: RwLock::new(create_http_client(create_tls_config(
             ca_certificates.clone(),
             ignore_certificate_errors,
             override_manager.clone(),
-        )),
+        ))),
         override_manager,
         embedder_proxy: embedder_proxy.clone(),
     };
@@ -256,11 +258,11 @@ fn create_http_states(
         history_states: RwLock::new(FxHashMap::default()),
         prefetched: Mutex::new(FxHashMap::default()),
         http_cache: HttpCache::new(HttpCacheAssignment::Private),
-        client: create_http_client(create_tls_config(
+        client: RwLock::new(create_http_client(create_tls_config(
             ca_certificates,
             ignore_certificate_errors,
             override_manager.clone(),
-        )),
+        ))),
         override_manager,
         embedder_proxy,
     };
@@ -512,8 +514,15 @@ impl ResourceChannelManager {
                     .write()
                     .clear_storage(request.as_ref());
                 // local patch: all cookies gone, the names and passwords given to servers too,
-                // and which hosts were visited over TLS.
+                // which hosts were visited over TLS, and the connections: one that goes on, or a
+                // TLS session resumed, would tell the site that it is the same person, and its
+                // certificate would not be looked at again.
                 if request.is_none() {
+                    *http_state.client.write() = create_http_client(create_tls_config(
+                        self.ca_certificates.clone(),
+                        self.ignore_certificate_errors,
+                        http_state.override_manager.clone(),
+                    ));
                     http_state.auth_cache.write().entries.clear();
                     *http_state.hsts_list.write() = HstsList::default();
                 }
@@ -717,8 +726,6 @@ impl ResourceChannelManager {
             },
             CoreResourceMsg::Exit(sender) => {
                 if let Some(ref config_dir) = self.config_dir {
-                    let auth_cache = http_state.auth_cache.read();
-                    servo_base::write_json_to_file(&*auth_cache, config_dir, "auth_cache.json");
                     let jar = http_state.cookie_jar.read();
                     servo_base::write_json_to_file(&*jar, config_dir, "cookie_jar.json");
                     let hsts = http_state.hsts_list.read();

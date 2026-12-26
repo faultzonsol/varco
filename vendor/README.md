@@ -31,7 +31,8 @@ What each one changes:
 - A file that comes twice at once reaches also who asked for it in the meantime (http_cache.rs), and so does one that who asked first turns down, for an integrity check: a page waited forever for its stylesheet, black.
 - A GIF with no colors, or no pixels, is an empty image, not a broken one (image_cache.rs).
 - A page's navigation whose answer is a file to keep becomes a download (downloads.rs, resource_thread.rs): the page stays, and what comes goes to a file. Upstream shows it, or nothing.
-- A certificate with errors is let pass for one host and never for one with HSTS, and only by the app (connector.rs, resource_thread.rs, http_loader.rs, websocket_loader.rs, fetch/methods.rs): upstream takes it for every host, at the request of a page that knows a secret. HSTS sent over such a connection is not kept, and the preload list's whole suffixes ("dev") count (hsts.rs).
+- A certificate with errors is let pass for one host and never for one with HSTS, and only by the app (connector.rs, resource_thread.rs, http_loader.rs, websocket_loader.rs, fetch/methods.rs): upstream takes it for every host, at the request of a page that knows a secret. A page whose own certificate is good gets nothing from such a host. HSTS sent over such a connection is not kept, and the preload list's whole suffixes ("dev") count (hsts.rs).
+- When all cookies are deleted, and when the last private page closes, the connections and TLS sessions go too (resource_thread.rs): a session resumed is the same person for the site, and its certificate is not looked at again. The names and passwords given to servers are not written to the disk.
 
 ## servo-net-traits 0.9.0
 
