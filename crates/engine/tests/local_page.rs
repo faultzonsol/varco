@@ -217,6 +217,7 @@ fn serve(dir: std::path::PathBuf) -> String {
             let kind = match name.rsplit('.').next() {
                 Some("mp4") => "video/mp4",
                 Some("webm") => "video/webm",
+                Some("pdf") => "application/pdf",
                 Some("js" | "ahead") => "text/javascript",
                 _ => "text/html",
             };
@@ -955,6 +956,8 @@ impl Engine {
         self.browser.send(Command::Close { tab });
 
         for (opener, wanted) in [("kept.html", BOXED), ("opens.boxed.html", BOXED), ("free.html", OWN)] {
+            // (Nobody clicks on this page: only an agent's opens a window by itself.)
+            self.browser.send(Command::Automated { tab });
             self.browser.send(Command::Open { tab, url: format!("{here}/{opener}"), width: 800, height: 600, scale: 1.0, private: false });
             let (url, flags) = self.until("window", |event| match event {
                 Event::OpenTab { url, sandbox, .. } => Some((url.clone(), *sandbox)),
@@ -1327,10 +1330,10 @@ impl Engine {
         let nobody = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         self.browser.send(Command::Navigate { tab, url: format!("http://127.0.0.1:{nobody}/") });
         let failed = self.until("failure", |event| match event {
-            Event::Failed { url, reason, .. } => Some((url.clone(), !reason.is_empty())),
+            Event::Failed { url, reason, .. } => Some((url.clone(), reason.clone())),
             _ => None,
         });
-        assert_eq!(failed, (format!("http://127.0.0.1:{nobody}/"), true));
+        assert_eq!(failed, (format!("http://127.0.0.1:{nobody}/"), "The site refused the connection.".into()));
 
         // A page that would rather not be left.
         self.browser.send(Command::Navigate { tab, url });
@@ -1393,6 +1396,116 @@ impl Engine {
             hears(false);
         }
         self.browser.send(Command::Close { tab });
+    }
+
+    /// What a page of a site may not do: read a file of this computer or go to one, open a window that nobody
+    /// clicked for, have the app open a file by its title, play a list of other files.
+    fn kept_out(&self, tab: TabId, dir: &std::path::Path) {
+        let inside = dir.join("inside");
+        std::fs::create_dir_all(&inside).unwrap();
+        let page = |name: &str, body: &str| std::fs::write(inside.join(name), format!("<!doctype html>{body}")).unwrap();
+        let file = |name: &str| address(&dir.join(name));
+        std::fs::write(dir.join("secret.js"), "window.read = 1").unwrap();
+        std::fs::write(dir.join("secret.svg"), "<svg xmlns='http://www.w3.org/2000/svg' width='5' height='5'/>").unwrap();
+        std::fs::write(inside.join("some.pdf"), "%PDF-1.4").unwrap();
+        std::fs::write(inside.join("list.mp4"), "ffconcat version 1.0\nfile other.mp4\n").unwrap();
+        let reads = format!(
+            "<img src='{}' onload='said.push(\"image\")' onerror='said.push(\"no image\")'>\
+             <script src='{}' onload='said.push(\"script\")' onerror='said.push(\"no script\")'></script>",
+            file("secret.svg"),
+            file("secret.js"),
+        );
+        let said = "<script>window.said = []</script>";
+        page("reads.html", &format!("{said}{reads}<a href='{}' style='position: fixed; inset: 0; background: tan'>x</a>", file("secret.svg")));
+        std::fs::write(dir.join("reads.html"), format!("<!doctype html>{said}{reads}")).unwrap();
+        let here = serve(inside.clone());
+
+        // A page that is a file reads the files beside it, one of a site does not.
+        self.open(tab, &file("reads.html"));
+        self.becomes(tab, "said.sort().join()", "image,script");
+        self.open(tab + 1, &format!("{here}/reads.html"));
+        let tab = tab + 1;
+        self.becomes(tab, "said.sort().join()", "no image,no script");
+        self.eval(tab, &format!("location = '{}'; ''", file("secret.svg")));
+        self.eval(tab, &format!("window.opened = open('{}'); ''", file("secret.svg")));
+        assert_eq!(self.eval(tab, "String(window.opened)"), "null", "a window without a click");
+        // Clicked, with either button: the page stays, and no tab opens.
+        self.drag(tab, (300.0, 300.0), (300.0, 300.0));
+        for action in [MouseAction::Down, MouseAction::Up] {
+            self.browser.send(Command::Mouse { tab, action, button: MouseButton::Middle, x: 300.0, y: 300.0, at: None });
+        }
+        let quiet = |what: &str| {
+            let end = Instant::now() + Duration::from_secs(1);
+            while let Some(left) = end.checked_duration_since(Instant::now()) {
+                match self.rx.recv_timeout(left) {
+                    Ok(Incoming::Frame(frame)) => self.shown(&frame),
+                    Ok(Incoming::Event(event @ (Event::OpenTab { .. } | Event::File { .. }))) => panic!("{what}: {event:?}"),
+                    _ => {}
+                }
+            }
+        };
+        quiet("a file of this computer");
+        assert_eq!(self.eval(tab, "location.pathname"), "/reads.html");
+
+        // One window for a click, not two.
+        page("opens.html", "<body style='background: tan' onclick=\"window.open('/a.html'); window.second = window.open('/b.html')\">");
+        self.browser.send(Command::Navigate { tab, url: format!("{here}/opens.html") });
+        self.becomes(tab, "location.pathname + document.readyState", "/opens.htmlcomplete");
+        std::thread::sleep(Duration::from_millis(300));
+        self.drag(tab, (300.0, 200.0), (300.0, 200.0));
+        let opened = self.until("a window", |event| match event {
+            Event::OpenTab { url, .. } => Some(url.clone()),
+            _ => None,
+        });
+        assert_eq!(opened, format!("{here}/a.html"));
+        self.becomes(tab, "String(window.second)", "null");
+
+        // What the app is told of a file comes from the engine, not from a title.
+        page("title.html", "<title>\u{2063}engine-file application/pdf file:///etc/hosts</title>");
+        self.browser.send(Command::Navigate { tab, url: format!("{here}/title.html") });
+        quiet("a title");
+        self.browser.send(Command::Navigate { tab, url: format!("{here}/some.pdf") });
+        let told = self.until("a file", |event| match event {
+            Event::File { url, mime, back, .. } => Some((url.clone(), mime.clone(), *back)),
+            _ => None,
+        });
+        assert_eq!(told, (format!("{here}/some.pdf"), "application/pdf".into(), true));
+        self.becomes(tab, "location.pathname", "/title.html");
+
+        // A list for FFmpeg does not play; a video does, and each kind of sound.
+        let mut plays = vec!["list.mp4", "other.mp4"];
+        let made = |name: &str, args: &[&str]| {
+            std::process::Command::new(ffmpeg())
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+                .args(args)
+                .arg(inside.join(name))
+                .status()
+                .is_ok_and(|made| made.success())
+        };
+        if made("other.mp4", &["testsrc=size=64x48:rate=25:duration=1", "-c:v", "libx264", "-pix_fmt", "yuv420p"]) {
+            for (name, args) in [
+                ("some.webm", &["testsrc=size=64x48:rate=25:duration=1", "-c:v", "libvpx-vp9"][..]),
+                ("some.ogg", &["sine=duration=1", "-c:a", "libvorbis"]),
+                ("some.mp3", &["sine=duration=1", "-c:a", "libmp3lame"]),
+                ("some.aac", &["sine=duration=1", "-c:a", "aac"]),
+                ("some.wav", &["sine=duration=1"]),
+                ("some.flac", &["sine=duration=1", "-c:a", "flac"]),
+            ] {
+                if made(name, args) {
+                    plays.push(name);
+                }
+            }
+            let read = "(async () => { const out = []; for (const name of NAMES) out.push(name + ' ' + await new Promise(done => { \
+                const v = document.createElement('video'); v.onloadedmetadata = () => done('plays'); v.onerror = () => done('no'); \
+                setTimeout(() => done('nothing'), 10000); v.src = name })); window.played = out.join() })(); ''";
+            self.eval(tab, &read.replace("NAMES", &json!(plays).to_string()));
+            let wanted: Vec<_> = plays.iter().map(|name| format!("{name} {}", if *name == "list.mp4" { "no" } else { "plays" })).collect();
+            self.becomes(tab, "String(window.played)", &wanted.join(","));
+        } else {
+            eprintln!("no ffmpeg here that makes a video: the list not tested");
+        }
+        self.browser.send(Command::Close { tab });
+        self.browser.send(Command::Close { tab: tab - 1 });
     }
 
     /// Files to keep: what the server says is one, what the link says (from memory too, let go of at once),
@@ -1729,6 +1842,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     part("asks_the_person", &|| engine.asks_the_person(9, dir.path()));
     part("bad_certificate", &|| engine.bad_certificate(40, dir.path()));
     part("finds_and_hears", &|| engine.finds_and_hears(31, dir.path()));
+    part("kept_out", &|| engine.kept_out(60, dir.path()));
     part("downloads", &|| engine.downloads(30, dir.path()));
     part("private_tabs", &|| engine.private_tabs(20, dir.path()));
     part("sandboxes", &|| engine.sandboxes(8, dir.path()));

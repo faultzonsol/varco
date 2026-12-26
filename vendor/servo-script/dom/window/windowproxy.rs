@@ -73,7 +73,7 @@ use storage_traits::webstorage_thread::WebStorageThreadMsg;
 use style::attr::parse_integer;
 
 use crate::DomTypeHolder;
-use crate::automation::set_popup_sandboxing_flag_set;
+use crate::automation::{is_automated, set_popup_sandboxing_flag_set};
 use crate::dom::bindings::conversions::{ToJSValConvertible, root_from_handleobject};
 use crate::dom::bindings::error::{Error, Fallible};
 use crate::dom::bindings::inheritance::Castable;
@@ -727,7 +727,18 @@ impl WindowProxy {
         //   activation and the user agent has been configured to not show popups
         //   (i.e., the user agent has a "popup blocker" enabled)
         //    - The user agent may inform the user that a popup has been blocked.
-        // TODO: Implement this.
+        // local patch: no window without a click or a key of the person's, but in a tab that an
+        // agent drives.
+        let active_window = self
+            .currently_active
+            .get()
+            .and_then(ScriptThread::find_document)
+            .map(|document| DomRoot::from_ref(document.window()));
+        if active_window
+            .is_none_or(|window| !window.has_transient_activation() && !is_automated(window.webview_id()))
+        {
+            return (None, WindowOpenType::ExistingOrNone);
+        }
         //
         // ↪ If sandboxingFlagSet has the sandboxed auxiliary navigation browsing context flag set
         //   - The user agent may report to a developer console that a popup has been blocked.

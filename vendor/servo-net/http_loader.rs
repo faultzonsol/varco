@@ -892,10 +892,12 @@ async fn obtain_response(
         })
         .map_err(move |error| {
             warn!("network error: {error:?}");
-            NetworkError::from_hyper_error(
-                &error,
-                override_manager.remove_certificate_failing_verification(host.as_str()),
-            )
+            // local patch: why, in a sentence (reasons.rs).
+            let reason = crate::reasons::plain(&error);
+            match override_manager.remove_certificate_failing_verification(host.as_str()) {
+                Some(certificate) => NetworkError::SslValidation(reason, certificate.to_vec()),
+                None => NetworkError::HttpError(reason),
+            }
         });
 
     #[cfg(feature = "tracing")]

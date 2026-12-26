@@ -960,6 +960,28 @@ struct NavigationParams {
     iframe_element_referrer_policy: ReferrerPolicy,
 }
 
+/// local patch: why a page is not shown, in a sentence for the person. What went wrong on the
+/// network is one already (`reasons.rs` in servo-net).
+fn plain(error: &NetworkError) -> String {
+    match error {
+        NetworkError::SslValidation(reason, _) | NetworkError::HttpError(reason) => reason,
+        NetworkError::Crash(_) => "This page stopped working.",
+        NetworkError::UnsupportedScheme => "The browser can't open this kind of address.",
+        NetworkError::ConnectionFailure => "The connection to the site failed.",
+        NetworkError::RedirectError => "The site sent the browser to an address it can't open.",
+        NetworkError::TooManyRedirects => {
+            "The site keeps sending the browser from one address to another."
+        },
+        NetworkError::ContentSecurityPolicy => "The site doesn't let this page be shown here.",
+        NetworkError::InvalidPort => "Browsers don't open pages on this port.",
+        NetworkError::DecompressionError => "The page arrived damaged.",
+        NetworkError::LocalDirectoryError => "This folder can't be opened.",
+        NetworkError::ResourceLoadError(_) => "There is no page at this address.",
+        _ => "This page can't be shown.",
+    }
+    .to_owned()
+}
+
 /// The context required for asynchronously fetching a document
 /// and parsing it progressively.
 pub(crate) struct ParserContext {
@@ -1136,15 +1158,21 @@ impl ParserContext {
         // Otherwise, if the type is one of the following types:
         let Some(media_type) = MimeClassifier::get_media_type(&mime_type) else {
             // local patch: a file the engine can't show (a PDF, a
-            // sound, a document) opens in a viewer of the app's. The title,
-            // after an invisible mark, tells the app its type and address;
-            // a frame inside a page just says where it went.
-            let page = format!(
-                "<html><head><title>\u{2063}engine-file {} {}</title></head><body><p>This file ({}) opens outside the page.</p></body></html>",
-                mime_type,
-                document.url().as_str().replace('&', "&amp;").replace('<', "%3C"),
-                mime_type,
-            );
+            // sound, a document) opens in a viewer of the app's, which is told
+            // its type and address (automation.rs); a frame inside a page just
+            // says where it went.
+            let window = document.window();
+            if window.is_top_level() {
+                crate::automation::set_unshown(
+                    window.webview_id(),
+                    crate::automation::Unshown {
+                        url: document.url().as_str().to_owned(),
+                        mime: mime_type.to_string(),
+                    },
+                );
+            }
+            let page =
+                "<html><body><p>This file opens outside the page.</p></body></html>".to_owned();
             self.load_inline_unknown_content(
                 cx,
                 parser.expect("Must have a parser for unknown content"),
@@ -1569,15 +1597,7 @@ impl ParserContext {
                     window.webview_id(),
                     crate::automation::Failure {
                         url: document.url().as_str().to_owned(),
-                        reason: match &error {
-                            NetworkError::SslValidation(reason, _) |
-                            NetworkError::BlobURLStoreError(reason) |
-                            NetworkError::WebsocketConnectionFailure(reason) |
-                            NetworkError::HttpError(reason) |
-                            NetworkError::ResourceLoadError(reason) |
-                            NetworkError::MimeType(reason) => reason.clone(),
-                            error => format!("{error:?}"),
-                        },
+                        reason: plain(&error),
                         certificate: match &error {
                             NetworkError::SslValidation(_, certificate) => {
                                 Some(certificate.clone())
@@ -1587,63 +1607,17 @@ impl ParserContext {
                     },
                 );
             }
-            let page = match error {
-                // local patch: no button to let the certificate pass, the app asks
-                // (`certificate_overrides` in servo-net).
-                NetworkError::SslValidation(reason, _) => {
-                    let bytes_resource = resources::read_bytes(Resource::BadCertHTML);
-                    let page = str::from_utf8(bytes_resource.as_ref())
-                        .expect("BadCertHTML Resource not valid utf8");
-                    page.replace("${reason}", &reason)
-                },
-                NetworkError::BlobURLStoreError(reason) |
-                NetworkError::WebsocketConnectionFailure(reason) |
-                NetworkError::HttpError(reason) |
-                NetworkError::ResourceLoadError(reason) |
-                NetworkError::MimeType(reason) => {
-                    let resource_bytes = resources::read_bytes(Resource::NetErrorHTML);
-                    let page = str::from_utf8(resource_bytes.as_ref())
-                        .expect("NetErrorHTML Resource not valid utf8");
-                    page.replace("${reason}", &reason)
-                },
-                NetworkError::Crash(details) => {
-                    let resource_bytes = resources::read_bytes(Resource::CrashHTML);
-                    let page = str::from_utf8(resource_bytes.as_ref())
-                        .expect("CrashHTML Resource not valid utf8");
-                    page.replace("${details}", &details)
-                },
-                NetworkError::UnsupportedScheme |
-                NetworkError::CorsGeneral |
-                NetworkError::CrossOriginResponse |
-                NetworkError::CorsCredentials |
-                NetworkError::CorsAllowMethods |
-                NetworkError::CorsAllowHeaders |
-                NetworkError::CorsMethod |
-                NetworkError::CorsAuthorization |
-                NetworkError::CorsHeaders |
-                NetworkError::ConnectionFailure |
-                NetworkError::RedirectError |
-                NetworkError::TooManyRedirects |
-                NetworkError::TooManyInFlightKeepAliveRequests |
-                NetworkError::InvalidMethod |
-                NetworkError::ContentSecurityPolicy |
-                NetworkError::Nosniff |
-                NetworkError::SubresourceIntegrity |
-                NetworkError::MixedContent |
-                NetworkError::CacheError |
-                NetworkError::InvalidPort |
-                NetworkError::LocalDirectoryError |
-                NetworkError::PartialResponseToNonRangeRequestError |
-                NetworkError::ProtocolHandlerSubstitutionError |
-                NetworkError::DecompressionError => {
-                    let page = resources::read_string(Resource::NetErrorHTML);
-                    page.replace("${reason}", &format!("{:?}", error))
-                },
-                NetworkError::LoadCancelled => {
-                    // The next load will show a page
-                    return;
-                },
+            // local patch: one sentence for the person, and no button to let a certificate pass:
+            // the app asks (`certificate_overrides` in servo-net).
+            let resource = match error {
+                // The next load will show a page
+                NetworkError::LoadCancelled => return,
+                NetworkError::SslValidation(..) => Resource::BadCertHTML,
+                NetworkError::Crash(..) => Resource::CrashHTML,
+                _ => Resource::NetErrorHTML,
             };
+            let reason = plain(&error).replace('&', "&amp;").replace('<', "&lt;");
+            let page = resources::read_string(resource).replace("${reason}", &reason);
             let parser = document
                 .get_current_parser()
                 .expect("Must have a parser for errors");

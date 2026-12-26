@@ -33,18 +33,6 @@ use std::path::PathBuf;
 
 pub use varco_api::*;
 
-/// The mark servoparser puts before the title of what it can't show.
-const FILE_MARK: &str = "\u{2063}engine-file ";
-
-/// The type and the address of a file the engine can't show, from the
-/// title servoparser gave its stand-in page.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
-pub(crate) fn unshown_file(title: &str) -> Option<(String, String)> {
-    let rest = title.strip_prefix(FILE_MARK)?;
-    let (mime, url) = rest.trim().rsplit_once(' ')?;
-    Some((mime.trim().to_owned(), url.to_owned()))
-}
-
 /// The running engine. Commands are cheap to send; dropping it shuts Servo
 /// down (cookies and site storage flushed), waiting a moment for that.
 pub struct Browser {
@@ -57,7 +45,8 @@ pub struct Browser {
 impl Browser {
     /// Start Servo, keeping cookies and site storage in `profile` when
     /// given, and playing the pages' videos and sounds with the `ffmpeg`
-    /// program when given. `on_incoming` runs on the engine's thread for every event and
+    /// program when given ([`Event::NoPlayer`] tells of a page that wants it).
+    /// `on_incoming` runs on the engine's thread for every event and
     /// frame, and once with [`Incoming::Exited`] if the engine stops on its
     /// own. Once per process: a second start is an error. On macOS call it,
     /// and everything else here, on the main thread: events come on it.
@@ -126,22 +115,4 @@ fn find_script(text: &str, forward: bool, again: bool, match_case: bool) -> Stri
 fn found(answer: &str) -> (usize, usize) {
     let number = |text: &str| text.parse().unwrap_or(0);
     answer.split_once('/').map_or((0, 0), |(which, all)| (number(which), number(all)))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_stand_in_title_names_the_file() {
-        assert_eq!(
-            unshown_file("\u{2063}engine-file application/pdf https://x.example/dl/a.pdf?b=1&c=2"),
-            Some(("application/pdf".into(), "https://x.example/dl/a.pdf?b=1&c=2".into()))
-        );
-        assert_eq!(
-            unshown_file("\u{2063}engine-file text/x; charset=utf-8 file:///tmp/a.x"),
-            Some(("text/x; charset=utf-8".into(), "file:///tmp/a.x".into()))
-        );
-        assert_eq!(unshown_file("A page about engine-file"), None);
-    }
 }

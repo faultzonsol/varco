@@ -93,7 +93,7 @@ use crate::dom::window::scrolling_box::{ScrollAxisState, ScrollRequirement, Scro
 use crate::dom::window::windowproxy::WindowOpenType;
 use crate::drag::drag_gesture::{DragGesture, DragHandler};
 use crate::drag::resize_drag::{ResizeDragHandler, cursor_at};
-use crate::navigation::navigate;
+use crate::navigation::{may_open, navigate};
 use crate::realms::enter_auto_realm;
 
 /// A data structure used for tracking the state of a particular mouse button's clicks.
@@ -3611,6 +3611,10 @@ impl DocumentEventHandler {
     ///
     /// TODO: This should be sending a referrer and not setting `noopener`.
     pub(crate) fn open_url_in_new_webview(&self, cx: &mut JSContext, url: ServoUrl) {
+        // local patch: the new page is loaded as the app's own.
+        if !may_open(self.window.origin().immutable(), &url) {
+            return;
+        }
         let Some(browsing_context) = self.window.document_unrooted(cx.no_gc()).browsing_context()
         else {
             return;

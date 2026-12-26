@@ -104,7 +104,13 @@ pub fn parse_info(text: &str) -> Option<Info> {
 }
 
 pub fn probe(ffmpeg: &Path, source: &str) -> Result<Info, String> {
+    probe_with(ffmpeg, &[], source)
+}
+
+/// The same, with `limits`, FFmpeg's options on what it may read.
+pub(crate) fn probe_with(ffmpeg: &Path, limits: &[&str], source: &str) -> Result<Info, String> {
     let out = command(ffmpeg)
+        .args(limits)
         .args(["-i", source])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -112,10 +118,20 @@ pub fn probe(ffmpeg: &Path, source: &str) -> Result<Info, String> {
         .output()
         .map_err(|e| format!("FFmpeg did not start: {e}"))?;
     let text = String::from_utf8_lossy(&out.stderr);
-    parse_info(&text).ok_or_else(|| {
+    let mut info = parse_info(&text).ok_or_else(|| {
         let last = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("nothing to play in it");
         format!("It cannot be played: {}", last.trim())
-    })
+    })?;
+    // Without that decoder in FFmpeg the pictures are shown whole.
+    if info.alpha_decoder.is_some_and(|decoder| !decodes(ffmpeg, decoder)) {
+        (info.alpha, info.alpha_decoder) = (false, None);
+    }
+    Ok(info)
+}
+
+fn decodes(ffmpeg: &Path, decoder: &str) -> bool {
+    let known = command(ffmpeg).arg("-decoders").stdin(Stdio::null()).stderr(Stdio::null()).output();
+    known.is_ok_and(|out| String::from_utf8_lossy(&out.stdout).split_whitespace().any(|word| word == decoder))
 }
 
 /// A picture and when it is shown, in seconds.
@@ -204,6 +220,22 @@ pub fn spawn_video<T: Send + 'static>(
     pixels: Pixels,
     stop: Arc<AtomicBool>,
     tx: SyncSender<Frame<T>>,
+    make: impl FnMut(&mut Vec<u8>) -> Option<T> + Send + 'static,
+) -> Result<(), String> {
+    spawn_video_with(ffmpeg, &[], source, from, size, pixels, stop, tx, make)
+}
+
+/// The same, with `limits`, FFmpeg's options on what it may read.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_video_with<T: Send + 'static>(
+    ffmpeg: &Path,
+    limits: &[&str],
+    source: &str,
+    from: f64,
+    size: (u32, u32),
+    pixels: Pixels,
+    stop: Arc<AtomicBool>,
+    tx: SyncSender<Frame<T>>,
     mut make: impl FnMut(&mut Vec<u8>) -> Option<T> + Send + 'static,
 ) -> Result<(), String> {
     let (w, h) = size;
@@ -220,6 +252,7 @@ pub fn spawn_video<T: Send + 'static>(
     let mut child = command(ffmpeg)
         .args(["-loglevel", "error", "-ss", &format!("{from:.3}")])
         .args(if let Pixels::Transparent(Some(decoder)) = pixels { vec!["-c:v", decoder] } else { Vec::new() })
+        .args(limits)
         .args(["-i", source, "-an", "-sn"])
         .args(["-vf", &format!("fps={FPS},scale={w}:{h}{scale}"), "-pix_fmt", format, "-f", "rawvideo", "pipe:1"])
         .stdin(Stdio::null())
@@ -260,15 +293,16 @@ pub struct Sound {
 
 /// The sound from `from` on, to the default speakers, as loud as `volume` (an `f32`'s bits) says.
 pub fn spawn_audio(ffmpeg: &Path, source: &str, from: f64, stop: Arc<AtomicBool>, volume: Arc<AtomicU32>) -> Result<Sound, String> {
-    spawn_audio_with(ffmpeg, source, from, stop, move |samples| {
+    spawn_audio_with(ffmpeg, &[], source, from, stop, move |samples| {
         let gain = f32::from_bits(volume.load(Ordering::Relaxed));
         samples.iter_mut().for_each(|s| *s *= gain);
     })
 }
 
-/// The same, with `volume` giving the samples theirs.
+/// The same, with `limits`, FFmpeg's options on what it may read, and `volume` giving the samples theirs.
 pub(crate) fn spawn_audio_with(
     ffmpeg: &Path,
+    limits: &[&str],
     source: &str,
     from: f64,
     stop: Arc<AtomicBool>,
@@ -283,7 +317,9 @@ pub(crate) fn spawn_audio_with(
     let channels = config.channels.max(1) as usize;
     let rate = config.sample_rate as usize;
     let mut child = command(ffmpeg)
-        .args(["-loglevel", "error", "-ss", &format!("{from:.3}"), "-i", source, "-vn", "-sn"])
+        .args(["-loglevel", "error", "-ss", &format!("{from:.3}")])
+        .args(limits)
+        .args(["-i", source, "-vn", "-sn"])
         .args(["-ac", &channels.to_string(), "-ar", &rate.to_string(), "-f", "f32le", "pipe:1"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -73,6 +73,25 @@ pub fn take_failure(webview: WebViewId) -> Option<Failure> {
     failures.as_mut()?.remove(&webview)
 }
 
+/// local patch: a file the engine can't show, which the app opens with a viewer of its own.
+pub struct Unshown {
+    pub url: String,
+    pub mime: String,
+}
+
+static UNSHOWN: Mutex<Option<HashMap<WebViewId, Unshown>>> = Mutex::new(None);
+
+pub(crate) fn set_unshown(webview: WebViewId, file: Unshown) {
+    let mut files = UNSHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    files.get_or_insert_default().insert(webview, file);
+}
+
+/// The file that `webview` went to, told once.
+pub fn take_unshown(webview: WebViewId) -> Option<Unshown> {
+    let mut files = UNSHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    files.as_mut()?.remove(&webview)
+}
+
 /// local patch: the popup sandboxing flag set of the webviews that a sandboxed page
 /// opened. It stays with the window whatever page it goes to, and whoever sends it there (no
 /// id comes twice, so nothing is taken out when one closes).

@@ -561,6 +561,9 @@ pub async fn main_fetch(
     if should_request_be_blocked_due_to_a_bad_port(&request.current_url()) {
         response = Some(Response::network_error(NetworkError::InvalidPort));
     }
+    if should_request_be_blocked_as_local_file(request) {
+        response = Some(Response::network_error(NetworkError::UnsupportedScheme));
+    }
     if should_request_be_blocked_as_mixed_content(request, &context.protocols) ||
         should_request_be_blocked_for_certificate(request, &context.state.override_manager)
     {
@@ -1289,6 +1292,19 @@ pub fn should_request_be_blocked_due_to_a_bad_port(url: &ServoUrl) -> bool {
 
     // Step 3. Return allowed.
     false
+}
+
+/// local patch: a file of this computer is read for the app and for a page that is a file itself,
+/// for nobody else; and on Windows never from another computer, which would be given the person's
+/// name and password.
+fn should_request_be_blocked_as_local_file(request: &Request) -> bool {
+    let url = request.current_url();
+    if url.scheme() != "file" {
+        return false;
+    }
+    let of_a_file =
+        matches!(&request.origin, Origin::Origin(origin) if origin.is_file_origin());
+    !of_a_file || (cfg!(windows) && url.host_str().is_some())
 }
 
 /// <https://w3c.github.io/webappsec-mixed-content/#should-block-fetch>

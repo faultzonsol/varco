@@ -47,6 +47,8 @@ media-source.workspace = true
 # FFmpeg's pictures to the page's (src/mse.rs); the version Servo's tree has.
 yuv = "0.8"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
+# What pages play, while it plays (src/media.rs).
+tempfile.workspace = true
 # Stylo's own prefs: CSS masking has no Servo preference.
 stylo_static_prefs = "0.25"
 

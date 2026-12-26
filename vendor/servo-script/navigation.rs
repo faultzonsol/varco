@@ -239,6 +239,8 @@ impl InProgressLoad {
     pub(crate) fn request_builder(&mut self) -> RequestBuilder {
         let client_origin = match self.load_data.load_origin {
             LoadOrigin::Script(ref initiator_origin) => initiator_origin.immutable().clone(),
+            // local patch: the app may open a file (`fetch/methods.rs` in servo-net).
+            _ if self.load_data.url.scheme() == "file" => ImmutableOrigin::new_opaque_for_file(),
             _ => ImmutableOrigin::new_opaque(),
         };
 
@@ -411,6 +413,11 @@ fn navigate_to_fragment(
     // TODO
 }
 
+/// local patch: only a page that is a file goes to another file.
+pub(crate) fn may_open(origin: &ImmutableOrigin, url: &ServoUrl) -> bool {
+    url.scheme() != "file" || origin.is_file_origin()
+}
+
 /// <https://html.spec.whatwg.org/multipage/#navigate>
 pub(crate) fn navigate(
     cx: &mut JSContext,
@@ -420,6 +427,14 @@ pub(crate) fn navigate(
     mut load_data: LoadData,
 ) {
     let document = window.Document();
+
+    // local patch: the page stays where it is, and no window is opened for it.
+    if let LoadOrigin::Script(initiator) = &load_data.load_origin &&
+        !may_open(initiator.immutable(), &load_data.url)
+    {
+        warn!("Not going to a file of this computer: the page is not one");
+        return;
+    }
 
     // <https://html.spec.whatwg.org/multipage/#process-a-navigate-fetch>
     if force_reload {

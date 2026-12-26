@@ -122,7 +122,7 @@ fn video_command(ffmpeg: &Path, config: &Config, first: Micros) -> Command {
     };
     let to = if config.is_hd() { "bt709" } else { "bt601" };
     let mut cmd = command(ffmpeg);
-    cmd.args(["-threads", "4", "-f", "matroska", "-i", "pipe:0", "-an"])
+    cmd.args(["-threads", "4", "-protocol_whitelist", "pipe", "-format_whitelist", "matroska,webm", "-f", "matroska", "-i", "pipe:0", "-an"])
         .args(["-vf", &format!("trim=start={:.4},scale={w}:{h}{from}:out_color_matrix={to}:out_range=tv", seconds(mkv::LEAD + first) - 0.002)])
         .args(["-fps_mode", "passthrough", "-stats_enc_pre", "pipe:2", "-stats_enc_pre_fmt", "T{pts} {tb}"])
         .args(["-pix_fmt", "yuv420p", "-c:v", "rawvideo", "-f", "rawvideo", "pipe:1"]);
@@ -145,7 +145,7 @@ fn audio_command(ffmpeg: &Path, format: Format, rate: f64) -> Command {
         filter += &format!(",atempo={left:.5}");
     }
     let mut cmd = command(ffmpeg);
-    cmd.args(["-f", "matroska", "-i", "pipe:0", "-vn", "-af", &filter])
+    cmd.args(["-protocol_whitelist", "pipe", "-format_whitelist", "matroska,webm", "-f", "matroska", "-i", "pipe:0", "-vn", "-af", &filter])
         .args(["-ac", &channels.to_string(), "-ar", &hz.to_string(), "-f", "f32le", "pipe:1"]);
     cmd
 }

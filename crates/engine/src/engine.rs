@@ -59,6 +59,8 @@ enum Wake {
     Command(Command),
     /// A tab's sound begins, or ends.
     Audible(WebViewId, bool),
+    /// A tab has something to play, and there is no FFmpeg.
+    NoPlayer(WebViewId),
     /// Something of a download, from the network's threads.
     Download(downloads::Told),
     /// The app is done with the engine: shut down.
@@ -87,9 +89,7 @@ impl Handle {
         }
         diagnostic(Step::EngineStarting, None);
         crate::media::sweep();
-        if let Some(ffmpeg) = ffmpeg {
-            crate::media::install(ffmpeg);
-        }
+        crate::media::install(ffmpeg);
         let (ready, proxy) = mpsc::channel::<io::Result<EventLoopProxy<Wake>>>();
         let (finished, done) = mpsc::channel::<()>();
         std::thread::Builder::new()
@@ -269,6 +269,7 @@ impl ApplicationHandler<Wake> for App {
             Wake::Command(command) => engine.handle(command),
             Wake::Download(told) => engine.download(told),
             Wake::Audible(webview, on) => engine.audible(webview, on),
+            Wake::NoPlayer(webview) => engine.no_player(webview),
             _ => {}
         }
         engine.pump();
@@ -341,6 +342,8 @@ struct TabState {
     certificate: RefCell<Option<(String, Vec<u8>)>>,
     /// The address of the page that could not be loaded.
     failed: RefCell<Option<String>>,
+    /// The app was told that this page needs FFmpeg.
+    no_player: Cell<bool>,
     /// Servo painted a frame the app hasn't been sent.
     dirty: Cell<bool>,
     /// The app shows another tab: Servo draws this one all white.
@@ -509,6 +512,10 @@ impl Engine {
         let sounds = proxy.clone();
         sound::listen(move |webview, on| {
             let _ = sounds.send_event(Wake::Audible(webview, on));
+        });
+        let players = proxy.clone();
+        crate::media::listen(move |webview| {
+            let _ = players.send_event(Wake::NoPlayer(webview));
         });
         diagnostic(Step::ServoStarting, None);
         let servo = ServoBuilder::default()
@@ -1057,6 +1064,13 @@ impl Engine {
         }
     }
 
+    fn no_player(&self, webview: WebViewId) {
+        let tab = self.tabs.values().find(|t| t.webview.id() == webview).map(|t| &t.state);
+        if let Some(tab) = tab.filter(|tab| !tab.no_player.replace(true)) {
+            (self.out)(Incoming::Event(Event::NoPlayer { tab: tab.id }));
+        }
+    }
+
     fn download(&mut self, told: downloads::Told) {
         use downloads::Told;
         let event = match told {
@@ -1151,6 +1165,7 @@ impl Engine {
             dirty: Cell::new(false),
             hidden: Cell::new(false),
             in_flight: Cell::new(false),
+            no_player: Cell::new(false),
             first_paint: Cell::new(true),
             first_readback: Cell::new(true),
             select: RefCell::new(None),
@@ -1546,22 +1561,7 @@ impl servo::WebViewDelegate for TabDelegate {
         });
     }
 
-    fn notify_page_title_changed(&self, webview: WebView, title: Option<String>) {
-        // A file the engine can't show (servoparser's "local patch"): the app opens it, and
-        // the page before it comes back.
-        if let Some((mime, url)) = title.as_deref().and_then(crate::unshown_file) {
-            let back = webview.can_go_back();
-            if back {
-                webview.go_back(1);
-            }
-            self.send(Event::File {
-                tab: self.0.id,
-                url,
-                mime,
-                back,
-            });
-            return;
-        }
+    fn notify_page_title_changed(&self, _webview: WebView, title: Option<String>) {
         self.send(Event::Title {
             tab: self.0.id,
             title,
@@ -1572,6 +1572,20 @@ impl servo::WebViewDelegate for TabDelegate {
         if status == LoadStatus::Started {
             self.0.certificate.take();
             self.0.failed.take();
+            self.0.no_player.set(false);
+        } else if let Some(file) = script::take_unshown(webview.id()) {
+            // A file the engine can't show (servoparser's "local patch"): the app opens it, and
+            // the page before it comes back.
+            let back = webview.can_go_back();
+            if back {
+                webview.go_back(1);
+            }
+            self.send(Event::File {
+                tab: self.0.id,
+                url: file.url,
+                mime: file.mime,
+                back,
+            });
         } else if let Some(failure) = script::take_failure(webview.id()) {
             let (tab, url, reason) = (self.0.id, failure.url, failure.reason);
             *self.0.failed.borrow_mut() = Some(url.clone());
@@ -1740,7 +1754,7 @@ impl servo::WebViewDelegate for TabDelegate {
         tracing::warn!(target: "browser", tab = self.0.id, "page crashed: {reason}");
         self.send(Event::Crashed {
             tab: self.0.id,
-            reason,
+            reason: "This page stopped working.".into(),
         });
     }
 

@@ -33,6 +33,12 @@ What each one changes:
 - A page's navigation whose answer is a file to keep becomes a download (downloads.rs, resource_thread.rs): the page stays, and what comes goes to a file. Upstream shows it, or nothing.
 - A certificate with errors is let pass for one host and never for one with HSTS, and only by the app (connector.rs, resource_thread.rs, http_loader.rs, websocket_loader.rs, fetch/methods.rs): upstream takes it for every host, at the request of a page that knows a secret. A page whose own certificate is good gets nothing from such a host. HSTS sent over such a connection is not kept, and the preload list's whole suffixes ("dev") count (hsts.rs).
 - When all cookies are deleted, and when the last private page closes, the connections and TLS sessions go too (resource_thread.rs): a session resumed is the same person for the site, and its certificate is not looked at again. The names and passwords given to servers are not written to the disk.
+- A file of this computer is read for the app, and for a page that is a file itself, not for one of a site; on Windows never from another computer (fetch/methods.rs).
+- Why a site could not be reached is a sentence for the person (reasons.rs).
+
+## servo-default-resources 0.9.0
+
+- Its pages for what can't be shown say the sentence alone, and the one of a bad certificate has only "Go back" (resources/).
 
 ## servo-net-traits 0.9.0
 
@@ -233,7 +239,9 @@ What each one changes:
 - IDBIndex's get, getKey, getAll, getAllKeys and count, and what IDBRequest.source is.
 - The media backend can ask whose page a player is for (automation.rs), so that a tab can be muted.
 - `<a download>` (dom/html/links/relations.rs): a file, by servo-net's downloads.
-- A page that could not be loaded is told to the app too (dom/servoparser/mod.rs, automation.rs), with why and, if that was what is wrong, its certificate.
+- A page that could not be loaded is told to the app too (dom/servoparser/mod.rs, automation.rs), with why, in a sentence for the person, and, if that was what is wrong, its certificate; so is a file that the engine can't show.
+- A page of a site does not go to a file of this computer, nor open a window with one (navigation.rs, document_event_handler.rs).
+- A page opens a window only when the person has just clicked or pressed a key in it, but in a tab an agent drives (dom/window/windowproxy.rs).
 
 ## servo-constellation 0.9.0
 

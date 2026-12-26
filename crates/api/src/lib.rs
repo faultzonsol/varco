@@ -467,7 +467,7 @@ pub enum Event {
         pick: bool,
         element: Option<Element>,
     },
-    /// The page can't be loaded: why, in a few words. The tab shows a plain page that says it.
+    /// The page can't be loaded: why, in a sentence for the person. The tab shows a plain page that says it.
     Failed {
         tab: TabId,
         url: String,
@@ -505,6 +505,11 @@ pub enum Event {
     Audible {
         tab: TabId,
         on: bool,
+    },
+    /// The page has a video or a sound, and it can't play: `Browser::start` was given no FFmpeg, or it does
+    /// not start. Once for each page.
+    NoPlayer {
+        tab: TabId,
     },
     /// A file to keep, answered with [`Command::DownloadTo`]: the server says it is one, or the link does
     /// (`download`). It is on its way already, and goes on if the tab closes. `name` is one that any system

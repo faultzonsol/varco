@@ -15,12 +15,14 @@ use std::fs::File;
 use std::io::Write;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use servo_base::generic_channel::GenericCallback;
+use servo_base::id::WebViewId;
 use servo_malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
 use servo_media::audio::context::{AudioContext, AudioContextOptions};
 use servo_media::audio::sink::AudioSinkError;
@@ -49,34 +51,71 @@ const MORE: u64 = 1024 * 1024;
 /// The pictures of a video there are at once, before the page is given no more: those
 /// decoded ahead (6), the two at the ends of that queue, and what is being drawn.
 const MOST: usize = 12;
+/// What FFmpeg may read of a page's file: that file alone, and only when it is a video or a sound, never a
+/// playlist, which names other files.
+const LIMITS: [&str; 4] = [
+    "-protocol_whitelist",
+    "file",
+    "-format_whitelist",
+    "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,ogg,mp3,aac,wav,flac",
+];
 /// How often the page hears the position.
 const POSITION_EVERY: Duration = Duration::from_millis(200);
 
 pub(crate) type Events = GenericCallback<PlayerEvent>;
 pub(crate) type Renderer = Option<Arc<Mutex<dyn VideoFrameRenderer>>>;
 
+/// Told of a page that has something to play when nothing here plays it.
+static NO_PLAYER: Mutex<Option<Box<dyn Fn(WebViewId) + Send>>> = Mutex::new(None);
+
+pub(crate) fn listen(tell: impl Fn(WebViewId) + Send + 'static) {
+    *lock(&NO_PLAYER) = Some(Box::new(tell));
+}
+
 /// Servo's media, with `ffmpeg` playing. Before Servo starts: it keeps the
-/// first backend it is given.
-pub(crate) fn install(ffmpeg: PathBuf) {
+/// first backend it is given. Without `ffmpeg` pages are told the same of what
+/// is played: the app hears that one needs it.
+pub(crate) fn install(ffmpeg: Option<PathBuf>) {
     ServoMedia::init_with_backend(move || Box::new(Ffmpeg(ffmpeg.clone())));
     // `init_with_backend` sets it on a thread of its own: this waits for it.
     let _ = ServoMedia::get();
     media_source::set_played();
 }
 
-struct Ffmpeg(PathBuf);
+struct Ffmpeg(Option<PathBuf>);
+
+impl Ffmpeg {
+    /// FFmpeg, when it is there and runs.
+    fn running(&self) -> Option<&PathBuf> {
+        static RUNS: AtomicBool = AtomicBool::new(false);
+        let ffmpeg = self.0.as_ref()?;
+        if !RUNS.load(Ordering::Relaxed) {
+            let tried = decode::command(ffmpeg).arg("-version").stdin(Stdio::null()).stdout(Stdio::null()).status();
+            tried.inspect_err(|e| tracing::warn!(target: "browser", "FFmpeg did not start: {e}")).ok()?;
+            RUNS.store(true, Ordering::Relaxed);
+        }
+        Some(ffmpeg)
+    }
+}
 
 impl Backend for Ffmpeg {
     fn create_player(
         &self,
-        _: &ClientContextId,
-        _: StreamType,
+        context: &ClientContextId,
+        stream: StreamType,
         events: Events,
         video: Renderer,
-        _: Option<Arc<Mutex<dyn AudioRenderer>>>,
-        _: Box<dyn PlayerGLContext>,
+        audio: Option<Arc<Mutex<dyn AudioRenderer>>>,
+        gl: Box<dyn PlayerGLContext>,
     ) -> Arc<Mutex<dyn Player>> {
-        Arc::new(Mutex::new(FfmpegPlayer::new(self.0.clone(), events, video)))
+        if let Some(ffmpeg) = self.running() {
+            return Arc::new(Mutex::new(FfmpegPlayer::new(ffmpeg.clone(), events, video)));
+        }
+        if let (Some(page), Some(tell)) = (script::media_page(), &*lock(&NO_PLAYER)) {
+            tell(page);
+        }
+        let _ = events.send(PlayerEvent::Error("there is no FFmpeg to play it".into()));
+        DummyBackend.create_player(context, stream, events, video, audio, gl)
     }
 
     fn can_play_type(&self, media_type: &str) -> SupportsMediaType {
@@ -180,8 +219,18 @@ impl FfmpegPlayer {
             volume: Volume::new(script::media_page()),
             duration: Mutex::new(0.0),
         });
-        let path = std::env::temp_dir().join(format!("browser-media-{}-{id}", std::process::id()));
-        let file = File::create(&path).inspect_err(|e| tracing::warn!(target: "browser", "media file: {e}")).ok();
+        // A new file, that nobody else on this computer reads.
+        let made = tempfile::Builder::new()
+            .prefix(&format!("browser-media-{}-", std::process::id()))
+            .tempfile()
+            .and_then(|file| Ok(file.keep()?));
+        let (file, path) = match made {
+            Ok((file, path)) => (Some(file), path),
+            Err(e) => {
+                tracing::warn!(target: "browser", "media file: {e}");
+                (None, PathBuf::new())
+            }
+        };
         let (asks, inbox) = mpsc::channel();
         let worker = Worker {
             ffmpeg,
@@ -557,7 +606,7 @@ impl Worker {
             }
             self.tried = have;
             self.measured = whole;
-            match decode::probe(&self.ffmpeg, &self.path.to_string_lossy()) {
+            match decode::probe_with(&self.ffmpeg, &LIMITS, &self.path.to_string_lossy()) {
                 Ok(info) => self.ready(info),
                 Err(why) if whole => {
                     tracing::warn!(target: "browser", "media: {why}");
@@ -581,7 +630,7 @@ impl Worker {
     /// counts only the fragments that have come.
     fn measure(&mut self) {
         self.measured = true;
-        let (Some(info), Ok(now)) = (&mut self.info, decode::probe(&self.ffmpeg, &self.path.to_string_lossy())) else {
+        let (Some(info), Ok(now)) = (&mut self.info, decode::probe_with(&self.ffmpeg, &LIMITS, &self.path.to_string_lossy())) else {
             return;
         };
         if now.duration > 0.0 && now.duration != info.duration {
@@ -633,7 +682,7 @@ impl Worker {
                 Pixels::Planes { hd, .. } => pictures.bgra(bytes, size, hd).ok(),
             };
             if let Err(why) =
-                decode::spawn_video(&self.ffmpeg, &source, self.position, size, pixels, stop.clone(), tx, make)
+                decode::spawn_video_with(&self.ffmpeg, &LIMITS, &source, self.position, size, pixels, stop.clone(), tx, make)
             {
                 self.tell(PlayerEvent::Error(why));
                 return;
@@ -644,7 +693,7 @@ impl Worker {
         let mut played = None;
         if self.playing && info.audio {
             let volume = self.shared.volume.clone();
-            match decode::spawn_audio_with(&self.ffmpeg, &source, self.position, stop.clone(), move |s| volume.apply(s)) {
+            match decode::spawn_audio_with(&self.ffmpeg, &LIMITS, &source, self.position, stop.clone(), move |s| volume.apply(s)) {
                 Ok(sound) => played = Some(sound),
                 // No speakers: the pictures go on the wall clock.
                 Err(why) => tracing::warn!(target: "browser", "media sound: {why}"),
