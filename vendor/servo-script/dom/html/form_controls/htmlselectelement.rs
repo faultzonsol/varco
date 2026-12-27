@@ -41,7 +41,7 @@ use crate::dom::bindings::codegen::GenericBindings::HTMLOptGroupElementBinding::
 use crate::dom::bindings::codegen::UnionTypes::{
     ElementOrText, HTMLElementOrLong, HTMLOptionElementOrHTMLOptGroupElement,
 };
-use crate::dom::bindings::error::ErrorResult;
+use crate::dom::bindings::error::{Error, ErrorResult};
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::refcounted::Trusted;
 use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
@@ -1196,6 +1196,29 @@ impl HTMLSelectElementMethods<crate::DomTypeHolder> for HTMLSelectElement {
     /// <https://html.spec.whatwg.org/multipage/#dom-cva-setcustomvalidity>
     fn SetCustomValidity(&self, cx: &mut JSContext, error: DOMString) {
         self.validity_state(cx).set_custom_error_message(cx, error);
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-select-showpicker>
+    /// local patch.
+    fn ShowPicker(&self, cx: &mut JSContext) -> ErrorResult {
+        if self.Disabled() {
+            return Err(Error::InvalidState(None));
+        }
+        let document = self.owner_document();
+        if Some(document.origin().immutable()) != document.top_level_origin().as_ref() {
+            return Err(Error::Security(None));
+        }
+        if !self.owner_window().has_transient_activation() {
+            return Err(Error::NotAllowed(None));
+        }
+        if !self.upcast::<Node>().is_being_rendered(None) {
+            return Err(Error::NotSupported(None));
+        }
+        // One that shows its options as a list has no menu.
+        if !self.is_list() {
+            self.show_menu(cx);
+        }
+        Ok(())
     }
 }
 

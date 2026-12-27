@@ -431,7 +431,7 @@ fn bounds(cx: &mut JSContext, node: &Node) -> Option<Rect<f32, CSSPixel>> {
 }
 
 /// Where the caret is drawn.
-fn caret_rect(cx: &mut JSContext, (node, offset): &Place) -> Option<Rect<f32, CSSPixel>> {
+pub(crate) fn caret_rect(cx: &mut JSContext, (node, offset): &Place) -> Option<Rect<f32, CSSPixel>> {
     if node.is::<Text>() {
         let mut rects = |end: u32| {
             Range::new(cx, &node.owner_doc(), node, *offset, node, end).client_rects(cx)

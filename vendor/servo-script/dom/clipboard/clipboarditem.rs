@@ -11,6 +11,7 @@ use js::context::JSContext;
 use js::realm::CurrentRealm;
 use js::rust::{HandleObject, HandleValue as SafeHandleValue, MutableHandleValue};
 use script_bindings::cell::DomRefCell;
+use script_bindings::inheritance::Castable;
 use script_bindings::record::Record;
 use script_bindings::reflector::{Reflector, reflect_dom_object_with_proto};
 use servo_constellation_traits::BlobImpl;
@@ -132,6 +133,37 @@ impl ClipboardItem {
         proto: Option<HandleObject>,
     ) -> DomRoot<ClipboardItem> {
         reflect_dom_object_with_proto(cx, Box::new(ClipboardItem::new_inherited()), window, proto)
+    }
+}
+
+/// local patch.
+pub(super) const TEXT: &str = "text/plain";
+
+impl ClipboardItem {
+    /// What the system's clipboard has, for `read()`.
+    pub(super) fn of_text(
+        cx: &mut JSContext,
+        window: &Window,
+        text: DOMString,
+    ) -> DomRoot<ClipboardItem> {
+        let item = ClipboardItem::new(cx, window, None);
+        rooted!(&in(cx) let mut representation = Some(Representation {
+            mime_type: Mime::from_str(TEXT).unwrap(),
+            is_custom: false,
+            data: Promise::new_resolved(cx, window.upcast(), text).to_traced(),
+        }));
+        item.representations
+            .safe_borrow_mut(cx.no_gc())
+            .push(representation.take().unwrap());
+        item
+    }
+
+    pub(super) fn has_text(&self) -> bool {
+        let text = Mime::from_str(TEXT).unwrap();
+        self.representations
+            .borrow()
+            .iter()
+            .any(|representation| !representation.is_custom && representation.mime_type == text)
     }
 }
 

@@ -13,9 +13,12 @@ use js::rust::HandleValue as SafeHandleValue;
 use script_bindings::reflector::reflect_dom_object;
 use servo_constellation_traits::BlobImpl;
 
-use super::clipboarditem::Representation;
+use super::clipboarditem::{ClipboardItem, Representation, TEXT};
 use crate::dom::bindings::codegen::Bindings::ClipboardBinding::{
-    ClipboardMethods, PresentationStyle,
+    ClipboardItemMethods, ClipboardMethods, PresentationStyle,
+};
+use crate::dom::bindings::conversions::{
+    ConversionResult, FromJSValConvertible, StringificationBehavior,
 };
 use crate::dom::bindings::error::Error;
 use crate::dom::bindings::refcounted::TrustedPromise;
@@ -78,6 +81,74 @@ impl Callback for RepresentationDataPromiseRejectionHandler {
     }
 }
 
+/// local patch: what a promise gives, for the promise of `read()` or of `write()`.
+#[derive(Clone, Copy, JSTraceable, MallocSizeOf)]
+enum Step {
+    /// The text of the system's clipboard is an item of the page.
+    Read,
+    /// The text of an item of the page goes to the system's clipboard.
+    Write,
+    Failed,
+}
+
+#[derive(Clone, JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+struct ItemHandler {
+    promise: TracedPromise,
+    step: Step,
+}
+
+impl js::gc::Rootable for ItemHandler {}
+
+impl Callback for ItemHandler {
+    fn callback(&self, cx: &mut CurrentRealm, value: SafeHandleValue) {
+        let global = self.promise.global();
+        let window = global.as_window();
+        match self.step {
+            Step::Read => {
+                let mut items = Vec::new();
+                if let Ok(ConversionResult::Success(text)) =
+                    DOMString::from_jsval(cx, value, StringificationBehavior::Default) &&
+                    !text.is_empty()
+                {
+                    items.push(ClipboardItem::of_text(cx, window, text));
+                }
+                self.promise.resolve_native(cx, &items);
+            },
+            Step::Write => {
+                let blob = DomRoot::<Blob>::from_jsval(cx, value, ());
+                let bytes = blob
+                    .ok()
+                    .and_then(|blob| blob.get_success_value()?.get_bytes().ok());
+                let Some(bytes) = bytes else {
+                    return self.promise.reject_error(cx, Error::NotAllowed(None));
+                };
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                window.send_to_embedder(EmbedderMsg::SetClipboardText(window.webview_id(), text));
+                self.promise.resolve_native(cx, &());
+            },
+            Step::Failed => self.promise.reject(cx, value),
+        }
+    }
+}
+
+/// local patch: `promise` is settled with what `first` gives, after this step.
+fn then(cx: &mut CurrentRealm, first: &RootedPromise, step: Step, promise: &RootedPromise) {
+    let global = promise.global();
+    rooted!(&in(cx) let mut done = Some(ItemHandler { promise: promise.to_traced(), step }));
+    rooted!(&in(cx) let mut failed = Some(ItemHandler {
+        promise: promise.to_traced(),
+        step: Step::Failed,
+    }));
+    let handler = PromiseNativeHandler::new(
+        cx,
+        &global,
+        done.take().map(|handler| Box::new(handler) as Box<dyn Callback>),
+        failed.take().map(|handler| Box::new(handler) as Box<dyn Callback>),
+    );
+    first.append_native_handler(cx, &handler);
+}
+
 #[dom_struct]
 pub(crate) struct Clipboard {
     event_target: EventTarget,
@@ -122,6 +193,33 @@ impl ClipboardMethods<crate::DomTypeHolder> for Clipboard {
         // NOTE: We queue the task inside route_promise and perform the steps inside handle_response
 
         p
+    }
+
+    /// <https://w3c.github.io/clipboard-apis/#dom-clipboard-read>
+    /// local patch: the text there is, the one kind that the app gives.
+    fn Read(&self, realm: &mut CurrentRealm) -> RootedPromise {
+        let promise = Promise::new_in_realm(realm);
+        let text = self.ReadText(realm);
+        then(realm, &text, Step::Read, &promise);
+        promise
+    }
+
+    /// <https://w3c.github.io/clipboard-apis/#dom-clipboard-write>
+    /// local patch: the text of an item, the one kind that the app takes. Without any it is refused,
+    /// as one is with a kind that a browser does not write. One item at a time, as in every browser.
+    fn Write(&self, realm: &mut CurrentRealm, data: Vec<DomRoot<ClipboardItem>>) -> RootedPromise {
+        let promise = Promise::new_in_realm(realm);
+        match &data[..] {
+            [] => promise.resolve_native(realm, &()),
+            [item] if item.has_text() => {
+                match item.GetType(realm, DOMString::from(TEXT)) {
+                    Ok(text) => then(realm, &text, Step::Write, &promise),
+                    Err(error) => promise.reject_error(realm, error),
+                }
+            },
+            _ => promise.reject_error(realm, Error::NotAllowed(None)),
+        }
+        promise
     }
 
     /// <https://w3c.github.io/clipboard-apis/#dom-clipboard-writetext>

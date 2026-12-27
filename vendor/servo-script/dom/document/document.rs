@@ -30,6 +30,7 @@ use embedder_traits::{
     Theme,
 };
 use encoding_rs::{Encoding, UTF_8};
+use euclid::Point2D;
 use html5ever::{LocalName, QualName, local_name, ns};
 use hyper_serde::Serde;
 use indexmap::IndexSet;
@@ -39,7 +40,7 @@ use js::jsapi::JSObject;
 use js::realm::CurrentRealm;
 use js::rust::{HandleObject, HandleValue};
 use layout_api::{
-    ContainerTimingRecord, LCPCandidate, PendingRestyle, ReflowGoal, ReflowPhasesRun,
+    ContainerTimingRecord, HitTestFlags, LCPCandidate, PendingRestyle, ReflowGoal, ReflowPhasesRun,
     ReflowStatistics, RestyleReason, ScrollContainerQueryFlags, TrustedNodeAddress,
 };
 use malloc_size_of::MallocSizeOfOps;
@@ -104,8 +105,8 @@ use crate::dom::bindings::callback::{ExceptionHandling, TracedCallback};
 use crate::dom::bindings::codegen::Bindings::AnimationFrameProviderBinding::FrameRequestCallback;
 use crate::dom::bindings::codegen::Bindings::BeforeUnloadEventBinding::BeforeUnloadEvent_Binding::BeforeUnloadEventMethods;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::{
-    DocumentMethods, DocumentReadyState, DocumentVisibilityState, ElementCreationOptions,
-    NamedPropertyValue,
+    CaretPositionFromPointOptions, DocumentMethods, DocumentReadyState, DocumentVisibilityState,
+    ElementCreationOptions, NamedPropertyValue,
 };
 use crate::dom::bindings::codegen::Bindings::ElementBinding::ScrollLogicalPosition;
 use crate::dom::bindings::codegen::Bindings::EventBinding::Event_Binding::EventMethods;
@@ -121,6 +122,7 @@ use crate::dom::bindings::codegen::Bindings::PermissionStatusBinding::Permission
 use crate::dom::bindings::codegen::Bindings::SanitizerBinding::{
     SetHTMLOptions, SetHTMLUnsafeOptions,
 };
+use crate::dom::bindings::codegen::Bindings::ShadowRootBinding::ShadowRootMethods;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::{ScrollBehavior, WindowMethods};
 use crate::dom::bindings::codegen::Bindings::XPathEvaluatorBinding::XPathEvaluatorMethods;
 use crate::dom::bindings::codegen::Bindings::XPathNSResolverBinding::XPathNSResolver;
@@ -152,6 +154,7 @@ use crate::dom::customelementregistry::{CustomElementReactionStack, CustomElemen
 use crate::dom::customevent::CustomEvent;
 use crate::dom::document::accessibility_data::AccessibilityData;
 use crate::dom::document::animation_manager::AnimationManager;
+use crate::dom::document::caretposition::CaretPosition;
 use crate::dom::document::focus::{DocumentFocusHandler, FocusableArea};
 use crate::dom::document::iframe_collection::IFrameCollection;
 use crate::dom::document::tree_ordered_index_map::TreeOrderedIndexMap;
@@ -180,6 +183,8 @@ use crate::dom::history::History;
 use crate::dom::html::htmlanchorelement::HTMLAnchorElement;
 use crate::dom::html::htmlareaelement::HTMLAreaElement;
 use crate::dom::html::htmlbaseelement::HTMLBaseElement;
+use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
+use crate::dom::html::form_controls::htmltextareaelement::HTMLTextAreaElement;
 use crate::dom::html::htmlallcollection::HTMLAllCollection;
 use crate::dom::html::htmlcollection::{CollectionFilter, HTMLCollection};
 use crate::dom::html::htmlelement::HTMLElement;
@@ -7438,6 +7443,42 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
             self.GetDocumentElement(),
             self.has_browsing_context,
         )
+    }
+
+    /// <https://drafts.csswg.org/cssom-view/#dom-document-caretpositionfrompoint>
+    /// local patch.
+    fn CaretPositionFromPoint(
+        &self,
+        cx: &mut JSContext,
+        x: Finite<f64>,
+        y: Finite<f64>,
+        options: &CaretPositionFromPointOptions,
+    ) -> Option<DomRoot<CaretPosition>> {
+        let point = Point2D::new(*x as f32, *y as f32);
+        let viewport = self.window().viewport_details().size;
+        if point.x < 0. || point.y < 0. || point.x > viewport.width || point.y > viewport.height {
+            return None;
+        }
+        let place = self
+            .window()
+            .hit_test_from_point_in_viewport(cx, HitTestFlags::IncludeDomPosition, point)?
+            .dom_position_for_selection?;
+        let (mut node, mut offset) = (place.container, place.offset);
+        while let Some(root) = node.containing_shadow_root() {
+            if options.shadowRoots.iter().any(|known| **known == *root) {
+                break;
+            }
+            let host = root.Host();
+            let host = host.upcast::<Node>();
+            // The text of a field has the same offsets as its value.
+            if !host.is::<HTMLInputElement>() && !host.is::<HTMLTextAreaElement>() {
+                offset = host.index();
+                node = host.GetParentNode()?;
+            } else {
+                node = DomRoot::from_ref(host);
+            }
+        }
+        Some(CaretPosition::new(cx, &node, offset))
     }
 
     /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>

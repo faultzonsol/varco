@@ -200,6 +200,7 @@ What each one changes:
 - CSSScopeRule (dom/css/cssscoperule.rs).
 - `element.animate()` (dom/animations/, dom/document/animation_manager.rs).
 - `<animate>`, `<set>`, `<animateTransform>` and `<animateMotion>` in an inline SVG, with `beginElement()`, `pauseAnimations()` and the like (dom/svg/svganimationelement.rs, svgsvgelement.rs; smil.rs in servo-net-traits writes the drawing as it is at a time). Not yet: what a click or a key starts (`begin="click"`), their events, and SVG files in an `<img>`, which stay as they start. Scripts and `getComputedStyle()` see the values before.
+- `navigator.clipboard.read()` and `write()` (dom/clipboard/): text only, the one kind the app gives and takes; an item without text is refused. `select.showPicker()`, and `document.caretPositionFromPoint()` (dom/document/caretposition.rs).
 - The color schemes in `<meta name=color-scheme>` (htmlmetaelement.rs).
 - The `viewBox` of a copied `<svg>` (svg/svgsvgelement.rs).
 - `document.fonts` says which fonts came, and has `check()` (dom/css/fontfaceset.rs).

@@ -5,6 +5,7 @@
 pub(crate) mod accessibility_data;
 mod animation_manager;
 pub(crate) mod caret;
+pub(crate) mod caretposition;
 pub(crate) mod container_queries;
 #[expect(clippy::module_inception, reason = "The interface name is Document")]
 pub(crate) mod document;
