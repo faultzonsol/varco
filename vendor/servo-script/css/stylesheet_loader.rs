@@ -314,7 +314,7 @@ impl StylesheetContext {
             document.invalidate_stylesheets(cx.no_gc());
         }
         // local patch: the flag is of the sheet of `owner`, not of one that it
-        // imports: upstream the last to come decided for both.
+        // imports.
         if !matches!(self.source, StylesheetContextSource::Import(_)) {
             owner.set_origin_clean(cx, self.origin_clean);
         }
