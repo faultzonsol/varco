@@ -59,8 +59,8 @@ jobs:
           # Speakers that nobody hears.
           echo 'pcm.!default { type null }' > ~/.asoundrc
           xvfb-run -a -s "-screen 0 1920x1080x24" cargo test --locked -p varco-engine --test local_page -- --ignored 2>&1 | tee log
-      - name: an app with a page in it
-        run: cargo build --locked -p varco-example 2>&1 | tee log
+      - name: an app with a page in it, and the browser
+        run: cargo build --locked -p varco-example -p varco-window 2>&1 | tee log
       - name: what went wrong
         if: failure()
         run: &wrong |
@@ -130,8 +130,8 @@ jobs:
         env:
           GALLIUM_DRIVER: llvmpipe
         run: cargo test --locked -p varco-engine --test local_page -- --ignored 2>&1 | tee log
-      - name: an app with a page in it
-        run: cargo build --locked -p varco-example 2>&1 | tee log
+      - name: an app with a page in it, and the browser
+        run: cargo build --locked -p varco-example -p varco-window 2>&1 | tee log
       - name: what went wrong
         if: failure()
         run: *wrong

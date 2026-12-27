@@ -123,6 +123,7 @@ jobs:
           }
           $exe = (Get-ChildItem varco-*/varco.exe).FullName
           $varco = Start-Process $exe -ArgumentList $env:ADDRESS -PassThru -RedirectStandardError log
+          $null = $varco.Handle
           foreach ($n in 1..3) { Start-Sleep 20; Get-Picture "windows-$n" }
           Start-Process $exe
           Start-Sleep 5
@@ -130,11 +131,12 @@ jobs:
           Get-Process varco -ErrorAction SilentlyContinue | Format-Table Id, WorkingSet64, MainWindowTitle
           Get-Content log
           if ($varco.HasExited) { throw "it ended with $($varco.ExitCode)" }
+          # Here: GitHub ends by itself what a step leaves running. Two windows, one after the other.
+          foreach ($n in 1..2) { $varco.Refresh(); $varco.CloseMainWindow() | Out-Null; $null = $varco.WaitForExit(5000) }
+          if (-not $varco.HasExited) { throw "it did not close" }
+          "it closed with $($varco.ExitCode)"
       - name: what it leaves
         run: |
-          # Two windows, one after the other.
-          foreach ($n in 1..2) { Get-Process varco -ErrorAction SilentlyContinue | ForEach-Object { $_.CloseMainWindow() | Out-Null }; Start-Sleep 5 }
-          if (Get-Process varco -ErrorAction SilentlyContinue) { throw "it did not close" }
           $before = [System.Collections.Generic.HashSet[string]]::new([string[]](Get-Content before.txt))
           "Folders with new files (Windows and the machine's own programs write some of them):"
           Get-ChildItem $env:USERPROFILE -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { -not $before.Contains($_.FullName) } |
