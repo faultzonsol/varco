@@ -2,38 +2,31 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! local patch: the whole Cache API. Upstream's knows the names of the caches and
-//! nothing of what is in them, so a page (Telegram's) that keeps its files there stops.
-//! What pages store is in the browser's folder, one file for each response. Of private pages,
-//! and of a browser without a folder, it stays in this process until it ends.
+//! local patch: the whole Cache API. Upstream's knows the names of the caches and nothing of what
+//! is in them, so a page (Telegram's) that keeps its files there stops. What pages store is in
+//! the app's process (`kept/caches.rs`), and here it is asked for.
 
 use std::cell::RefCell;
-use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, LazyLock};
 
 use bytes::Bytes;
 use dom_struct::dom_struct;
 use http::Method;
-use http::header::{HeaderMap, VARY};
+use http::header::VARY;
 use js::context::JSContext;
 use js::conversions::ToJSValConvertible;
 use js::realm::CurrentRealm;
 use js::rust::HandleValue;
 use net_traits::response::ResponseType as NetResponseType;
-use net_traits::{CustomResponse, CustomResponseHead};
-use parking_lot::Mutex;
-use rustc_hash::FxHashMap;
+use net_traits::CustomResponse;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
+use script_traits::apart;
+use script_traits::kept::{Ask, AskCaches, Body, Item, Keeper, Key, Query};
 use serde::{Deserialize, Serialize};
-use servo_url::{ImmutableOrigin, ServoUrl};
-use url::Position;
-use uuid::Uuid;
+use servo_base::generic_channel::{self, GenericSender, GenericSharedMemory};
+use servo_url::ServoUrl;
 
 use super::fetchevent::head_of;
-use super::serviceworker_manager::{folder, name_of};
 use crate::dom::bindings::codegen::Bindings::CacheBinding::{CacheMethods, CacheQueryOptions};
 use crate::dom::bindings::codegen::Bindings::RequestBinding::{RequestInfo, RequestInit, RequestMethods};
 use crate::dom::bindings::codegen::Bindings::ResponseBinding::{ResponseMethods, ResponseType};
@@ -53,248 +46,26 @@ use crate::fetch::body::BodyMixin;
 use crate::fetch::fetch::Fetch;
 use crate::realms::enter_auto_realm;
 
-/// How much an origin can keep.
-const QUOTA_IN_BYTES: usize = 256 * 1024 * 1024;
-
-#[derive(Clone)]
-enum Body {
-    Here(Bytes),
-    /// In the file of the item, after its description.
-    OnDisk(usize),
-}
-
-/// An item of a <https://w3c.github.io/ServiceWorker/#dfn-request-response-list>
-#[derive(Clone)]
-pub(super) struct CachedItem {
-    /// Of a GET request, and without its fragment.
-    url: ServoUrl,
-    request_headers: HeaderMap,
-    /// All of it, even when the page may not see it.
-    head: CustomResponseHead,
-    body: Option<Body>,
-    file: Option<PathBuf>,
-}
-
-/// The description of an item, as it is on the disk: one line, before the body.
-#[derive(Deserialize, Serialize)]
-struct KeptItem {
-    url: ServoUrl,
-    #[serde(
-        deserialize_with = "::hyper_serde::deserialize",
-        serialize_with = "::hyper_serde::serialize"
-    )]
-    request_headers: HeaderMap,
-    head: CustomResponseHead,
-    has_body: bool,
-}
-
-/// A cache, with the folder it is in.
-#[derive(Default)]
-pub(super) struct CacheContents {
-    pub(super) items: Vec<CachedItem>,
-    folder: Option<PathBuf>,
-}
-
-pub(super) type CachedItems = Arc<Mutex<CacheContents>>;
-
-/// <https://w3c.github.io/ServiceWorker/#dfn-name-to-cache-map>
-type NameToCacheMap = Vec<(String, CachedItems)>;
-
-impl CachedItem {
-    fn size(&self) -> usize {
-        match &self.body {
-            Some(Body::Here(body)) => body.len(),
-            Some(Body::OnDisk(size)) => *size,
-            None => 0,
-        }
-    }
-
-    /// Nothing when the file is gone.
-    fn read(&self) -> Option<Bytes> {
-        match self.body.as_ref()? {
-            Body::Here(body) => Some(body.clone()),
-            Body::OnDisk(size) => {
-                let mut bytes = Bytes::from(std::fs::read(self.file.as_ref()?).ok()?);
-                let start = bytes.len().checked_sub(*size)?;
-                Some(bytes.split_off(start))
-            },
-        }
-    }
-
-    /// Puts the item in the folder of its cache. It stays here if that fails.
-    fn write(&mut self, folder: &Path) {
-        let kept = KeptItem {
-            url: self.url.clone(),
-            request_headers: self.request_headers.clone(),
-            head: self.head.clone(),
-            has_body: self.body.is_some(),
-        };
-        let file = folder.join(new_name());
-        let half = file.with_extension("new");
-        let written = File::create(&half).and_then(|mut writer| {
-            writer.write_all(&serde_json::to_vec(&kept)?)?;
-            writer.write_all(b"\n")?;
-            if let Some(Body::Here(body)) = &self.body {
-                writer.write_all(body)?;
-            }
-            drop(writer);
-            std::fs::rename(&half, &file)
-        });
-        if let Err(error) = written {
-            warn!("A response was not saved: {error}");
-            let _ = std::fs::remove_file(half);
-            return;
-        }
-        self.body = self.body.as_ref().map(|_| Body::OnDisk(self.size()));
-        self.file = Some(file);
-    }
-
-    fn from_file(file: PathBuf) -> Option<Self> {
-        let mut reader = BufReader::new(File::open(&file).ok()?);
-        let whole = reader.get_ref().metadata().ok()?.len() as usize;
-        let mut line = vec![];
-        reader.read_until(b'\n', &mut line).ok()?;
-        let kept: KeptItem = serde_json::from_slice(&line).ok()?;
-        Some(CachedItem {
-            url: kept.url,
-            request_headers: kept.request_headers,
-            head: kept.head,
-            body: kept.has_body.then(|| Body::OnDisk(whole - line.len())),
-            file: Some(file),
-        })
-    }
-}
-
-impl CacheContents {
-    /// Whether there were any.
-    fn remove(&mut self, which: impl Fn(&CachedItem) -> bool) -> bool {
-        let count = self.items.len();
-        self.items.retain(|item| {
-            let goes = which(item);
-            if goes && let Some(file) = &item.file {
-                let _ = std::fs::remove_file(file);
-            }
-            !goes
-        });
-        self.items.len() < count
-    }
-
-    /// The cache has no name any more. A page that has it open goes on with it.
-    pub(super) fn leave_the_disk(&mut self, is_open: bool) {
-        let Some(folder) = self.folder.take() else {
-            return;
-        };
-        if is_open {
-            for item in &mut self.items {
-                item.body = item.read().map(Body::Here);
-                item.file = None;
-            }
-        }
-        let _ = std::fs::remove_dir_all(folder);
-    }
-}
-
-/// Files and folders are read back in the order of their names.
-fn new_name() -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    format!("{:020}-{}", now.as_micros(), Uuid::new_v4())
-}
-
-fn in_order(folder: &Path) -> Vec<PathBuf> {
-    let mut paths: Vec<_> = std::fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| Some(entry.ok()?.path()))
-        .filter(|path| path.extension().is_none())
-        .collect();
-    paths.sort();
-    paths
-}
-
-fn folder_of(keeper: &Keeper) -> Option<PathBuf> {
-    (!keeper.0).then(|| Some(folder("caches")?.join(name_of(&keeper.1))))?
-}
-
-/// The file with the name of a cache, next to its items.
-const NAME: &str = "name.txt";
-
-fn read_caches(keeper: &Keeper) -> NameToCacheMap {
-    folder_of(keeper)
-        .into_iter()
-        .flat_map(|folder| in_order(&folder))
-        .filter_map(|folder| {
-            let name = std::fs::read_to_string(folder.join(NAME)).ok()?;
-            let items = in_order(&folder)
-                .into_iter()
-                .filter_map(CachedItem::from_file)
-                .collect();
-            Some((
-                name,
-                Arc::new(Mutex::new(CacheContents {
-                    items,
-                    folder: Some(folder),
-                })),
-            ))
-        })
-        .collect()
-}
-
-pub(super) fn new_cache(keeper: &Keeper, name: &str) -> CachedItems {
-    let folder = folder_of(keeper).map(|folder| folder.join(new_name()));
-    let folder = folder.filter(|folder| {
-        std::fs::create_dir_all(folder)
-            .and_then(|_| std::fs::write(folder.join(NAME), name))
-            .is_ok()
-    });
-    Arc::new(Mutex::new(CacheContents {
-        items: vec![],
-        folder,
-    }))
-}
-
-/// Whose something is: an origin's, on private pages (`true`) or on the others.
-pub(crate) type Keeper = (bool, ImmutableOrigin);
-
-static CACHES: LazyLock<Mutex<FxHashMap<Keeper, NameToCacheMap>>> =
-    LazyLock::new(Default::default);
-
-/// Deletes what every origin keeps, on private pages or on the others.
-pub fn forget_caches(private: bool) {
-    CACHES.lock().retain(|(of_private, _), caches| {
-        if *of_private == private {
-            for (_, items) in caches {
-                items.lock().leave_the_disk(false);
-                items.lock().items.clear();
-            }
-        }
-        *of_private != private
-    });
-    if !private && let Some(folder) = folder("caches") {
-        let _ = std::fs::remove_dir_all(folder);
-    }
-}
-
+/// Whose the things are that `global` shares with the pages of its origin.
 pub(crate) fn keeper(global: &GlobalScope) -> Keeper {
     let origin = global.origin().immutable().clone();
     (global.storage_threads().is_private(), origin)
 }
 
-/// Refused to an opaque origin, which has no storage.
-pub(super) fn with_caches<R>(
+/// What the app answers about the caches of a page's origin. Refused to an opaque origin, which
+/// has no storage.
+pub(super) fn ask_caches<T>(
     global: &GlobalScope,
-    f: impl FnOnce(&mut NameToCacheMap) -> R,
-) -> Fallible<R> {
+    ask: impl FnOnce(GenericSender<T>) -> AskCaches,
+) -> Fallible<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize,
+{
     let keeper = keeper(global);
     if !keeper.1.is_tuple() {
         return Err(Error::Security(None));
     }
-    let mut caches = CACHES.lock();
-    let caches = caches
-        .entry(keeper)
-        .or_insert_with_key(read_caches);
-    Ok(f(caches))
+    apart::answer(|to| Ask::Caches(keeper, ask(to))).ok_or(Error::Operation(None))
 }
 
 fn without_fragment(mut url: ServoUrl) -> ServoUrl {
@@ -328,99 +99,63 @@ pub(super) fn settled<T: ToJSValConvertible>(
     promise
 }
 
-/// What a request asks of the items.
-pub(super) struct Query {
-    is_get: bool,
-    url: ServoUrl,
-    headers: HeaderMap,
-    ignore_search: bool,
-    ignore_vary: bool,
-}
-
-impl Query {
-    pub(super) fn new(cx: &mut JSContext, request: &Request, options: &CacheQueryOptions) -> Self {
-        Query {
-            is_get: options.ignoreMethod || request.request().method == Method::GET,
+pub(super) fn query_of(cx: &mut JSContext, request: &Request, options: &CacheQueryOptions) -> Query {
+    Query {
+        is_get: options.ignoreMethod || request.request().method == Method::GET,
+        key: Key {
             url: without_fragment(request.request().url()),
             headers: request.Headers(cx).get_headers_list(),
-            ignore_search: options.ignoreSearch,
-            ignore_vary: options.ignoreVary,
-        }
-    }
-
-    /// <https://w3c.github.io/ServiceWorker/#request-matches-cached-item>
-    pub(super) fn matches(&self, item: &CachedItem) -> bool {
-        let end = if self.ignore_search {
-            Position::AfterPath
-        } else {
-            Position::AfterQuery
-        };
-        if !self.is_get || self.url[..end] != item.url[..end] {
-            return false;
-        }
-        self.ignore_vary ||
-            item.head
-                .headers
-                .get_all(VARY)
-                .iter()
-                .filter_map(|value| value.to_str().ok())
-                .flat_map(|value| value.split(','))
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .all(|name| {
-                    name != "*" &&
-                        self.headers
-                            .get_all(name)
-                            .iter()
-                            .eq(item.request_headers.get_all(name).iter())
-                })
+        },
+        ignore_search: options.ignoreSearch,
+        ignore_vary: options.ignoreVary,
     }
 }
 
-impl CachedItem {
-    pub(super) fn response(&self, cx: &mut JSContext, global: &GlobalScope) -> DomRoot<Response> {
-        let response = match &self.body {
-            Some(_) => Response::new_fetch_response(cx, global),
-            None => Response::new(cx, global),
+pub(super) fn response_of(
+    cx: &mut JSContext,
+    global: &GlobalScope,
+    item: Item,
+) -> DomRoot<Response> {
+    let Item { key, head, body } = item;
+    let response = match body {
+        Body::None => Response::new(cx, global),
+        _ => Response::new_fetch_response(cx, global),
+    };
+    let response_type = dom_type(&head.response_type);
+    response.set_type(cx, response_type);
+    if matches!(
+        response_type,
+        ResponseType::Opaque | ResponseType::Opaqueredirect
+    ) {
+        let body = match &body {
+            Body::Whole(body) => Bytes::copy_from_slice(body),
+            Body::None | Body::Lost => Bytes::new(),
         };
-        let response_type = dom_type(&self.head.response_type);
-        response.set_type(cx, response_type);
-        if matches!(
-            response_type,
-            ResponseType::Opaque | ResponseType::Opaqueredirect
-        ) {
-            response.set_internal(InternalResponse::from_cache(
-                self.head.clone(),
-                self.url.clone(),
-                self.read().unwrap_or_default(),
-            ));
-        } else {
-            response
-                .Headers(cx)
-                .set_headers(self.head.headers.clone());
-            response.set_status(&self.head.status);
-            response.set_redirected(self.head.redirected);
-            if let Some(url) = &self.head.url {
-                response.set_final_url(url.clone());
-            }
-        }
+        response.set_internal(InternalResponse::from_cache(head, key.url, body));
         response.Headers(cx).set_guard(Guard::Immutable);
-        if self.body.is_some() && response.internal().is_none() {
-            match self.read() {
-                Some(body) => {
-                    if !body.is_empty() {
-                        response.stream_chunk(cx, body);
-                    }
-                    response.finish(cx);
-                },
-                None => response.error_stream(
-                    cx,
-                    Error::Type(c"The response is not there any more".to_owned()),
-                ),
-            }
-        }
-        response
+        return response;
     }
+    response.Headers(cx).set_headers(head.headers);
+    response.set_status(&head.status);
+    response.set_redirected(head.redirected);
+    if let Some(url) = head.url {
+        response.set_final_url(url);
+    }
+    response.Headers(cx).set_guard(Guard::Immutable);
+    match body {
+        Body::None => {},
+        Body::Whole(body) => {
+            if !body.is_empty() {
+                response.stream_chunk(cx, Bytes::copy_from_slice(&body));
+            }
+            response.finish(cx);
+        },
+        Body::Lost => response.error_stream(
+            cx,
+            Error::Type(c"The response is not there any more".to_owned()),
+        ),
+    }
+    response
 }
 
 fn dom_type(response_type: &NetResponseType) -> ResponseType {
@@ -438,50 +173,84 @@ fn dom_type(response_type: &NetResponseType) -> ResponseType {
 pub(crate) struct Cache {
     reflector_: Reflector,
 
-    /// They outlive the cache's name: a page can go on with one that was deleted.
     #[no_trace]
-    #[ignore_malloc_size_of = "Shared with the other pages of the origin"]
-    items: CachedItems,
+    #[ignore_malloc_size_of = "Small"]
+    open: OpenCache,
+}
+
+/// A cache as the app knows it, for as long as this is here: a page can go on with one that was
+/// deleted.
+struct OpenCache {
+    number: u64,
+    keeper: Keeper,
+}
+
+impl Drop for OpenCache {
+    fn drop(&mut self) {
+        let close = AskCaches::Close(self.number);
+        apart::ask(Ask::Caches(self.keeper.clone(), close));
+    }
 }
 
 impl Cache {
     pub(super) fn new(
         cx: &mut JSContext,
         global: &GlobalScope,
-        items: CachedItems,
+        number: u64,
     ) -> DomRoot<Cache> {
         reflect_dom_object(
             cx,
             Box::new(Cache {
                 reflector_: Reflector::new(),
-                items,
+                open: OpenCache {
+                    number,
+                    keeper: keeper(global),
+                },
             }),
             global,
         )
     }
 
-    /// Those a call asks for, all without a request.
-    fn matching_items(
+    fn ask<T>(&self, ask: impl FnOnce(GenericSender<T>) -> AskCaches) -> Fallible<T>
+    where
+        T: for<'de> Deserialize<'de> + Serialize,
+    {
+        apart::answer(|to| Ask::Caches(self.open.keeper.clone(), ask(to))).ok_or(Error::Operation(None))
+    }
+
+    /// The request a call may have, for those of the items it is for.
+    fn query(
         &self,
         cx: &mut JSContext,
         request: Option<RequestInfo>,
         options: &CacheQueryOptions,
-    ) -> Fallible<Vec<CachedItem>> {
-        let query = match request {
-            Some(request) => {
-                let request = request_from_info(cx, &self.global(), request)?;
-                Some(Query::new(cx, &request, options))
-            },
-            None => None,
+    ) -> Fallible<Option<Query>> {
+        let Some(request) = request else {
+            return Ok(None);
         };
-        Ok(self
-            .items
-            .lock()
-            .items
-            .iter()
-            .filter(|item| query.as_ref().is_none_or(|query| query.matches(item)))
-            .cloned()
-            .collect())
+        let request = request_from_info(cx, &self.global(), request)?;
+        Ok(Some(query_of(cx, &request, options)))
+    }
+
+    /// The responses for a call, all without a request, and at most so many. They come one at a
+    /// time: together they may be more than there is room for on their way.
+    fn responses(
+        &self,
+        cx: &mut JSContext,
+        request: Option<RequestInfo>,
+        options: &CacheQueryOptions,
+        most: usize,
+    ) -> Fallible<Vec<DomRoot<Response>>> {
+        let query = self.query(cx, request, options)?;
+        let global = self.global();
+        let (to, items) = generic_channel::channel().ok_or(Error::Operation(None))?;
+        let ask = AskCaches::Items(self.open.number, query, most, to);
+        apart::ask(Ask::Caches(self.open.keeper.clone(), ask));
+        let mut responses = vec![];
+        while let Some(item) = items.recv().map_err(|_| Error::Operation(None))? {
+            responses.push(response_of(cx, &global, item));
+        }
+        Ok(responses)
     }
 
     /// The last steps of <https://w3c.github.io/ServiceWorker/#dom-cache-put>: they read all
@@ -517,17 +286,29 @@ impl Cache {
             return;
         }
 
-        let mut item = CachedItem {
+        let key = Key {
             url,
-            request_headers: request.Headers(cx).get_headers_list(),
-            head: head_of(cx, response),
-            body: None,
-            file: None,
+            headers: request.Headers(cx).get_headers_list(),
         };
-
-        let global = self.global();
-        let keeper = keeper(&global);
-        let items = self.items.clone();
+        let head = head_of(cx, response);
+        let (keeper, number) = (self.open.keeper.clone(), self.open.number);
+        let save = move |body: Option<&[u8]>| {
+            let item = Item {
+                key: key.clone(),
+                head: head.clone(),
+                body: body.map_or(Body::None, |body| {
+                    Body::Whole(GenericSharedMemory::from_bytes(body))
+                }),
+            };
+            match apart::answer(|to| Ask::Caches(keeper.clone(), AskCaches::Put(number, item, to))) {
+                Some(true) => Ok(()),
+                Some(false) => Err(Error::QuotaExceeded {
+                    quota: None,
+                    requested: None,
+                }),
+                None => Err(Error::Operation(None)),
+            }
+        };
         if let Some(internal) = response.internal() {
             let mut promise = Some(TrustedPromise::new(promise));
             let mut body = vec![];
@@ -542,10 +323,8 @@ impl Cache {
                         return;
                     };
                     let promise = promise.root(cx);
-                    let mut item = item.clone();
-                    item.body = Some(Body::Here(std::mem::take(&mut body).into()));
                     let saved = if matches!(piece, CustomResponse::End) {
-                        save(&keeper, &items, item)
+                        save(Some(&std::mem::take(&mut body)))
                     } else {
                         Err(Error::Network(None))
                     };
@@ -558,7 +337,7 @@ impl Cache {
             return;
         }
         let Some(stream) = response.body() else {
-            match save(&keeper, &items, item) {
+            match save(None) {
                 Ok(()) => promise.resolve_native(cx, &()),
                 Err(error) => promise.reject_error(cx, error),
             }
@@ -573,15 +352,14 @@ impl Cache {
         };
         let success_promise = promise.clone();
         let error_promise = promise.clone();
-        let item = RefCell::new(Some(item));
+        let save = RefCell::new(Some(save));
         reader.read_all_bytes(
             cx,
             Rc::new(move |cx, bytes| {
-                let Some(mut item) = item.borrow_mut().take() else {
+                let Some(save) = save.borrow_mut().take() else {
                     return;
                 };
-                item.body = Some(Body::Here(bytes.into()));
-                match save(&keeper, &items, item) {
+                match save(Some(&bytes)) {
                     Ok(()) => success_promise.resolve_native(cx, &()),
                     Err(error) => success_promise.reject_error(cx, error),
                 }
@@ -626,36 +404,6 @@ impl Cache {
         fetched.append_native_handler(cx, &handler);
         promise
     }
-}
-
-/// <https://w3c.github.io/ServiceWorker/#batch-cache-operations-algorithm>, "put".
-fn save(keeper: &Keeper, items: &CachedItems, mut item: CachedItem) -> Result<(), Error> {
-    let used: usize = CACHES.lock().get(keeper).map_or(0, |caches| {
-        caches
-            .iter()
-            .map(|(_, items)| items.lock().items.iter().map(CachedItem::size).sum::<usize>())
-            .sum()
-    });
-    if used + item.size() > QUOTA_IN_BYTES {
-        return Err(Error::QuotaExceeded {
-            quota: None,
-            requested: None,
-        });
-    }
-    let query = Query {
-        is_get: true,
-        url: item.url.clone(),
-        headers: item.request_headers.clone(),
-        ignore_search: false,
-        ignore_vary: false,
-    };
-    let mut items = items.lock();
-    items.remove(|known| query.matches(known));
-    if let Some(folder) = &items.folder {
-        item.write(folder);
-    }
-    items.items.push(item);
-    Ok(())
 }
 
 #[derive(JSTraceable, MallocSizeOf)]
@@ -712,12 +460,12 @@ impl CacheMethods<crate::DomTypeHolder> for Cache {
         options: &CacheQueryOptions,
     ) -> RootedPromise {
         let global = self.global();
-        match self.matching_items(cx, Some(request), options) {
-            Ok(items) if !items.is_empty() => {
-                let response = items[0].response(cx, &global);
-                settled(cx, &global, Ok(response))
+        match self.responses(cx, Some(request), options, 1) {
+            Ok(mut responses) => match responses.pop() {
+                Some(response) => settled(cx, &global, Ok(response)),
+                None => settled(cx, &global, Ok(())),
             },
-            other => settled(cx, &global, other.map(|_| ())),
+            Err(error) => settled::<()>(cx, &global, Err(error)),
         }
     }
 
@@ -729,12 +477,7 @@ impl CacheMethods<crate::DomTypeHolder> for Cache {
         options: &CacheQueryOptions,
     ) -> RootedPromise {
         let global = self.global();
-        let responses = self.matching_items(cx, request, options).map(|items| {
-            items
-                .iter()
-                .map(|item| item.response(cx, &global))
-                .collect::<Vec<_>>()
-        });
+        let responses = self.responses(cx, request, options, usize::MAX);
         settled(cx, &global, responses)
     }
 
@@ -793,9 +536,10 @@ impl CacheMethods<crate::DomTypeHolder> for Cache {
     ) -> RootedPromise {
         let global = self.global();
         let deleted = request_from_info(cx, &global, request).map(|request| {
-            let query = Query::new(cx, &request, options);
-            self.items.lock().remove(|item| query.matches(item))
+            let query = query_of(cx, &request, options);
+            self.ask(|to| AskCaches::Remove(self.open.number, query, to))
         });
+        let deleted = deleted.flatten();
         settled(cx, &global, deleted)
     }
 
@@ -807,12 +551,14 @@ impl CacheMethods<crate::DomTypeHolder> for Cache {
         options: &CacheQueryOptions,
     ) -> RootedPromise {
         let global = self.global();
-        let requests = self.matching_items(cx, request, options).map(|items| {
-            items
-                .into_iter()
-                .map(|item| {
-                    let request = Request::new(cx, &global, None, item.url, None);
-                    request.Headers(cx).set_headers(item.request_headers);
+        let keys = self
+            .query(cx, request, options)
+            .and_then(|query| self.ask(|to| AskCaches::Keys(self.open.number, query, to)));
+        let requests = keys.map(|keys| {
+            keys.into_iter()
+                .map(|key| {
+                    let request = Request::new(cx, &global, None, key.url, None);
+                    request.Headers(cx).set_headers(key.headers);
                     request.Headers(cx).set_guard(Guard::Immutable);
                     request
                 })

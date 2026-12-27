@@ -360,10 +360,7 @@ impl PageView {
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         match self.failure.take() {
             Some(Failure::Load { url, .. } | Failure::Certificate { url, .. }) => self.navigate(url, cx),
-            Some(Failure::Crashed(_)) => {
-                self.opened = false;
-                self.open(cx);
-            }
+            Some(Failure::Crashed(_)) => self.navigate(self.url.clone(), cx),
             Some(stopped @ Failure::Engine(_)) => self.failure = Some(stopped),
             // Its first page never came: there is nothing to load again.
             None if self.arrived.is_empty() && self.opened => self.navigate(self.target.clone(), cx),

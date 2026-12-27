@@ -29,11 +29,12 @@ extern crate script_bindings;
 pub(crate) mod conversions;
 mod automation;
 pub use automation::{
-    Failure, Unshown, forget, has_arrived, media_page, open_in_sandbox, popup_sandbox,
-    send_input_of, set_automated, set_page_on_screen, take_failure, take_unshown, want_download,
+    Failure, Unshown, forget, has_arrived, new_player, popup_sandbox, set_automated,
+    set_card_decodes, set_page_on_screen, take_failure, take_unshown, want_download,
 };
-pub use dom::serviceworker::cache::forget_caches;
-pub use dom::serviceworker::serviceworker_manager::forget_service_workers;
+pub use script_traits::apart::open_in_sandbox;
+mod kept;
+pub use kept::{answer_pages, forget_caches, forget_service_workers};
 mod notifications;
 pub use notifications::{
     NotificationNews, NotificationRequest, ShownNotification, notification_news,
@@ -76,4 +77,4 @@ pub(crate) use crate::dom::bindings::trace::{CustomTraceable, JSTraceable};
 pub use crate::dom::html::form_controls::input_type::submit_input_type::DEFAULT_SUBMIT_VALUE as HTML_INPUT_TYPE_SUBMIT_DEFAULT_VALUE;
 pub use crate::dom::serviceworker::serviceworker_manager::ServiceWorkerManager;
 pub use crate::engine::handle::JSEngineSetup;
-pub use crate::engine::init::init;
+pub use crate::engine::init::{init, raise_file_handle_limit};

@@ -7,6 +7,7 @@
 //! <https://w3c.github.io/media-source/>. No decoding and no I/O here, and
 //! nothing in it trusts the bytes: they come from any page.
 
+mod change;
 pub mod kind;
 pub mod mkv;
 pub mod mp4;
@@ -18,6 +19,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub use change::Change;
 pub use source::Source;
 
 /// Microseconds.
@@ -73,6 +75,16 @@ impl Data {
         Data { bytes: Arc::new(bytes), range }
     }
 
+    /// How long it is, also when only that is left of it.
+    pub fn size(&self) -> usize {
+        self.range.len()
+    }
+
+    /// Lets the bytes go and remembers how many they were.
+    fn hollow(&mut self) {
+        self.bytes = Arc::default();
+    }
+
     /// Clamped to what is there.
     fn slice(&self, range: Range<usize>) -> Self {
         let end = (self.range.start + range.end).min(self.range.end);
@@ -84,7 +96,7 @@ impl Data {
 impl std::ops::Deref for Data {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        &self.bytes[self.range.clone()]
+        self.bytes.get(self.range.clone()).unwrap_or(&[])
     }
 }
 

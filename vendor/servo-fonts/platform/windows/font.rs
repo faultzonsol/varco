@@ -170,12 +170,24 @@ impl PlatformFontMethods for PlatformFont {
         font_identifier: LocalFontIdentifier,
         pt_size: Option<Au>,
     ) -> Result<PlatformFont, &'static str> {
-        let mut font_face = FontCollection::system()
+        let font = FontCollection::system()
             .font_from_descriptor(&font_identifier.font_descriptor)
             .ok()
-            .flatten()
-            .ok_or("Could not create Font from descriptor")?
-            .create_font_face();
+            .flatten();
+        let mut font_face = match font {
+            Some(font) => font.create_font_face(),
+            // local patch: a font that only this user has is not there for a page's process: it
+            // asks the app's for the file.
+            None => {
+                let file = font_identifier
+                    .font_data_and_index()
+                    .ok_or("Could not create Font from descriptor")?;
+                FontFile::new_from_buffer(Arc::new(file.data))
+                    .ok_or("Could not create FontFile")?
+                    .create_face(file.index, DWRITE_FONT_SIMULATIONS_NONE)
+                    .map_err(|_| "Could not create FontFace")?
+            },
+        };
 
         // If DirectWrite created this font face with simulations already applied, we need
         // to strip them here. That way if Servo decides not to apply synthetic bold the

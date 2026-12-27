@@ -94,11 +94,9 @@ impl Profiler {
 
             ProfilerMsg::UnregisterReporter(name) => {
                 debug!("Unregistering memory reporter: {}", name);
-                // Panic if it hasn't previously been registered.
-                match self.reporters.remove(&name) {
-                    Some(_) => true,
-                    None => panic!("UnregisterReporter: '{}' name is unknown", name),
-                }
+                // local patch: a process may end before it has registered one.
+                self.reporters.remove(&name);
+                true
             },
 
             ProfilerMsg::Report(sender) => {

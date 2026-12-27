@@ -5,3 +5,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[dependencies]
+# What a page's process tells of its source to the app's (src/change.rs).
+serde.workspace = true
+serde_bytes.workspace = true

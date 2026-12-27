@@ -1,8 +1,7 @@
-//! `<video>` and `<audio>` in pages: Servo's player, made of FFmpeg
-//! ([`decode`]). Servo is built without GStreamer, whose libraries an
-//! app can hardly carry on every system; FFmpeg is one program beside the
-//! app. Everything else Servo asks of a media backend (cameras, WebRTC,
-//! WebAudio) stays its dummy's.
+//! What a page's `<video>` and `<audio>` play, on the app's side: the pages ask for it from their
+//! own processes ([`crate::distant`]). It is made of FFmpeg ([`decode`]): Servo is built without
+//! GStreamer, whose libraries an app can hardly carry on every system; FFmpeg is one program beside
+//! the app.
 //!
 //! What the page downloads goes to a temporary file, and FFmpeg reads that:
 //! its description as soon as enough of it is there, then pictures and sound
@@ -13,31 +12,20 @@
 
 use std::fs::File;
 use std::io::Write;
-use std::ops::Range;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use servo_base::generic_channel::GenericCallback;
+use media_source::Source;
+use servo_base::generic_channel::{GenericCallback, GenericSharedMemory};
 use servo_base::id::WebViewId;
-use servo_malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
-use servo_media::audio::context::{AudioContext, AudioContextOptions};
-use servo_media::audio::sink::AudioSinkError;
-use servo_media::player::audio::AudioRenderer;
-use servo_media::player::context::PlayerGLContext;
+use servo_media::player::apart::{self, NewPlayer, News, Order};
 use servo_media::player::metadata::Metadata;
-use servo_media::player::video::{Buffer, VideoFrame, VideoFrameData, VideoFrameRenderer};
-use servo_media::player::{PlaybackState, Player, PlayerError, PlayerEvent, StreamType};
-use servo_media::streams::capture::MediaTrackConstraintSet;
-use servo_media::streams::device_monitor::MediaDeviceMonitor;
-use servo_media::streams::registry::MediaStreamId;
-use servo_media::streams::{MediaOutput, MediaSocket, MediaStreamType};
-use servo_media::webrtc::{WebRtcController, WebRtcSignaller};
-use servo_media::{Backend, ClientContextId, MediaInstance, MediaInstanceError, ServoMedia, SupportsMediaType};
-use servo_media_dummy::DummyBackend;
+use servo_media::player::{PlaybackState, PlayerEvent};
+use varco_gpu::{Picture, Shown};
 
 #[cfg(target_os = "linux")]
 use crate::card;
@@ -50,9 +38,6 @@ const WIDEST: u32 = 1920;
 const ENOUGH: u64 = 256 * 1024;
 /// What more must come before going on from where the file ended.
 const MORE: u64 = 1024 * 1024;
-/// The pictures of a video there are at once, before the page is given no more: those
-/// decoded ahead (6), the two at the ends of that queue, and what is being drawn.
-const MOST: usize = 12;
 /// What FFmpeg may read of a page's file: that file alone, and only when it is a video or a sound, never a
 /// playlist, which names other files.
 const LIMITS: [&str; 4] = [
@@ -64,117 +49,138 @@ const LIMITS: [&str; 4] = [
 /// How often the page hears the position.
 const POSITION_EVERY: Duration = Duration::from_millis(200);
 
-pub(crate) type Events = GenericCallback<PlayerEvent>;
-pub(crate) type Renderer = Option<Arc<Mutex<dyn VideoFrameRenderer>>>;
-
 /// Told of a page that has something to play when nothing here plays it.
 static NO_PLAYER: Mutex<Option<Box<dyn Fn(WebViewId) + Send>>> = Mutex::new(None);
+static FFMPEG: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 pub(crate) fn listen(tell: impl Fn(WebViewId) + Send + 'static) {
     *lock(&NO_PLAYER) = Some(Box::new(tell));
 }
 
-/// Servo's media, with `ffmpeg` playing. Before Servo starts: it keeps the
-/// first backend it is given. Without `ffmpeg` pages are told the same of what
-/// is played: the app hears that one needs it.
+/// The pages' players, with `ffmpeg` playing. Without it pages are told the same of what is
+/// played: the app hears that one needs it.
 pub(crate) fn install(ffmpeg: Option<PathBuf>) {
     #[cfg(target_os = "linux")]
     if let Some(ffmpeg) = &ffmpeg {
         varco_gpu::gl::decode_with(ffmpeg.with_file_name("varco-video"));
     }
-    ServoMedia::init_with_backend(move || Box::new(Ffmpeg(ffmpeg.clone())));
-    // `init_with_backend` sets it on a thread of its own: this waits for it.
-    let _ = ServoMedia::get();
-    media_source::set_played();
+    varco_gpu::known::listen(script::set_card_decodes);
+    let _ = FFMPEG.set(ffmpeg);
+    // On a thread of its own: this one hears all the pages.
+    apart::play_with(|new| {
+        if let Err(e) = std::thread::Builder::new().name("page-player".into()).spawn(move || serve(new)) {
+            tracing::warn!(target: "browser", "a player's thread: {e}");
+        }
+    });
 }
 
-struct Ffmpeg(Option<PathBuf>);
-
-impl Ffmpeg {
-    /// FFmpeg, when it is there and runs.
-    fn running(&self) -> Option<&PathBuf> {
-        static RUNS: AtomicBool = AtomicBool::new(false);
-        let ffmpeg = self.0.as_ref()?;
-        if !RUNS.load(Ordering::Relaxed) {
-            let tried = decode::command(ffmpeg).arg("-version").stdin(Stdio::null()).stdout(Stdio::null()).status();
-            tried.inspect_err(|e| tracing::warn!(target: "browser", "FFmpeg did not start: {e}")).ok()?;
-            RUNS.store(true, Ordering::Relaxed);
-        }
-        Some(ffmpeg)
+/// FFmpeg, when it is there and runs.
+fn running() -> Option<PathBuf> {
+    static RUNS: AtomicBool = AtomicBool::new(false);
+    let ffmpeg = FFMPEG.get()?.as_ref()?;
+    if !RUNS.load(Ordering::Relaxed) {
+        let tried = decode::command(ffmpeg).arg("-version").stdin(Stdio::null()).stdout(Stdio::null()).status();
+        tried.inspect_err(|e| tracing::warn!(target: "browser", "FFmpeg did not start: {e}")).ok()?;
+        RUNS.store(true, Ordering::Relaxed);
     }
+    Some(ffmpeg.clone())
 }
 
-impl Backend for Ffmpeg {
-    fn create_player(
-        &self,
-        context: &ClientContextId,
-        stream: StreamType,
-        events: Events,
-        video: Renderer,
-        audio: Option<Arc<Mutex<dyn AudioRenderer>>>,
-        gl: Box<dyn PlayerGLContext>,
-    ) -> Arc<Mutex<dyn Player>> {
-        if let Some(ffmpeg) = self.running() {
-            return Arc::new(Mutex::new(FfmpegPlayer::new(ffmpeg.clone(), events, video)));
+/// A page's player, until the page has let go of it.
+fn serve(new: NewPlayer) {
+    let page = Arc::new(Page {
+        news: new.news,
+        pictures: new.pictures,
+        plays: AtomicU64::new(0),
+        screen: Mutex::default(),
+    });
+    let mut player = running().map(|ffmpeg| Player::new(ffmpeg, new.webview, page.clone()));
+    if player.is_none() {
+        if let (Some(webview), Some(tell)) = (new.webview, &*lock(&NO_PLAYER)) {
+            tell(webview);
         }
-        if let (Some(page), Some(tell)) = (script::media_page(), &*lock(&NO_PLAYER)) {
-            tell(page);
+        page.tell(PlayerEvent::Error("there is no FFmpeg to play it".into()));
+    }
+    while let Ok(order) = new.orders.recv() {
+        match order {
+            Order::Pixels(id, to) => drop(to.send(page.pixels(id))),
+            Order::Stop => player = None,
+            order => {
+                if let Some(player) = &mut player {
+                    player.hear(order);
+                }
+            }
         }
-        let _ = events.send(PlayerEvent::Error("there is no FFmpeg to play it".into()));
-        DummyBackend.create_player(context, stream, events, video, audio, gl)
-    }
-
-    fn can_play_type(&self, media_type: &str) -> SupportsMediaType {
-        playable(media_type)
-    }
-
-    fn create_audiostream(&self) -> MediaStreamId {
-        DummyBackend.create_audiostream()
-    }
-    fn create_videostream(&self) -> MediaStreamId {
-        DummyBackend.create_videostream()
-    }
-    fn create_stream_output(&self) -> Box<dyn MediaOutput> {
-        DummyBackend.create_stream_output()
-    }
-    fn create_stream_and_socket(&self, ty: MediaStreamType) -> (Box<dyn MediaSocket>, MediaStreamId) {
-        DummyBackend.create_stream_and_socket(ty)
-    }
-    fn create_audioinput_stream(&self, set: MediaTrackConstraintSet) -> Option<MediaStreamId> {
-        DummyBackend.create_audioinput_stream(set)
-    }
-    fn create_videoinput_stream(&self, set: MediaTrackConstraintSet) -> Option<MediaStreamId> {
-        DummyBackend.create_videoinput_stream(set)
-    }
-    fn create_audio_context(
-        &self,
-        id: &ClientContextId,
-        options: AudioContextOptions,
-    ) -> Result<Arc<Mutex<AudioContext>>, AudioSinkError> {
-        DummyBackend.create_audio_context(id, options)
-    }
-    fn create_webrtc(&self, signaller: Box<dyn WebRtcSignaller>) -> WebRtcController {
-        DummyBackend.create_webrtc(signaller)
-    }
-    fn get_device_monitor(&self) -> Box<dyn MediaDeviceMonitor> {
-        DummyBackend.get_device_monitor()
     }
 }
 
-/// `video/mp4; codecs="avc1.4d002a"` → whether FFmpeg plays it. Playlists
-/// (HLS, DASH) are not files: no.
-fn playable(media_type: &str) -> SupportsMediaType {
-    let (kind, rest) = media_type.split_once(';').unwrap_or((media_type, ""));
-    let known = matches!(
-        kind.trim().to_ascii_lowercase().as_str(),
-        "video/mp4" | "video/webm" | "video/ogg" | "video/quicktime" | "video/x-m4v" | "video/x-matroska"
-            | "audio/mpeg" | "audio/mp3" | "audio/mp4" | "audio/x-m4a" | "audio/aac" | "audio/ogg" | "audio/webm"
-            | "audio/wav" | "audio/wave" | "audio/x-wav" | "audio/flac" | "audio/x-flac" | "application/ogg"
-    );
-    match (known, rest.contains("codecs")) {
-        (false, _) => SupportsMediaType::No,
-        (true, false) => SupportsMediaType::Maybe,
-        (true, true) => SupportsMediaType::Probably,
+/// The page a player plays for.
+pub(crate) struct Page {
+    news: GenericCallback<News>,
+    pictures: bool,
+    /// How many times the page had asked to play when the player last heard it.
+    plays: AtomicU64,
+    screen: Mutex<Screen>,
+}
+
+/// Where the pictures are up.
+#[derive(Default)]
+struct Screen {
+    now: Option<Place>,
+    /// The one before, which the page shows until it knows of this one.
+    before: Option<Place>,
+}
+
+struct Place {
+    shown: Shown,
+    /// All its pictures are of this size, and on the card or not.
+    of: ((u32, u32), bool),
+}
+
+impl Page {
+    pub(crate) fn tell(&self, event: PlayerEvent) {
+        let _ = self.news.send(News::Event(event));
+    }
+
+    /// The player begins, for the time the page says.
+    pub(crate) fn plays(&self, times: u64) {
+        self.plays.store(times, Ordering::Relaxed);
+    }
+
+    /// The player has paused by itself.
+    pub(crate) fn paused(&self) {
+        let _ = self.news.send(News::Paused(self.plays.load(Ordering::Relaxed)));
+    }
+
+    pub(crate) fn has_pictures(&self) -> bool {
+        self.pictures
+    }
+
+    pub(crate) fn show(&self, picture: Picture, size: (u32, u32)) {
+        if !self.pictures {
+            return;
+        }
+        let of = (size, matches!(picture, Picture::Card(_)));
+        let id = {
+            let mut screen = lock(&self.screen);
+            if screen.now.as_ref().is_none_or(|now| now.of != of) {
+                let Some(shown) = Shown::new() else { return };
+                screen.before = screen.now.replace(Place { shown, of });
+            }
+            let Some(now) = &screen.now else { return };
+            now.shown.show(picture);
+            now.shown.id()
+        };
+        let picture = apart::Picture { id, width: size.0 as i32, height: size.1 as i32, on_card: of.1 };
+        let _ = self.news.send(News::Picture(picture));
+    }
+
+    fn pixels(&self, id: u64) -> Option<GenericSharedMemory> {
+        let screen = lock(&self.screen);
+        // Only its own.
+        [&screen.now, &screen.before].into_iter().flatten().find(|place| place.shown.id() == id)?;
+        drop(screen);
+        varco_gpu::shown(id)?.bgra().map(GenericSharedMemory::from_arc_vec)
     }
 }
 
@@ -183,47 +189,39 @@ pub(crate) enum Ask {
     Begin,
     /// More of the file is there.
     More,
-    Play,
+    /// The how manieth time.
+    Play(u64),
     Pause,
     Seek(f64),
     Rate(f64),
     /// What to play is in the page's `MediaSource`, not in a file.
-    Source(Arc<media_source::Source>),
+    Source(Arc<Source>),
 }
 
-/// What the page's thread and the player's share.
+/// What the thread that hears the page and the player's share.
 pub(crate) struct Shared {
     have: Mutex<u64>,
     whole: AtomicBool,
-    pub(crate) paused: AtomicBool,
-    muted: AtomicBool,
-    level: Mutex<f64>,
     /// What the speakers get.
     pub(crate) volume: Arc<Volume>,
-    duration: Mutex<f64>,
 }
 
-struct FfmpegPlayer {
-    id: usize,
+struct Player {
     shared: Arc<Shared>,
-    file: Mutex<Option<File>>,
+    file: Option<File>,
     asks: Sender<Ask>,
-    rate: Mutex<f64>,
+    muted: bool,
+    level: f64,
+    /// The page's `MediaSource`, as it is told.
+    source: Option<Arc<Source>>,
 }
 
-impl FfmpegPlayer {
-    fn new(ffmpeg: PathBuf, events: Events, video: Renderer) -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(1);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+impl Player {
+    fn new(ffmpeg: PathBuf, webview: Option<WebViewId>, page: Arc<Page>) -> Self {
         let shared = Arc::new(Shared {
             have: Mutex::new(0),
             whole: AtomicBool::new(false),
-            paused: AtomicBool::new(true),
-            muted: AtomicBool::new(false),
-            level: Mutex::new(1.0),
-            // (Servo makes a player on the thread of its page.)
-            volume: Volume::new(script::media_page()),
-            duration: Mutex::new(0.0),
+            volume: Volume::new(webview),
         });
         // A new file, that nobody else on this computer reads.
         let made = tempfile::Builder::new()
@@ -242,8 +240,7 @@ impl FfmpegPlayer {
             ffmpeg,
             path,
             shared: shared.clone(),
-            events,
-            video,
+            page,
             pictures: Pictures::default(),
             info: None,
             tried: 0,
@@ -262,131 +259,63 @@ impl FfmpegPlayer {
         if let Err(e) = std::thread::Builder::new().name("page-media".into()).spawn(move || worker.run(inbox)) {
             tracing::warn!(target: "browser", "media thread: {e}");
         }
-        FfmpegPlayer { id, shared, file: Mutex::new(file), asks, rate: Mutex::new(1.0) }
+        Player { shared, file, asks, muted: false, level: 1.0, source: None }
     }
 
-    fn ask(&self, ask: Ask) -> Result<(), PlayerError> {
-        self.asks.send(ask).map_err(|_| PlayerError::Backend("the player is gone".into()))
+    fn ask(&self, ask: Ask) {
+        let _ = self.asks.send(ask);
+    }
+
+    fn hear(&mut self, order: Order) {
+        match order {
+            Order::Play(times) => self.ask(Ask::Play(times)),
+            Order::Pause => self.ask(Ask::Pause),
+            Order::Seek(at) => self.ask(Ask::Seek(if at.is_finite() { at.max(0.0) } else { 0.0 })),
+            Order::SetMute(muted) => {
+                self.muted = muted;
+                self.set_gain();
+            }
+            Order::SetVolume(level) => {
+                self.level = if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 };
+                self.set_gain();
+            }
+            Order::SetPlaybackRate(rate) if rate.is_finite() => self.ask(Ask::Rate(rate.clamp(0.0, 16.0))),
+            Order::SetSeekable => self.ask(Ask::Begin),
+            Order::PushData(data) => {
+                let Some(file) = &mut self.file else { return };
+                if let Err(e) = file.write_all(&data) {
+                    tracing::warn!(target: "browser", "media file: {e}");
+                    self.file = None;
+                    return;
+                }
+                *lock(&self.shared.have) += data.len() as u64;
+                self.ask(Ask::More);
+            }
+            Order::EndOfStream => {
+                self.shared.whole.store(true, Ordering::Relaxed);
+                self.ask(Ask::More);
+            }
+            Order::SetMediaSource if self.source.is_none() => {
+                let source = Arc::new(Source::default());
+                self.source = Some(source.clone());
+                self.ask(Ask::Source(source));
+            }
+            Order::Change(change) => {
+                if let Some(source) = &self.source {
+                    source.apply(change);
+                }
+            }
+            Order::SetPlaybackRate(_) | Order::SetMediaSource | Order::Pixels(..) | Order::Stop => {}
+        }
     }
 
     fn set_gain(&self) {
-        let level = if self.shared.muted.load(Ordering::Relaxed) { 0.0 } else { *lock(&self.shared.level) };
-        self.shared.volume.set(level as f32);
+        self.shared.volume.set(if self.muted { 0.0 } else { self.level as f32 });
     }
 }
 
 pub(crate) fn lock<T: ?Sized>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Servo's memory reports: the player's own part is small.
-impl MallocSizeOf for FfmpegPlayer {
-    fn size_of(&self, _: &mut MallocSizeOfOps) -> usize {
-        0
-    }
-}
-
-impl MediaInstance for FfmpegPlayer {
-    fn get_id(&self) -> usize {
-        self.id
-    }
-    fn mute(&self, val: bool) -> Result<(), MediaInstanceError> {
-        self.set_mute(val).map_err(|_| MediaInstanceError)
-    }
-    fn suspend(&self) -> Result<(), MediaInstanceError> {
-        self.pause().map_err(|_| MediaInstanceError)
-    }
-    fn resume(&self) -> Result<(), MediaInstanceError> {
-        self.play().map_err(|_| MediaInstanceError)
-    }
-}
-
-impl Player for FfmpegPlayer {
-    fn play(&self) -> Result<(), PlayerError> {
-        self.shared.paused.store(false, Ordering::Relaxed);
-        self.ask(Ask::Play)
-    }
-    fn pause(&self) -> Result<(), PlayerError> {
-        self.shared.paused.store(true, Ordering::Relaxed);
-        self.ask(Ask::Pause)
-    }
-    fn paused(&self) -> bool {
-        self.shared.paused.load(Ordering::Relaxed)
-    }
-    fn can_resume(&self) -> bool {
-        true
-    }
-    fn stop(&self) -> Result<(), PlayerError> {
-        self.pause()
-    }
-    fn seek(&self, time: f64) -> Result<(), PlayerError> {
-        self.ask(Ask::Seek(time.max(0.0)))
-    }
-    fn seekable(&self) -> Vec<Range<f64>> {
-        let duration = *lock(&self.shared.duration);
-        if duration > 0.0 { vec![0.0..duration] } else { Vec::new() }
-    }
-    fn set_mute(&self, muted: bool) -> Result<(), PlayerError> {
-        self.shared.muted.store(muted, Ordering::Relaxed);
-        self.set_gain();
-        Ok(())
-    }
-    fn muted(&self) -> bool {
-        self.shared.muted.load(Ordering::Relaxed)
-    }
-    fn set_volume(&self, volume: f64) -> Result<(), PlayerError> {
-        *lock(&self.shared.level) = volume.clamp(0.0, 1.0);
-        self.set_gain();
-        Ok(())
-    }
-    fn volume(&self) -> f64 {
-        *lock(&self.shared.level)
-    }
-    fn set_input_size(&self, _: u64) -> Result<(), PlayerError> {
-        Ok(())
-    }
-    fn set_seekable(&self, _: bool) -> Result<(), PlayerError> {
-        self.ask(Ask::Begin)
-    }
-    fn set_download_buffering_enabled(&self, _: bool) -> Result<(), PlayerError> {
-        Ok(())
-    }
-    fn set_playback_rate(&self, rate: f64) -> Result<(), PlayerError> {
-        *lock(&self.rate) = rate;
-        self.ask(Ask::Rate(rate))
-    }
-    fn playback_rate(&self) -> f64 {
-        *lock(&self.rate)
-    }
-    fn push_data(&self, data: Vec<u8>) -> Result<(), PlayerError> {
-        let mut file = lock(&self.file);
-        let file = file.as_mut().ok_or(PlayerError::BufferPushFailed)?;
-        file.write_all(&data).map_err(|_| PlayerError::BufferPushFailed)?;
-        *lock(&self.shared.have) += data.len() as u64;
-        self.ask(Ask::More)
-    }
-    fn end_of_stream(&self) -> Result<(), PlayerError> {
-        self.shared.whole.store(true, Ordering::Relaxed);
-        self.ask(Ask::More)
-    }
-    fn buffered(&self) -> Vec<Range<f64>> {
-        if self.shared.whole.load(Ordering::Relaxed) { self.seekable() } else { Vec::new() }
-    }
-    fn set_stream(&self, _: &MediaStreamId, _: bool) -> Result<(), PlayerError> {
-        Err(PlayerError::SetStreamFailed)
-    }
-    fn set_media_source(&self, source: Arc<media_source::Source>) -> Result<(), PlayerError> {
-        self.ask(Ask::Source(source))
-    }
-    fn render_use_gl(&self) -> bool {
-        false
-    }
-    fn set_audio_track(&self, _: i32, _: bool) -> Result<(), PlayerError> {
-        Ok(())
-    }
-    fn set_video_track(&self, _: i32, _: bool) -> Result<(), PlayerError> {
-        Ok(())
-    }
 }
 
 /// The memory of a video's pictures, BGRA, taken again once the page has let
@@ -428,12 +357,6 @@ impl Pictures {
         self.picture(bgra.len(), |copy| Ok::<_, ()>(copy.copy_from_slice(bgra))).ok()
     }
 
-    /// The page has not let go of those it was given: it draws slower than the
-    /// video plays. Given more it kept them all, gigabytes in seconds.
-    pub(crate) fn crowded(&self) -> bool {
-        lock(&self.0).iter().filter(|kept| Arc::strong_count(kept) > 1).count() > MOST
-    }
-
     fn picture<E>(&self, size: usize, make: impl FnOnce(&mut [u8]) -> Result<(), E>) -> Result<Arc<Vec<u8>>, E> {
         let free = {
             let mut all = lock(&self.0);
@@ -456,43 +379,6 @@ impl Pictures {
     }
 }
 
-/// A decoded picture.
-pub(crate) enum Picture {
-    /// BGRA.
-    Memory(Arc<Vec<u8>>),
-    /// Where the graphics card left it.
-    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
-    Card(Arc<varco_gpu::Frame>),
-}
-
-impl Picture {
-    /// The card's are as large as the video.
-    fn size(&self) -> Option<(u32, u32)> {
-        match self {
-            Picture::Memory(_) => None,
-            Picture::Card(frame) => Some(frame.size()),
-        }
-    }
-}
-
-impl MallocSizeOf for Picture {
-    fn size_of(&self, _: &mut MallocSizeOfOps) -> usize {
-        match self {
-            Picture::Memory(bgra) => bgra.capacity(),
-            Picture::Card(_) => 0,
-        }
-    }
-}
-
-impl Buffer for Picture {
-    fn to_vec(&self) -> Option<VideoFrameData> {
-        Some(match self {
-            Picture::Memory(bgra) => VideoFrameData::Raw(bgra.clone()),
-            Picture::Card(frame) => VideoFrameData::Card(frame.clone()),
-        })
-    }
-}
-
 #[cfg(target_os = "linux")]
 struct OnCard {
     /// Set when it gives up.
@@ -506,8 +392,7 @@ struct Worker {
     ffmpeg: PathBuf,
     path: PathBuf,
     shared: Arc<Shared>,
-    events: Events,
-    video: Renderer,
+    page: Arc<Page>,
     pictures: Pictures,
     info: Option<Info>,
     /// What was there when FFmpeg last could not tell what the file is.
@@ -568,7 +453,7 @@ impl Worker {
                     Err(RecvTimeoutError::Timeout) => {
                         self.over = false;
                         self.playing = false;
-                        self.shared.paused.store(true, Ordering::Relaxed);
+                        self.page.paused();
                         None
                     }
                     Err(RecvTimeoutError::Disconnected) => return,
@@ -582,7 +467,8 @@ impl Worker {
             match ask {
                 Some(Ask::Begin) => self.tell(PlayerEvent::NeedData),
                 Some(Ask::More) => self.more(),
-                Some(Ask::Play) => {
+                Some(Ask::Play(times)) => {
+                    self.page.plays(times);
                     if !self.playing || self.over {
                         self.playing = true;
                         self.over = false;
@@ -614,8 +500,7 @@ impl Worker {
                     self.tell(PlayerEvent::SeekDone(at));
                 }
                 Some(Ask::Source(source)) => {
-                    let (events, video) = (self.events.clone(), self.video.clone());
-                    return crate::mse::run(self.ffmpeg.clone(), source, self.shared.clone(), events, video, &inbox);
+                    return crate::mse::run(self.ffmpeg.clone(), source, self.shared.clone(), self.page.clone(), &inbox);
                 }
                 // A file plays at its own speed.
                 Some(Ask::Rate(_)) | None => {}
@@ -629,7 +514,7 @@ impl Worker {
     }
 
     fn tell(&self, event: PlayerEvent) {
-        let _ = self.events.send(event);
+        self.page.tell(event);
     }
 
     fn duration(&self) -> f64 {
@@ -688,14 +573,12 @@ impl Worker {
         };
         if now.duration > 0.0 && now.duration != info.duration {
             info.duration = now.duration;
-            *lock(&self.shared.duration) = now.duration;
             self.tell(PlayerEvent::DurationChanged(Some(Duration::from_secs_f64(now.duration))));
         }
     }
 
     fn ready(&mut self, info: Info) {
         self.info = Some(info);
-        *lock(&self.shared.duration) = info.duration;
         let (width, height) = if info.width > 0 { info.decoded(WIDEST) } else { (0, 0) };
         self.tell(PlayerEvent::MetadataUpdated(Metadata {
             duration: (info.duration > 0.0).then(|| Duration::from_secs_f64(info.duration)),
@@ -722,7 +605,7 @@ impl Worker {
         let source = self.path.to_string_lossy().into_owned();
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = sync_channel(if self.playing { 6 } else { 1 });
-        if info.width > 0 && self.video.is_some() {
+        if info.width > 0 && self.page.has_pictures() {
             if let Err(why) = self.pictures_from(self.position, &info, stop.clone(), tx) {
                 self.tell(PlayerEvent::Error(why));
                 return;
@@ -857,19 +740,13 @@ impl Worker {
         let over = over && self.on_card.as_ref().is_none_or(|card| !card.failed.load(Ordering::Relaxed));
         // The last picture stays up for its own time.
         let last = session.from.max(now);
-        // A page that is behind is not given this one, but the next: neither the
-        // decoder nor the sound waits for it. The one that stays up it always gets.
-        if self.playing && !session.ended && self.pictures.crowded() && due.is_some() {
-            let late = due.take();
-            session.next = session.next.take().or(late);
-        }
         if let Some(frame) = due {
-            let (width, height) = frame.image.size().unwrap_or_else(|| info.decoded(WIDEST));
-            let picture = Arc::new(frame.image);
-            if let (Some(video), Some(frame)) = (&self.video, VideoFrame::new(width as i32, height as i32, picture)) {
-                lock(video).render(frame);
-                self.tell(PlayerEvent::VideoFrameUpdated);
-            }
+            // The card's are as large as the video.
+            let size = match &frame.image {
+                Picture::Memory(_) => info.decoded(WIDEST),
+                Picture::Card(frame) => frame.size(),
+            };
+            self.page.show(frame.image, size);
             #[cfg(target_os = "linux")]
             if let Some(card) = &mut self.on_card {
                 card.shown = true;
@@ -925,27 +802,15 @@ pub(crate) fn sweep() {
 mod tests {
     use super::*;
 
-    #[test]
-    fn files_play_and_playlists_do_not() {
-        assert_eq!(playable("video/mp4"), SupportsMediaType::Maybe);
-        assert_eq!(playable("video/webm; codecs=\"vp9\""), SupportsMediaType::Probably);
-        assert_eq!(playable("Audio/MPEG"), SupportsMediaType::Maybe);
-        assert_eq!(playable("application/vnd.apple.mpegurl"), SupportsMediaType::No);
-        assert_eq!(playable("text/html"), SupportsMediaType::No);
-    }
-
-    /// A page that keeps its pictures is given no more; what it lets go of is used again.
+    /// What is let go of is used again.
     #[test]
     fn pictures_come_back() {
         let pictures = Pictures::default();
-        let mut kept = Vec::new();
-        while !pictures.crowded() {
-            kept.push(pictures.copy(&[1; 8]).unwrap());
-        }
-        assert_eq!(kept.len(), MOST + 1);
-        let gone = Arc::as_ptr(&kept.remove(0));
-        assert!(!pictures.crowded());
+        let first = pictures.copy(&[1; 8]).unwrap();
+        let kept = pictures.copy(&[1; 8]).unwrap();
+        let gone = Arc::as_ptr(&first);
+        drop(first);
         let next = pictures.copy(&[2; 8]).unwrap();
-        assert_eq!((Arc::as_ptr(&next), next[0]), (gone, 2));
+        assert_eq!((Arc::as_ptr(&next), next[0], kept[0]), (gone, 2, 1));
     }
 }

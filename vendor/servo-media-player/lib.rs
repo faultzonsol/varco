@@ -21,6 +21,9 @@ use servo_base::generic_channel::{self, GenericSender};
 use servo_media_traits::MediaInstance;
 use streams::registry::MediaStreamId;
 
+/// local patch.
+pub mod apart;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub enum PlaybackState {
     Stopped,

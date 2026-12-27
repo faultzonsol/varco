@@ -45,6 +45,11 @@ features = ["serde"]
 [dependencies.bitflags]
 version = "2.11"
 
+# local patch
+[dependencies.content-security-policy]
+version = "0.9"
+features = ["serde"]
+
 [dependencies.crossbeam-channel]
 version = "0.5"
 
@@ -132,6 +137,14 @@ version = "=0.9.0"
 path = "../servo-constellation-traits"
 version = "=0.9.0"
 
+# local patch
+[dependencies.varco-closed]
+path = "../../crates/closed"
+
+# local patch
+[dependencies.log]
+version = "0.4"
+
 [dependencies.servo-url]
 path = "../servo-url"
 version = "=0.9.0"
@@ -152,6 +165,20 @@ version = "0.25.0"
 [dependencies.stylo_traits]
 path = "../stylo_traits"
 version = "0.25.0"
+
+# local patch
+[dependencies.http]
+version = "1.4"
+
+# local patch
+[dependencies.hyper_serde]
+version = "=0.9.0"
+package = "servo-hyper-serde"
+
+# local patch
+[dependencies.servo-media-player]
+path = "../servo-media-player"
+version = "=0.9.0"
 
 [dependencies.webgpu_traits]
 version = "=0.9.0"

@@ -9,15 +9,20 @@
 //!
 //! Servo starts once per process (SpiderMonkey initialises once, and so does
 //! winit, whose hidden window gives Servo its GL context, but on macOS):
-//! the engine lives from the first page to the app's exit, and a page that
-//! brings it down leaves the browser stopped until the app restarts.
+//! the engine lives from the first page to the app's exit. The pages run in
+//! processes of their own on Linux and Windows, closed ([`page_process`]):
+//! one that crashes takes with it only its tab. On macOS they
+//! run in the app's, and one that crashes leaves the browser stopped until
+//! the app restarts.
 //!
 //! What the two say to each other, [`Command`], [`Event`] and [`Frame`], is
 //! the crate `varco-api`, which this one gives out whole.
 
+mod apart;
 #[cfg(target_os = "linux")]
 mod card;
 pub mod decode;
+mod distant;
 mod engine;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -33,6 +38,7 @@ mod winit_loop;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+pub use apart::{page_process, page_program};
 pub use varco_api::*;
 
 /// The running engine. Commands are cheap to send; dropping it shuts Servo
@@ -49,7 +55,8 @@ impl Browser {
     /// decodes videos on the graphics card.
     /// `on_incoming` runs on the engine's thread for every event and
     /// frame, and once with [`Incoming::Exited`] if the engine stops on its
-    /// own. Once per process: a second start is an error.
+    /// own. Once per process: a second start is an error, and so is one without
+    /// [`page_process`] at the start of `main`.
     pub fn start(
         profile: Option<PathBuf>,
         ffmpeg: Option<PathBuf>,

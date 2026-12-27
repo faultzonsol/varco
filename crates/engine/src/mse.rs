@@ -24,12 +24,12 @@ use media_source::source::TrackRef;
 use media_source::track::Next;
 use media_source::{Codec, Config, Micros, SECOND, Source, micros, mkv, seconds};
 use servo_media::player::{PlaybackState, PlayerEvent};
-use servo_media::player::video::VideoFrame;
+use varco_gpu::Picture as Image;
 
 #[cfg(target_os = "linux")]
 use crate::card;
 use crate::decode;
-use crate::media::{Ask, Events, Picture as Image, Pictures, Renderer, Shared, lock};
+use crate::media::{Ask, Page, Pictures, Shared, lock};
 use crate::sound::Volume;
 
 /// The widest picture decoded.
@@ -726,8 +726,7 @@ struct Player {
     ffmpeg: PathBuf,
     source: Arc<Source>,
     shared: Arc<Shared>,
-    events: Events,
-    renderer: Renderer,
+    page: Arc<Page>,
     memory: Pictures,
     /// The card did not manage this video: FFmpeg does.
     not_card: Arc<AtomicBool>,
@@ -752,16 +751,14 @@ pub(crate) fn run(
     ffmpeg: PathBuf,
     source: Arc<Source>,
     shared: Arc<Shared>,
-    events: Events,
-    renderer: Renderer,
+    page: Arc<Page>,
     inbox: &Receiver<Ask>,
 ) {
     let mut player = Player {
         ffmpeg,
         source,
         shared,
-        events,
-        renderer,
+        page,
         memory: Pictures::default(),
         not_card: Arc::default(),
         errors: channel(),
@@ -802,12 +799,15 @@ impl Player {
     }
 
     fn tell(&self, event: PlayerEvent) {
-        let _ = self.events.send(event);
+        self.page.tell(event);
     }
 
     fn asked(&mut self, ask: Ask) {
+        if let Ask::Play(times) = ask {
+            self.page.plays(times);
+        }
         match ask {
-            Ask::Play if !self.playing => {
+            Ask::Play(_) if !self.playing => {
                 self.playing = true;
                 match self.state {
                     State::Resting => self.start(None),
@@ -902,7 +902,7 @@ impl Player {
             self.state = State::Waiting;
             return;
         }
-        if let (Some((track, _)), true) = (playing.video, self.renderer.is_some()) {
+        if let (Some((track, _)), true) = (playing.video, self.page.has_pictures()) {
             let children = Arc::new(Children::default());
             let (tx, pictures) = sync_channel(AHEAD);
             let at = micros(self.position);
@@ -976,12 +976,7 @@ impl Player {
     }
 
     fn show(&self, picture: Picture) {
-        let (width, height) = picture.size;
-        let image = Arc::new(picture.image);
-        if let (Some(video), Some(frame)) = (&self.renderer, VideoFrame::new(width as i32, height as i32, image)) {
-            lock(video).render(frame);
-            self.tell(PlayerEvent::VideoFrameUpdated);
-        }
+        self.page.show(picture.image, picture.size);
     }
 
     fn tick(&mut self) {
@@ -1008,7 +1003,7 @@ impl Player {
             State::Over(since) => {
                 if self.playing && since.elapsed() > Duration::from_millis(300) {
                     self.playing = false;
-                    self.shared.paused.store(true, Ordering::Relaxed);
+                    self.page.paused();
                 }
             }
         }
@@ -1055,11 +1050,6 @@ impl Player {
                     Some(picture) => due = Some(picture),
                     None => break,
                 }
-            }
-            // As for a file (media.rs): a page that is behind gets the next one.
-            if !video.over && self.memory.crowded() && due.is_some() {
-                let late = due.take();
-                video.next = video.next.take().or(late);
             }
         }
         if let Some(picture) = due {

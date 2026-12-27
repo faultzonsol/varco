@@ -21,7 +21,7 @@ pub mod target;
 
 #[cfg(target_os = "linux")]
 pub use decoder::Frame;
-pub use shown::{Shown, ids_from, shown};
+pub use shown::{Picture, Shown, ids_from, shown};
 
 #[cfg(not(target_os = "linux"))]
 mod never {

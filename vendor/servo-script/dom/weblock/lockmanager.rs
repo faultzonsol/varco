@@ -14,6 +14,7 @@ use script_bindings::cell::DomRefCell;
 use script_bindings::inheritance::Castable;
 use script_bindings::js::JS_IsExceptionPending;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
+use script_traits::kept::{Keeper, LockAnswer as Answer, LockClient as Client, LockInfo as Info};
 
 use crate::dom::abortsignal::AbortAlgorithm;
 use crate::dom::bindings::codegen::Bindings::AbortSignalBinding::AbortSignalMethods;
@@ -28,8 +29,8 @@ use crate::dom::bindings::root::{Dom, DomRoot};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::lock::Lock;
-use crate::dom::lockqueue::{self, Answer, Client, Info};
-use crate::dom::serviceworker::cache::{Keeper, keeper};
+use crate::dom::lockqueue;
+use crate::dom::serviceworker::cache::keeper;
 use crate::dom::promise::{Promise, RootedPromise, TracedPromise};
 use crate::dom::promisenativehandler::{Callback, PromiseNativeHandler};
 use crate::dom::window::Window;
@@ -158,17 +159,20 @@ impl LockManager {
             .to_sendable();
         let manager = Trusted::new(self);
         let request = lockqueue::Request {
+            name,
             id,
             client: client(&global),
-            mode: options.mode,
-            answer: Box::new(move |answer| {
-                let manager = manager.clone();
-                task_source.queue(task!(web_lock_answer: move |cx| {
-                    manager.root().answered(cx, id, answer);
-                }));
-            }),
+            is_shared: options.mode == LockMode::Shared,
+            if_available: options.ifAvailable,
+            steal: options.steal,
         };
-        lockqueue::request(origin, name, request, options.ifAvailable, options.steal);
+        let answer = move |answer| {
+            let manager = manager.clone();
+            task_source.queue(task!(web_lock_answer: move |cx| {
+                manager.root().answered(cx, id, answer);
+            }));
+        };
+        lockqueue::request(origin, request, Box::new(answer));
         Ok(())
     }
 
@@ -302,7 +306,7 @@ impl LockManagerMethods<crate::DomTypeHolder> for LockManager {
         let promise = Promise::new(cx, &self.global());
         match self.origin() {
             Ok(origin) => {
-                let (held, pending) = lockqueue::snapshot(&origin);
+                let (held, pending) = lockqueue::snapshot(origin);
                 let snapshot = LockManagerSnapshot {
                     held: Some(held.into_iter().map(lock_info).collect()),
                     pending: Some(pending.into_iter().map(lock_info).collect()),
@@ -315,10 +319,19 @@ impl LockManagerMethods<crate::DomTypeHolder> for LockManager {
     }
 }
 
-fn lock_info((name, mode, client): Info) -> LockInfo {
+fn lock_info(lock: Info) -> LockInfo {
+    let Client { pipeline, worker } = lock.client;
+    let client = match worker {
+        Some(worker) => format!("{pipeline}/{worker}"),
+        None => pipeline.to_string(),
+    };
     LockInfo {
-        name: Some(name.into()),
-        mode: Some(mode),
+        name: Some(lock.name.into()),
+        mode: Some(if lock.is_shared {
+            LockMode::Shared
+        } else {
+            LockMode::Exclusive
+        }),
         clientId: Some(client.into()),
     }
 }

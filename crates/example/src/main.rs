@@ -33,6 +33,8 @@ impl Render for Example {
 }
 
 fn main() {
+    // The pages run in processes of their own, and those are this program.
+    varco_engine::page_process();
     let url = std::env::args().nth(1).unwrap_or_else(|| "https://servo.org".to_owned());
     application().run(move |cx| {
         init(cx);

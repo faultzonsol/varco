@@ -43,6 +43,13 @@ impl CrossProcessInstant {
     }
 }
 
+/// local patch.
+impl From<std::time::Instant> for CrossProcessInstant {
+    fn from(at: std::time::Instant) -> Self {
+        Self::now() - Duration::try_from(at.elapsed()).unwrap_or_default()
+    }
+}
+
 impl Sub for CrossProcessInstant {
     type Output = Duration;
 

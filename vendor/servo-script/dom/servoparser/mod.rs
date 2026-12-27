@@ -47,7 +47,6 @@ use style::context::QuirksMode as ServoQuirksMode;
 use tendril::stream::LossyDecoder;
 use tendril::{ByteTendril, TendrilSink};
 
-use crate::automation::popup_sandboxing_flag_set;
 use crate::dom::SuppressObserver;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::{
     DocumentMethods, DocumentReadyState,
@@ -1480,13 +1479,7 @@ impl ParserContext {
             .as_ref()
             .and_then(|csp| csp.get_sandboxing_flag_set_for_document())
             .unwrap_or(SandboxingFlagSet::empty())
-            .union(self.target_snapshot_params.sandboxing_flags)
-            // local patch: the constellation sends a window to a written address, and
-            // back in its history, without the flags it has as a popup.
-            .union(match self.parent_info {
-                None => popup_sandboxing_flag_set(self.webview_id),
-                Some(_) => SandboxingFlagSet::empty(),
-            });
+            .union(self.target_snapshot_params.sandboxing_flags);
 
         // Step 21.11. Set responseOrigin to the result of determining the origin
         // given response's URL, finalSandboxFlags, and entry's document state's

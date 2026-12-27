@@ -4,6 +4,7 @@
 
 #![deny(unsafe_code)]
 
+mod closed;
 mod font_descriptor;
 mod font_identifier;
 mod font_template;
@@ -14,6 +15,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
+pub use closed::{ask_for_fonts, asks_for_fonts, font_for_character};
 pub use font_descriptor::*;
 pub use font_identifier::*;
 pub use font_template::*;

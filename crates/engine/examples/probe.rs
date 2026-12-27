@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use varco_engine::{Browser, Command, Event, Incoming, LoadState, Picture};
 
 fn main() {
+    varco_engine::page_process();
     if std::env::var_os("RUST_LOG").is_some() {
         tracing_subscriber::fmt()
             .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())

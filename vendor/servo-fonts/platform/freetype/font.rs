@@ -3,7 +3,6 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::ffi::CStr;
-use std::fs::File;
 use std::sync::Arc;
 
 use app_units::Au;
@@ -14,7 +13,6 @@ use freetype_sys::{
     FT_LOAD_TARGET_LIGHT, FT_FaceRec, FT_Load_Glyph, FT_Size_Metrics, FT_SizeRec, FT_UInt, FT_ULong,
 };
 use log::debug;
-use memmap2::Mmap;
 use parking_lot::ReentrantMutex;
 use read_fonts::TableProvider;
 use read_fonts::types::Tag;
@@ -27,7 +25,7 @@ use crate::FontData;
 use crate::font::{FontMetrics, FontTableMethods, FractionalPixel, PlatformFontMethods};
 use crate::glyph::GlyphId;
 use crate::platform::freetype::freetype_face::{
-    FALLBACK_HINTING_STYLE, FontBackingStore, FreeTypeFace,
+    FALLBACK_HINTING_STYLE, FreeTypeFace,
 };
 
 /// Convert FreeType-style 26.6 fixed point to an [`f64`].
@@ -80,8 +78,7 @@ impl PlatformFontMethods for PlatformFont {
         requested_size: Option<Au>,
     ) -> Result<PlatformFont, &'static str> {
         let library = FreeTypeLibraryHandle::get().lock();
-        let data = FontBackingStore::Web(font_data.clone());
-        let face = FreeTypeFace::new_from_memory(&library, data, 0)?;
+        let face = FreeTypeFace::new_from_memory(&library, font_data.clone(), 0)?;
 
         let (requested_face_size, actual_face_size) = match requested_size {
             Some(requested_size) => (requested_size, face.set_size(requested_size)?),
@@ -107,17 +104,15 @@ impl PlatformFontMethods for PlatformFont {
     ) -> Result<PlatformFont, &'static str> {
         let library = FreeTypeLibraryHandle::get().lock();
 
-        let Ok(memory_mapped_font_data) = File::open(&*font_identifier.path)
-            .and_then(|file| unsafe { Mmap::map(&file) })
-            .map(Arc::new)
-        else {
+        // local patch: the identifier opens it, or asks for it in a page's process.
+        let Some(data_and_index) = font_identifier.font_data_and_index() else {
             return Err("Could not memory map font");
         };
 
         let face_index = font_identifier.face_index_for_freetype();
         let face = FreeTypeFace::new_from_memory(
             &library,
-            FontBackingStore::Local(memory_mapped_font_data.clone()),
+            data_and_index.data.clone(),
             face_index,
         )?;
 
@@ -132,10 +127,7 @@ impl PlatformFontMethods for PlatformFont {
             actual_face_size,
             variations: vec![],
             synthetic_bold: false,
-            data_and_index: FontDataAndIndex {
-                data: FontData::MemoryMapped(memory_mapped_font_data),
-                index: font_identifier.index(),
-            },
+            data_and_index,
         })
     }
 

@@ -38,7 +38,6 @@ use servo_constellation_traits::{
 use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
 use url::Position;
 
-use crate::automation::{frame_sandboxing_flag_set, popup_sandboxing_flag_set};
 use crate::dom::bindings::codegen::Bindings::HTMLIFrameElementBinding::HTMLIFrameElementMethods;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::refcounted::Trusted;
@@ -204,15 +203,6 @@ impl InProgressLoad {
         webview_state: Rc<WebViewState>,
     ) -> InProgressLoad {
         let url = new_pipeline_info.load_data.url.clone();
-        let mut target_snapshot_params = new_pipeline_info.target_snapshot_params;
-        // local patch: the constellation goes back to a page it has thrown away without
-        // the sandbox of the frame.
-        if new_pipeline_info.parent_info.is_some() && new_pipeline_info.load_data.history_navigation
-        {
-            target_snapshot_params
-                .sandboxing_flags
-                .insert(frame_sandboxing_flag_set(new_pipeline_info.browsing_context_id));
-        }
 
         InProgressLoad {
             pipeline_id: new_pipeline_info.new_pipeline_id,
@@ -229,7 +219,7 @@ impl InProgressLoad {
             load_data: new_pipeline_info.load_data,
             url_list: vec![UrlWithBlobClaim::from_url_without_having_claimed_blob(url)],
             user_content_manager_id: new_pipeline_info.user_content_manager_id,
-            target_snapshot_params,
+            target_snapshot_params: new_pipeline_info.target_snapshot_params,
             frame_name: new_pipeline_info.frame_name,
             site_of_page: None,
         }
@@ -651,7 +641,7 @@ pub(crate) fn determine_creation_sandboxing_flags(
                 .document()
                 .map(|document| document.active_sandboxing_flag_set())
                 .unwrap_or(SandboxingFlagSet::all()),
-            Some(window) => popup_sandboxing_flag_set(window.webview_id()),
+            Some(window) => window.popup_sandbox(),
             None => SandboxingFlagSet::empty(),
         },
         Some(element) => {

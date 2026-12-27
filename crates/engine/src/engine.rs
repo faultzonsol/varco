@@ -98,6 +98,11 @@ impl Handle {
         ffmpeg: Option<PathBuf>,
         on_incoming: impl Fn(Incoming) + Send + 'static,
     ) -> io::Result<Handle> {
+        if !crate::apart::is_ready() {
+            return Err(io::Error::other(
+                "varco_engine::page_process() is to be the first line of main",
+            ));
+        }
         if STARTED.swap(true, Ordering::SeqCst) {
             return Err(io::Error::other(
                 "the browser stopped: restart the app to browse again",
@@ -106,6 +111,10 @@ impl Handle {
         diagnostic(Step::EngineStarting, None);
         crate::media::sweep();
         crate::media::install(ffmpeg);
+        // Its pages are its own threads there.
+        if cfg!(target_os = "macos") {
+            crate::distant::install();
+        }
         let (ready, proxy) = mpsc::channel::<io::Result<system::Proxy>>();
         let (finished, done) = mpsc::channel::<()>();
         std::thread::Builder::new()
@@ -361,6 +370,8 @@ struct TabState {
     /// The page of a certificate that is not good is shown: its host, and the certificate,
     /// empty when it can't be let pass.
     certificate: RefCell<Option<(String, Vec<u8>)>>,
+    /// It crashed, and Servo loads a page of its own in its place.
+    crashed: Cell<bool>,
     /// The app was told that this page needs FFmpeg.
     no_player: Cell<bool>,
     /// Servo painted a frame the app hasn't been sent.
@@ -479,6 +490,10 @@ impl Engine {
         let _ = gl.make_current();
 
         let mut opts = servo::Opts::default();
+        // On macOS a page is still in the app's process: nobody has tried it otherwise there.
+        opts.multiprocess = cfg!(not(target_os = "macos"));
+        // A page that goes down says so in its tab, and the others stay.
+        opts.hard_fail = !opts.multiprocess;
         if let Some(profile) = profile {
             // For the person alone: it holds their cookies.
             let mut folder = std::fs::DirBuilder::new();
@@ -487,55 +502,7 @@ impl Engine {
             let _ = folder.recursive(true).create(&profile);
             opts.config_dir = Some(profile);
         }
-        // CSS masks (`mask-image` & co.): Stylo parses them only behind this
-        // pref, which Servo's preferences don't expose; the vendored layout
-        // paints them (vendor/servo-layout/display_list/mask.rs).
-        stylo_static_prefs::set_pref!("layout.css.masking.enabled", true);
-        // `background-clip: text` (gradient headings): painted by the
-        // vendored layout (`build_text_fill` in display_list/mod.rs).
-        stylo_static_prefs::set_pref!("layout.css.background-clip.text.enabled", true);
-        // `-webkit-line-clamp`: lines are counted by the vendored layout
-        // (`line_ellipsis` in flow/inline/mod.rs).
-        stylo_static_prefs::set_pref!("layout.css.line-clamp.enabled", true);
-        stylo_static_prefs::set_pref!("layout.css.display-webkit-box.enabled", true);
-        // `text-wrap: balance`: titles in lines of about one length
-        // (`balanced_inline_size` in flow/inline/mod.rs).
-        stylo_static_prefs::set_pref!("layout.css.text-wrap-style.balance.enabled", true);
-        // `:has()`: kept up to date as the page changes by the
-        // vendored layout (relative_selectors.rs).
-        stylo_static_prefs::set_pref!("layout.css.has-selector.enabled", true);
-        // `subgrid`: laid out by the vendored layout (taffy/subgrid.rs).
-        stylo_static_prefs::set_pref!("layout.css.grid-template-subgrid-value.enabled", true);
-        // `word-break: break-word` and the text for readers after a `/` in
-        // `content`: without them the whole declaration was dropped.
-        stylo_static_prefs::set_pref!("layout.css.word-break.break-word.enabled", true);
-        stylo_static_prefs::set_pref!("layout.css.content.alt-text.enabled", true);
-        // Checkboxes that a page draws by itself (stylo style_resolver.rs).
-        stylo_static_prefs::set_pref!("layout.css.appearance.enabled", true);
-        // The colors of gradients and the like, when a page's CSS gives them to its
-        // inline SVGs (servo-script svgsvgelement.rs).
-        stylo_static_prefs::set_pref!("layout.css.svg-properties.enabled", true);
-        stylo_static_prefs::set_pref!("layout.css.transform-box.enabled", true);
-        // The numbers of lists, and a page's own (servo-layout counters.rs).
-        stylo_static_prefs::set_pref!("layout.css.counters.enabled", true);
-        // `@scope` (servo-script dom/css/cssscoperule.rs).
-        stylo_static_prefs::set_pref!("layout.css.at-scope.enabled", true);
-        // What needs nothing but the style engine.
-        stylo_static_prefs::set_pref!("layout.css.nth-child-of.enabled", true);
-        stylo_static_prefs::set_pref!("layout.css.style-queries.enabled", true);
-        stylo_static_prefs::set_pref!("layout.css.tree-counting-functions.enabled", true);
-        stylo_static_prefs::set_pref!("layout.css.zoom.enabled", true);
-        // `text-box-trim` (servo-layout flow/mod.rs).
-        stylo_static_prefs::set_pref!("layout.css.text-box.enabled", true);
-        // The bars of what scrolls (servo-paint scrollbars.rs).
-        stylo_static_prefs::set_pref!("layout.css.scrollbar-styling.enabled", true);
-        // How a scroll goes (servo-script dom/window/scrolling.rs), and where it stops
-        // (servo-paint-api display_list.rs).
-        stylo_static_prefs::set_pref!("layout.css.scroll-behavior.enabled", true);
-        stylo_static_prefs::set_pref!("layout.css.overscroll-behavior.enabled", true);
-        // `contain`: a box cut off from what is around it, by itself or as a
-        // query container (servo-layout style_ext.rs).
-        stylo_static_prefs::set_pref!("layout.css.contain.enabled", true);
+        style_prefs();
         let downloads = Mutex::new(proxy.clone());
         downloads::listen(move |told| {
             let proxy = downloads.lock().unwrap_or_else(|e| e.into_inner());
@@ -675,7 +642,7 @@ impl Engine {
             Command::Place { tab, window, page } => {
                 if let Some(t) = self.tabs.get(&tab) {
                     t.state.window.set(Some(window));
-                    script::set_page_on_screen(t.webview.id(), Some(page));
+                    script::set_page_on_screen(t.webview.id(), page);
                 }
             }
             Command::Close { tab } => {
@@ -772,7 +739,7 @@ impl Engine {
                     };
                     let send = || t.webview.notify_input_event(event);
                     match at {
-                        Some(at) => script::send_input_of(at, send),
+                        Some(at) => drop(servo::send_input_of(at.into(), send)),
                         None => drop(send()),
                     }
                 }
@@ -1272,6 +1239,7 @@ impl Engine {
             behind: Cell::new(false),
             private: self.private.contains(&tab),
             certificate: RefCell::new(None),
+            crashed: Cell::new(false),
             dirty: Cell::new(false),
             hidden: Cell::new(false),
             hidden_since: Cell::new(None),
@@ -1598,6 +1566,60 @@ fn user_agent(servo: &str) -> String {
     format!("{servo} Varco/{}", env!("CARGO_PKG_VERSION"))
 }
 
+/// Stylo's own switches, in every process that has pages: what they turn on is painted, or laid
+/// out, by the vendored crates.
+pub(crate) fn style_prefs() {
+    // CSS masks (`mask-image` & co.): Stylo parses them only behind this
+    // pref, which Servo's preferences don't expose; the vendored layout
+    // paints them (vendor/servo-layout/display_list/mask.rs).
+    stylo_static_prefs::set_pref!("layout.css.masking.enabled", true);
+    // `background-clip: text` (gradient headings): painted by the
+    // vendored layout (`build_text_fill` in display_list/mod.rs).
+    stylo_static_prefs::set_pref!("layout.css.background-clip.text.enabled", true);
+    // `-webkit-line-clamp`: lines are counted by the vendored layout
+    // (`line_ellipsis` in flow/inline/mod.rs).
+    stylo_static_prefs::set_pref!("layout.css.line-clamp.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.display-webkit-box.enabled", true);
+    // `text-wrap: balance`: titles in lines of about one length
+    // (`balanced_inline_size` in flow/inline/mod.rs).
+    stylo_static_prefs::set_pref!("layout.css.text-wrap-style.balance.enabled", true);
+    // `:has()`: kept up to date as the page changes by the
+    // vendored layout (relative_selectors.rs).
+    stylo_static_prefs::set_pref!("layout.css.has-selector.enabled", true);
+    // `subgrid`: laid out by the vendored layout (taffy/subgrid.rs).
+    stylo_static_prefs::set_pref!("layout.css.grid-template-subgrid-value.enabled", true);
+    // `word-break: break-word` and the text for readers after a `/` in
+    // `content`: without them the whole declaration was dropped.
+    stylo_static_prefs::set_pref!("layout.css.word-break.break-word.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.content.alt-text.enabled", true);
+    // Checkboxes that a page draws by itself (stylo style_resolver.rs).
+    stylo_static_prefs::set_pref!("layout.css.appearance.enabled", true);
+    // The colors of gradients and the like, when a page's CSS gives them to its
+    // inline SVGs (servo-script svgsvgelement.rs).
+    stylo_static_prefs::set_pref!("layout.css.svg-properties.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.transform-box.enabled", true);
+    // The numbers of lists, and a page's own (servo-layout counters.rs).
+    stylo_static_prefs::set_pref!("layout.css.counters.enabled", true);
+    // `@scope` (servo-script dom/css/cssscoperule.rs).
+    stylo_static_prefs::set_pref!("layout.css.at-scope.enabled", true);
+    // What needs nothing but the style engine.
+    stylo_static_prefs::set_pref!("layout.css.nth-child-of.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.style-queries.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.tree-counting-functions.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.zoom.enabled", true);
+    // `text-box-trim` (servo-layout flow/mod.rs).
+    stylo_static_prefs::set_pref!("layout.css.text-box.enabled", true);
+    // The bars of what scrolls (servo-paint scrollbars.rs).
+    stylo_static_prefs::set_pref!("layout.css.scrollbar-styling.enabled", true);
+    // How a scroll goes (servo-script dom/window/scrolling.rs), and where it stops
+    // (servo-paint-api display_list.rs).
+    stylo_static_prefs::set_pref!("layout.css.scroll-behavior.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.overscroll-behavior.enabled", true);
+    // `contain`: a box cut off from what is around it, by itself or as a
+    // query container (servo-layout style_ext.rs).
+    stylo_static_prefs::set_pref!("layout.css.contain.enabled", true);
+}
+
 /// servoshell's `--enable-experimental-web-platform-features`, less the
 /// ones a browser inside an app has no use for (protocol handlers,
 /// WebGPU). Without IntersectionObserver most React / Vite / Next sites
@@ -1844,6 +1866,8 @@ impl servo::WebViewDelegate for TabDelegate {
                     reason,
                     fatal,
                 }
+            } else if self.0.crashed.take() {
+                Event::Crashed { tab, reason }
             } else {
                 Event::Failed { tab, url, reason }
             });
@@ -1990,6 +2014,7 @@ impl servo::WebViewDelegate for TabDelegate {
     fn notify_crashed(&self, _webview: WebView, reason: String, _backtrace: Option<String>) {
         diagnostic(Step::PageCrashed, self.0.id);
         tracing::warn!(target: "browser", tab = self.0.id, "page crashed: {reason}");
+        self.0.crashed.set(true);
         self.send(Event::Crashed {
             tab: self.0.id,
             reason: "This page stopped working.".into(),

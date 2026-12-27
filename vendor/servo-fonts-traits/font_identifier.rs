@@ -28,10 +28,12 @@ impl FontIdentifier {
 mod platform {
     use std::fs::File;
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
 
     use malloc_size_of_derive::MallocSizeOf;
     use memmap2::Mmap;
     use serde::{Deserialize, Serialize};
+    use servo_base::generic_channel::GenericSharedMemory;
     use style::Atom;
     use webrender_api::NativeFontHandle;
 
@@ -68,11 +70,24 @@ mod platform {
 
         #[expect(unsafe_code)]
         pub fn font_data_and_index(&self) -> Option<FontDataAndIndex> {
+            // local patch: a page's process can't open it.
+            if crate::asks_for_fonts() {
+                return crate::closed::file(self);
+            }
             let file = File::open(Path::new(&*self.path)).ok()?;
             let mmap = unsafe { Mmap::map(&file).ok()? };
 
             Some(FontDataAndIndex {
                 data: FontData::from_mmap(mmap),
+                index: self.face_index as u32,
+            })
+        }
+
+        /// local patch: the file, for another process: it can read it, and nothing else.
+        pub fn font_file(&self) -> Option<FontDataAndIndex> {
+            let file = File::open(Path::new(&*self.path)).ok()?;
+            Some(FontDataAndIndex {
+                data: FontData::SharedMemory(Arc::new(GenericSharedMemory::from_file(file).ok()?)),
                 index: self.face_index as u32,
             })
         }
@@ -127,8 +142,17 @@ mod platform {
             0
         }
 
-        #[expect(unsafe_code)]
         pub fn font_data_and_index(&self) -> Option<FontDataAndIndex> {
+            // local patch: a page's process can't open it.
+            if crate::asks_for_fonts() {
+                return crate::closed::file(self);
+            }
+            self.font_file()
+        }
+
+        /// local patch: the file, for another process as well.
+        #[expect(unsafe_code)]
+        pub fn font_file(&self) -> Option<FontDataAndIndex> {
             let file = File::open(Path::new(&*self.path)).ok()?;
             let mmap = unsafe { Mmap::map(&file).ok()? };
 
@@ -237,6 +261,15 @@ mod platform {
         }
 
         pub fn font_data_and_index(&self) -> Option<FontDataAndIndex> {
+            // local patch: a page's process can't open it.
+            if crate::asks_for_fonts() {
+                return crate::closed::file(self);
+            }
+            self.font_file()
+        }
+
+        /// local patch: the file, for another process as well.
+        pub fn font_file(&self) -> Option<FontDataAndIndex> {
             let font = FontCollection::system()
                 .font_from_descriptor(&self.font_descriptor)
                 .ok()??;

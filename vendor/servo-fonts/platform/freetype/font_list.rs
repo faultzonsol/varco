@@ -207,45 +207,61 @@ pub(crate) fn font_template_for_character(
         .lock()
         .entry(key)
         .or_insert_with(|| {
-            let language = CString::new(options.language.as_str()).ok()?;
-            unsafe {
-                let characters = FcCharSetCreate();
-                let pattern = FcNameParse(c"sans-serif".as_ptr() as *const FcChar8);
-                FcCharSetAddChar(characters, options.character.into());
-                FcPatternAddCharSet(pattern, FC_CHARSET.as_ptr(), characters);
-                FcPatternAddBool(pattern, FC_SCALABLE.as_ptr(), 1);
-                if !options.language.is_unknown() {
-                    FcPatternAddString(pattern, FC_LANG.as_ptr(), language.as_ptr() as *const FcChar8);
-                }
-                if bold {
-                    FcPatternAddInteger(pattern, FC_WEIGHT.as_ptr(), FC_WEIGHT_BOLD);
-                }
-                if slanted {
-                    FcPatternAddInteger(pattern, FC_SLANT.as_ptr(), FC_SLANT_ITALIC);
-                }
-                FcConfigSubstitute(ptr::null_mut(), pattern, FcMatchPattern);
-                FcDefaultSubstitute(pattern);
-
-                let mut result = 0;
-                let font = FcFontMatch(ptr::null_mut(), pattern, &mut result);
-                let mut template = None;
-                if !font.is_null() {
-                    // It gives the nearest one, which may not have the character.
-                    let mut its_characters = ptr::null_mut();
-                    if FcPatternGetCharSet(font, FC_CHARSET.as_ptr(), 0, &mut its_characters) ==
-                        FcResultMatch &&
-                        FcCharSetHasChar(its_characters, options.character.into()) != 0
-                    {
-                        template = font_template_from_fontconfig_pattern(font);
-                    }
-                    FcPatternDestroy(font);
-                }
-                FcPatternDestroy(pattern);
-                FcCharSetDestroy(characters);
-                template.map(FontTemplateRef::new)
-            }
+            let language = options.language.as_str();
+            let template = if fonts_traits::asks_for_fonts() {
+                fonts_traits::font_for_character(options.character, language, bold, slanted)
+            } else {
+                find_template_for_character(options.character, language, bold, slanted)
+            };
+            template.map(FontTemplateRef::new)
         })
         .clone()
+}
+
+/// local patch: the search itself, which a page's process leaves to the font service.
+pub(crate) fn find_template_for_character(
+    character: char,
+    language: &str,
+    bold: bool,
+    slanted: bool,
+) -> Option<FontTemplate> {
+    let named_language = CString::new(language).ok()?;
+    unsafe {
+        let characters = FcCharSetCreate();
+        let pattern = FcNameParse(c"sans-serif".as_ptr() as *const FcChar8);
+        FcCharSetAddChar(characters, character.into());
+        FcPatternAddCharSet(pattern, FC_CHARSET.as_ptr(), characters);
+        FcPatternAddBool(pattern, FC_SCALABLE.as_ptr(), 1);
+        if language != Language::UNKNOWN.as_str() {
+            FcPatternAddString(pattern, FC_LANG.as_ptr(), named_language.as_ptr() as *const FcChar8);
+        }
+        if bold {
+            FcPatternAddInteger(pattern, FC_WEIGHT.as_ptr(), FC_WEIGHT_BOLD);
+        }
+        if slanted {
+            FcPatternAddInteger(pattern, FC_SLANT.as_ptr(), FC_SLANT_ITALIC);
+        }
+        FcConfigSubstitute(ptr::null_mut(), pattern, FcMatchPattern);
+        FcDefaultSubstitute(pattern);
+
+        let mut result = 0;
+        let font = FcFontMatch(ptr::null_mut(), pattern, &mut result);
+        let mut template = None;
+        if !font.is_null() {
+            // It gives the nearest one, which may not have the character.
+            let mut its_characters = ptr::null_mut();
+            if FcPatternGetCharSet(font, FC_CHARSET.as_ptr(), 0, &mut its_characters) ==
+                FcResultMatch &&
+                FcCharSetHasChar(its_characters, character.into()) != 0
+            {
+                template = font_template_from_fontconfig_pattern(font);
+            }
+            FcPatternDestroy(font);
+        }
+        FcPatternDestroy(pattern);
+        FcCharSetDestroy(characters);
+        template
+    }
 }
 
 pub fn fallback_font_families(options: FallbackFontSelectionOptions) -> Vec<&'static str> {

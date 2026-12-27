@@ -5,7 +5,7 @@ members = ["crates/*"]
 # and needs no `[patch]` of its own: vendor/README.md.
 exclude = ["vendor"]
 # Without Servo: a bare `cargo build` is quick. The engine and the browser are asked for by name, `-p varco-window`.
-default-members = ["crates/api", "crates/gpu", "crates/media-source", "crates/view"]
+default-members = ["crates/api", "crates/closed", "crates/gpu", "crates/media-source", "crates/view"]
 
 [workspace.package]
 version = "0.3.0"
@@ -17,6 +17,7 @@ publish = false
 varco-api = { path = "crates/api" }
 varco-engine = { path = "crates/engine" }
 media-source = { path = "crates/media-source" }
+varco-closed = { path = "crates/closed" }
 varco-gpu = { path = "crates/gpu" }
 varco-view = { path = "crates/view" }
 
@@ -24,6 +25,7 @@ varco-view = { path = "crates/view" }
 gpui-kit = "=0.7.1"
 
 serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
 serde_json = "1"
 tempfile = "3"
 tracing = "0.1"

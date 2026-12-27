@@ -62,6 +62,22 @@ impl GenericSharedMemory {
         }
     }
 
+    /// local patch: a file, for a process that can't open it: that one reads it, and can't write
+    /// in it. Here nobody writes in it either.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub fn from_file(mut file: std::fs::File) -> std::io::Result<Self> {
+        use std::io::Read;
+
+        if use_ipc() && file.metadata()?.len() > 0 {
+            return Ok(GenericSharedMemory(GenericSharedMemoryVariant::Ipc(
+                IpcSharedMemory::from_file(file),
+            )));
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(Self::from_vec(bytes))
+    }
+
     pub fn from_byte(data: u8, length: usize) -> Self {
         if use_ipc() {
             GenericSharedMemory(GenericSharedMemoryVariant::Ipc(IpcSharedMemory::from_byte(

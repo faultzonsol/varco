@@ -580,6 +580,13 @@ impl ScriptThread {
         shared_state
     }
 
+    /// local patch: see [`WebViewState::popup_sandbox`].
+    pub(crate) fn popup_sandbox(&self, webview_id: WebViewId) -> content_security_policy::sandboxing_directive::SandboxingFlagSet {
+        let states = self.webview_states.borrow();
+        let state = states.get(&webview_id).and_then(Weak::upgrade);
+        state.map(|state| state.popup_sandbox).unwrap_or_default()
+    }
+
     pub(crate) fn runtime_handle() -> ParentRuntime {
         with_optional_script_thread(|script_thread| {
             script_thread.unwrap().js_runtime.prepare_for_new_child()

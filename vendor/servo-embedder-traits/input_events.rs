@@ -2,12 +2,14 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bitflags::bitflags;
 use keyboard_types::{Code, CompositionEvent, Key, KeyState, Location, Modifiers};
 use malloc_size_of_derive::MallocSizeOf;
 use serde::{Deserialize, Serialize};
+use servo_base::cross_process_instant::CrossProcessInstant;
 
 use crate::WebViewPoint;
 
@@ -70,6 +72,21 @@ pub enum InputEvent {
 pub struct InputEventAndId {
     pub event: InputEvent,
     pub id: InputEventId,
+    /// local patch: when it happened, if the app says it, for `Event.timeStamp`: the app may be
+    /// busy and send it later.
+    pub happened: Option<CrossProcessInstant>,
+}
+
+std::thread_local! {
+    static HAPPENED: Cell<Option<CrossProcessInstant>> = const { Cell::new(None) };
+}
+
+/// local patch: `send` sends the inputs that happened at `at`.
+pub fn send_input_of<T>(at: CrossProcessInstant, send: impl FnOnce() -> T) -> T {
+    HAPPENED.set(Some(at));
+    let sent = send();
+    HAPPENED.set(None);
+    sent
 }
 
 impl From<InputEvent> for InputEventAndId {
@@ -77,6 +94,7 @@ impl From<InputEvent> for InputEventAndId {
         Self {
             event,
             id: InputEventId::new(),
+            happened: HAPPENED.get(),
         }
     }
 }

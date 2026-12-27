@@ -12,7 +12,7 @@ use euclid::Size2D;
 use log::{debug, warn};
 use paint_api::{PaintMessage, PaintProxy};
 use rustc_hash::{FxHashMap, FxHashSet};
-use script_traits::{ConstellationInputEvent, ScriptThreadMessage, WebViewState};
+use script_traits::{ConstellationInputEvent, ScriptThreadMessage, WebViewState, apart};
 use servo_base::Epoch;
 use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
 use servo_constellation_traits::{ScreenshotReadinessResponse, SessionHistoryTraversalRequest};
@@ -174,6 +174,7 @@ impl ConstellationWebView {
             id: self.webview_id,
             theme: Cell::new(self.theme),
             has_system_focus: Cell::new(self.has_system_focus),
+            popup_sandbox: apart::popup_sandbox(self.webview_id),
         }
     }
 

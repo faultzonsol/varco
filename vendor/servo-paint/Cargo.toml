@@ -47,7 +47,7 @@ path = "lib.rs"
 version = "2.11"
 
 # local patch
-[target.'cfg(target_os = "linux")'.dependencies.varco-gpu]
+[dependencies.varco-gpu]
 path = "../../crates/gpu"
 
 [target.'cfg(target_os = "linux")'.dependencies.glow]

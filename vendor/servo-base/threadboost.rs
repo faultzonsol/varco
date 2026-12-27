@@ -32,7 +32,8 @@ mod linux_sysfs {
 
     static NON_LITTLE_CPU_CORES: LazyLock<Option<Box<[CoreId]>>> = LazyLock::new(|| {
         non_little_cpus()
-            .inspect_err(|error| log::error!("Failed to determine non-little cpu cores: {error}"))
+            // local patch: not an error, for a page's process that reads no files.
+            .inspect_err(|error| log::debug!("Failed to determine non-little cpu cores: {error}"))
             .ok()?
             .map(|cores| cores.into_boxed_slice())
     });

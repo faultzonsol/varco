@@ -200,8 +200,7 @@ impl Paint {
         );
 
         let webrender_external_image_id_manager = WebRenderExternalImageIdManager::default();
-        // local patch: the numbers of the videos decoded on the graphics card.
-        #[cfg(target_os = "linux")]
+        // local patch: the numbers of the videos.
         varco_gpu::ids_from({
             let ids = webrender_external_image_id_manager.clone();
             move || ids.clone().next_id(paint_api::WebRenderImageHandlerType::Media).0

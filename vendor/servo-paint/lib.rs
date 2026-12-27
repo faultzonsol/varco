@@ -21,8 +21,6 @@ pub use crate::paint::{Paint, WebRenderDebugOption};
 #[macro_use]
 mod tracing;
 
-#[cfg(target_os = "linux")]
-mod card_images;
 mod paint;
 mod painter;
 mod pinch_zoom;
@@ -32,6 +30,7 @@ mod render_notifier;
 mod screenshot;
 mod scrollbars;
 mod touch;
+mod video_images;
 mod web_content_animation;
 #[cfg(feature = "webgl")]
 mod webrender_external_images;

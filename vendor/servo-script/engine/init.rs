@@ -11,9 +11,10 @@ use crate::dom::bindings::conversions::is_dom_proxy;
 use crate::dom::bindings::utils::is_platform_object_static;
 use crate::engine::handle::JSEngineSetup;
 
+/// local patch: `pub` for the app's process too, which has an end of each channel of its pages.
 #[cfg(unix)]
 #[expect(unsafe_code)]
-fn raise_file_handle_limit() {
+pub fn raise_file_handle_limit() {
     // Chromium uses 8192 as the maximum number of file handles on macOS, Linux,
     // chromeOS and Android. We do the same here for all Unix systems.
     const MAX_FILE_LIMIT: libc::rlim_t = 8192;
@@ -45,7 +46,7 @@ fn raise_file_handle_limit() {
 }
 
 #[cfg(not(unix))]
-fn raise_file_handle_limit() {}
+pub fn raise_file_handle_limit() {}
 
 #[expect(unsafe_code)]
 unsafe extern "C" fn is_dom_object(obj: *mut JSObject) -> bool {
@@ -169,6 +170,8 @@ pub fn init() -> JSEngineSetup {
         }
     }
     proxyhandler::init();
+    // local patch.
+    script_traits::apart::hear_app(crate::automation::hear_app);
 
     // Create the global vtables used by the (generated) DOM
     // bindings to implement JS proxies.

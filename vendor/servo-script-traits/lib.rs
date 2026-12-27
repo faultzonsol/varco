@@ -9,11 +9,17 @@
 #![deny(missing_docs)]
 #![deny(unsafe_code)]
 
+/// local patch.
+pub mod apart;
+/// local patch.
+pub mod kept;
+
 use std::cell::Cell;
 use std::fmt;
 
 use accesskit::ActionRequest;
 use bitflags::bitflags;
+use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use crossbeam_channel::RecvTimeoutError;
 #[cfg(feature = "devtools")]
 use devtools_traits::ScriptToDevtoolsControlMsg;
@@ -75,6 +81,9 @@ pub struct WebViewState {
     /// Whether or not the `WebView` has system focus. More than one `WebView` may have
     /// system focus at one time.
     pub has_system_focus: Cell<bool>,
+    /// local patch: its popup sandboxing flag set.
+    #[ignore_malloc_size_of = "Small"]
+    pub popup_sandbox: SandboxingFlagSet,
 }
 
 /// The initial data required to create a new `Pipeline` attached to an existing `ScriptThread`.

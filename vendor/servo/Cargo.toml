@@ -223,6 +223,7 @@ features = [
 default-features = false
 
 [dependencies.ipc-channel]
+path = "../ipc-channel"
 version = "0.23"
 
 [dependencies.keyboard-types]
@@ -463,9 +464,6 @@ version = "0.1.44"
 [dev-dependencies.winit]
 version = "0.30.13"
 
-[target.'cfg(all(not(target_os = "windows"), not(target_os = "ios"), not(target_os = "android"), not(target_env = "ohos"), not(target_arch = "arm"), not(target_arch = "aarch64"), not(target_arch="riscv32"), not(target_arch="riscv64")))'.dependencies.gaol]
-version = "0.2.1"
-
 [target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies.futures]
 version = "0.3"
 features = [
@@ -529,6 +527,10 @@ features = [
 ]
 optional = true
 package = "servo-webxr"
+
+# local patch
+[dependencies.varco-closed]
+path = "../../crates/closed"
 
 [lints.clippy]
 manual_string_new = "warn"

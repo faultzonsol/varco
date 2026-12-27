@@ -38,7 +38,7 @@ impl Group {
     fn measure(&mut self) {
         self.start = self.frames.iter().map(|f| f.pts).min().unwrap_or(0);
         self.end = self.frames.iter().map(Frame::end).max().unwrap_or(0);
-        self.bytes = self.frames.iter().map(|f| f.data.len()).sum();
+        self.bytes = self.frames.iter().map(|f| f.data.size()).sum();
     }
 
     /// Without the frames shown in `gone`, and the ones after them.
@@ -119,13 +119,13 @@ impl Buffer {
             let g = &mut self.groups[at];
             g.start = g.start.min(frame.pts);
             g.end = g.end.max(frame.end());
-            g.bytes += frame.data.len();
+            g.bytes += frame.data.size();
             g.frames.push(frame);
             return true;
         }
         self.last_id += 1;
         let group =
-            Group { id: self.last_id, start: frame.pts, end: frame.end(), bytes: frame.data.len(), frames: vec![frame] };
+            Group { id: self.last_id, start: frame.pts, end: frame.end(), bytes: frame.data.size(), frames: vec![frame] };
         self.open = Some(group.id);
         let at = self.groups.partition_point(|g| g.start <= group.start);
         self.groups.insert(at, group);

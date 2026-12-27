@@ -11,7 +11,7 @@ use background_hang_monitor_api::{
     MonitoredComponentId,
 };
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
-use log::{error, warn};
+use log::{debug, warn};
 use rustc_hash::FxHashMap;
 use servo_base::generic_channel::{GenericReceiver, GenericSender, RoutedReceiver};
 
@@ -277,7 +277,8 @@ impl BackgroundHangMonitorWorker {
                 // all components to exit and continue running until they all
                 // unregister (indicated by `self.port` disconnecting).
                 if !self.shutting_down {
-                    error!("BHM control disconnected before shutting down!");
+                    // local patch: not an error, see above.
+                    debug!("BHM control disconnected before shutting down!");
                     for component in self.monitored_components.values_mut() {
                         component.exit_signal.signal_to_exit();
                     }

@@ -90,6 +90,7 @@ version = "=0.9.0"
 package = "servo-fonts"
 
 [dependencies.ipc-channel]
+path = "../ipc-channel"
 version = "0.23"
 
 [dependencies.keyboard-types]
@@ -226,8 +227,12 @@ version = "=0.9.0"
 features = ["harfrust"]
 package = "servo-fonts"
 
-[target.'cfg(any(target_os="macos", all(not(target_os = "windows"), not(target_os = "ios"), not(target_os="android"), not(target_env="ohos"), not(target_arch="arm"), not(target_arch="aarch64"), not(target_arch="riscv32"), not(target_arch="riscv64"))))'.dependencies.gaol]
-version = "0.2.1"
+# local patch
+[target.'cfg(windows)'.dependencies.varco-closed]
+path = "../../crates/closed"
+
+[target.'cfg(target_os = "linux")'.dependencies.iana-time-zone]
+version = "0.1"
 
 [lints.clippy]
 manual_string_new = "warn"

@@ -8,14 +8,14 @@ use crate::webm::Webm;
 const WIDEST: u32 = 4096;
 const TALLEST: u32 = 2304;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, serde::Deserialize, PartialEq, Eq, serde::Serialize)]
 pub enum Container {
     Mp4,
     Webm,
 }
 
 /// A type that is played.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, serde::Deserialize, PartialEq, Eq, serde::Serialize)]
 pub struct Kind {
     pub container: Container,
     pub video: bool,

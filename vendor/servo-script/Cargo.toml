@@ -202,6 +202,7 @@ version = "2.14.0"
 features = ["std"]
 
 [dependencies.ipc-channel]
+path = "../ipc-channel"
 version = "0.23"
 
 [dependencies.itertools]

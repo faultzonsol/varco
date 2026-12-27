@@ -4,64 +4,22 @@
 
 //! local patch: the notifications of the pages, between the script threads and the
 //! app, which has the answers of the person, asks for the ones it lacks and
-//! shows the notifications. Script threads run in the app's own process.
+//! shows the notifications. The app calls the `pub` functions; what it says reaches the pages
+//! by `script_traits::apart`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Mutex, MutexGuard, RwLock};
 
 use script_bindings::codegen::GenericBindings::PermissionStatusBinding::PermissionState;
 use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
 use script_bindings::inheritance::Castable;
+use script_traits::apart::{self, ToApp, ToPages};
+pub use script_traits::apart::{NotificationNews, NotificationRequest, ShownNotification};
 use servo_base::id::{PipelineId, WebViewId};
 
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::window::Window;
-
-/// What a page asks of the app.
-pub enum NotificationRequest {
-    /// The page of `origin` asks the person whether it may show notifications. The app has
-    /// [`set_notification_choices`] know the answer, then calls
-    /// [`notification_question_done`]: without a choice the page hears that there is none.
-    Ask {
-        webview: WebViewId,
-        id: u64,
-        origin: String,
-    },
-    /// The page that asked is gone.
-    Withdraw { webview: WebViewId, id: u64 },
-    Show(ShownNotification),
-    /// The page takes its notification away.
-    Close { webview: WebViewId, id: u64 },
-}
-
-pub struct ShownNotification {
-    pub webview: WebViewId,
-    pub id: u64,
-    pub origin: String,
-    pub title: String,
-    pub body: String,
-    /// Another of the same origin and tag gives its place to this one; "" for none.
-    pub tag: String,
-    /// Said aloud even when it takes another's place.
-    pub renotify: bool,
-    pub silent: bool,
-    /// It stays until the person has seen it.
-    pub require_interaction: bool,
-    /// Width, height and RGBA.
-    pub icon: Option<(u32, u32, Vec<u8>)>,
-}
-
-/// What became of a notification, for its page.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum NotificationNews {
-    Shown,
-    Clicked,
-    Closed,
-    Failed,
-}
-
-type Sink = Arc<dyn Fn(NotificationRequest) + Send + Sync>;
 
 /// A page's, until it is answered, closed, or the page goes.
 struct Pending<F: ?Sized> {
@@ -71,7 +29,6 @@ struct Pending<F: ?Sized> {
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
-static SINK: RwLock<Option<Sink>> = RwLock::new(None);
 /// The sites with an answer: allowed or not.
 static CHOICES: RwLock<Option<HashMap<String, bool>>> = RwLock::new(None);
 static QUESTIONS: Mutex<BTreeMap<u64, Pending<dyn FnOnce() + Send>>> = Mutex::new(BTreeMap::new());
@@ -83,31 +40,60 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn send(request: NotificationRequest) {
-    let sink = SINK.read().unwrap_or_else(|e| e.into_inner()).clone();
-    if let Some(sink) = sink {
-        sink(request);
-    }
+    apart::tell_app(ToApp::Notification(request));
 }
 
+/// Of the numbers the app knows questions and notifications by, the part that is the page's own
+/// count: each process counts from 1, and the rest is the number of its process. So a page has
+/// no way to name those of another.
+const OWN: u32 = 40;
+
 /// Who hears what the pages ask, on any thread.
-pub fn on_notification_request(sink: impl Fn(NotificationRequest) + Send + Sync + 'static) {
-    *SINK.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(sink));
+pub fn on_notification_request(hear: impl Fn(NotificationRequest) + Send + Sync + 'static) {
+    crate::automation::hear_pages(move |process, mut request| {
+        let id = match &mut request {
+            NotificationRequest::Ask { id, .. } |
+            NotificationRequest::Withdraw { id, .. } |
+            NotificationRequest::Close { id, .. } => id,
+            NotificationRequest::Show(notification) => &mut notification.id,
+        };
+        if *id >> OWN == 0 {
+            *id |= process << OWN;
+            hear(request);
+        }
+    });
+}
+
+fn answer(id: u64, news: impl FnOnce(u64) -> ToPages) {
+    apart::tell_process(id >> OWN, news(id & ((1 << OWN) - 1)));
 }
 
 /// The answers of the person, by origin ("https://site.example").
 pub fn set_notification_choices(choices: HashMap<String, bool>) {
-    *CHOICES.write().unwrap_or_else(|e| e.into_inner()) = Some(choices);
+    apart::tell_pages(ToPages::NotificationChoices(choices));
 }
 
 /// The person answered a question, or put it away.
 pub fn notification_question_done(id: u64) {
+    answer(id, ToPages::QuestionDone);
+}
+
+pub fn notification_news(id: u64, news: NotificationNews) {
+    answer(id, |id| ToPages::News(id, news));
+}
+
+pub(crate) fn set_choices(choices: HashMap<String, bool>) {
+    *CHOICES.write().unwrap_or_else(|e| e.into_inner()) = Some(choices);
+}
+
+pub(crate) fn question_done(id: u64) {
     let question = lock(&QUESTIONS).remove(&id);
     if let Some(question) = question {
         (question.tell)();
     }
 }
 
-pub fn notification_news(id: u64, news: NotificationNews) {
+pub(crate) fn hear_news(id: u64, news: NotificationNews) {
     let mut shown = lock(&SHOWN);
     if let Some(notification) = shown.get(&id) {
         (notification.tell)(news);

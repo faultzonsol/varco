@@ -141,7 +141,7 @@ use rand::{RngExt, SeedableRng, make_rng};
 use rustc_hash::{FxHashMap, FxHashSet};
 use script_traits::{
     ConstellationInputEvent, DiscardBrowsingContext, DocumentActivity, MouseButtons,
-    NewPipelineInfo, ScriptThreadMessage, UpdatePipelineIdReason,
+    NewPipelineInfo, ScriptThreadMessage, UpdatePipelineIdReason, apart,
 };
 use servo_background_hang_monitor::HangMonitorRegister;
 use servo_base::generic_channel;
@@ -193,6 +193,10 @@ use crate::browsingcontext::{
 use crate::constellation_webview::{ConstellationWebView, OngoingHistoryTraversalRequest};
 use crate::event_loop::EventLoop;
 use crate::pipeline::Pipeline;
+#[cfg(feature = "multiprocess")]
+use crate::process_manager::Runs;
+#[cfg(feature = "multiprocess")]
+use crate::sandboxing::{self, UnprivilegedContent};
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::session_history::{NeedsToReload, SessionHistoryChange, SessionHistoryDiff};
 
@@ -478,6 +482,10 @@ pub struct Constellation<STF, SWF> {
 
     /// Phantom data that keeps the Rust type system happy.
     phantom: PhantomData<(STF, SWF)>,
+
+    /// local patch: the flags a page gets in each frame that has some, as its element says
+    /// them now, for the pages that are loaded again from the history.
+    frame_sandboxes: FxHashMap<BrowsingContextId, SandboxingFlagSet>,
 
     /// Entry point to create and get channels to a WebGLThread.
     #[cfg(feature = "webgl")]
@@ -766,6 +774,7 @@ where
                         broken_image_icon_data,
                     )),
                     user_contents_for_manager_id: Default::default(),
+                    frame_sandboxes: Default::default(),
                     // Servo is online by default.
                     online: true,
                 };
@@ -972,7 +981,7 @@ where
             return Ok(event_loop);
         }
 
-        let event_loop = EventLoop::spawn(self, is_private)?;
+        let event_loop = EventLoop::spawn(self, is_private, load_data)?;
         if let Some(registered_domain_name) = registered_domain_name {
             self.set_event_loop(&event_loop, registered_domain_name, &webview_id);
         }
@@ -993,9 +1002,9 @@ where
         // here, because it will be send on an ipc channel,
         // and ipc channels take onership of their data.
         // https://github.com/servo/ipc-channel/issues/138
-        load_data: LoadData,
+        mut load_data: LoadData,
         is_private: bool,
-        target_snapshot_params: TargetSnapshotParams,
+        mut target_snapshot_params: TargetSnapshotParams,
         name: Option<String>,
     ) {
         if self.shutting_down {
@@ -1010,6 +1019,16 @@ where
             };
             (webview.hidden(), webview.state())
         };
+        // local patch: a window keeps the flags it has as a popup wherever it goes: to a written
+        // address, and back in its history.
+        if parent_pipeline_id.is_none() {
+            target_snapshot_params
+                .sandboxing_flags
+                .insert(webview_state.popup_sandbox);
+            load_data
+                .creation_sandboxing_flag_set
+                .insert(webview_state.popup_sandbox);
+        }
 
         let event_loop = match self.get_or_create_event_loop_for_new_pipeline(
             webview_id,
@@ -1293,7 +1312,7 @@ where
                 self.handle_request_from_background_hang_monitor(message);
             },
             #[cfg(feature = "multiprocess")]
-            Request::RemoveProcess(index) => self.process_manager.remove(index),
+            Request::RemoveProcess(index) => self.handle_process_over(index),
             #[cfg(not(feature = "multiprocess"))]
             Request::RemoveProcess(_) => {},
         }
@@ -1310,6 +1329,24 @@ where
         // TODO: In case of a permanent hang being reported, add a "kill script" workflow,
         // via the embedder?
         warn!("Component hang alert: {:?}", message);
+    }
+
+    /// local patch: a process is over. If its event loop had pages, it went down with them.
+    #[cfg(feature = "multiprocess")]
+    fn handle_process_over(&mut self, index: usize) {
+        match self.process_manager.remove(index) {
+            Runs::Pages(event_loop) => {
+                let had_pages = |pipeline: &Pipeline| pipeline.event_loop.id() == event_loop;
+                if self.pipelines.values().any(had_pages) {
+                    self.handle_panic(Some(event_loop), "The page's process ended".into(), None);
+                }
+            },
+            // The next request that needs them starts them again.
+            Runs::ServiceWorkers(origin) => {
+                self.sw_managers.remove(&origin);
+                self.service_worker_pipelines.retain(|_, of| *of != origin);
+            },
+        }
     }
 
     fn handle_request_from_service_worker_manager(&mut self, message: ServiceWorkerManagerMsg) {
@@ -1829,6 +1866,13 @@ where
                     history_handling,
                     target_snapshot_params,
                 );
+            },
+            ScriptToConstellationMessage::FrameSandbox(frame, flags) => {
+                if flags.is_empty() {
+                    self.frame_sandboxes.remove(&frame);
+                } else {
+                    self.frame_sandboxes.insert(frame, flags);
+                }
             },
             ScriptToConstellationMessage::AbortLoadUrl => {
                 self.handle_abort_load_url_msg(webview_id, source_pipeline_id);
@@ -2661,6 +2705,23 @@ where
         }
     }
 
+    /// local patch: in a process of its own, as the pages are.
+    fn start_service_workers(&mut self, content: ServiceWorkerUnprivilegedContent) {
+        #[cfg(feature = "multiprocess")]
+        if opts::get().multiprocess {
+            let runs = Runs::ServiceWorkers(content.origin().clone());
+            let (content, process) = content.apart();
+            let content =
+                UnprivilegedContent::new(sandboxing::Runs::ServiceWorkers(content), process);
+            match sandboxing::spawn(content) {
+                Ok(process) => self.process_manager.add(process, runs),
+                Err(error) => error!("A content process did not start: {error}"),
+            }
+            return;
+        }
+        content.start::<SWF>();
+    }
+
     /// The manager of the service workers of an origin, started when it is not there yet.
     fn service_worker_manager(
         &mut self,
@@ -2703,11 +2764,15 @@ where
             };
             let sw_senders = SWManagerSenders {
                 init,
+                namespace_request_sender: self.namespace_ipc_sender.clone(),
                 receiver,
                 paint_api: self.paint_proxy.cross_process_paint_api.clone(),
                 system_font_service_sender: self.system_font_service.to_sender(),
             };
-            ServiceWorkerUnprivilegedContent::new(sw_senders, origin.clone(), None).start::<SWF>();
+            self.start_service_workers(ServiceWorkerUnprivilegedContent::new(
+                sw_senders,
+                origin.clone(),
+            ));
             self.sw_managers.insert(origin.clone(), own_sender);
         }
         &self.sw_managers[&origin]
@@ -3865,6 +3930,8 @@ where
                 return;
             },
         };
+        // local patch: before any other page can come to it.
+        apart::set_popup_sandbox(new_webview_id, load_data.creation_sandboxing_flag_set);
         let new_browsing_context_id = BrowsingContextId::from(new_webview_id);
 
         let (script_sender, opener_browsing_context_id) =
@@ -5057,7 +5124,15 @@ where
                     // TODO(jdm): We need to store the original target snapshot params
                     // with the pipeline when it's created, so we can support reloading
                     // a discarded document properly.
-                    TargetSnapshotParams::default(),
+                    // local patch: all but the sandbox of the frame.
+                    TargetSnapshotParams {
+                        sandboxing_flags: self
+                            .frame_sandboxes
+                            .get(&browsing_context_id)
+                            .copied()
+                            .unwrap_or_default(),
+                        ..Default::default()
+                    },
                     None,
                 );
 

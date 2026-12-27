@@ -5,7 +5,6 @@
 use std::ffi::c_long;
 use std::fmt::Debug;
 use std::ptr;
-use std::sync::Arc;
 
 use app_units::Au;
 use fonts_traits::FontData;
@@ -16,7 +15,6 @@ use freetype_sys::{
     FT_LOAD_TARGET_MONO, FT_LOAD_TARGET_NORMAL, FT_Long, FT_MM_Var, FT_New_Memory_Face, FT_Pos,
     FT_Select_Size, FT_Set_Char_Size, FT_Set_Var_Design_Coordinates, FTErrorMethods,
 };
-use memmap2::Mmap;
 use webrender_api::{FontHinting, FontVariation};
 
 use crate::platform::freetype::library_handle::FreeTypeLibraryHandle;
@@ -56,41 +54,19 @@ pub(crate) struct FreeTypeFace {
     /// The pointer must have been returned from [FT_New_Memory_Face]
     /// backed by `_data`.
     face: ptr::NonNull<FT_FaceRec>,
-    _data: FontBackingStore,
-}
-
-pub(crate) enum FontBackingStore {
-    Web(FontData),
-    /// Memory-mapped file of a system font.
-    Local(Arc<Mmap>),
-}
-
-impl AsRef<[u8]> for FontBackingStore {
-    fn as_ref(&self) -> &[u8] {
-        match self {
-            Self::Web(font_data) => font_data.as_ref(),
-            Self::Local(mmap) => mmap.as_ref(),
-        }
-    }
-}
-
-impl Debug for FontBackingStore {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.debug_struct("FontBackingStore")
-            .field("len", &self.as_ref().len())
-            .finish()
-    }
+    // local patch: a font of the system has its bytes in a `FontData` too.
+    _data: FontData,
 }
 
 impl FreeTypeFace {
     pub(crate) fn new_from_memory(
         library: &FreeTypeLibraryHandle,
-        font_backing_store: FontBackingStore,
+        font_data: FontData,
         face_index: u32,
     ) -> Result<Self, &'static str> {
         let mut face = ptr::null_mut();
-        let data = font_backing_store.as_ref();
-        // SAFETY: By storing the font_backing_store in Self below, we ensure that the
+        let data = font_data.as_ref();
+        // SAFETY: By storing the font_data in Self below, we ensure that the
         // data referenced by the face created here is kept alive for the duration of
         // this instance. Freetype will not mutate this memory.
         let result = unsafe {
@@ -112,7 +88,7 @@ impl FreeTypeFace {
 
         Ok(Self {
             face,
-            _data: font_backing_store,
+            _data: font_data,
         })
     }
 

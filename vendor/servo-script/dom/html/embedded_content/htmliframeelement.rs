@@ -28,7 +28,6 @@ use servo_url::ServoUrl;
 use style::attr::{AttrValue, LengthOrPercentageOrAuto};
 use stylo_atoms::Atom;
 
-use crate::automation::set_frame_sandboxing_flag_set;
 use crate::dom::bindings::codegen::Bindings::HTMLIFrameElementBinding::HTMLIFrameElementMethods;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::Window_Binding::WindowMethods;
 use crate::dom::bindings::codegen::UnionTypes::TrustedHTMLOrString;
@@ -93,6 +92,9 @@ pub(crate) struct HTMLIFrameElement {
     sandbox: MutNullableDom<DOMTokenList>,
     #[no_trace]
     sandboxing_flag_set: Cell<Option<SandboxingFlagSet>>,
+    /// local patch: what the constellation knows of it.
+    #[no_trace]
+    told_sandboxing_flag_set: Cell<SandboxingFlagSet>,
     load_blocker: DomRefCell<Option<LoadBlocker>>,
     #[conditional_malloc_size_of]
     script_window_proxies: Rc<ScriptWindowProxies>,
@@ -666,7 +668,7 @@ impl HTMLIFrameElement {
         self.pending_pipeline_id.set(None);
         self.webview_id.set(Some(webview_id));
         self.browsing_context_id.set(Some(browsing_context_id));
-        self.tell_sandboxing_flag_set();
+        self.sandboxing_flag_set_changed();
         // Step 8. Initialize the navigable navigable given documentState and parentNavigable.
         self.start_new_pipeline(
             cx,
@@ -691,7 +693,7 @@ impl HTMLIFrameElement {
         self.about_blank_pipeline_id.set(None);
         self.webview_id.set(None);
         if let Some(browsing_context_id) = self.browsing_context_id.take() {
-            set_frame_sandboxing_flag_set(browsing_context_id, SandboxingFlagSet::empty());
+            self.tell_sandboxing_flag_set(browsing_context_id, SandboxingFlagSet::empty());
             self.script_window_proxies.remove(browsing_context_id)
         }
     }
@@ -745,6 +747,7 @@ impl HTMLIFrameElement {
             about_blank_pipeline_id: Cell::new(None),
             sandbox: Default::default(),
             sandboxing_flag_set: Cell::new(None),
+            told_sandboxing_flag_set: Default::default(),
             load_blocker: DomRefCell::new(None),
             script_window_proxies: ScriptThread::window_proxies(),
             current_navigation_was_lazy_loaded: Default::default(),
@@ -888,17 +891,23 @@ impl HTMLIFrameElement {
                     parse_a_sandboxing_directive(&tokens)
                 });
         self.sandboxing_flag_set.set(sandbox_value);
-        self.tell_sandboxing_flag_set();
+        self.sandboxing_flag_set_changed();
+    }
+
+    /// local patch.
+    fn sandboxing_flag_set_changed(&self) {
+        if let Some(frame) = self.browsing_context_id.get() {
+            let flags = determine_creation_sandboxing_flags(None, Some(self.upcast()));
+            self.tell_sandboxing_flag_set(frame, flags);
+        }
     }
 
     /// local patch: the flags of this frame's next page, for the pages the constellation
     /// loads again from the history.
-    fn tell_sandboxing_flag_set(&self) {
-        if let Some(frame) = self.browsing_context_id.get() {
-            set_frame_sandboxing_flag_set(
-                frame,
-                determine_creation_sandboxing_flags(None, Some(self.upcast())),
-            );
+    fn tell_sandboxing_flag_set(&self, frame: BrowsingContextId, flags: SandboxingFlagSet) {
+        if self.told_sandboxing_flag_set.replace(flags) != flags {
+            self.owner_window()
+                .send_to_constellation(ScriptToConstellationMessage::FrameSandbox(frame, flags));
         }
     }
 

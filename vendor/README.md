@@ -8,7 +8,27 @@ The crates not listed are here as published but for their `Cargo.toml`. They sta
 engine, and all of them find each other by path: Cargo ignores the `[patch]` section of a dependency, so an app would
 otherwise get the plain ones. This way it depends on `varco-engine` and patches nothing.
 
-What each one changes:
+What each one changes, after one change that goes through many of them:
+
+## Pages in processes of their own
+
+Servo can run its pages in other processes (`multiprocess`), and closes them on Linux and macOS for x86 alone. Ours run
+so on Linux and Windows, closed by `crates/closed`, and what a page did by itself it asks of the app's process, which
+knows which site the process is for.
+
+- **How one starts**: servo-constellation/sandboxing.rs, servo/servo.rs (`run_content_process`). Without waiting for it, with little of the app's environment, and closed before the first byte of a page. A page that ends takes down its tab alone (process_manager.rs, constellation.rs, event_loop.rs); the pages end with the app. A SharedWorker is of one process: two tabs of a site have one each.
+- **Who a process is, and what it may ask of the network**: servo-net-traits/page_process.rs. A thread for each process stands between it and the network: a request says one of the process's own sites or nobody, a file of the computer is only for a page that is a file, cookies are those of its sites that scripts may see. servo-constellation/event_loop.rs and serviceworker.rs start it.
+- **What the two say to each other** where upstream used memory they shared: servo-script-traits/apart.rs; servo-script/automation.rs, notifications.rs, date_picker.rs and engine/init.rs hold the two ends.
+- **What an origin keeps**, its caches, its registered service workers and its locks, is with the app: servo-script/kept, asked for with servo-script-traits/kept.rs by dom/serviceworker and dom/weblock.
+- **Videos and sounds** play in the app's process: servo-media-player/apart.rs is what a page says to its player and hears from it. The pictures go from the player to the screen, and the page has only their number (video.rs, servo-paint/video_images.rs, media_frame_renderer.rs in servo-script).
+- **The system's fonts**: a page asks the font service for the file, and has only fonts that the service gave it (servo-fonts-traits/closed.rs and font_identifier.rs, servo-fonts/system_font_service.rs, and servo-base/generic_channel/shared_memory.rs for a file that can only be read).
+- The parts of a form that a page reads back (`Response.formData()`) stay in memory (servo-script/fetch/mime_multipart.rs): upstream went through temporary files.
+
+## ipc-channel 0.23.2
+
+- Shared memory that is a file, only to be read (ipc.rs `from_file`, platform/unix).
+- On Windows handles go from one process to another through the app's (platform/windows/broker.rs): upstream each process opened the other, which a closed one must not be able to. The size of shared memory is what it is, not what its sender says, and a set of receivers can end while a read of one of them has just ended (platform/windows/mod.rs).
+- Without its tests, benchmarks and programs.
 
 ## webrender 0.70.1
 
@@ -56,7 +76,7 @@ What each one changes:
 ## servo-media-player 0.9.0
 
 - With a player's set_media_source() (lib.rs): the frames a page's MediaSource holds (crates/media-source).
-- A picture may be on the graphics card (video.rs, crates/gpu).
+- A picture may be on the graphics card, or in another process (video.rs, crates/gpu).
 
 ## servo-layout 0.9.0
 
@@ -145,7 +165,7 @@ What each one changes:
 - Only what changed is painted, over the last picture, and the app reads only that (painter.rs, rendering_context.rs).
 - Boxes, lines and images begin and end on the pixels of the screen, not on whole CSS pixels, also at 125% or 150% (painter.rs): a thin line was not drawn in some places and too thick in others.
 - A hidden page gives back its graphics memory, 100 to 300 MB, when the app asks: `free_hidden_memory()` (painter.rs, paint.rs; webview.rs in servo).
-- On Linux a video's picture that is on the graphics card is drawn from there (card_images.rs, painter.rs).
+- On Linux a video's picture that is on the graphics card is drawn from there (video_images.rs, painter.rs).
 
 ## servo-paint-api 0.9.0
 

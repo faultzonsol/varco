@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 varco-api.workspace = true
+varco-closed.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 # The sound of videos (src/decode.rs), to the speakers.
@@ -66,6 +67,9 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = ["
 servo-allocator = { version = "0.9", features = ["use-jemalloc"] }
 
 [dev-dependencies]
+# The network, as a process of pages has it (src/apart.rs).
+servo-net-traits = { path = "../../vendor/servo-net-traits" }
+servo-url = { path = "../../vendor/servo-url" }
 # The probe example saves a frame as PNG.
 image = { version = "0.25", default-features = false, features = ["png"] }
 # The pages of tests/local_page.rs.

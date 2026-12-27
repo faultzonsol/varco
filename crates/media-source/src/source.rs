@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
+use crate::change::{Change, Mirror};
 use crate::kind::Kind;
 use crate::track::{Buffer, Cursor, Frame, Next};
 use crate::{Bad, Config, Init, Micros, Parser, Piece, SECOND, Sample, micros, seconds};
@@ -53,6 +54,8 @@ struct Inner {
 pub struct Source {
     inner: Mutex<Inner>,
     changed: Condvar,
+    /// Locked before `inner`: the changes go in the order they are made.
+    mirror: Mutex<Mirror>,
 }
 
 /// A track of a buffer, for the player.
@@ -247,9 +250,26 @@ impl Source {
         self.changed.notify_all();
     }
 
+    pub(crate) fn with_mirror(mirror: Mirror) -> Self {
+        Source { mirror: Mutex::new(mirror), ..Default::default() }
+    }
+
+    pub(crate) fn with_mirror_of(&self, f: impl FnOnce(&mut Mirror)) {
+        f(&mut self.mirror.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+
+    /// The other source hears of it too.
+    #[must_use]
+    fn tell(&self, change: impl FnOnce() -> Change) -> MutexGuard<'_, Mirror> {
+        let mut mirror = self.mirror.lock().unwrap_or_else(|e| e.into_inner());
+        mirror.hear(change);
+        mirror
+    }
+
     // The page's side.
 
     pub fn add(&self, kind: Kind) -> u64 {
+        let _told = self.tell(|| Change::Add(kind));
         let mut inner = self.lock();
         inner.last_id += 1;
         let id = inner.last_id;
@@ -268,6 +288,7 @@ impl Source {
     }
 
     pub fn remove_buffer(&self, buffer: u64) {
+        let _told = self.tell(|| Change::RemoveBuffer(buffer));
         let mut inner = self.lock();
         inner.buffers.retain(|b| b.id != buffer);
         self.touch(inner);
@@ -276,6 +297,9 @@ impl Source {
     /// Reads `bytes` into the buffer. After an error the buffer is not to be
     /// appended to again but for a [`Self::reset_parser`].
     pub fn append(&self, buffer: u64, bytes: Vec<u8>) -> Result<Appended, Bad> {
+        let told = self.tell(|| Change::Append(buffer, bytes.clone()));
+        // The other one has the bytes.
+        let hollow = !matches!(*told, Mirror::None);
         let mut inner = self.lock();
         let mut said = Appended::default();
         let Some(b) = inner.buffers.iter_mut().find(|b| b.id == buffer) else {
@@ -292,7 +316,12 @@ impl Source {
                     }
                 }
                 Piece::Segment => {}
-                Piece::Sample(sample) => b.sample(sample),
+                Piece::Sample(mut sample) => {
+                    if hollow {
+                        sample.data.hollow();
+                    }
+                    b.sample(sample)
+                }
             }
         }
         self.touch(inner);
@@ -301,6 +330,7 @@ impl Source {
 
     /// Makes room for `more` bytes; false when there is none.
     pub fn make_room(&self, buffer: u64, more: usize, position: f64) -> bool {
+        let _told = self.tell(|| Change::MakeRoom(buffer, more, position));
         let at = micros(position);
         let mut inner = self.lock();
         let Some(b) = inner.buffers.iter_mut().find(|b| b.id == buffer) else {
@@ -323,6 +353,7 @@ impl Source {
     }
 
     pub fn reset_parser(&self, buffer: u64) {
+        let _told = self.tell(|| Change::ResetParser(buffer));
         self.with(buffer, |b| {
             b.parser.reset();
             b.break_groups();
@@ -333,6 +364,7 @@ impl Source {
     }
 
     pub fn change_type(&self, buffer: u64, kind: Kind) {
+        let _told = self.tell(|| Change::ChangeType(buffer, kind));
         self.with(buffer, |b| {
             if b.kind.container != kind.container {
                 b.parser = kind.parser();
@@ -345,6 +377,7 @@ impl Source {
     }
 
     pub fn remove(&self, buffer: u64, from: f64, to: f64) {
+        let _told = self.tell(|| Change::Remove(buffer, from, to));
         let mut inner = self.lock();
         let gone = micros(from)..if to.is_finite() { micros(to) } else { FOREVER };
         if let Some(b) = inner.buffers.iter_mut().find(|b| b.id == buffer) {
@@ -360,6 +393,7 @@ impl Source {
     }
 
     pub fn set_offset(&self, buffer: u64, offset: f64) {
+        let _told = self.tell(|| Change::SetOffset(buffer, offset));
         self.with(buffer, |b| {
             b.offset = micros(offset);
             if b.sequence {
@@ -369,6 +403,7 @@ impl Source {
     }
 
     pub fn set_sequence(&self, buffer: u64, sequence: bool) {
+        let _told = self.tell(|| Change::SetSequence(buffer, sequence));
         self.with(buffer, |b| {
             b.sequence = sequence;
             if sequence {
@@ -378,6 +413,7 @@ impl Source {
     }
 
     pub fn set_window(&self, buffer: u64, from: f64, to: f64) {
+        let _told = self.tell(|| Change::SetWindow(buffer, from, to));
         let to = if to.is_finite() { micros(to) } else { FOREVER };
         self.with(buffer, |b| b.window = micros(from)..to);
     }
@@ -406,6 +442,7 @@ impl Source {
     }
 
     pub fn set_duration(&self, duration: Option<f64>) {
+        let _told = self.tell(|| Change::SetDuration(duration));
         let mut inner = self.lock();
         inner.duration = duration;
         self.touch(inner);
@@ -422,6 +459,7 @@ impl Source {
     }
 
     pub fn set_ended(&self, ended: bool) {
+        let _told = self.tell(|| Change::SetEnded(ended));
         let mut inner = self.lock();
         inner.ended = ended;
         self.touch(inner);
@@ -429,6 +467,7 @@ impl Source {
 
     /// Detached: the frames go at once.
     pub fn close(&self) {
+        let _told = self.tell(|| Change::Close);
         let mut inner = self.lock();
         inner.closed = true;
         inner.buffers.clear();

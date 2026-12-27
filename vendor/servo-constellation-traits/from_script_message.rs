@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
+use std::thread::JoinHandle;
 
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 #[cfg(feature = "devtools")]
@@ -35,7 +36,7 @@ use servo_base::Epoch;
 use servo_base::generic_channel::{GenericCallback, GenericReceiver, GenericSender, SendResult};
 use servo_base::id::{
     BroadcastChannelRouterId, BrowsingContextId, HistoryStateId, MessagePortId,
-    MessagePortRouterId, PipelineId, ScriptEventLoopId, ServiceWorkerId,
+    MessagePortRouterId, PipelineId, PipelineNamespaceRequest, ScriptEventLoopId, ServiceWorkerId,
     ServiceWorkerRegistrationId, WebViewId, WorkerId,
 };
 use servo_canvas_traits::canvas::{CanvasId, CanvasMsg};
@@ -274,6 +275,8 @@ pub struct SWManagerSenders {
     /// local patch: what the workers start with. They belong to no page: a page may be gone, or
     /// not be there yet, when its worker runs.
     pub init: WorkerGlobalScopeInit,
+    /// local patch: their threads ask it for ids: no page of their process has done so before.
+    pub namespace_request_sender: GenericSender<PipelineNamespaceRequest>,
     /// [`CrossProcessPaintApi`] for communicating with `Paint`.
     pub paint_api: CrossProcessPaintApi,
     /// The [`SystemFontServiceProxy`] used to communicate with the `SystemFontService`.
@@ -544,7 +547,8 @@ impl PartialEq for Job {
 /// crate.
 pub trait ServiceWorkerManagerFactory {
     /// Create a `ServiceWorkerManager`.
-    fn create(sw_senders: SWManagerSenders, origin: ImmutableOrigin);
+    /// local patch: on this thread, which ends with it.
+    fn create(sw_senders: SWManagerSenders, origin: ImmutableOrigin) -> Option<JoinHandle<()>>;
 
     /// local patch: the origins that have service workers on the disk.
     fn kept_origins() -> Vec<ImmutableOrigin>;
@@ -857,6 +861,8 @@ pub enum ScriptToConstellationMessage {
     LoadUrl(LoadData, NavigationHistoryBehavior, TargetSnapshotParams),
     /// Abort loading after sending a LoadUrl message.
     AbortLoadUrl,
+    /// local patch: the sandbox a page gets in this frame, as its element says it now.
+    FrameSandbox(BrowsingContextId, SandboxingFlagSet),
     /// Post a message to the currently active window of a given browsing context.
     PostMessage {
         /// The target of the posted message.

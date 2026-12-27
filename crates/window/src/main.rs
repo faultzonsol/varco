@@ -50,6 +50,8 @@ use crate::store::{Saved, Session, Store, store};
 const LEAST: (f32, f32) = (520.0, 360.0);
 
 fn main() {
+    #[cfg(feature = "engine")]
+    varco_engine::page_process();
     let mut urls = Vec::new();
     let mut private = false;
     for arg in std::env::args().skip(1) {

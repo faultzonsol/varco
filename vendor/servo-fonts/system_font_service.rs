@@ -4,7 +4,7 @@
 
 use std::borrow::ToOwned;
 use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::thread;
 
 use app_units::Au;
@@ -13,6 +13,7 @@ use fonts_traits::{
     FontDescriptor, FontIdentifier, FontTemplate, FontTemplateRef, FontTemplateRefMethods,
     LowercaseFontFamilyName, SystemFontServiceMessage, SystemFontServiceProxySender,
 };
+use log::warn;
 use malloc_size_of::MallocSizeOf as MallocSizeOfTrait;
 use malloc_size_of_derive::MallocSizeOf;
 use paint_api::CrossProcessPaintApi;
@@ -23,7 +24,7 @@ use profile_traits::path;
 use rustc_hash::FxHashMap;
 use servo_base::generic_channel::{self, GenericReceiver};
 use servo_base::id::PainterId;
-use servo_config::pref;
+use servo_config::{opts, pref};
 use style::values::computed::FontWeight;
 use style::values::computed::font::{GenericFontFamily, SingleFontFamily};
 use webrender_api::{
@@ -71,6 +72,10 @@ pub struct SystemFontService {
     font_instances: HashMap<FontInstancesMapKey, FontInstanceKey>,
     generic_fonts: ResolvedGenericFontFamilies,
 
+    /// local patch: the fonts that were given to the pages. A page's process can have the file
+    /// of these, and draw with these: not with whatever path it writes in an identifier.
+    given: HashSet<FontIdentifier>,
+
     /// This is an optimization that allows the [`SystemFontService`] to send font data to
     /// `Paint` asynchronously for creating WebRender fonts, while immediately
     /// returning a font key for that data. Once the free keys are exhausted, the
@@ -103,6 +108,7 @@ impl SystemFontService {
                     webrender_fonts: HashMap::new(),
                     font_instances: HashMap::new(),
                     generic_fonts: Default::default(),
+                    given: Default::default(),
                     free_font_keys: Default::default(),
                     free_font_instance_keys: Default::default(),
                 };
@@ -144,9 +150,39 @@ impl SystemFontService {
                     variations,
                     result,
                 ) => {
+                    // local patch: not whatever file a page's process names.
+                    if opts::get().multiprocess && !self.given.contains(&identifier) {
+                        warn!("A page wanted to draw with a font it was not given.");
+                        continue;
+                    }
                     let _ = result.send(self.get_font_instance(
                         painter_id, identifier, pt_size, flags, options, variations,
                     ));
+                },
+                SystemFontServiceMessage::GetFontFile(font, result) => {
+                    let file = self
+                        .given
+                        .contains(&FontIdentifier::Local(font.clone()))
+                        .then(|| font.font_file())
+                        .flatten();
+                    let _ = result.send(file);
+                },
+                SystemFontServiceMessage::GetFontForCharacter(
+                    _character,
+                    _language,
+                    _bold,
+                    _slanted,
+                    result,
+                ) => {
+                    #[cfg(all(any(target_os = "linux", target_os = "freebsd"), not(target_env = "ohos")))]
+                    let template = crate::platform::font_list::find_template_for_character(
+                        _character, &_language, _bold, _slanted,
+                    );
+                    #[cfg(not(all(any(target_os = "linux", target_os = "freebsd"), not(target_env = "ohos"))))]
+                    let template: Option<FontTemplate> = None;
+                    self.given
+                        .extend(template.iter().map(|template| template.identifier.clone()));
+                    let _ = result.send(template);
                 },
                 SystemFontServiceMessage::GetFontKey(painter_id, result_sender) => {
                     self.fetch_font_keys_if_needed(painter_id);
@@ -222,10 +258,16 @@ impl SystemFontService {
         font_family: SingleFontFamily,
     ) -> Vec<FontTemplate> {
         let templates = self.find_font_templates(font_descriptor.as_ref(), &font_family);
-        templates
+        let templates: Vec<_> = templates
             .into_iter()
             .map(|template| template.borrow().clone())
-            .collect()
+            .collect();
+        for template in &templates {
+            if !self.given.contains(&template.identifier) {
+                self.given.insert(template.identifier.clone());
+            }
+        }
+        templates
     }
 
     #[servo_tracing::instrument(skip_all)]

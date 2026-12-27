@@ -2,144 +2,80 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! Who holds which lock and who waits for it, for every page and worker: the pages of an
-//! origin share its locks, whatever tab they are in, and here they all run in one process.
+//! The locks that the pages of this process ask for. Who holds which, and who waits for it, is
+//! known in the app's process (`kept/locks.rs`): the pages of an origin are in several.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
-use servo_base::id::{PipelineId, WorkerId};
+use script_traits::apart;
+use script_traits::kept::{Ask, AskLocks, Keeper, LockAnswer, LockClient, LockInfo};
 
-use crate::dom::bindings::codegen::Bindings::LockManagerBinding::LockMode;
-use crate::dom::serviceworker::cache::Keeper;
+/// Queues a task where the lock was asked for: it runs none of the page's code itself.
+type Answer = Box<dyn Fn(LockAnswer) + Send>;
 
-/// What the one who asked for a lock is told.
-#[derive(Clone, Copy)]
-pub(crate) enum Answer {
-    Granted,
-    /// `ifAvailable`, and it is not.
-    NotAvailable,
-    /// Another took it with `steal`.
-    Stolen,
-}
-
-/// The page, or the worker of a page, that asks.
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) struct Client {
-    pub(crate) pipeline: PipelineId,
-    pub(crate) worker: Option<WorkerId>,
+fn asked() -> MutexGuard<'static, HashMap<u64, (LockClient, Answer)>> {
+    static ASKED: LazyLock<Mutex<HashMap<u64, (LockClient, Answer)>>> =
+        LazyLock::new(Default::default);
+    ASKED.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 pub(crate) struct Request {
+    pub(crate) name: String,
     pub(crate) id: u64,
-    pub(crate) client: Client,
-    pub(crate) mode: LockMode,
-    /// Queues a task where the lock was asked for: it runs none of the page's code here.
-    pub(crate) answer: Box<dyn Fn(Answer) + Send>,
-}
-
-/// The requests for one name: those granted, and those that wait in order.
-#[derive(Default)]
-struct Name {
-    held: Vec<Request>,
-    waiting: VecDeque<Request>,
-}
-
-type Names = HashMap<(Keeper, String), Name>;
-
-fn names() -> MutexGuard<'static, Names> {
-    static NAMES: LazyLock<Mutex<Names>> = LazyLock::new(Default::default);
-    NAMES.lock().unwrap_or_else(|error| error.into_inner())
-}
-
-impl Name {
-    /// <https://w3c.github.io/web-locks/#grantable>, for the first in the queue.
-    fn can_grant(&self, mode: LockMode) -> bool {
-        match mode {
-            LockMode::Exclusive => self.held.is_empty(),
-            LockMode::Shared => self.held.iter().all(|held| held.mode == LockMode::Shared),
-        }
-    }
-
-    /// <https://w3c.github.io/web-locks/#process-the-lock-request-queue>
-    fn process(&mut self) {
-        while let Some(request) = self.waiting.pop_front() {
-            if !self.can_grant(request.mode) {
-                self.waiting.push_front(request);
-                break;
-            }
-            (request.answer)(Answer::Granted);
-            self.held.push(request);
-        }
-    }
+    pub(crate) client: LockClient,
+    pub(crate) is_shared: bool,
+    pub(crate) if_available: bool,
+    pub(crate) steal: bool,
 }
 
 /// <https://w3c.github.io/web-locks/#request-a-lock>
-pub(crate) fn request(
-    origin: Keeper,
-    name: String,
-    request: Request,
-    if_available: bool,
-    steal: bool,
-) {
-    let mut names = names();
-    let name = names.entry((origin, name)).or_default();
-    if steal {
-        for held in name.held.drain(..) {
-            (held.answer)(Answer::Stolen);
-        }
-        name.waiting.push_front(request);
-    } else if if_available && !(name.waiting.is_empty() && name.can_grant(request.mode)) {
-        return (request.answer)(Answer::NotAvailable);
-    } else {
-        name.waiting.push_back(request);
+pub(crate) fn request(origin: Keeper, request: Request, answer: Answer) {
+    asked().insert(request.id, (request.client, answer));
+    let ask = AskLocks::Request {
+        name: request.name,
+        id: request.id,
+        client: request.client,
+        is_shared: request.is_shared,
+        if_available: request.if_available,
+        steal: request.steal,
+    };
+    apart::ask(Ask::Locks(origin, ask));
+}
+
+/// The app says what came of it.
+pub(crate) fn answered(id: u64, answer: LockAnswer) {
+    let mut asked = asked();
+    if let Some((_, tell)) = asked.get(&id) {
+        tell(answer);
     }
-    name.process();
+    // One that is granted can still be stolen.
+    if !matches!(answer, LockAnswer::Granted) {
+        asked.remove(&id);
+    }
 }
 
 /// The lock is given back, or no longer wanted.
 pub(crate) fn release(origin: Keeper, name: String, id: u64) {
-    forget(|key, request| request.id == id && key.0 == origin && key.1 == name);
-}
-
-/// The page or the worker is gone, or sleeps behind another: its locks go to who waits.
-/// A page brought back does not get them again.
-pub(crate) fn client_gone(client: Client) {
-    forget(|_, request| request.client == client);
-}
-
-fn forget(gone: impl Fn(&(Keeper, String), &Request) -> bool) {
-    names().retain(|key, name| {
-        let before = name.held.len() + name.waiting.len();
-        name.held.retain(|request| !gone(key, request));
-        name.waiting.retain(|request| !gone(key, request));
-        if name.held.len() + name.waiting.len() != before {
-            name.process();
-        }
-        !name.held.is_empty()
-    });
-}
-
-/// A lock, held or waited for: its name, its mode and whose it is.
-pub(crate) type Info = (String, LockMode, String);
-
-/// <https://w3c.github.io/web-locks/#snapshot-the-lock-state>: held, then waiting.
-pub(crate) fn snapshot(origin: &Keeper) -> (Vec<Info>, Vec<Info>) {
-    let (mut held, mut waiting) = (Vec::new(), Vec::new());
-    for ((its_origin, its_name), name) in names().iter() {
-        if its_origin != origin {
-            continue;
-        }
-        let info = |request: &Request| {
-            let client = request.client;
-            let id = match client.worker {
-                Some(worker) => format!("{}/{worker}", client.pipeline),
-                None => client.pipeline.to_string(),
-            };
-            (its_name.clone(), request.mode, id)
-        };
-        held.extend(name.held.iter().map(info));
-        waiting.extend(name.waiting.iter().map(info));
+    if asked().remove(&id).is_some() {
+        apart::ask(Ask::Locks(origin, AskLocks::Release(name, id)));
     }
-    (held, waiting)
+}
+
+/// The page or the worker is gone, or sleeps behind another.
+pub(crate) fn client_gone(client: LockClient) {
+    let had_any = {
+        let mut asked = asked();
+        let before = asked.len();
+        asked.retain(|_, (of, _)| *of != client);
+        asked.len() < before
+    };
+    if had_any {
+        apart::ask(Ask::LocksGone(client));
+    }
+}
+
+/// Held, then waiting.
+pub(crate) fn snapshot(origin: Keeper) -> (Vec<LockInfo>, Vec<LockInfo>) {
+    apart::answer(|to| Ask::Locks(origin, AskLocks::Snapshot(to))).unwrap_or_default()
 }

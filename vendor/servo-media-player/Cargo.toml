@@ -37,8 +37,8 @@ path = "lib.rs"
 path = "../../crates/media-source"
 
 # local patch
-[dependencies.varco-gpu]
-path = "../../crates/gpu"
+[dependencies.serde_bytes]
+version = "0.11"
 
 [dependencies.malloc_size_of]
 path = "../servo-malloc-size-of"

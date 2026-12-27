@@ -13,7 +13,7 @@ use webrender_api::{
     FontInstanceFlags, FontInstanceKey, FontInstancePlatformOptions, FontKey, FontVariation,
 };
 
-use crate::{FontDescriptor, FontIdentifier, FontTemplate};
+use crate::{FontDataAndIndex, FontDescriptor, FontIdentifier, FontTemplate, LocalFontIdentifier};
 
 /// Commands that the `FontContext` sends to the `SystemFontService`.
 #[derive(Debug, Deserialize, MallocSizeOf, Serialize)]
@@ -32,6 +32,12 @@ pub enum SystemFontServiceMessage {
         Vec<FontVariation>,
         GenericSender<FontInstanceKey>,
     ),
+    /// local patch: the file of a font that the service gave to a page's process, which can't
+    /// open it.
+    GetFontFile(LocalFontIdentifier, GenericSender<Option<FontDataAndIndex>>),
+    /// local patch: whichever font has this character, in this language, bold or not, slanted
+    /// or not.
+    GetFontForCharacter(char, String, bool, bool, GenericSender<Option<FontTemplate>>),
     PrefetchFontKeys(PainterId),
     GetFontKey(PainterId, GenericSender<FontKey>),
     GetFontInstanceKey(PainterId, GenericSender<FontInstanceKey>),

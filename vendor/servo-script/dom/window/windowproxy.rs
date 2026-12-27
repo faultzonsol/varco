@@ -73,7 +73,7 @@ use storage_traits::webstorage_thread::WebStorageThreadMsg;
 use style::attr::parse_integer;
 
 use crate::DomTypeHolder;
-use crate::automation::{is_automated, set_popup_sandboxing_flag_set};
+use crate::automation::is_automated;
 use crate::dom::bindings::conversions::{ToJSValConvertible, root_from_handleobject};
 use crate::dom::bindings::error::{Error, Fallible};
 use crate::dom::bindings::inheritance::Castable;
@@ -371,7 +371,6 @@ impl WindowProxy {
         window.send_to_constellation(constellation_msg);
 
         let response = response_receiver.recv().unwrap()?;
-        set_popup_sandboxing_flag_set(response.new_webview_id, sandboxing_flag_set);
         let new_browsing_context_id = BrowsingContextId::from(response.new_webview_id);
         let new_pipeline_info = NewPipelineInfo {
             webview_state: WebViewState {
@@ -381,6 +380,7 @@ impl WindowProxy {
                 theme: Cell::new(window.webview_theme()),
                 // WebViews start focused by default for now.
                 has_system_focus: Cell::new(true),
+                popup_sandbox: sandboxing_flag_set,
             },
             parent_info: None,
             new_pipeline_id: response.new_pipeline_id,
@@ -971,6 +971,12 @@ impl WindowProxy {
 
     pub(crate) fn webview_id(&self) -> WebViewId {
         self.webview_id
+    }
+
+    /// local patch: the popup sandboxing flag set, if there is a page of this window here;
+    /// the constellation adds it for the others.
+    pub(crate) fn popup_sandbox(&self) -> SandboxingFlagSet {
+        with_script_thread(|script_thread| script_thread.popup_sandbox(self.webview_id))
     }
 
     /// If the containing `<iframe>` of this [`WindowProxy`] is from a same-origin page,

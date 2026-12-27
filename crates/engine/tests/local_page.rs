@@ -16,6 +16,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
@@ -2345,7 +2346,9 @@ impl Engine {
         let held = "navigator.locks.query().then(all => window.held = all.held.length), String(window.held)";
         self.becomes(tab + 2, held, "1");
         self.becomes(tab, held, "0");
-        for (tab, pages) in [(tab + 1, "1"), (tab + 2, "2"), (tab, "1")] {
+        // A shared worker is of a process: only where all the pages are in one do two tabs share it.
+        let second = if cfg!(target_os = "macos") { "2" } else { "1" };
+        for (tab, pages) in [(tab + 1, "1"), (tab + 2, second), (tab, "1")] {
             self.eval(tab, "window.shared = new SharedWorker('/shared.js'); shared.port.onmessage = e => window.pages = e.data; ''");
             self.becomes(tab, "String(window.pages)", pages);
         }
@@ -2427,6 +2430,11 @@ fn clicks_in_an_iframe_and_webdriver() {
         unsafe { std::env::set_var("XDG_DATA_HOME", dir.path()) };
     }
     let (tx, rx) = channel();
+    // In a folder above the one the tests are in.
+    let tests = std::env::current_exe().unwrap();
+    let program = Path::new("examples").join("page_process").with_extension(std::env::consts::EXE_EXTENSION);
+    let pages = tests.ancestors().map(|folder| folder.join(&program)).find(|program| program.is_file());
+    varco_engine::page_program(pages.expect("the program of examples/page_process.rs, built"));
     let browser = Browser::start(None, Some(ffmpeg()), move |incoming| {
         let is_title = matches!(incoming, Incoming::Event(Event::Title { .. }));
         let _ = tx.send(incoming);

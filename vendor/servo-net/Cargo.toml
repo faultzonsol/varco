@@ -172,6 +172,7 @@ package = "servo-hyper-serde"
 version = "0.4"
 
 [dependencies.ipc-channel]
+path = "../ipc-channel"
 version = "0.23"
 
 [dependencies.itertools]

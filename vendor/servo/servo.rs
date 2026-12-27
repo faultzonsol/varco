@@ -13,18 +13,6 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 pub use embedder_traits::*;
 use env_logger::Builder as EnvLoggerBuilder;
 use fonts::{SystemFontService, SystemFontServiceProxy};
-#[cfg(all(
-    feature = "multiprocess",
-    not(target_os = "windows"),
-    not(target_os = "ios"),
-    not(target_os = "android"),
-    not(target_arch = "arm"),
-    not(target_arch = "aarch64"),
-    not(target_arch = "riscv32"),
-    not(target_arch = "riscv64"),
-    not(target_env = "ohos"),
-))]
-use gaol::sandbox::{ChildSandbox, ChildSandboxMethods};
 #[cfg(feature = "multiprocess")]
 use ipc_channel::ipc::{self, IpcSender};
 use layout::LayoutFactoryImpl;
@@ -67,24 +55,14 @@ use servo_config::opts::{DiagnosticsLoggingOption, Opts};
 use servo_config::prefs::{PrefValue, Preferences};
 use servo_config::{opts, pref, prefs};
 #[cfg(feature = "multiprocess")]
-use servo_constellation::UnprivilegedContent;
-#[cfg(all(
-    feature = "multiprocess",
-    not(target_os = "windows"),
-    not(target_os = "ios"),
-    not(target_os = "android"),
-    not(target_arch = "arm"),
-    not(target_arch = "aarch64"),
-    not(target_arch = "riscv32"),
-    not(target_arch = "riscv64"),
-    not(target_env = "ohos"),
-))]
-use servo_constellation::content_process_sandbox_profile;
+pub use servo_constellation::{CONTENT_PROCESS, set_content_program};
 use servo_constellation::{
     Constellation, ConstellationToEmbedderMsg, FromEmbedderLogger, InitialConstellationState,
 };
 #[cfg(feature = "multiprocess")]
-use servo_constellation::{FromScriptLogger, NewScriptEventLoopProcessInfo};
+use servo_constellation::{
+    FromScriptLogger, NewScriptEventLoopProcessInfo, Runs, UnprivilegedContent,
+};
 use servo_constellation_traits::EmbedderToConstellationMessage;
 #[cfg(feature = "multiprocess")]
 use servo_constellation_traits::ScriptToConstellationSender;
@@ -461,7 +439,10 @@ impl ServoInner {
     fn handle_net_embedder_message(&self, message: NetToEmbedderMsg) {
         match message {
             NetToEmbedderMsg::SelectFiles(control_id, file_picker_request, response_sender) => {
-                if file_picker_request.accept_current_paths_for_testing {
+                // local patch: a page's process may say anything.
+                if file_picker_request.accept_current_paths_for_testing &&
+                    pref!(dom_testing_html_input_element_select_files_enabled)
+                {
                     let _ = response_sender.send(Some(file_picker_request.current_paths));
                     return;
                 }
@@ -1053,11 +1034,14 @@ impl Servo {
             ))
         }
 
+        // local patch: wherever they are.
+        script::answer_pages();
         // Important that this call is done in a single-threaded fashion, we
         // can't defer it after `create_constellation` has started.
         let js_engine_setup = if !opts.multiprocess {
             Some(script::init())
         } else {
+            script::raise_file_handle_limit();
             None
         };
 
@@ -1435,28 +1419,30 @@ fn set_logger(script_to_constellation_sender: ScriptToConstellationSender) {
 /// Content process entry point.
 #[cfg(feature = "multiprocess")]
 pub fn run_content_process(token: String) {
-    let (unprivileged_content_sender, unprivileged_content_receiver) =
-        ipc::channel::<UnprivilegedContent>().unwrap();
-    let connection_bootstrap: IpcSender<IpcSender<UnprivilegedContent>> =
-        IpcSender::connect(token).unwrap();
-    connection_bootstrap
-        .send(unprivileged_content_sender)
-        .unwrap();
+    // local patch: on Windows it is closed already, and has a line to the app.
+    #[cfg(windows)]
+    let unprivileged_content_receiver =
+        ipc_channel::broker::join::<UnprivilegedContent>(&token).unwrap();
+    #[cfg(not(windows))]
+    let unprivileged_content_receiver = {
+        let (sender, receiver) = ipc::channel::<UnprivilegedContent>().unwrap();
+        let app: IpcSender<IpcSender<UnprivilegedContent>> = IpcSender::connect(token).unwrap();
+        app.send(sender).unwrap();
+        receiver
+    };
 
-    let unprivileged_content = unprivileged_content_receiver.recv().unwrap();
-    opts::initialize_options(unprivileged_content.opts());
-    prefs::set(unprivileged_content.prefs().clone());
-
-    // Enter the sandbox if necessary.
-    if opts::get().sandbox {
-        create_sandbox();
-    }
+    let content = unprivileged_content_receiver.recv().unwrap();
+    opts::initialize_options(content.opts);
+    prefs::set(*content.prefs);
 
     let _js_engine_setup = script::init();
+    // local patch: before the first page.
+    script_traits::apart::join(content.app);
 
-    match unprivileged_content {
-        UnprivilegedContent::ScriptEventLoop(new_event_loop_info) => {
+    match content.runs {
+        Runs::Pages(new_event_loop_info) => {
             media_platform::init();
+            fonts::ask_for_fonts(&new_event_loop_info.initial_script_state.system_font_service);
 
             set_logger(
                 new_event_loop_info
@@ -1474,6 +1460,8 @@ pub fn run_content_process(token: String) {
                     opts::get().background_hang_monitor,
                 );
 
+            close_in();
+
             let layout_factory = Arc::new(LayoutFactoryImpl());
             let script_join_handle = script::ScriptThread::create(
                 new_event_loop_info.initial_script_state,
@@ -1490,47 +1478,33 @@ pub fn run_content_process(token: String) {
             background_hang_monitor_join_handle
                 .join()
                 .expect("Failed to join on the BHM background thread.");
-
-            StyleThreadPool::shutdown();
-
-            // Shut down the `FetchThread` if it had been started in the course of execution.
-            FetchThread::exit();
         },
-        UnprivilegedContent::ServiceWorker(content) => {
-            content.start::<ServiceWorkerManager>();
+        Runs::ServiceWorkers(content) => {
+            media_platform::init();
+            fonts::ask_for_fonts(content.fonts());
+            close_in();
+            // local patch: the process is there as long as the workers' manager.
+            if let Some(manager) = content.start::<ServiceWorkerManager>() {
+                let _ = manager.join();
+            }
+            ipc_channel::router::ROUTER.shutdown();
         },
     }
+
+    StyleThreadPool::shutdown();
+
+    // Shut down the `FetchThread` if it had been started in the course of execution.
+    FetchThread::exit();
 }
 
-#[cfg(all(
-    feature = "multiprocess",
-    not(target_os = "windows"),
-    not(target_os = "ios"),
-    not(target_os = "android"),
-    not(target_arch = "arm"),
-    not(target_arch = "aarch64"),
-    not(target_arch = "riscv32"),
-    not(target_arch = "riscv64"),
-    not(target_env = "ohos"),
-))]
-fn create_sandbox() {
-    ChildSandbox::new(content_process_sandbox_profile())
-        .activate()
-        .expect("Failed to activate sandbox!");
-}
-
-#[cfg(any(
-    target_os = "windows",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "arm",
-    target_arch = "aarch64",
-    target_arch = "riscv32",
-    target_arch = "riscv64",
-    target_env = "ohos",
-))]
-fn create_sandbox() {
-    panic!("Sandboxing is not supported on Windows, iOS, ARM, RISC-V targets and android.");
+/// local patch: from here on this process has what the app gives it and nothing else. Before the
+/// first byte of a page, and no page without it.
+#[cfg(feature = "multiprocess")]
+fn close_in() {
+    if let Err(error) = varco_closed::close() {
+        eprintln!("The process of a page can't be closed in: {error}");
+        std::process::exit(1);
+    }
 }
 
 struct DefaultEventLoopWaker;

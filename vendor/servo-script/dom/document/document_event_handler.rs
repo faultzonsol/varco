@@ -477,7 +477,7 @@ impl DocumentEventHandler {
             // local patch: its mouse and pointer events, the click too, are of the
             // moment it happened, not of the one in which each is made.
             self.input_time
-                .set(crate::automation::input_time(event.event.id).or_else(|| {
+                .set(event.event.happened.or_else(|| {
                     matches!(event.event.event, InputEvent::MouseMove(_))
                         .then_some(mouse_move_arrival)
                         .flatten()
@@ -1101,7 +1101,7 @@ impl DocumentEventHandler {
                     event,
                 );
                 movement += self.take_movement(&mouse_event);
-                let time = crate::automation::input_time(event.event.id).unwrap_or(*arrival);
+                let time = event.event.happened.unwrap_or(*arrival);
                 coalesced_events.push(self.coalesced_pointer_move(cx, &mouse_event, time));
             }
         }

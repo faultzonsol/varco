@@ -112,7 +112,8 @@ impl MediaSource {
 
     /// <https://w3c.github.io/media-source/#mediasource-attach>
     pub(crate) fn attach(&self, element: &HTMLMediaElement) -> Arc<Source> {
-        let source = Arc::new(Source::default());
+        // local patch: the player is in the app's process.
+        let source = Arc::new(Source::apart());
         *self.source.borrow_mut() = source.clone();
         self.element.set(Some(element));
         self.ready_state.set(ReadyState::Open);

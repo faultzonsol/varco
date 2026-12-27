@@ -3,64 +3,62 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 #[cfg(feature = "multiprocess")]
-use ipc_channel::IpcError;
-use serde::{Deserialize, Serialize};
-use servo_base::generic_channel::GenericSender;
-#[cfg(feature = "multiprocess")]
-use servo_config::opts::{self, Opts};
-#[cfg(feature = "multiprocess")]
-use servo_config::{prefs, prefs::Preferences};
-use servo_constellation_traits::{SWManagerSenders, ServiceWorkerManagerFactory};
-use servo_url::ImmutableOrigin;
+use std::sync::Arc;
+use std::thread::JoinHandle;
 
 #[cfg(feature = "multiprocess")]
-use crate::process_manager::Process;
+use fonts::SystemFontServiceProxySender;
 #[cfg(feature = "multiprocess")]
-use crate::sandboxing::UnprivilegedContent;
+use net_traits::page_process::{PageProcess, threads_for};
+use serde::{Deserialize, Serialize};
+use servo_constellation_traits::{SWManagerSenders, ServiceWorkerManagerFactory};
+use servo_url::ImmutableOrigin;
 #[cfg(feature = "multiprocess")]
-use crate::sandboxing::spawn_multiprocess;
+use servo_url::ServoUrl;
 
 /// Conceptually, this is glue to start an agent-cluster for a service worker agent.
 /// <https://html.spec.whatwg.org/multipage/#obtain-a-service-worker-agent>
 #[derive(Deserialize, Serialize)]
 pub struct ServiceWorkerUnprivilegedContent {
-    #[cfg(feature = "multiprocess")]
-    pub opts: Opts,
-    #[cfg(feature = "multiprocess")]
-    pub prefs: Box<Preferences>,
     senders: SWManagerSenders,
     origin: ImmutableOrigin,
-    lifeline_sender: Option<GenericSender<()>>,
 }
 
 impl ServiceWorkerUnprivilegedContent {
     pub fn new(
         senders: SWManagerSenders,
         origin: ImmutableOrigin,
-        lifeline_sender: Option<GenericSender<()>>,
     ) -> ServiceWorkerUnprivilegedContent {
-        ServiceWorkerUnprivilegedContent {
-            #[cfg(feature = "multiprocess")]
-            opts: (*opts::get()).clone(),
-            #[cfg(feature = "multiprocess")]
-            prefs: Box::new(prefs::get().clone()),
-            senders,
-            origin,
-            lifeline_sender,
-        }
+        ServiceWorkerUnprivilegedContent { senders, origin }
     }
 
-    /// Start the agent-cluster.
-    pub fn start<SWF>(self)
+    /// local patch: for a process of their own, which the network answers as their origin's.
+    #[cfg(feature = "multiprocess")]
+    pub(crate) fn apart(mut self) -> (Self, Arc<PageProcess>) {
+        let address = ServoUrl::parse(&self.origin.ascii_serialization());
+        let address = address.expect("the origin of a page that has service workers");
+        let process = PageProcess::new(&address, false, false);
+        let threads = &mut self.senders.init.resource_threads;
+        *threads = threads_for(process.clone(), threads);
+        (self, process)
+    }
+
+    #[cfg(feature = "multiprocess")]
+    pub(crate) fn origin(&self) -> &ImmutableOrigin {
+        &self.origin
+    }
+
+    /// local patch: where its process asks for the system's fonts.
+    #[cfg(feature = "multiprocess")]
+    pub fn fonts(&self) -> &SystemFontServiceProxySender {
+        &self.senders.system_font_service_sender
+    }
+
+    /// Start the agent-cluster. The thread ends with it.
+    pub fn start<SWF>(self) -> Option<JoinHandle<()>>
     where
         SWF: ServiceWorkerManagerFactory,
     {
-        SWF::create(self.senders, self.origin);
-    }
-
-    /// Start the agent-cluster in it's own process.
-    #[cfg(feature = "multiprocess")]
-    pub fn spawn_multiprocess(self) -> Result<Process, IpcError> {
-        spawn_multiprocess(UnprivilegedContent::ServiceWorker(self))
+        SWF::create(self.senders, self.origin)
     }
 }

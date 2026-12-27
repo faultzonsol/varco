@@ -9,7 +9,6 @@
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
@@ -21,13 +20,14 @@ use fonts_traits::SystemFontServiceProxySender;
 use net_traits::{CoreResourceMsg, CustomResponse, CustomResponseMediator};
 use paint_api::CrossProcessPaintApi;
 use parking_lot::Mutex;
-use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use script_traits::apart;
+use script_traits::kept::{Ask, Keeper};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, GenericCallback, RoutedReceiver};
 use servo_base::id::{
     PipelineId, PipelineNamespace, ServiceWorkerId, ServiceWorkerRegistrationId, WorkerId,
 };
-use servo_config::{opts, pref};
+use servo_config::pref;
 use servo_constellation_traits::{
     DOMMessage, Job, JobError, JobResult, JobResultValue, JobType, SWManagerSenders,
     ServiceWorkerAlgorithm, ServiceWorkerAlgorithmResult, ServiceWorkerInfo,
@@ -245,29 +245,8 @@ impl ScopeJob {
 /// The managers that run, for when the person deletes what the sites keep.
 static MANAGERS: Mutex<Vec<Sender<ToManager>>> = Mutex::new(vec![]);
 
-/// A folder of the browser's, when it has one.
-pub(super) fn folder(name: &str) -> Option<PathBuf> {
-    let options = opts::get();
-    if options.temporary_storage {
-        return None;
-    }
-    Some(options.config_dir.as_ref()?.join(name))
-}
-
-/// The name of an origin's file or folder.
-pub(super) fn name_of(origin: &ImmutableOrigin) -> String {
-    utf8_percent_encode(&origin.ascii_serialization(), NON_ALPHANUMERIC).to_string()
-}
-
-fn file_of(origin: &ImmutableOrigin) -> Option<PathBuf> {
-    Some(folder("service_workers")?.join(name_of(origin)))
-}
-
-/// Deletes the service workers of every origin.
-pub fn forget_service_workers() {
-    if let Some(folder) = folder("service_workers") {
-        let _ = std::fs::remove_dir_all(folder);
-    }
+/// The person deleted the service workers of every origin.
+pub(crate) fn forget() {
     MANAGERS
         .lock()
         .retain(|manager| manager.send(ToManager::Forget).is_ok());
@@ -342,8 +321,8 @@ impl ServiceWorkerManager {
     // What is on the disk.
 
     fn read_kept(&mut self) {
-        let kept: Vec<KeptRegistration> = file_of(&self.origin)
-            .and_then(|file| std::fs::read(file).ok())
+        let kept: Vec<KeptRegistration> = apart::answer(|to| Ask::ReadWorkers(self.keeper(), to))
+            .flatten()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         for kept in kept {
@@ -377,10 +356,12 @@ impl ServiceWorkerManager {
         }
     }
 
+    /// (Private pages have no service workers.)
+    fn keeper(&self) -> Keeper {
+        (false, self.origin.clone())
+    }
+
     fn keep(&self) {
-        let Some(file) = file_of(&self.origin) else {
-            return;
-        };
         let kept: Vec<_> = self
             .scopes
             .values()
@@ -399,20 +380,10 @@ impl ServiceWorkerManager {
                 })
             })
             .collect();
-        if kept.is_empty() {
-            let _ = std::fs::remove_file(file);
-            return;
-        }
-        // Written next to it first: a file cut in half would lose them all.
-        let half = file.with_extension("new");
-        let written = file
-            .parent()
-            .ok_or(std::io::ErrorKind::NotFound.into())
-            .and_then(std::fs::create_dir_all)
-            .and_then(|_| std::fs::write(&half, serde_json::to_vec(&kept)?))
-            .and_then(|_| std::fs::rename(&half, &file));
-        if let Err(error) = written {
-            warn!("The service workers were not saved: {error}");
+        let kept = (!kept.is_empty()).then(|| serde_json::to_vec(&kept));
+        match kept.transpose() {
+            Ok(kept) => apart::ask(Ask::KeepWorkers(self.keeper(), kept)),
+            Err(error) => warn!("The service workers were not saved: {error}"),
         }
     }
 
@@ -1387,14 +1358,16 @@ impl ServiceWorkerManager {
 }
 
 impl ServiceWorkerManagerFactory for ServiceWorkerManager {
-    fn create(sw_senders: SWManagerSenders, origin: ImmutableOrigin) {
+    fn create(sw_senders: SWManagerSenders, origin: ImmutableOrigin) -> Option<JoinHandle<()>> {
         let (resource_chan, resource_port) = generic_channel::channel().unwrap();
         let SWManagerSenders {
             init,
+            namespace_request_sender,
             receiver,
             system_font_service_sender,
             paint_api,
         } = sw_senders;
+        PipelineNamespace::set_installer_sender(namespace_request_sender);
 
         let from_constellation = receiver.route_preserving_errors();
         let from_network = resource_port.route_preserving_errors();
@@ -1429,25 +1402,13 @@ impl ServiceWorkerManagerFactory for ServiceWorkerManager {
         if started.is_err() {
             warn!("ServiceWorkerManager thread spawning failed");
         }
+        started.ok()
     }
 
     fn kept_origins() -> Vec<ImmutableOrigin> {
         if !pref!(dom_serviceworker_enabled) {
             return vec![];
         }
-        let Some(files) = folder("service_workers").and_then(|folder| std::fs::read_dir(folder).ok())
-        else {
-            return vec![];
-        };
-        files
-            .filter_map(|file| {
-                let name = file.ok()?.file_name();
-                // (One with a dot was being written.)
-                let name = name.to_str().filter(|name| !name.contains('.'))?;
-                let origin = percent_decode_str(name).decode_utf8().ok()?;
-                let origin = ServoUrl::parse(&origin).ok()?.origin();
-                origin.is_tuple().then_some(origin)
-            })
-            .collect()
+        crate::kept::origins_with_workers()
     }
 }

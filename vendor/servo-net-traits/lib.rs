@@ -57,6 +57,8 @@ pub mod filemanager_thread;
 pub mod http_status;
 pub mod image_cache;
 pub mod mime_classifier;
+/// local patch.
+pub mod page_process;
 pub mod policy_container;
 pub mod pub_domains;
 pub mod quality;

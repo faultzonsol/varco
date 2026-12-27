@@ -2,43 +2,22 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::process::Child;
-
 use crossbeam_channel::{Receiver, Select};
-use log::{debug, warn};
+use log::debug;
 use profile_traits::mem::{ProfilerChan, ProfilerMsg};
-use servo_base::generic_channel::SendError;
+use servo_base::id::ScriptEventLoopId;
+use servo_url::ImmutableOrigin;
 
-pub enum Process {
-    Unsandboxed(Child),
-    Sandboxed(u32),
+use crate::sandboxing::Process;
+
+/// What a process runs.
+pub(crate) enum Runs {
+    Pages(ScriptEventLoopId),
+    ServiceWorkers(ImmutableOrigin),
 }
-
-impl Process {
-    fn pid(&self) -> u32 {
-        match self {
-            Self::Unsandboxed(child) => child.id(),
-            Self::Sandboxed(pid) => *pid,
-        }
-    }
-
-    fn wait(&mut self) {
-        match self {
-            Self::Unsandboxed(child) => {
-                let _ = child.wait();
-            },
-            Self::Sandboxed(_pid) => {
-                // TODO: use nix::waitpid() on supported platforms.
-                warn!("wait() is not yet implemented for sandboxed processes.");
-            },
-        }
-    }
-}
-
-type ProcessReceiver = Receiver<Result<(), SendError>>;
 
 pub(crate) struct ProcessManager {
-    processes: Vec<(Process, ProcessReceiver)>,
+    processes: Vec<(Process, Runs)>,
     mem_profiler_chan: ProfilerChan,
 }
 
@@ -50,32 +29,32 @@ impl ProcessManager {
         }
     }
 
-    pub fn add(&mut self, receiver: ProcessReceiver, process: Process) {
-        debug!("Adding process pid={}", process.pid());
-        self.processes.push((process, receiver));
+    pub fn add(&mut self, process: Process, runs: Runs) {
+        debug!("Adding process pid={}", process.pid);
+        self.processes.push((process, runs));
     }
 
     pub fn register<'a>(&'a self, select: &mut Select<'a>) {
-        for (_, receiver) in &self.processes {
-            select.recv(receiver);
+        for (process, _) in &self.processes {
+            select.recv(&process.over);
         }
     }
 
-    pub fn receiver_at(&self, index: usize) -> &ProcessReceiver {
-        let (_, receiver) = &self.processes[index];
-        receiver
+    pub fn receiver_at(&self, index: usize) -> &Receiver<()> {
+        &self.processes[index].0.over
     }
 
+    /// The process is over: what went with it.
     #[servo_tracing::instrument(skip_all)]
-    pub fn remove(&mut self, index: usize) {
-        let (mut process, _) = self.processes.swap_remove(index);
-        debug!("Removing process pid={}", process.pid());
+    pub fn remove(&mut self, index: usize) -> Runs {
+        let (process, runs) = self.processes.swap_remove(index);
+        debug!("Removing process pid={}", process.pid);
         // Unregister this process system memory profiler
         self.mem_profiler_chan
             .send(ProfilerMsg::UnregisterReporter(format!(
                 "system-content-{}",
-                process.pid()
+                process.pid
             )));
-        process.wait();
+        runs
     }
 }

@@ -6,16 +6,24 @@ use std::sync::Arc;
 
 use malloc_size_of::MallocSizeOf;
 use malloc_size_of_derive::MallocSizeOf;
-/// local patch: a video's place on the page, for pictures on the graphics card.
-pub use varco_gpu::Shown;
 
 #[derive(Clone, MallocSizeOf)]
 pub enum VideoFrameData {
     Raw(#[conditional_malloc_size_of] Arc<Vec<u8>>),
     Texture(u32),
     OESTexture(u32),
-    /// local patch: on the graphics card, as its decoder left it.
-    Card(#[ignore_malloc_size_of = "On the graphics card"] Arc<varco_gpu::Frame>),
+    /// local patch: it stays with the player, in the app's process.
+    Far(#[ignore_malloc_size_of = "In the player"] Arc<dyn Far>),
+}
+
+/// local patch: the picture of a player in another process.
+pub trait Far: Send + Sync {
+    /// The number WebRender knows it by.
+    fn id(&self) -> u64;
+    /// It is on the graphics card: a texture, and nothing shows through it.
+    fn is_on_card(&self) -> bool;
+    /// It is asked for: BGRA.
+    fn pixels(&self) -> Option<Arc<Vec<u8>>>;
 }
 
 pub trait Buffer: Send + Sync + MallocSizeOf {
@@ -53,10 +61,12 @@ impl VideoFrame {
     pub fn get_data(&self) -> Arc<Vec<u8>> {
         match self.data {
             VideoFrameData::Raw(ref data) => data.clone(),
-            // Black, should the card not give it back.
-            VideoFrameData::Card(ref frame) => frame.bgra().unwrap_or_else(|| {
-                Arc::new([0, 0, 0, 255].repeat((self.width * self.height) as usize))
-            }),
+            // Black, should the player not give it.
+            VideoFrameData::Far(ref frame) => {
+                let size = self.width as usize * self.height as usize;
+                let pixels = frame.pixels().filter(|pixels| pixels.len() == size * 4);
+                pixels.unwrap_or_else(|| Arc::new([0, 0, 0, 255].repeat(size)))
+            },
             _ => unreachable!("invalid raw data request for texture frame"),
         }
     }
@@ -69,9 +79,9 @@ impl VideoFrame {
     }
 
     /// local patch.
-    pub fn card(&self) -> Option<&Arc<varco_gpu::Frame>> {
+    pub fn far(&self) -> Option<&dyn Far> {
         match self.data {
-            VideoFrameData::Card(ref frame) => Some(frame),
+            VideoFrameData::Far(ref frame) => Some(&**frame),
             _ => None,
         }
     }

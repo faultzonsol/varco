@@ -8,25 +8,33 @@
 
 use std::marker::PhantomData;
 use std::rc::Rc;
+#[cfg(feature = "multiprocess")]
+use std::sync::Arc;
 
 use background_hang_monitor_api::{BackgroundHangMonitorControlMsg, HangAlert};
+#[cfg(feature = "multiprocess")]
+use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use embedder_traits::ScriptToEmbedderChan;
 #[cfg(feature = "multiprocess")]
 use embedder_traits::resources::ResourceBytes;
 use layout_api::ScriptThreadFactory;
 use log::error;
 use media::WindowGLContext;
+#[cfg(feature = "multiprocess")]
+use net_traits::page_process::{PageProcess, threads_for};
 use script_traits::{InitialScriptState, ScriptThreadMessage};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{GenericReceiver, GenericSender, SendError};
 use servo_base::id::ScriptEventLoopId;
 #[cfg(feature = "multiprocess")]
-use servo_config::opts::{self, Opts};
-#[cfg(feature = "multiprocess")]
-use servo_config::prefs::{self, Preferences};
-use servo_constellation_traits::ServiceWorkerManagerFactory;
+use servo_config::opts;
+use servo_constellation_traits::{LoadData, ServiceWorkerManagerFactory};
 
 use crate::Constellation;
+#[cfg(feature = "multiprocess")]
+use crate::process_manager;
+#[cfg(feature = "multiprocess")]
+use crate::sandboxing::{Runs, UnprivilegedContent};
 
 /// <https://html.spec.whatwg.org/multipage/#event-loop>
 pub struct EventLoop {
@@ -53,6 +61,7 @@ impl EventLoop {
     pub(crate) fn spawn<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory>(
         constellation: &mut Constellation<STF, SWF>,
         is_private: bool,
+        load_data: &LoadData,
     ) -> Result<Rc<Self>, SendError> {
         let (script_chan, script_port) =
             servo_base::generic_channel::channel().expect("Pipeline script chan");
@@ -105,7 +114,11 @@ impl EventLoop {
 
         #[cfg(feature = "multiprocess")]
         let event_loop = if opts::get().multiprocess {
-            Self::spawn_in_process(constellation, initial_script_state)?
+            let is_nobodys = load_data
+                .creation_sandboxing_flag_set
+                .contains(SandboxingFlagSet::SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG);
+            let process = PageProcess::new(&load_data.url, is_private, is_nobodys);
+            Self::spawn_in_process(constellation, initial_script_state, process)?
         } else {
             Self::spawn_in_thread(constellation, initial_script_state)
         };
@@ -146,32 +159,31 @@ impl EventLoop {
     #[cfg(feature = "multiprocess")]
     fn spawn_in_process<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory>(
         constellation: &mut Constellation<STF, SWF>,
-        initial_script_state: InitialScriptState,
+        mut initial_script_state: InitialScriptState,
+        process: Arc<PageProcess>,
     ) -> Result<Self, SendError> {
         let script_chan = initial_script_state.constellation_to_script_sender.clone();
         let id = initial_script_state.id;
 
         let (background_hand_monitor_sender, backgrond_hand_monitor_receiver) =
             servo_base::generic_channel::channel().expect("Sampler chan");
-        let (lifeline_sender, lifeline_receiver) =
-            servo_base::generic_channel::channel().expect("Failed to create lifeline channel");
-
-        let process = crate::sandboxing::spawn_multiprocess(
-            crate::UnprivilegedContent::ScriptEventLoop(NewScriptEventLoopProcessInfo {
-                initial_script_state,
-                constellation_to_bhm_receiver: backgrond_hand_monitor_receiver,
-                bhm_to_constellation_sender: constellation.background_hang_monitor_sender.clone(),
-                lifeline_sender,
-                opts: (*opts::get()).clone(),
-                prefs: Box::new(prefs::get().clone()),
-                broken_image_icon_data: constellation.broken_image_icon_data.clone(),
-            }),
-        )?;
-
-        let crossbeam_receiver = lifeline_receiver.route_preserving_errors();
+        // local patch: the network answers it as what it was started for.
+        initial_script_state.resource_threads =
+            threads_for(process.clone(), &initial_script_state.resource_threads);
+        let pages = Runs::Pages(NewScriptEventLoopProcessInfo {
+            initial_script_state,
+            constellation_to_bhm_receiver: backgrond_hand_monitor_receiver,
+            bhm_to_constellation_sender: constellation.background_hang_monitor_sender.clone(),
+            broken_image_icon_data: constellation.broken_image_icon_data.clone(),
+        });
+        let content = UnprivilegedContent::new(pages, process);
+        let process = crate::sandboxing::spawn(content).map_err(|error| {
+            error!("A content process did not start: {error}");
+            SendError::Disconnected
+        })?;
         constellation
             .process_manager
-            .add(crossbeam_receiver, process);
+            .add(process, process_manager::Runs::Pages(id));
 
         Ok(Self {
             script_chan,
@@ -211,9 +223,6 @@ pub struct NewScriptEventLoopProcessInfo {
     pub initial_script_state: InitialScriptState,
     pub constellation_to_bhm_receiver: GenericReceiver<BackgroundHangMonitorControlMsg>,
     pub bhm_to_constellation_sender: GenericSender<HangAlert>,
-    pub lifeline_sender: GenericSender<()>,
-    pub opts: Opts,
-    pub prefs: Box<Preferences>,
     /// The broken image icon data that is used to create an image to show in place of broken images.
     pub broken_image_icon_data: ResourceBytes,
 }
