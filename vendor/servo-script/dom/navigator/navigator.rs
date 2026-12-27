@@ -50,6 +50,7 @@ use crate::dom::gamepad::Gamepad;
 use crate::dom::geolocation::Geolocation;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::lockmanager::LockManager;
+use crate::dom::mediacapabilities::MediaCapabilities;
 use crate::dom::mediadevices::MediaDevices;
 use crate::dom::mediasession::MediaSession;
 use crate::dom::mimetypearray::MimeTypeArray;
@@ -136,6 +137,7 @@ pub(crate) struct Navigator {
     clipboard: MutNullableDom<Clipboard>,
     storage: MutNullableDom<StorageManager>,
     locks: MutNullableDom<LockManager>,
+    media_capabilities: MutNullableDom<MediaCapabilities>,
     #[cfg(feature = "webgpu")]
     gpu: MutNullableDom<GPU>,
     /// <https://www.w3.org/TR/gamepad/#dfn-hasgamepadgesture>
@@ -167,6 +169,7 @@ impl Navigator {
             clipboard: Default::default(),
             storage: Default::default(),
             locks: Default::default(),
+            media_capabilities: Default::default(),
             #[cfg(feature = "webgpu")]
             gpu: Default::default(),
             #[cfg(feature = "gamepad")]
@@ -549,6 +552,12 @@ impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
     /// <https://w3c.github.io/web-locks/#navigator-mixins> (local patch)
     fn Locks(&self, cx: &mut js::context::JSContext) -> DomRoot<LockManager> {
         self.locks.or_init(|| LockManager::new(cx, &self.global()))
+    }
+
+    /// <https://w3c.github.io/media-capabilities/#navigators-extensions> (local patch)
+    fn MediaCapabilities(&self, cx: &mut js::context::JSContext) -> DomRoot<MediaCapabilities> {
+        self.media_capabilities
+            .or_init(|| MediaCapabilities::new(cx, &self.global()))
     }
 
     /// <https://w3c.github.io/beacon/#sec-processing-model>

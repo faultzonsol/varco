@@ -246,7 +246,7 @@ What each one changes:
 - `locationbar` and the other bars, `external`, `originAgentCluster`; the ARIA attributes of ElementInternals; `PopStateEvent.hasUAVisualTransition`; `PermissionStatus.name`; `WebSocket.extensions`; `CSSImportRule.href`.
 - `createConicGradient()`, `letterSpacing`, `wordSpacing`, `fontKerning`, `fontStretch`, `textRendering` and `isContextLost()` of a canvas (dom/canvas/2d/).
 - An animation that nobody sees, out of view or in a hidden page, asks for no frames (dom/document/animation_manager.rs). Its events come when they should, scripts read the value of the moment, and in view again it is where it would have been. One that changes places is looked at five times a second, since it may come into view by itself. A GIF out of view waits too.
-- A video's picture may be on the graphics card, and is brought back only for who reads it (dom/html/embedded_content/media_elements/media_frame_renderer.rs); a video's pictures are shown up to 60 a second, not 50 (event_loop/script_thread.rs).
+- A video's picture may be on the graphics card, and is brought back only for who reads it (dom/html/embedded_content/media_elements/media_frame_renderer.rs); navigator.mediaCapabilities says what the card decodes (dom/media/mediacapabilities.rs); a video's pictures are shown up to 60 a second, not 50 (event_loop/script_thread.rs).
 
 ## servo-script-bindings 0.9.0
 
@@ -271,6 +271,7 @@ What each one changes:
 - A page that could not be loaded is told to the app too (dom/servoparser/mod.rs, automation.rs), with why, in a sentence for the person, and, if that was what is wrong, its certificate; so is a file that the engine can't show.
 - A page of a site does not go to a file of this computer, nor open a window with one (navigation.rs, document_event_handler.rs).
 - A page opens a window only when the person has just clicked or pressed a key in it, but in a tab an agent drives (dom/window/windowproxy.rs).
+- `MediaCapabilities` (webidls/MediaCapabilities.webidl).
 
 ## servo-constellation 0.9.0
 

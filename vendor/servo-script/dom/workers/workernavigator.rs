@@ -15,6 +15,7 @@ use crate::dom::bindings::root::{DomRoot, MutNullableDom};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::bindings::utils::to_frozen_array;
 use crate::dom::lockmanager::LockManager;
+use crate::dom::mediacapabilities::MediaCapabilities;
 use crate::dom::navigator::hardware_concurrency;
 use crate::dom::navigatorinfo;
 use crate::dom::permissions::Permissions;
@@ -30,6 +31,7 @@ pub(crate) struct WorkerNavigator {
     permissions: MutNullableDom<Permissions>,
     storage: MutNullableDom<StorageManager>,
     locks: MutNullableDom<LockManager>,
+    media_capabilities: MutNullableDom<MediaCapabilities>,
     #[cfg(feature = "webgpu")]
     gpu: MutNullableDom<GPU>,
 }
@@ -41,6 +43,7 @@ impl WorkerNavigator {
             permissions: Default::default(),
             storage: Default::default(),
             locks: Default::default(),
+            media_capabilities: Default::default(),
             #[cfg(feature = "webgpu")]
             gpu: Default::default(),
         }
@@ -136,6 +139,12 @@ impl WorkerNavigatorMethods<crate::DomTypeHolder> for WorkerNavigator {
     /// <https://w3c.github.io/web-locks/#navigator-mixins> (local patch)
     fn Locks(&self, cx: &mut JSContext) -> DomRoot<LockManager> {
         self.locks.or_init(|| LockManager::new(cx, &self.global()))
+    }
+
+    /// <https://w3c.github.io/media-capabilities/#navigators-extensions> (local patch)
+    fn MediaCapabilities(&self, cx: &mut JSContext) -> DomRoot<MediaCapabilities> {
+        self.media_capabilities
+            .or_init(|| MediaCapabilities::new(cx, &self.global()))
     }
 
     // https://gpuweb.github.io/gpuweb/#dom-navigator-gpu

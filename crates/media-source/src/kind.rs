@@ -75,6 +75,29 @@ pub fn parse(mime: &str) -> Option<Kind> {
     (kind.video || kind.audio).then_some(kind)
 }
 
+/// The codec of a type's pictures, by FFmpeg's name, and their bits: what a graphics card is
+/// asked for. `None` when it has none, or names none that a card knows.
+pub fn pictures(mime: &str) -> Option<(&'static str, u32)> {
+    let codecs = split(mime).skip(1).find_map(|part| {
+        let (name, value) = part.split_once('=')?;
+        name.trim().eq_ignore_ascii_case("codecs").then(|| value.trim().trim_matches('"').trim())
+    })?;
+    codecs.split(',').map(str::trim).find_map(|codec| {
+        let mut parts = codec.split('.');
+        let (name, profile) = (parts.next()?, parts.next().unwrap_or(""));
+        // `vp09.00.51.08`, `av01.0.08M.08`: the bits come last.
+        let bits = parts.nth(1).and_then(|bits| bits.parse().ok()).unwrap_or(8);
+        match name {
+            "avc1" | "avc3" => Some(("h264", 8)),
+            "hvc1" | "hev1" => Some(("hevc", if profile == "2" { 10 } else { 8 })),
+            "vp8" | "vp08" => Some(("vp8", 8)),
+            "vp9" | "vp09" => Some(("vp9", bits)),
+            "av01" => Some(("av1", bits)),
+            _ => None,
+        }
+    })
+}
+
 /// On `;`, but not inside quotes.
 fn split(mime: &str) -> impl Iterator<Item = &str> {
     let mut quoted = false;
@@ -136,6 +159,17 @@ fn audio(container: Container, codec: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_type_names_its_pictures() {
+        assert_eq!(pictures(r#"video/mp4; codecs="mp4a.40.2, avc1.4d401f""#), Some(("h264", 8)));
+        assert_eq!(pictures(r#"video/webm; codecs="vp9""#), Some(("vp9", 8)));
+        assert_eq!(pictures(r#"video/webm; codecs="vp09.02.51.10.01.09.16.09.00""#), Some(("vp9", 10)));
+        assert_eq!(pictures("video/mp4; codecs=av01.0.08M.08"), Some(("av1", 8)));
+        assert_eq!(pictures(r#"audio/webm; codecs="opus""#), None);
+        assert_eq!(pictures(r#"video/mp4; codecs="hvc1.2.4.L93.B0""#), Some(("hevc", 10)));
+        assert_eq!(pictures("video/mp4"), None);
+    }
 
     #[test]
     fn only_what_is_played_is_supported() {
