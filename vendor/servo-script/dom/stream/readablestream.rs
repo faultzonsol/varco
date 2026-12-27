@@ -45,7 +45,6 @@ use crate::dom::bindings::codegen::Bindings::UnderlyingSourceBinding::Underlying
 use crate::dom::bindings::conversions::{ConversionBehavior, ConversionResult, get_property, get_property_jsval};
 use crate::dom::bindings::error::{Error, ErrorToJsval, Fallible};
 use crate::dom::bindings::codegen::GenericBindings::WritableStreamDefaultWriterBinding::WritableStreamDefaultWriter_Binding::WritableStreamDefaultWriterMethods;
-use crate::dom::stream::iterablesource::IterableSource;
 use crate::dom::stream::writablestream::WritableStream;
 use crate::dom::bindings::codegen::UnionTypes::ReadableStreamDefaultReaderOrReadableStreamBYOBReader as ReadableStreamReader;
 use crate::dom::bindings::reflector::DomGlobal;
@@ -2123,23 +2122,6 @@ impl ReadableStream {
 }
 
 impl ReadableStreamMethods<crate::DomTypeHolder> for ReadableStream {
-    /// <https://streams.spec.whatwg.org/#rs-from>
-    /// local patch.
-    fn From(
-        cx: &mut JSContext,
-        global: &GlobalScope,
-        iterable: SafeHandleValue,
-    ) -> Fallible<DomRoot<Self>> {
-        let source = IterableSource::new(cx, iterable)?;
-        Ok(create_readable_stream(
-            cx,
-            global,
-            UnderlyingSourceType::Iterable(source),
-            None,
-            Some(0.),
-        ))
-    }
-
     /// <https://streams.spec.whatwg.org/#rs-constructor>
     fn Constructor(
         cx: &mut JSContext,

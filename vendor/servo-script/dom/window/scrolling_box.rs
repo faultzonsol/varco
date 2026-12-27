@@ -12,7 +12,6 @@ use script_bindings::codegen::GenericBindings::WindowBinding::ScrollBehavior;
 use script_bindings::inheritance::Castable;
 use script_bindings::root::DomRoot;
 use style::logical_geometry::WritingMode;
-use style::properties::ComputedValues;
 use style::values::computed::{Length, NonNegativeLengthPercentageOrAuto, Overflow};
 use style_traits::CSSPixel;
 use webrender_api::units::{LayoutSize, LayoutVector2D};
@@ -81,22 +80,6 @@ impl ScrollAxisState {
             requirement: ScrollRequirement::Always,
         }
     }
-}
-
-/// local patch: what the box of this style keeps free, of its size.
-pub(crate) fn scroll_padding(style: &ComputedValues, size: LayoutSize) -> SideOffsets2D<f32, ()> {
-    let resolve = |padding: NonNegativeLengthPercentageOrAuto, size: f32| match padding {
-        NonNegativeLengthPercentageOrAuto::Auto => 0.,
-        NonNegativeLengthPercentageOrAuto::LengthPercentage(padding) => {
-            padding.0.resolve(Length::new(size)).px()
-        },
-    };
-    SideOffsets2D::new(
-        resolve(style.slow_clone_scroll_padding_top(), size.height),
-        resolve(style.slow_clone_scroll_padding_right(), size.width),
-        resolve(style.slow_clone_scroll_padding_bottom(), size.height),
-        resolve(style.slow_clone_scroll_padding_left(), size.width),
-    )
 }
 
 impl ScrollingBox {
@@ -311,10 +294,21 @@ impl ScrollingBox {
                 .GetDocumentElement()
                 .and_then(|root| root.style_without_reflow()),
         };
-        match style {
-            Some(style) => scroll_padding(&style, size),
-            None => SideOffsets2D::zero(),
-        }
+        let Some(style) = style else {
+            return SideOffsets2D::zero();
+        };
+        let resolve = |padding: NonNegativeLengthPercentageOrAuto, size: f32| match padding {
+            NonNegativeLengthPercentageOrAuto::Auto => 0.,
+            NonNegativeLengthPercentageOrAuto::LengthPercentage(padding) => {
+                padding.0.resolve(Length::new(size)).px()
+            },
+        };
+        SideOffsets2D::new(
+            resolve(style.slow_clone_scroll_padding_top(), size.height),
+            resolve(style.slow_clone_scroll_padding_right(), size.width),
+            resolve(style.slow_clone_scroll_padding_bottom(), size.height),
+            resolve(style.slow_clone_scroll_padding_left(), size.width),
+        )
     }
 
     /// Step 10 from <https://drafts.csswg.org/cssom-view/#determine-the-scroll-into-view-position>.

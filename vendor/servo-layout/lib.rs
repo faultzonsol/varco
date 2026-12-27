@@ -18,7 +18,6 @@ mod dom;
 mod dom_traversal;
 mod flexbox;
 pub mod flow;
-mod foreign_object;
 mod formatting_contexts;
 mod fragment_tree;
 pub mod geom;

@@ -130,9 +130,6 @@ pub(crate) struct AnimationManager {
     /// local patch: the drawings with parts that move, by `<animate>` and the like.
     drawings: DomRefCell<Vec<Dom<SVGSVGElement>>>,
 
-    /// local patch: whether a smooth scroll is on its way.
-    has_moving_scrolls: Cell<bool>,
-
     /// local patch: the timer for the next event of what sleeps.
     #[no_trace]
     wake_timer_id: Cell<Option<TimerId>>,
@@ -156,7 +153,6 @@ impl AnimationManager {
             asleep: Default::default(),
             unseen_images: Default::default(),
             drawings: Default::default(),
-            has_moving_scrolls: Default::default(),
             wake_timer_id: Default::default(),
         }
     }
@@ -238,7 +234,7 @@ impl AnimationManager {
     /// local patch: whether something moves that is not asleep.
     fn needs_ticks(&self, sets: &style::FxHashMap<AnimationSetKey, ElementAnimationSet>) -> bool {
         let asleep = self.asleep.borrow();
-        self.has_moving_scrolls.get() || sets.iter()
+        sets.iter()
             .any(|(key, set)| set.needs_animation_ticks() && !asleep.contains_key(&key.node)) ||
             self.script_animations.borrow().iter().any(|animation| {
                 animation.is_playing() &&
@@ -249,13 +245,6 @@ impl AnimationManager {
                 let soon = self.timeline_value_at_last_dirty.get() + 0.05;
                 drawing.next_move().is_some_and(|next| next <= soon)
             })
-    }
-
-    /// local patch: a smooth scroll began, or is over.
-    pub(crate) fn scrolls_changed(&self, window: &Window) {
-        self.has_moving_scrolls.set(window.scrolling().is_moving());
-        let needs_ticks = self.needs_ticks(&self.sets.sets.read());
-        self.update_running_animations_presence(window, needs_ticks);
     }
 
     fn is_asleep(&self, node: OpaqueNode) -> bool {

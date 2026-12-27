@@ -927,8 +927,8 @@ pub enum ScrollSnapStrictness {
 #[repr(C)]
 #[typed(todo_derive_fields)]
 pub struct ScrollSnapType {
-    pub axis: ScrollSnapAxis,
-    pub strictness: ScrollSnapStrictness,
+    axis: ScrollSnapAxis,
+    strictness: ScrollSnapStrictness,
 }
 
 impl ScrollSnapType {
@@ -1021,8 +1021,8 @@ pub enum ScrollSnapAlignKeyword {
 #[repr(C)]
 #[typed(todo_derive_fields)]
 pub struct ScrollSnapAlign {
-    pub block: ScrollSnapAlignKeyword,
-    pub inline: ScrollSnapAlignKeyword,
+    block: ScrollSnapAlignKeyword,
+    inline: ScrollSnapAlignKeyword,
 }
 
 impl ScrollSnapAlign {

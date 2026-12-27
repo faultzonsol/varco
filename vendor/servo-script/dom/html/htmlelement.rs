@@ -240,12 +240,9 @@ impl HTMLElement {
     /// <https://html.spec.whatwg.org/multipage/#editing-host>
     pub(crate) fn is_editing_host(&self) -> bool {
         // > An editing host is either an HTML element with its contenteditable attribute in the true state or plaintext-only state,
-        matches!(&*self.ContentEditable().str(), "true" | "plaintext-only") ||
+        matches!(&*self.ContentEditable().str(), "true" | "plaintext-only")
         // > or a child HTML element of a Document whose design mode enabled is true.
-            self.upcast::<Node>()
-                .GetParentNode()
-                .and_then(DomRoot::downcast::<Document>)
-                .is_some_and(|document| document.is_design_mode_enabled())
+        // TODO
     }
 
     pub(crate) fn previously_focused_element(&self, no_gc: &NoGC) -> Option<DomRoot<Element>> {

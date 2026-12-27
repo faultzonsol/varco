@@ -919,8 +919,7 @@ impl<'dom> NodeExt<'dom> for ServoLayoutNode<'dom> {
             ),
             LayoutBox::TaffyItemBox(..) => true,
             LayoutBox::Text(..) => unreachable!("An element should never be a text node"),
-            // local patch: a `<foreignObject>`, which the `<svg>` makes again.
-            LayoutBox::Widget(..) => false,
+            LayoutBox::Widget(..) => unreachable!("Widgets are always pseudo-elements."),
         }
     }
 
@@ -1112,8 +1111,7 @@ impl<'dom> NodeExt<'dom> for ServoLayoutNode<'dom> {
             },
             LayoutBox::TaffyItemBox(..) => false,
             LayoutBox::Text(..) => unreachable!("An element should never be a text node"),
-            // local patch: a `<foreignObject>`, which the `<svg>` makes again.
-            LayoutBox::Widget(..) => false,
+            LayoutBox::Widget(..) => unreachable!("Widgets are always pseudo-elements."),
         }
     }
 

@@ -39,7 +39,6 @@ use crate::painter::Painter;
 use crate::pinch_zoom::PinchZoom;
 use crate::pipeline_details::PipelineDetails;
 use crate::refresh_driver::BaseRefreshDriver;
-use crate::scrollbars::Scrollbars;
 use crate::touch::{
     PanPolicyInput, PendingTouchInputEvent, TouchHandler, TouchIdMoveTracking, TouchMoveAllowed,
     TouchSequenceState,
@@ -128,9 +127,6 @@ pub(crate) struct WebViewRenderer {
     /// The [`PropertyBindingKey`] that this [`WebViewRenderer`] uses for pinch zoom.
     pinch_zoom_property_binding_key: PropertyBindingKey<LayoutTransform>,
 
-    /// local patch.
-    pub(crate) scrollbars: Scrollbars,
-
     //
     // Data that is shared with the parent renderer.
     //
@@ -150,7 +146,6 @@ impl WebViewRenderer {
         refresh_driver: Rc<BaseRefreshDriver>,
         webrender_document: DocumentId,
         pinch_zoom_property_binding_key: PropertyBindingKey<LayoutTransform>,
-        scrollbar_keys: [PropertyBindingKey<LayoutTransform>; 2],
     ) -> Self {
         let hidpi_scale_factor = viewport_details.hidpi_scale_factor;
         let size = viewport_details.size * viewport_details.hidpi_scale_factor;
@@ -176,7 +171,6 @@ impl WebViewRenderer {
             refresh_driver,
             webrender_document,
             pinch_zoom_property_binding_key,
-            scrollbars: Scrollbars::new(scrollbar_keys),
         }
     }
 
@@ -449,14 +443,6 @@ impl WebViewRenderer {
             None => None,
         };
 
-        // local patch: the bars of what the pointer is on.
-        if let InputEvent::MouseMove(moved) = &event.event &&
-            !moved.is_compatibility_event_for_touch &&
-            let Some(hit) = &hit_test_result
-        {
-            self.pointer_came_upon(hit);
-        }
-
         // For touch-down, capture the hit node's `touch-action` and scrollable
         // axes from the scroll tree so the pan axis-lock policy can be decided
         // at pan-start.
@@ -499,10 +485,6 @@ impl WebViewRenderer {
     ) -> bool {
         if let InputEvent::Touch(touch_event) = event_and_id.event {
             return self.on_touch_event(render_api, repaint_reason, touch_event, event_and_id.id);
-        }
-
-        if self.pointer_on_scrollbars(&event_and_id.event) {
-            return false;
         }
 
         if let InputEvent::Wheel(wheel_event) = event_and_id.event {
@@ -902,10 +884,6 @@ impl WebViewRenderer {
                 scroll_result.hit_test_result.pipeline_id,
                 scroll_result.external_scroll_id,
             );
-            self.show_scrollbars(
-                scroll_result.hit_test_result.pipeline_id,
-                scroll_result.external_scroll_id,
-            );
         } else {
             self.touch_handler.stop_fling_if_needed();
         }
@@ -1034,7 +1012,6 @@ impl WebViewRenderer {
         };
 
         self.send_scroll_positions_to_layout_for_pipeline(root_pipeline_id, external_scroll_id);
-        self.show_scrollbars(root_pipeline_id, external_scroll_id);
 
         if pinch_zoom_result == PinchZoomResult::DidPinchZoom {
             self.send_pinch_zoom_infos_to_script();

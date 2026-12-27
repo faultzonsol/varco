@@ -775,8 +775,3 @@ svg:not(:root) {
 svg :not(svg):not(foreignObject *) {
   transform-origin: 0 0;
 }
-
-/* local patch: <https://svgwg.org/svg2-draft/styling.html#UAStyleSheet> */
-foreignObject {
-  overflow: hidden;
-}

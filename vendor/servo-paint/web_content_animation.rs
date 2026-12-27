@@ -55,13 +55,6 @@ impl WebContentAnimator {
         }
     }
 
-    /// local patch: has the event loop look again after this long.
-    pub(crate) fn wake_after(&self, duration: Duration) {
-        let event_loop_waker = self.event_loop_waker.clone();
-        self.timer_refresh_driver
-            .queue_timer(duration, Box::new(move || event_loop_waker.wake()));
-    }
-
     pub(crate) fn schedule_timer_if_necessary(&self) {
         if self.timer_scheduled.get() {
             return;

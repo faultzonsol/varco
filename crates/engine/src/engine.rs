@@ -557,11 +557,7 @@ impl Engine {
         stylo_static_prefs::set_pref!("layout.css.zoom.enabled", true);
         // `text-box-trim` (servo-layout flow/mod.rs).
         stylo_static_prefs::set_pref!("layout.css.text-box.enabled", true);
-        // The bars of what scrolls (servo-paint scrollbars.rs).
-        stylo_static_prefs::set_pref!("layout.css.scrollbar-styling.enabled", true);
-        // How a scroll goes (servo-script dom/window/scrolling.rs), and where it stops
-        // (servo-paint-api display_list.rs).
-        stylo_static_prefs::set_pref!("layout.css.scroll-behavior.enabled", true);
+        // Where a scroll stops (servo-paint-api display_list.rs).
         stylo_static_prefs::set_pref!("layout.css.overscroll-behavior.enabled", true);
         // `contain`: a box cut off from what is around it, by itself or as a
         // query container (servo-layout style_ext.rs).
