@@ -764,14 +764,16 @@ impl Engine {
     /// The same, held for some milliseconds where it is pressed.
     fn hold(&self, tab: TabId, from: (f32, f32), to: (f32, f32), milliseconds: u64) {
         self.drawn(tab);
-        for (action, (x, y)) in [
-            (MouseAction::Move, from),
-            (MouseAction::Down, from),
-            (MouseAction::Move, to),
-            (MouseAction::Up, to),
+        // A short press is sent in one go: a busy machine wakes from 30 ms after 180, and two such
+        // sleeps are a button that is really held, as the arrows of a number field then hear it.
+        let short = milliseconds <= 30;
+        for (action, (x, y), wait) in [
+            (MouseAction::Move, from, 30),
+            (MouseAction::Down, from, if short { 0 } else { milliseconds }),
+            (MouseAction::Move, to, if short && from == to { 0 } else { 30 }),
+            (MouseAction::Up, to, 30),
         ] {
             self.browser.send(Command::Mouse { tab, action, button: MouseButton::Left, x, y, at: None });
-            let wait = if action == MouseAction::Down { milliseconds } else { 30 };
             std::thread::sleep(Duration::from_millis(wait));
         }
     }
