@@ -97,7 +97,7 @@ when you close them, but a crash can leave them there.
 ## If you run a website
 
 - **How to recognize it.** Look for `Varco/` in the user agent. Every request says `Mozilla/5.0 (X11; Linux x86_64;
-  rv:153.0) Servo/0.9.0 Firefox/153.0 Varco/0.4.0`, with the system in the parentheses: Servo's own name whole, then
+  rv:153.0) Servo/0.9.0 Firefox/153.0 Varco/0.4.1`, with the system in the parentheses: Servo's own name whole, then
   ours. The word Firefox is there because some sites give an old page to a name they do not know, and Servo puts it
   there too. Nothing else it sends is made to look like another browser's, and nothing in it answers or gets around a
   check meant to tell people from programs.

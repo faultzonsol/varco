@@ -5928,7 +5928,7 @@ dependencies = [
 
 [[package]]
 name = "media-source"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde",
  "serde_bytes",
@@ -12853,14 +12853,14 @@ dependencies = [
 
 [[package]]
 name = "varco-api"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "varco-closed"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "ipc-channel",
  "libc",
@@ -12870,7 +12870,7 @@ dependencies = [
 
 [[package]]
 name = "varco-engine"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "cpal",
  "dpi",
@@ -12907,7 +12907,7 @@ dependencies = [
 
 [[package]]
 name = "varco-example"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "gpui-kit",
  "varco-engine",
@@ -12916,7 +12916,7 @@ dependencies = [
 
 [[package]]
 name = "varco-gpu"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "glow",
  "libc",
@@ -12928,7 +12928,7 @@ dependencies = [
 
 [[package]]
 name = "varco-view"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chrono",
  "futures",
@@ -12940,7 +12940,7 @@ dependencies = [
 
 [[package]]
 name = "varco-window"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-channel",
  "chrono",
