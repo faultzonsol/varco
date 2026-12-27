@@ -39,7 +39,8 @@ main accounts.
   sounds, and all of it where `varco-video` cannot: that process has no sandbox. Ours is built with only the formats
   the web uses and without network access.
 - There is no list of dangerous sites (no "Safe Browsing"), and downloads are not scanned.
-- There are no automatic updates: watch this repository's releases.
+- There are no automatic updates. Varco can tell you when there is a new version, if you say yes when it asks; or watch
+  this repository's releases.
 - The packages are not signed. Each release has a `SHA256SUMS` file to check them against.
 
 What it does: certificates are checked against the authorities your system trusts, HSTS is respected, including the
