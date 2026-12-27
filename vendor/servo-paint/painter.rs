@@ -6,6 +6,7 @@ use std::cell::{Cell, LazyCell};
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use crossbeam_channel::Sender;
 use dpi::PhysicalSize;
@@ -62,6 +63,7 @@ use crate::paint::{RepaintReason, WebRenderDebugOption};
 use crate::refresh_driver::{AnimationRefreshDriverObserver, BaseRefreshDriver};
 use crate::render_notifier::RenderNotifier;
 use crate::screenshot::ScreenshotTaker;
+use crate::scrollbars::Change;
 use crate::web_content_animation::WebContentAnimator;
 #[cfg(feature = "webgl")]
 use crate::webrender_external_images::WebGLExternalImages;
@@ -137,6 +139,9 @@ pub(crate) struct Painter {
     /// A [`WebContentAnimator`] used to manage web content-derived animations. Currently this only
     /// manages blinking caret animations.
     web_content_animator: WebContentAnimator,
+
+    /// local patch: when [`Self::wake_for_scrollbars`] comes back.
+    scrollbars_wake: Cell<Option<Instant>>,
 
     /// A counter used to generate new property binding keys for [`WebView`]s.
     property_binding_key_counter: Cell<u64>,
@@ -316,6 +321,7 @@ impl Painter {
             last_mouse_move_position: None,
             frame_delayer: Default::default(),
             animation_image_cache: FxHashMap::default(),
+            scrollbars_wake: Default::default(),
             web_content_animator: WebContentAnimator::new(
                 paint.event_loop_waker.clone_box(),
                 (*timer_refresh_driver).clone(),
@@ -327,6 +333,23 @@ impl Painter {
         painter
     }
 
+    /// local patch: comes back when the bars are to go.
+    fn wake_for_scrollbars(&self, now: Instant) {
+        if self.scrollbars_wake.get().is_some_and(|wake| wake > now) {
+            return;
+        }
+        let next = self
+            .webview_renderers
+            .values()
+            .filter_map(|renderer| renderer.scrollbars.go_at())
+            .min();
+        self.scrollbars_wake.set(next);
+        if let Some(next) = next {
+            self.web_content_animator
+                .wake_after(next.saturating_duration_since(now));
+        }
+    }
+
     fn generate_property_binding_key<T>(&self) -> PropertyBindingKey<T> {
         let value = self.property_binding_key_counter.get();
         self.property_binding_key_counter
@@ -336,7 +359,7 @@ impl Painter {
 
     pub(crate) fn perform_updates(&mut self) {
         let mut need_zoom = false;
-        let scroll_offset_updates: Vec<_> = self
+        let mut scroll_offset_updates: Vec<_> = self
             .webview_renderers
             .values_mut()
             .filter_map(|webview_renderer| {
@@ -349,10 +372,27 @@ impl Painter {
 
         let dynamic_properties_updated =
             self.web_content_animator.update(&self.webview_renderers) || need_zoom;
+
+        // local patch: the bars of what scrolls.
+        let now = Instant::now();
+        let mut scrollbars = Change::Nothing;
+        for webview_renderer in self.webview_renderers.values_mut() {
+            scroll_offset_updates.extend(webview_renderer.scrollbars.take_scrolled());
+            match webview_renderer.update_scrollbars(now) {
+                Change::Nothing => {},
+                Change::Places if scrollbars == Change::Bars => {},
+                change => scrollbars = change,
+            }
+        }
+
         self.maybe_send_scroll_and_dynamic_property_updates_transaction(
-            dynamic_properties_updated,
+            dynamic_properties_updated || scrollbars == Change::Places,
             scroll_offset_updates,
         );
+        if scrollbars == Change::Bars {
+            self.send_root_pipeline_display_list();
+        }
+        self.wake_for_scrollbars(now);
     }
 
     #[track_caller]
@@ -735,6 +775,9 @@ impl Painter {
         let mut transforms = transforms;
         let mut floats = Vec::new();
         for renderer in self.webview_renderers.values() {
+            if !renderer.hidden() {
+                transforms.extend(renderer.scrollbars.places());
+            }
             for (pipeline_id, details) in renderer.pipelines.iter() {
                 details
                     .animations
@@ -818,6 +861,10 @@ impl Painter {
                 pipeline_id.into(),
                 true,
             );
+            // local patch.
+            webview_renderer
+                .scrollbars
+                .draw(&mut builder, webview_reference_frame, clip_chain_id);
         }
 
         let built_display_list = builder.end();
@@ -1433,6 +1480,8 @@ impl Painter {
         viewport_details: ViewportDetails,
     ) {
         let property_binding_key = self.generate_property_binding_key();
+        let scrollbar_keys =
+            [self.generate_property_binding_key(), self.generate_property_binding_key()];
         self.webview_renderers
             .entry(webview.id())
             .or_insert(WebViewRenderer::new(
@@ -1442,6 +1491,7 @@ impl Painter {
                 self.refresh_driver.clone(),
                 self.webrender_document,
                 property_binding_key,
+                scrollbar_keys,
             ));
     }
 

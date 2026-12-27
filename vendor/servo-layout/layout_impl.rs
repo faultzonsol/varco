@@ -2106,6 +2106,7 @@ impl LayoutThread {
                 x: ScrollType::InputEvents | ScrollType::Script,
                 y: ScrollType::InputEvents | ScrollType::Script,
             },
+            Default::default(),
             !self.have_ever_generated_display_list.get(),
         );
         let mut builder = webrender_api::DisplayListBuilder::new(paint_info.pipeline_id);

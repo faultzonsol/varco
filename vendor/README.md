@@ -151,6 +151,7 @@ What each one changes:
 
 - Its half of the changes above.
 - `overscroll-behavior` (display_list.rs, and stacking_context.rs in servo-layout): a scroll that finds a box at its end stays there when the page asks for it.
+- The bars of what scrolls (scrollbars.rs), which Servo does not have: over the page, for a moment when a box is scrolled or the pointer comes upon it, with thumbs to drag, and `scrollbar-width` and `scrollbar-color`. Not with a pinch zoom, and `::-webkit-scrollbar` does nothing.
 
 ## servo-canvas 0.9.0
 
