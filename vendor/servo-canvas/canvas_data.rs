@@ -147,7 +147,7 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
             );
         };
 
-        if shadow_options.need_to_draw_shadow() {
+        if shadow_options.need_a_picture() {
             self.draw_with_shadow(
                 &dest_rect,
                 shadow_options,
@@ -170,7 +170,7 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
         transform: Transform2D<f64>,
     ) {
         let reach = text_reach(&text_runs);
-        if shadow_options.need_to_draw_shadow() {
+        if shadow_options.need_a_picture() {
             self.draw_with_shadow(
                 &text_bounds.inflate(reach, reach),
                 shadow_options,
@@ -212,7 +212,7 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
         transform: Transform2D<f64>,
     ) {
         let reach = text_reach(&text_runs) + line_options.width;
-        if shadow_options.need_to_draw_shadow() {
+        if shadow_options.need_a_picture() {
             self.draw_with_shadow(
                 &text_bounds.inflate(reach, reach),
                 shadow_options,
@@ -260,7 +260,7 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
             return; // Paint nothing if gradient size is zero.
         }
 
-        if shadow_options.need_to_draw_shadow() {
+        if shadow_options.need_a_picture() {
             self.draw_with_shadow(
                 &rect.cast(),
                 shadow_options,
@@ -302,7 +302,7 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
             return; // Paint nothing if gradient size is zero.
         }
 
-        if shadow_options.need_to_draw_shadow() {
+        if shadow_options.need_a_picture() {
             self.draw_with_shadow(
                 &rect.cast().inflate(line_options.width, line_options.width),
                 shadow_options,
@@ -350,7 +350,7 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
             return; // Paint nothing if gradient size is zero.
         }
 
-        if shadow_options.need_to_draw_shadow() {
+        if shadow_options.need_a_picture() {
             self.draw_with_shadow(
                 &path.bounding_box(),
                 shadow_options,
@@ -391,7 +391,7 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
 
         // The tip of a sharp corner is this far.
         let reach = line_options.width * line_options.miter_limit.max(1.);
-        if shadow_options.need_to_draw_shadow() {
+        if shadow_options.need_a_picture() {
             self.draw_with_shadow(
                 &path.bounding_box().inflate(reach, reach),
                 shadow_options,
@@ -490,11 +490,14 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
         F: FnOnce(&mut DrawTarget, CompositionOptions, Transform2D<f64>),
     {
         // Only what can be seen, or whose shadow can.
+        let filter_reach: f64 = shadow_options.filters.iter().map(|filter| filter.reach()).sum();
         let reach = shadow_options.blur * 1.5 +
             shadow_options.offset_x.abs().max(shadow_options.offset_y.abs()) +
+            filter_reach +
             1.;
         let Some(area) = transform
             .outer_transformed_rect(bounds)
+            .inflate(filter_reach, filter_reach)
             .intersection(&Rect::from_size(self.draw_target.get_size().cast()).inflate(reach, reach))
             .map(|area| area.round_out())
             .filter(|area| !area.is_empty())

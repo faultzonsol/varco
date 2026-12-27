@@ -102,6 +102,7 @@ use crate::dom::animationtimeline::AnimationTimeline;
 use crate::dom::attr::Attr;
 use crate::dom::beforeunloadevent::BeforeUnloadEvent;
 use crate::dom::bindings::callback::{ExceptionHandling, TracedCallback};
+use crate::dom::html::htmlvideoelement::HTMLVideoElement;
 use crate::dom::bindings::codegen::Bindings::AnimationFrameProviderBinding::FrameRequestCallback;
 use crate::dom::bindings::codegen::Bindings::BeforeUnloadEventBinding::BeforeUnloadEvent_Binding::BeforeUnloadEventMethods;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::{
@@ -8026,6 +8027,8 @@ pub(crate) enum AnimationFrameCallback {
     FrameRequestCallback {
         callback: TracedCallback<FrameRequestCallback>,
     },
+    /// local patch: a video has a new picture, that a page wants to hear of.
+    VideoFrame { video: Dom<HTMLVideoElement> },
 }
 
 impl js::gc::Rootable for AnimationFrameCallback {}
@@ -8043,6 +8046,9 @@ impl AnimationFrameCallback {
                 // TODO(jdm): The spec says that any exceptions should be suppressed:
                 // https://github.com/servo/servo/issues/6928
                 let _ = callback.Call__(cx, Finite::wrap(now), ExceptionHandling::Report);
+            },
+            AnimationFrameCallback::VideoFrame { ref video } => {
+                video.as_rooted().run_the_video_frame_callbacks(cx, now)
             },
         }
     }

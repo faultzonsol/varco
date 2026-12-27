@@ -15,10 +15,11 @@ use pixels::{Snapshot, SnapshotAlphaMode, SnapshotPixelFormat};
 use profile_traits::mem::ReportKind;
 use servo_base::generic_channel::GenericSharedMemory;
 use servo_canvas_traits::canvas::{
-    CompositionOptions, CompositionOrBlending, CompositionStyle, FillOrStrokeStyle, FillRule,
-    LineOptions, Path, ShadowOptions, TextRun,
+    CanvasFilter, CompositionOptions, CompositionOrBlending, CompositionStyle, FillOrStrokeStyle,
+    FillRule, LineOptions, Path, ShadowOptions, TextRun,
 };
 use servo_config::pref;
+use style::color::AbsoluteColor;
 use vello_cpu::{RenderSettings, kurbo, peniko};
 use webrender_api::{ImageDescriptor, ImageDescriptorFlags};
 
@@ -160,11 +161,12 @@ impl VelloCPUDrawTarget {
 /// local patch: the shadow of a picture, larger than it by the margin
 /// returned on each side.
 /// <https://html.spec.whatwg.org/multipage/#when-shadows-are-drawn>
-fn shadow_of(picture: &vello_cpu::Pixmap, options: &ShadowOptions) -> (vello_cpu::Pixmap, f64) {
-    // Three passes of a box this wide come close to a gaussian blur of half `shadowBlur`.
-    let sigma = options.blur / 2.;
-    let radius = ((sigma * 1.88 - 1.) / 2.).round().clamp(0., 10_000.) as usize;
-    let margin = 3 * radius;
+fn shadow_of(
+    picture: &vello_cpu::Pixmap,
+    color: AbsoluteColor,
+    radii: [usize; 3],
+) -> (vello_cpu::Pixmap, f64) {
+    let margin: usize = radii.iter().sum();
     let (width, height) = (picture.width() as usize, picture.height() as usize);
     let (new_width, new_height) = (
         (width + 2 * margin).min(u16::MAX as usize),
@@ -182,12 +184,12 @@ fn shadow_of(picture: &vello_cpu::Pixmap, options: &ShadowOptions) -> (vello_cpu
             *alpha = u16::from(pixel[3]) * 255;
         }
     }
-    if radius > 0 {
-        blur_rows(&mut alphas, new_width, radius);
-        blur_columns(&mut alphas, new_width, radius);
+    if margin > 0 {
+        blur_rows(&mut alphas, new_width, radii);
+        blur_columns(&mut alphas, new_width, radii);
     }
 
-    let color: peniko::Color = options.color.convert();
+    let color: peniko::Color = color.convert();
     let [red, green, blue, opacity] = color.components;
     let shades: [[u8; 4]; 256] = std::array::from_fn(|alpha| {
         let alpha = alpha as f32 * opacity;
@@ -204,15 +206,108 @@ fn shadow_of(picture: &vello_cpu::Pixmap, options: &ShadowOptions) -> (vello_cpu
     (shadow, margin as f64)
 }
 
+/// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-filter>
+fn apply(filter: &CanvasFilter, picture: &mut vello_cpu::Pixmap) {
+    let width = usize::from(picture.width());
+    if width == 0 {
+        return;
+    }
+    match filter {
+        CanvasFilter::Blur(blur) => {
+            let radii = box_radii(*blur);
+            if radii == [0; 3] {
+                return;
+            }
+            let pixels = picture.data_as_u8_slice_mut();
+            for channel in 0..4 {
+                let mut levels: Vec<u16> = pixels
+                    .chunks_exact(4)
+                    .map(|pixel| u16::from(pixel[channel]) * 255)
+                    .collect();
+                blur_rows(&mut levels, width, radii);
+                blur_columns(&mut levels, width, radii);
+                for (pixel, level) in pixels.chunks_exact_mut(4).zip(levels) {
+                    pixel[channel] = ((level + 127) / 255) as u8;
+                }
+            }
+        },
+        CanvasFilter::Colors(rows) => {
+            for pixel in picture.data_as_u8_slice_mut().chunks_exact_mut(4) {
+                let alpha = f32::from(pixel[3]) / 255.;
+                // The colors as they are without the alpha.
+                let of = |channel: usize| match alpha {
+                    0. => 0.,
+                    alpha => (f32::from(pixel[channel]) / 255. / alpha).min(1.),
+                };
+                let from = [of(0), of(1), of(2), alpha, 1.];
+                let mut to = [0.; 4];
+                for (to, row) in to.iter_mut().zip(rows) {
+                    let sum: f32 = row.iter().zip(from).map(|(share, from)| share * from).sum();
+                    *to = sum.clamp(0., 1.);
+                }
+                let alpha = to[3];
+                for channel in 0..3 {
+                    pixel[channel] = (to[channel] * alpha * 255.).round() as u8;
+                }
+                pixel[3] = (alpha * 255.).round() as u8;
+            }
+        },
+        CanvasFilter::DropShadow {
+            offset_x,
+            offset_y,
+            blur,
+            color,
+        } => {
+            let (shadow, margin) = shadow_of(picture, *color, box_radii(*blur));
+            let shadow_width = shadow.width() as i64;
+            let shades = shadow.data_as_u8_slice();
+            let (left, top) = (
+                (margin - offset_x).round() as i64,
+                (margin - offset_y).round() as i64,
+            );
+            for (index, pixel) in picture
+                .data_as_u8_slice_mut()
+                .chunks_exact_mut(4)
+                .enumerate()
+            {
+                let x = (index % width) as i64 + left;
+                let y = (index / width) as i64 + top;
+                if x < 0 || y < 0 || x >= shadow_width {
+                    continue;
+                }
+                let at = (y * shadow_width + x) as usize * 4;
+                let Some(shade) = shades.get(at..at + 4) else {
+                    continue;
+                };
+                let seen = 255 - u32::from(pixel[3]);
+                for (channel, shade) in pixel.iter_mut().zip(shade) {
+                    *channel += ((u32::from(*shade) * seen + 127) / 255) as u8;
+                }
+            }
+        },
+    }
+}
+
+/// local patch: how far three boxes reach to each side that, one after the other, come close to a
+/// gaussian of this deviation: two sizes that follow each other, as many of each as fit best.
+fn box_radii(sigma: f64) -> [usize; 3] {
+    let variance = 12. * (sigma * sigma).min(1e8);
+    let small = (((variance / 3. + 1.).sqrt() - 1.) / 2.).floor();
+    let width = 2. * small + 1.;
+    let of_small = (3. * (width * width + 4. * width + 3.) - variance) / (4. * width + 4.);
+    let of_small = of_small.round() as usize;
+    std::array::from_fn(|pass| small as usize + usize::from(pass >= of_small))
+}
+
 /// local patch: three passes of a box on each row.
-fn blur_rows(alphas: &mut [u16], width: usize, radius: usize) {
-    let share = 1. / (2 * radius + 1) as f32;
+fn blur_rows(alphas: &mut [u16], width: usize, radii: [usize; 3]) {
     let mut line = vec![0u16; width];
     for row in alphas.chunks_exact_mut(width) {
         if row.iter().all(|alpha| *alpha == 0) {
             continue;
         }
-        for _ in 0..3 {
+        for radius in radii {
+            let share = 1. / (2 * radius + 1) as f32;
             line.copy_from_slice(row);
             let mut sum: i32 = line.iter().take(radius).map(|alpha| i32::from(*alpha)).sum();
             for (index, alpha) in row.iter_mut().enumerate() {
@@ -228,12 +323,12 @@ fn blur_rows(alphas: &mut [u16], width: usize, radius: usize) {
 
 /// local patch: three passes of a box on each column, all the columns together:
 /// one at a time, each step would be a line of memory further.
-fn blur_columns(alphas: &mut [u16], width: usize, radius: usize) {
-    let share = 1. / (2 * radius + 1) as f32;
+fn blur_columns(alphas: &mut [u16], width: usize, radii: [usize; 3]) {
     let height = alphas.len() / width;
     let mut source = vec![0u16; alphas.len()];
     let mut sums = vec![0i32; width];
-    for _ in 0..3 {
+    for radius in radii {
+        let share = 1. / (2 * radius + 1) as f32;
         source.copy_from_slice(alphas);
         let line = |y: usize| source.get(y * width..(y + 1) * width);
         sums.fill(0);
@@ -404,12 +499,30 @@ impl GenericDrawTarget for VelloCPUDrawTarget {
         composition_options: CompositionOptions,
     ) {
         // local patch: upstream had no shadows here.
-        let (shadow, margin) = shadow_of(&surface, &shadow_options);
-        let shadow_dest = Point2D::new(
-            dest.x + shadow_options.offset_x - margin,
-            dest.y + shadow_options.offset_y - margin,
-        );
-        for (picture, dest) in [(Arc::new(shadow), shadow_dest), (surface, *dest)] {
+        let surface = if shadow_options.filters.is_empty() {
+            surface
+        } else {
+            let mut picture = Arc::unwrap_or_clone(surface);
+            for filter in &shadow_options.filters {
+                apply(filter, &mut picture);
+            }
+            Arc::new(picture)
+        };
+        let shadow = shadow_options.need_to_draw_shadow().then(|| {
+            let (shadow, margin) = {
+                // Three passes of a box this wide come close to a gaussian blur of half
+                // `shadowBlur`.
+                let sigma = shadow_options.blur / 2.;
+                let radius = ((sigma * 1.88 - 1.) / 2.).round().clamp(0., 10_000.) as usize;
+                shadow_of(&surface, shadow_options.color, [radius; 3])
+            };
+            let dest = Point2D::new(
+                dest.x + shadow_options.offset_x - margin,
+                dest.y + shadow_options.offset_y - margin,
+            );
+            (Arc::new(shadow), dest)
+        });
+        for (picture, dest) in shadow.into_iter().chain([(surface, *dest)]) {
             let size = Size2D::new(picture.width().into(), picture.height().into());
             self.draw_surface(
                 picture,

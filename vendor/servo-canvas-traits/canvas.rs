@@ -617,9 +617,45 @@ pub struct ShadowOptions {
     pub offset_y: f64,
     pub blur: f64,
     pub color: AbsoluteColor,
+    /// local patch: what `filter` does to a picture before its shadow is made of it.
+    pub filters: Vec<CanvasFilter>,
+}
+
+/// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-filter>
+#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
+pub enum CanvasFilter {
+    /// By how many pixels, as the deviation of a gaussian.
+    Blur(f64),
+    /// Red, green, blue and alpha, each from all four and a constant.
+    Colors(#[ignore_malloc_size_of = "Four rows"] Vec<[f32; 5]>),
+    /// Blurred as by [`Self::Blur`].
+    DropShadow {
+        offset_x: f64,
+        offset_y: f64,
+        blur: f64,
+        color: AbsoluteColor,
+    },
+}
+
+impl CanvasFilter {
+    /// How far from where something is it can put any of it.
+    pub fn reach(&self) -> f64 {
+        match self {
+            Self::Blur(blur) => blur * 3. + 1.,
+            Self::Colors(_) => 0.,
+            Self::DropShadow { offset_x, offset_y, blur, .. } => {
+                offset_x.abs().max(offset_y.abs()) + blur * 3. + 1.
+            },
+        }
+    }
 }
 
 impl ShadowOptions {
+    /// local patch: whether what is drawn is a picture of its own first.
+    pub fn need_a_picture(&self) -> bool {
+        self.need_to_draw_shadow() || !self.filters.is_empty()
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#when-shadows-are-drawn>
     pub fn need_to_draw_shadow(&self) -> bool {
         // Shadows are only drawn if the opacity component of the alpha component of the shadow color is nonzero

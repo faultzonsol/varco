@@ -2894,6 +2894,7 @@ impl HTMLMediaElement {
 
         let current_frame = self.video_renderer.lock().unwrap().current_frame();
         if let Some(frame) = current_frame {
+            video_element.frame_presented();
             let image = self.get_current_frame_to_present().map(|frame| frame.image_key);
             let is_shown = self.shown_image.replace(image) == image;
             if video_element.set_natural_dimensions(

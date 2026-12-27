@@ -28,7 +28,7 @@ use servo_arc::Arc as ServoArc;
 use servo_base::generic_channel::GenericBufferedSender;
 use servo_base::{Epoch, generic_channel};
 use servo_canvas_traits::canvas::{
-    CanvasCommand, CanvasFont, CanvasId, CanvasMsg, CompositionOptions, CompositionOrBlending,
+    CanvasCommand, CanvasFilter, CanvasFont, CanvasId, CanvasMsg, CompositionOptions, CompositionOrBlending,
     FillOrStrokeStyle, FillRule, GlyphAndPosition, LineCapStyle, LineJoinStyle, LineOptions,
     ConicGradientStyle, LinearGradientStyle, Path, RadialGradientStyle, RangeError, RepetitionStyle, RoundRectRadius,
     ShadowOptions, TextRun,
@@ -43,6 +43,7 @@ use style::properties::longhands::font_variant_caps::computed_value::T as FontVa
 use style::properties::shorthands::font;
 use style::properties::style_structs::Font;
 use style::stylesheets::CssRuleType;
+use style::values::computed::Filter as ComputedFilter;
 use style::values::computed::color::Color as ComputedColor;
 use style::values::computed::font::{FontStyle, FontWeight, GenericFontFamily};
 use style::values::computed::{
@@ -50,6 +51,7 @@ use style::values::computed::{
     FontVariantNumeric, NonNegativeLength, font as computed_font,
 };
 use style::values::specified::color::Color;
+use style::values::specified::effects::SpecifiedFilter;
 use style::values::specified::font::{self as specified_font, FontWidthKeyword, KeywordInfo};
 use style::values::specified::length::NoCalcLength;
 use style::values::specified::{LengthPercentage, LengthUnit};
@@ -63,7 +65,7 @@ use crate::canvas_context::{CanvasContext, OffscreenRenderingContext, RenderingC
 use crate::conversions::Convert;
 use crate::css::css::{ANONYMOUS_CONTENT_URL_DATA, parser_context_for_anonymous_content};
 use crate::dom::bindings::codegen::Bindings::CanvasRenderingContext2DBinding::{
-    CanvasDirection, CanvasFillRule, CanvasFontKerning, CanvasFontStretch, CanvasImageSource,
+    CanvasDirection, CanvasFillRule, CanvasFontKerning, CanvasFontStretch, CanvasFontVariantCaps, CanvasImageSource,
     CanvasLineCap, CanvasLineJoin, CanvasTextAlign, CanvasTextBaseline, CanvasTextRendering,
     ImageDataMethods,
 };
@@ -155,6 +157,11 @@ pub(super) struct CanvasContextState {
     word_spacing: NoCalcLength,
     font_kerning: CanvasFontKerning,
     font_stretch: CanvasFontStretch,
+    font_variant_caps: CanvasFontVariantCaps,
+    /// local patch: `filter` as the page wrote it, and what it does.
+    filter: DOMString,
+    #[no_trace]
+    filters: Vec<CanvasFilter>,
     text_rendering: CanvasTextRendering,
     /// The number of clips pushed onto the context while in this state.
     /// When restoring old state, same number of clips will be popped to restore state.
@@ -190,6 +197,9 @@ impl CanvasContextState {
             word_spacing: NoCalcLength::new(LengthUnit::Px, 0.),
             font_kerning: CanvasFontKerning::Auto,
             font_stretch: CanvasFontStretch::Normal,
+            font_variant_caps: CanvasFontVariantCaps::Normal,
+            filter: DOMString::from("none"),
+            filters: Vec::new(),
             text_rendering: CanvasTextRendering::Auto,
             line_dash: Vec::new(),
             line_dash_offset: 0.0,
@@ -210,6 +220,7 @@ impl CanvasContextState {
             offset_y: self.shadow_offset_y,
             blur: self.shadow_blur,
             color: self.shadow_color,
+            filters: self.filters.clone(),
         }
     }
 
@@ -1824,18 +1835,31 @@ impl CanvasState {
             .unwrap_or_else(|| ServoArc::new(Font::initial_values()));
         // local patch: `fontStretch` picks the width of the face.
         let width = match state.font_stretch {
-            CanvasFontStretch::Normal => return font_style,
-            CanvasFontStretch::Ultra_condensed => FontWidthKeyword::UltraCondensed,
-            CanvasFontStretch::Extra_condensed => FontWidthKeyword::ExtraCondensed,
-            CanvasFontStretch::Condensed => FontWidthKeyword::Condensed,
-            CanvasFontStretch::Semi_condensed => FontWidthKeyword::SemiCondensed,
-            CanvasFontStretch::Semi_expanded => FontWidthKeyword::SemiExpanded,
-            CanvasFontStretch::Expanded => FontWidthKeyword::Expanded,
-            CanvasFontStretch::Extra_expanded => FontWidthKeyword::ExtraExpanded,
-            CanvasFontStretch::Ultra_expanded => FontWidthKeyword::UltraExpanded,
+            CanvasFontStretch::Normal => None,
+            CanvasFontStretch::Ultra_condensed => Some(FontWidthKeyword::UltraCondensed),
+            CanvasFontStretch::Extra_condensed => Some(FontWidthKeyword::ExtraCondensed),
+            CanvasFontStretch::Condensed => Some(FontWidthKeyword::Condensed),
+            CanvasFontStretch::Semi_condensed => Some(FontWidthKeyword::SemiCondensed),
+            CanvasFontStretch::Semi_expanded => Some(FontWidthKeyword::SemiExpanded),
+            CanvasFontStretch::Expanded => Some(FontWidthKeyword::Expanded),
+            CanvasFontStretch::Extra_expanded => Some(FontWidthKeyword::ExtraExpanded),
+            CanvasFontStretch::Ultra_expanded => Some(FontWidthKeyword::UltraExpanded),
         };
+        // The small capitals that a font has not are its capitals, smaller: for each kind of them.
+        let has_small_caps = !matches!(
+            state.font_variant_caps,
+            CanvasFontVariantCaps::Normal | CanvasFontVariantCaps::Titling_caps
+        );
+        if width.is_none() && !has_small_caps {
+            return font_style;
+        }
         let mut font_style = (*font_style).clone();
-        font_style.set_font_width(width.compute());
+        if let Some(width) = width {
+            font_style.set_font_width(width.compute());
+        }
+        if has_small_caps {
+            font_style.set_font_variant_caps(FontVariantCaps::SmallCaps);
+        }
         font_style.compute_font_hash();
         ServoArc::new(font_style)
     }
@@ -1859,6 +1883,20 @@ impl CanvasState {
     /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-letterspacing>
     pub(super) fn letter_spacing(&self) -> DOMString {
         self.state.borrow().letter_spacing.to_css_string().into()
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-filter>
+    pub(super) fn filter(&self) -> DOMString {
+        self.state.borrow().filter.clone()
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-filter>
+    pub(super) fn set_filter(&self, value: DOMString) {
+        if let Some(filters) = parse_filters(&value) {
+            let mut state = self.state.borrow_mut();
+            state.filter = value;
+            state.filters = filters;
+        }
     }
 
     /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-letterspacing>
@@ -1893,6 +1931,16 @@ impl CanvasState {
     /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-fontstretch>
     pub(super) fn font_stretch(&self) -> CanvasFontStretch {
         self.state.borrow().font_stretch
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-fontvariantcaps>
+    pub(super) fn font_variant_caps(&self) -> CanvasFontVariantCaps {
+        self.state.borrow().font_variant_caps
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-fontvariantcaps>
+    pub(super) fn set_font_variant_caps(&self, value: CanvasFontVariantCaps) {
+        self.state.borrow_mut().font_variant_caps = value;
     }
 
     /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-fontstretch>
@@ -2855,6 +2903,106 @@ fn parse_spacing(value: &DOMString) -> Option<NoCalcLength> {
         return None;
     };
     spacing_in_pixels(&length, 0.).map(|_| length)
+}
+
+/// local patch: `None` for what is not right, or is in the measure of a font or names a
+/// `<filter>` of the page, which are not known here.
+fn parse_filters(value: &DOMString) -> Option<Vec<CanvasFilter>> {
+    let value = value.str();
+    let context = parser_context_for_anonymous_content(
+        CssRuleType::Style,
+        ParsingMode::DEFAULT,
+        &ANONYMOUS_CONTENT_URL_DATA,
+    );
+    let mut parser = Parser::new(&value);
+    if parser
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return parser.is_exhausted().then(Vec::new);
+    }
+    let mut filters = Vec::new();
+    while !parser.is_exhausted() {
+        let filter = SpecifiedFilter::parse(&context, &mut parser).ok()?;
+        filters.push(filter_to_draw(
+            &filter.to_computed_value_without_context().ok()?,
+        )?);
+    }
+    (!filters.is_empty()).then_some(filters)
+}
+
+/// local patch: <https://drafts.csswg.org/filter-effects/#ShorthandEquivalents>
+fn filter_to_draw(filter: &ComputedFilter) -> Option<CanvasFilter> {
+    // Each color goes from what it is to its share of these, by `amount`.
+    let mix = |amount: f32, whole: [[f32; 3]; 3]| {
+        let mut rows = vec![[0.; 5]; 4];
+        for (y, row) in whole.iter().enumerate() {
+            for (x, share) in row.iter().enumerate() {
+                let own = if x == y { 1. } else { 0. };
+                rows[y][x] = own + (share - own) * amount;
+            }
+        }
+        rows[3][3] = 1.;
+        CanvasFilter::Colors(rows)
+    };
+    let each = |slope: f32, constant: f32, alpha: f32| {
+        let mut rows = vec![[0.; 5]; 4];
+        for (channel, row) in rows.iter_mut().enumerate().take(3) {
+            row[channel] = slope;
+            row[4] = constant;
+        }
+        rows[3][3] = alpha;
+        CanvasFilter::Colors(rows)
+    };
+    const GRAY: [f32; 3] = [0.2126, 0.7152, 0.0722];
+    Some(match filter {
+        ComputedFilter::Blur(length) => CanvasFilter::Blur(length.px() as f64),
+        ComputedFilter::Brightness(amount) => each(amount.0, 0., 1.),
+        ComputedFilter::Contrast(amount) => each(amount.0, 0.5 - 0.5 * amount.0, 1.),
+        ComputedFilter::Grayscale(amount) => mix(amount.0, [GRAY; 3]),
+        ComputedFilter::HueRotate(angle) => {
+            let (sin, cos) = angle.radians().sin_cos();
+            let [r, g, b] = [0.213, 0.715, 0.072];
+            mix(
+                1.,
+                [
+                    [
+                        r + cos * (1. - r) - sin * r,
+                        g - cos * g - sin * g,
+                        b - cos * b + sin * (1. - b),
+                    ],
+                    [
+                        r - cos * r + sin * 0.143,
+                        g + cos * (1. - g) + sin * 0.140,
+                        b - cos * b - sin * 0.283,
+                    ],
+                    [
+                        r - cos * r - sin * (1. - r),
+                        g - cos * g + sin * g,
+                        b + cos * (1. - b) + sin * b,
+                    ],
+                ],
+            )
+        },
+        ComputedFilter::Invert(amount) => each(1. - 2. * amount.0, amount.0, 1.),
+        ComputedFilter::Opacity(amount) => each(1., 0., amount.0),
+        ComputedFilter::Saturate(amount) => mix(1. - amount.0, [[0.213, 0.715, 0.072]; 3]),
+        ComputedFilter::Sepia(amount) => mix(
+            amount.0,
+            [
+                [0.393, 0.769, 0.189],
+                [0.349, 0.686, 0.168],
+                [0.272, 0.534, 0.131],
+            ],
+        ),
+        ComputedFilter::DropShadow(shadow) => CanvasFilter::DropShadow {
+            offset_x: shadow.horizontal.px() as f64,
+            offset_y: shadow.vertical.px() as f64,
+            blur: shadow.blur.px() as f64,
+            color: shadow.color.resolve_to_absolute(&AbsoluteColor::BLACK),
+        },
+        _ => return None,
+    })
 }
 
 /// local patch: how long a space is beside letters of `size` pixels.

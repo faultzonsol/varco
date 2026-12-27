@@ -11,7 +11,7 @@ use servo_canvas_traits::canvas::CanvasCommand;
 
 use crate::canvas_context::{CanvasContext, HTMLCanvasElementOrOffscreenCanvas};
 use crate::dom::bindings::codegen::Bindings::CanvasRenderingContext2DBinding::{
-    CanvasDirection, CanvasFillRule, CanvasFontKerning, CanvasFontStretch, CanvasImageSource, CanvasLineCap, CanvasLineJoin,
+    CanvasDirection, CanvasFillRule, CanvasFontKerning, CanvasFontStretch, CanvasFontVariantCaps, CanvasImageSource, CanvasLineCap, CanvasLineJoin,
     CanvasRenderingContext2DMethods, CanvasRenderingContext2DSettings, CanvasTextAlign,
     CanvasTextBaseline, CanvasTextRendering,
 };
@@ -513,6 +513,26 @@ impl OffscreenCanvasRenderingContext2DMethods<crate::DomTypeHolder>
     /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-fontkerning>
     fn SetFontKerning(&self, value: CanvasFontKerning) {
         self.context.SetFontKerning(value)
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-filter>
+    fn Filter(&self) -> DOMString {
+        self.context.Filter()
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-filter>
+    fn SetFilter(&self, value: DOMString) {
+        self.context.SetFilter(value)
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-fontvariantcaps>
+    fn FontVariantCaps(&self) -> CanvasFontVariantCaps {
+        self.context.FontVariantCaps()
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-fontvariantcaps>
+    fn SetFontVariantCaps(&self, value: CanvasFontVariantCaps) {
+        self.context.SetFontVariantCaps(value)
     }
 
     /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-fontstretch>

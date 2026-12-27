@@ -125,7 +125,7 @@ interface mixin CanvasShadowStyles {
 
 interface mixin CanvasFilters {
   // filters
-  //attribute DOMString filter; // (default "none")
+  attribute DOMString filter; // (default "none")
 };
 
 interface mixin CanvasRect {
@@ -210,6 +210,9 @@ enum CanvasFontStretch {
   "ultra-condensed", "extra-condensed", "condensed", "semi-condensed", "normal",
   "semi-expanded", "expanded", "extra-expanded", "ultra-expanded"
 };
+enum CanvasFontVariantCaps {
+  "normal", "small-caps", "all-small-caps", "petite-caps", "all-petite-caps", "unicase", "titling-caps"
+};
 enum CanvasTextRendering { "auto", "optimizeSpeed", "optimizeLegibility", "geometricPrecision" };
 
 interface mixin CanvasPathDrawingStyles {
@@ -235,6 +238,7 @@ interface mixin CanvasTextDrawingStyles {
   attribute DOMString letterSpacing; // (default: "0px")
   attribute CanvasFontKerning fontKerning; // "auto", "normal", "none" (default: "auto")
   attribute CanvasFontStretch fontStretch; // (default: "normal")
+  attribute CanvasFontVariantCaps fontVariantCaps; // (default: "normal")
   attribute DOMString wordSpacing; // (default: "0px")
   attribute CanvasTextRendering textRendering; // (default: "auto")
 };

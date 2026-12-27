@@ -109,8 +109,16 @@ const look = () => {
   for (let bar = 0; bar < 8; bar++) number += row[(bar * 40 + 20) * 4] > 128 ? 1 << bar : 0;
   if (number !== seen.at(-1)) seen.push(number);
   if (!video.ended) return requestAnimationFrame(look);
-  window.answer = JSON.stringify([seen.length > 20, seen.at(-1), seen.filter((n, i) => n < seen[i - 1])]);
+  window.answer = JSON.stringify([seen.length > 20, seen.at(-1), seen.filter((n, i) => n < seen[i - 1]),
+    told.length > 20, told.filter((it, i) => i && !(it.presentedFrames > told[i - 1].presentedFrames && it.mediaTime >= told[i - 1].mediaTime)),
+    told.at(-1)?.width, told.at(-1)?.height, cancelled]);
 };
+// And the page is told of each.
+const told = [];
+let cancelled = true;
+const tell = (now, it) => { told.push(it); video.requestVideoFrameCallback(tell); };
+video.requestVideoFrameCallback(tell);
+video.cancelVideoFrameCallback(video.requestVideoFrameCallback(() => cancelled = false));
 video.addEventListener('playing', look, { once: true });
 </script>"#;
 
@@ -1042,7 +1050,7 @@ impl Engine {
         }
         std::fs::write(dir.join("order.html"), IN_ORDER).unwrap();
         self.open(tab, &format!("{}/order.html", serve(dir.to_owned())));
-        assert_eq!(self.answer(tab), json!([true, 149, []]));
+        assert_eq!(self.answer(tab), json!([true, 149, [], true, [], 320, 240, true]));
         self.browser.send(Command::Close { tab });
     }
 
