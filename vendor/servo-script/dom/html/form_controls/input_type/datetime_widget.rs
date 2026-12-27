@@ -246,7 +246,9 @@ impl DateTimeWidget {
     }
 
     /// The app draws the calendar (crate::date_picker): it hears of it as of a keyboard for
-    /// dates, whose text is the value, the least and the most it can be, a line each.
+    /// dates, whose text is the value, the least and the most it can be, a line each, and how the
+    /// field writes a time of the morning and one of the afternoon: "{} AM", or "" where hours
+    /// are counted up to 24.
     pub(crate) fn show_picker(&self, cx: &mut JSContext, input: &HTMLInputElement) {
         let window = input.owner_window();
         crate::date_picker::ask(
@@ -259,12 +261,20 @@ impl DateTimeWidget {
             (true, false) => InputMethodType::Date,
             _ => InputMethodType::Time,
         };
+        let [morning, afternoon] = day_periods().map_or_else(Default::default, |(names, is_first)| {
+            names.map(|name| if is_first { format!("{name} {{}}") } else { format!("{{}} {name}") })
+        });
         input.owner_document().embedder_controls().show_embedder_control(
             cx,
             ControlElement::Ime(Dom::from_ref(input.upcast())),
             EmbedderControlRequest::InputMethod(InputMethodRequest {
                 input_method_type,
-                text: format!("{}\n{}\n{}", input.Value(), input.Min(), input.Max()),
+                text: format!(
+                    "{}\n{}\n{}\n{morning}\n{afternoon}",
+                    input.Value(),
+                    input.Min(),
+                    input.Max()
+                ),
                 insertion_point: None,
                 multiline: false,
                 allow_virtual_keyboard: true,

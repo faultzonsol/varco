@@ -1905,9 +1905,11 @@ impl servo::WebViewDelegate for TabDelegate {
             return;
         }
         // The vendored script asks for a calendar as for a keyboard of dates, whose text is
-        // the value, the least and the most it can be, a line each (its date_picker.rs).
+        // the value, the least and the most it can be, and how a morning and an afternoon are
+        // written, a line each (its date_picker.rs).
         if let EmbedderControl::InputMethod(asked) = &control
-            && let [value, min, max] = asked.text().split('\n').collect::<Vec<_>>()[..]
+            && let [value, min, max, morning, afternoon] =
+                asked.text().split('\n').collect::<Vec<_>>()[..]
             && matches!(
                 asked.input_method_type(),
                 InputMethodType::Date | InputMethodType::Time | InputMethodType::DatetimeLocal
@@ -1920,6 +1922,7 @@ impl servo::WebViewDelegate for TabDelegate {
                 value: value.into(),
                 min: min.into(),
                 max: max.into(),
+                half_days: (!morning.is_empty()).then(|| [morning.into(), afternoon.into()]),
                 x: at.min.x,
                 y: at.min.y,
                 height: at.height(),

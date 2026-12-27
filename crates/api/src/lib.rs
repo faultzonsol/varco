@@ -439,6 +439,9 @@ pub enum Event {
         value: String,
         min: String,
         max: String,
+        /// Where the field counts the hours up to 12, how it writes a time of the morning and one
+        /// of the afternoon: "{} AM" and "{} PM".
+        half_days: Option<[String; 2]>,
         x: i32,
         y: i32,
         height: i32,

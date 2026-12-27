@@ -664,7 +664,12 @@ impl Engine {
 
         // Another day, at the same hour of the afternoon.
         self.drag(tab, (195.0, 185.0), (195.0, 185.0));
-        self.until("the calendar", |event| matches!(event, Event::Date { .. }).then_some(()));
+        let asked = self.until("the calendar", |event| match event {
+            Event::Date { half_days, .. } => Some(half_days.clone()),
+            _ => None,
+        });
+        // How the field writes its times, for the list of them.
+        assert_eq!(asked, Some(["{} AM", "{} PM"].map(String::from)));
         self.browser.send(Command::DateDone { tab, value: Some("2026-12-31".into()) });
 
         let end = Instant::now() + Duration::from_secs(5);
