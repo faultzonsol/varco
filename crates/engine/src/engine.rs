@@ -689,6 +689,7 @@ impl Engine {
             Command::NotifyNews { id, news, .. } => script::notification_news(
                 id,
                 match news {
+                    NotifyNews::Shown => NotificationNews::Shown,
                     NotifyNews::Clicked => NotificationNews::Clicked,
                     NotifyNews::Closed => NotificationNews::Closed,
                     NotifyNews::Failed => NotificationNews::Failed,

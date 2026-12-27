@@ -772,16 +772,23 @@ impl Engine {
         assert!(note.silent && note.sticky && !note.renotify);
         let (width, height, rgba) = note.icon.expect("an icon");
         assert_eq!((width, height, rgba.len(), &rgba[..4]), (192, 96, 192 * 96 * 4, &[255, 0, 0, 255][..]));
-        for news in [NotifyNews::Clicked, NotifyNews::Closed, NotifyNews::Closed] {
+        for news in [NotifyNews::Shown, NotifyNews::Clicked, NotifyNews::Closed, NotifyNews::Closed] {
             self.browser.send(Command::NotifyNews { tab, id: note.id, news });
         }
         heard(&["A show", "A click true", "A close"]);
         soon("n.close(); make('B', { icon: '/none.png' });");
         let note = shows();
         assert_eq!((note.title.as_str(), &note.icon), ("B", &None));
+        self.browser.send(Command::NotifyNews { tab, id: note.id, news: NotifyNews::Shown });
         soon("n.close(); n.close();");
         closes(note.id);
         heard(&["B show", "B close"]);
+
+        // One that the system refuses was never shown.
+        soon("make('D');");
+        let refused = shows().id;
+        self.browser.send(Command::NotifyNews { tab, id: refused, news: NotifyNews::Failed });
+        heard(&["D error"]);
 
         // A page that goes leaves its notification, which nobody hears any more, and takes its
         // question away.

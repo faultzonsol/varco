@@ -341,6 +341,8 @@ impl Command {
 /// What the page hears of its notification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotifyNews {
+    /// The system shows it.
+    Shown,
     Clicked,
     /// Gone from the screen: the person put it away, or another took its place.
     Closed,

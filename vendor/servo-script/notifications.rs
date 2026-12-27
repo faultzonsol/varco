@@ -55,6 +55,7 @@ pub struct ShownNotification {
 /// What became of a notification, for its page.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NotificationNews {
+    Shown,
     Clicked,
     Closed,
     Failed,
@@ -111,7 +112,7 @@ pub fn notification_news(id: u64, news: NotificationNews) {
     if let Some(notification) = shown.get(&id) {
         (notification.tell)(news);
     }
-    if news != NotificationNews::Clicked {
+    if matches!(news, NotificationNews::Closed | NotificationNews::Failed) {
         shown.remove(&id);
     }
 }

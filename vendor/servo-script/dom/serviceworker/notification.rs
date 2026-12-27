@@ -120,6 +120,8 @@ pub(crate) struct Notification {
     /// (closed by the page or by the person, or never shown).
     shown: Cell<Option<u64>>,
     over: Cell<bool>,
+    /// Whether the page heard that it is shown.
+    seen: Cell<bool>,
 }
 
 impl Notification {
@@ -250,6 +252,7 @@ impl Notification {
             badge_resource: DomRefCell::new(None),
             shown: Cell::new(None),
             over: Cell::new(false),
+            seen: Cell::new(false),
         }
     }
 
@@ -269,14 +272,6 @@ impl Notification {
             .task_manager()
             .dom_manipulation_task_source()
             .to_sendable();
-        // step 8: If notification is a non-persistent notification,
-        //         then queue a task to fire an event named show on
-        //         the Notification object representing notification.
-        global
-            .task_manager()
-            .dom_manipulation_task_source()
-            .queue_simple_event(self.upcast(), atom!("show"));
-
         let this = Trusted::new(self);
         let id = notifications::show(
             &global,
@@ -306,7 +301,14 @@ impl Notification {
         if self.over.get() {
             return;
         }
+        // step 8: If notification is a non-persistent notification, then queue a task to fire an
+        // event named show on the Notification object representing notification. An app that
+        // only says what came after says this too.
+        if news != NotificationNews::Failed && !self.seen.replace(true) {
+            self.upcast::<EventTarget>().fire_event(cx, atom!("show"));
+        }
         match news {
+            NotificationNews::Shown => {},
             NotificationNews::Clicked => {
                 // The person's click, as one in the page: `window.open()` may follow.
                 if let Some(window) = self.global().downcast::<Window>() {
