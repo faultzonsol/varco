@@ -1595,7 +1595,7 @@ fn blocks(changed: &[DeviceIntRect], width: u32, height: u32) -> Vec<DeviceIntRe
 }
 
 /// Servo's name for itself, "Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Servo/0.9.0 Firefox/153.0", with ours in
-/// place of Firefox's: "Mozilla/5.0 (X11; Linux x86_64) Servo/0.9.0 Varco/0.2.0".
+/// place of Firefox's: "Mozilla/5.0 (X11; Linux x86_64) Servo/0.9.0 Varco/0.2.1".
 fn user_agent(servo: &str) -> String {
     let (system, engine) = servo.split_once(") ").unwrap_or((servo, ""));
     let system = system.split("; rv:").next().unwrap_or_default();
