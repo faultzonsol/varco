@@ -570,9 +570,14 @@ impl Engine {
     fn try_eval(&self, tab: TabId, script: &str) -> Result<String, String> {
         self.browser.send(Command::Eval { tab, id: 1, script: script.into() });
         self.until(&format!("answer to {script}"), |event| match event {
-            Event::Evaluated { result, .. } => Some(result.clone()),
+            Event::Evaluated { id: 1, result, .. } => Some(result.clone()),
             _ => None,
         })
+    }
+
+    /// The same without the answer, for what the page then does: that may come before it.
+    fn run(&self, tab: TabId, script: &str) {
+        self.browser.send(Command::Eval { tab, id: 0, script: script.into() });
     }
 
     /// Whether the tab shows these pixels (`[x, y, "rrggbb"]`), within a while: what
@@ -811,8 +816,8 @@ impl Engine {
         self.eval(tab, "log.push(Notification.permission); document.querySelector('iframe').src += '?'; ''");
         heard(&["granted", "frame denied"]);
 
-        // (A moment later: what is asked while a script answers is not heard here.)
-        let soon = |script: &str| self.eval(tab, &format!("setTimeout(() => {{ {script} }}, 300); ''"));
+        // (A moment later, out of the script's own turn.)
+        let soon = |script: &str| self.run(tab, &format!("setTimeout(() => {{ {script} }}, 300); ''"));
 
         // Shown with its icon, clicked, put away; past that nothing more is heard.
         soon(
@@ -1725,9 +1730,8 @@ impl Engine {
         assert_eq!(icon, Some((2, 1, vec![255, 0, 0, 255, 0, 0, 255, 128])));
         assert_eq!(secure, Some(false));
 
-        // Dialogs: the page waits for each. (A while after the answer to `eval`, which passes over
-        // the events that come before it.)
-        self.eval(tab, "setTimeout(() => { window.said = [alert('a'), confirm('b'), confirm('c'), prompt('d', 'old'), prompt('e')] }, 300); ''");
+        // Dialogs: the page waits for each.
+        self.run(tab, "setTimeout(() => { window.said = [alert('a'), confirm('b'), confirm('c'), prompt('d', 'old'), prompt('e')] }, 300); ''");
         let old = || DialogKind::Prompt("old".into());
         for (kind, text, accept, answer) in [
             (DialogKind::Alert, "a", true, ""),
@@ -1747,7 +1751,7 @@ impl Engine {
 
         // Permissions, asked for and given.
         // (The page waits for the answer.)
-        self.eval(tab, "setTimeout(() => navigator.permissions.request({ name: 'geolocation' }).then(s => { window.may = s.state }), 300); ''");
+        self.run(tab, "setTimeout(() => navigator.permissions.request({ name: 'geolocation' }).then(s => { window.may = s.state }), 300); ''");
         let (id, kind) = self.until("permission", |event| match event {
             Event::Permission { id, kind, .. } => Some((*id, *kind)),
             _ => None,
@@ -1800,6 +1804,9 @@ impl Engine {
         self.becomes(tab, "[innerWidth, devicePixelRatio].join()", "400,2");
         self.browser.send(Command::Zoom { tab, factor: 1.0 });
         self.becomes(tab, "[innerWidth, devicePixelRatio].join()", "800,1");
+        // The click goes to what is drawn: not to the page as it was at twice the size.
+        self.eval(tab, "requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => window.drawn = 1, 300))); ''");
+        self.becomes(tab, "String(window.drawn)", "1");
 
         let fullscreen = |wanted: bool| {
             self.until("the whole screen", |event| matches!(event, Event::Fullscreen { on, .. } if *on == wanted).then_some(()))
@@ -1848,7 +1855,7 @@ impl Engine {
         self.becomes(tab, "location.pathname + document.readyState", "/asks.htmlcomplete");
         self.eval(tab, "onbeforeunload = e => { e.preventDefault(); return 'x' }; ''");
         click(MouseButton::Left, 20.0, 70.0);
-        self.eval(tab, "setTimeout(() => { location = '/again.html' }, 300); ''");
+        self.run(tab, "setTimeout(() => { location = '/again.html' }, 300); ''");
         let id = self.until("whether to leave", |event| match event {
             Event::Dialog { id, kind: DialogKind::Leave, .. } => Some(*id),
             _ => None,
