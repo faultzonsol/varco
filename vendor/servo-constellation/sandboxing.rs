@@ -86,6 +86,7 @@ pub(crate) fn spawn(content: UnprivilegedContent) -> io::Result<Process> {
     };
     let (pid, hello, end) = start(program)?;
 
+    let number = content.app.number;
     // It says when it is ready, or never.
     thread::Builder::new()
         .name("StartsContent".into())
@@ -100,7 +101,9 @@ pub(crate) fn spawn(content: UnprivilegedContent) -> io::Result<Process> {
         .name("WaitsForContent".into())
         .spawn(move || {
             let _ends = ends;
-            if let Some(how) = end() {
+            let how = end();
+            script_traits::apart::over(number);
+            if let Some(how) = how {
                 warn!("The content process {pid} ended: {how}");
             }
         })?;

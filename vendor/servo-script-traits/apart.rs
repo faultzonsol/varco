@@ -189,6 +189,8 @@ struct Process {
 /// What a page process is started with.
 #[derive(Deserialize, Serialize)]
 pub struct PageEnd {
+    /// The process's, which [`over`] wants.
+    pub number: u64,
     /// What the app said before it was there, and still holds.
     known: Vec<ToPages>,
     from_app: GenericReceiver<ToPages>,
@@ -275,6 +277,11 @@ pub fn enters(process: &PageProcess, webview: WebViewId) {
     }
 }
 
+/// The process is over: nobody is there to be told anything.
+pub fn over(number: u64) {
+    lock(&PROCESSES).retain(|process| process.is.number() != number);
+}
+
 /// The app tells the page process that has this number, as [`hear_pages`] heard it.
 pub fn tell_process(number: u64, news: ToPages) {
     let processes = lock(&PROCESSES);
@@ -332,6 +339,7 @@ pub fn begin(process: Arc<PageProcess>) -> PageEnd {
     let known = lock(&KNOWN).values().filter(is_for_it).cloned().collect();
     processes.push(Process { is: process, to });
     PageEnd {
+        number,
         known,
         from_app,
         to_app,

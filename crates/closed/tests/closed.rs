@@ -414,13 +414,16 @@ mod windows_ {
             let (gives, given) = ipc::channel().unwrap();
             let (tell, results) = ipc::channel().unwrap();
             let (asks, never_heard) = ipc::channel::<IpcSender<u8>>().unwrap();
-            to_page.send((IpcSharedMemory::from_bytes(b"dear diary"), hears_it, gives, tell, never_heard)).unwrap();
+            to_page.send((IpcSharedMemory::from_bytes(b"dear diary"), hears_it, gives, tell.clone(), never_heard)).unwrap();
             says.send("from the app".to_string()).unwrap();
             assert_eq!(&*given.recv().unwrap(), b"from the page");
             let (answers, answer) = ipc::channel::<u8>().unwrap();
             asks.send(answers).unwrap();
             failed |= !as_expected(how, &results.recv().unwrap());
             assert_eq!(end.recv().unwrap(), 0, "{how}");
+            // It ended in the middle of a long message: the next one is another's, on the same channel.
+            tell.send(Results::from([("after".into(), true)])).unwrap();
+            assert_eq!(results.recv().unwrap(), Results::from([("after".into(), true)]), "{how}");
 
             // What was on its way to it is for nobody now, and who waits for its answer knows.
             assert!(answer.recv().is_err());
@@ -478,5 +481,9 @@ mod windows_ {
             }
         }
         tell.send(results).unwrap();
+        // The app reads it when this process is no more.
+        std::thread::spawn(move || tell.send(Results::from([("x".repeat(64 << 20), true)])));
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        varco_closed::end();
     }
 }

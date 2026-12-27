@@ -38,10 +38,13 @@ use crate::ipc::{IpcReceiver, IpcSender};
 /// What stands for a handle in a message.
 pub(super) type Ticket = [u8; 16];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub(super) enum Kind {
-    /// An end of a channel. It moves: who sends it does not have it any more.
-    Pipe,
+    /// The end of a channel that speaks. It moves: who sends it does not have it any more. And it
+    /// can't be asked anything while somebody who has the same end waits to write: so it is not.
+    Speaks,
+    /// The end that hears. It moves too.
+    Hears,
     /// Shared memory. Who sends it keeps it.
     Memory,
 }
@@ -83,11 +86,11 @@ pub(super) fn leave(handles: Vec<(WinHandle, Kind)>, way: Way) -> io::Result<Vec
         return Ok(Vec::new());
     }
     let Some(line) = LINE.get() else {
-        return Ok(DESK.lock().unwrap().leave(handles, way));
+        return Ok(leave_here(handles, way));
     };
     let asked = handles
         .iter()
-        .map(|(handle, kind)| (handle.as_raw().0 as i64, *kind == Kind::Memory))
+        .map(|(handle, kind)| (handle.as_raw().0 as i64, *kind))
         .collect();
     let answer = line.lock().unwrap().ask(&Ask::Leave(asked, way.name, way.maker));
     // The app closed them here as it took them.
@@ -139,31 +142,38 @@ struct Desk {
 struct Left {
     handle: WinHandle,
     way: Way,
+    /// The channel, when it is the end of it that hears.
+    hears: Option<Way>,
+}
+
+/// What there is to ask of the handles is asked before the desk is locked: all wait for it.
+fn leave_here(handles: Vec<(WinHandle, Kind)>, way: Way) -> Vec<Ticket> {
+    let left: Vec<_> = handles
+        .into_iter()
+        .map(|(handle, kind)| {
+            let hears = if kind == Kind::Hears { heard(&handle) } else { None };
+            let way = Way { name: way.name.clone(), maker: way.maker };
+            (Uuid::new_v4().into_bytes(), Left { handle, way, hears })
+        })
+        .collect();
+    let tickets = left.iter().map(|(ticket, _)| *ticket).collect();
+    DESK.lock().unwrap().left.extend(left);
+    tickets
 }
 
 impl Desk {
-    fn leave(&mut self, handles: Vec<(WinHandle, Kind)>, way: Way) -> Vec<Ticket> {
-        handles
-            .into_iter()
-            .map(|(handle, _)| {
-                let ticket = Uuid::new_v4().into_bytes();
-                let way = Way { name: way.name.clone(), maker: way.maker };
-                self.left.insert(ticket, Left { handle, way });
-                ticket
-            })
-            .collect()
-    }
 
     /// For the process `by`. All of them, or none.
     fn take(&mut self, tickets: &[Ticket], by: u32) -> Option<Vec<WinHandle>> {
         let left: Vec<_> = tickets.iter().map(|ticket| self.left.remove(ticket)).collect();
-        let handles: Vec<_> = left.into_iter().map(|left| Some(left?.handle)).collect::<Option<_>>()?;
-        for handle in &handles {
-            if let (Some(maker), Ok(name)) = (hears(handle), name_of(handle)) {
-                self.hears.insert(name, (by, maker));
+        let left = left.into_iter().collect::<Option<Vec<Left>>>()?;
+        let handles = left.into_iter().map(|left| {
+            if let Some(channel) = left.hears {
+                self.hears.insert(channel.name, (by, channel.maker));
             }
-        }
-        Some(handles)
+            left.handle
+        });
+        Some(handles.collect())
     }
 
     /// A process is over: what was on its way to it is for nobody, and who waits at the other end
@@ -179,26 +189,24 @@ impl Desk {
     }
 }
 
-/// If this is the end of a channel that hears: who made the channel.
-fn hears(handle: &WinHandle) -> Option<u32> {
+/// The channel, if this is the end of one that hears.
+fn heard(handle: &WinHandle) -> Option<Way> {
     unsafe {
-        if GetFileType(handle.as_raw()) != FILE_TYPE_PIPE {
-            return None;
-        }
         let mut what = NAMED_PIPE_MODE(0);
         GetNamedPipeInfo(handle.as_raw(), Some(&mut what), None, None, None).ok()?;
-        let mut maker = 0;
-        GetNamedPipeServerProcessId(handle.as_raw(), &mut maker).ok()?;
-        (what.0 & PIPE_SERVER_END.0 != 0).then_some(maker)
+        if what.0 & PIPE_SERVER_END.0 == 0 {
+            return None;
+        }
+        Way::of(handle).ok()
     }
 }
 
 /// What a closed process asks for.
 #[derive(Deserialize, Serialize)]
 enum Ask {
-    /// These handles of its own, each with whether it is of memory; the name of the channel and
-    /// who made it.
-    Leave(Vec<(i64, bool)>, String, u32),
+    /// These handles of its own, with what it says they are; the name of the channel and who made
+    /// it.
+    Leave(Vec<(i64, Kind)>, String, u32),
     Take(Vec<Ticket>),
     /// It is there: this ticket is for the end of a channel that speaks to it.
     Here(Ticket),
@@ -288,15 +296,12 @@ struct Closed {
 }
 
 impl Closed {
-    fn leave(&self, handles: Vec<(i64, bool)>, way: Way) -> Option<Vec<Ticket>> {
+    fn leave(&self, handles: Vec<(i64, Kind)>, way: Way) -> Option<Vec<Ticket>> {
         let handles = handles
             .into_iter()
-            .map(|(handle, is_memory)| {
-                let kind = if is_memory { Kind::Memory } else { Kind::Pipe };
-                Some((self.take_out(handle, kind)?, kind))
-            })
+            .map(|(handle, kind)| Some((self.take_out(handle, kind)?, kind)))
             .collect::<Option<_>>()?;
-        Some(DESK.lock().unwrap().leave(handles, way))
+        Some(leave_here(handles, way))
     }
 
     /// Takes a handle out of the process, whose number is what the process says.
@@ -309,7 +314,8 @@ impl Closed {
         // And it may be of anything.
         let is_that = unsafe {
             match kind {
-                Kind::Pipe => GetFileType(handle.as_raw()) == FILE_TYPE_PIPE,
+                // (This may wait for who writes there. Only this process's line does.)
+                Kind::Speaks | Kind::Hears => GetFileType(handle.as_raw()) == FILE_TYPE_PIPE,
                 Kind::Memory => {
                     let view = MapViewOfFile(handle.as_raw(), FILE_MAP_READ, 0, 0, 1);
                     !view.Value.is_null() && UnmapViewOfFile(view).is_ok()
@@ -361,7 +367,7 @@ pub fn join<T: DeserializeOwned + Serialize>(token: &str) -> io::Result<IpcRecei
     let (sender, receiver) = super::channel()?;
     let OsIpcSender { mut handle } = sender;
     let way = Way::of(&handle)?;
-    let tickets = leave(vec![(handle.take(), Kind::Pipe)], way)?;
+    let tickets = leave(vec![(handle.take(), Kind::Speaks)], way)?;
     LINE.get().unwrap().lock().unwrap().ask(&Ask::Here(tickets[0]))?;
     Ok(IpcReceiver::of(receiver))
 }
