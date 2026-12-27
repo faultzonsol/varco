@@ -1,10 +1,10 @@
-# The engine, with Servo: long. The window and the view alone are in window.yml.
+# The engine, with Servo: long. The window and the view alone are in window.yml, the Mac in mac.yml.
 name: check
 
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md", "docs/**", "crates/window/**", "crates/view/**", ".github/workflows/window.yml", ".github/workflows/browser.yml"]
+    paths-ignore: ["**.md", "docs/**", "crates/window/**", "crates/view/**", ".github/workflows/window.yml", ".github/workflows/browser.yml", ".github/workflows/mac.yml"]
   pull_request:
   workflow_dispatch:
 
@@ -71,7 +71,7 @@ jobs:
             echo "::error::${text//$'\n'/'%0A'}"
           }
           if grep -q '^failures:' log; then
-            # Of a test, all it says: an annotation holds 4 KB, and the Mac's split knows no lines.
+            # Of a test, all it says: an annotation holds 4 KB.
             sed -n '/^failures:/,$p' log | cut -c1-300 | split -b 3900 - part.
             for part in $(ls part.* | head -n 9); do say < "$part"; done
           else
@@ -135,43 +135,3 @@ jobs:
       - name: what went wrong
         if: failure()
         run: *wrong
-
-  macos:
-    runs-on: macos-15
-    timeout-minutes: 240
-    concurrency:
-      group: macos-${{ github.ref }}
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@v5
-      - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-      - name: build
-        run: |
-          cargo build --locked --keep-going --all-targets -p varco-api -p media-source -p varco-engine 2>&1 | tee log
-      - name: tests
-        run: cargo test --locked -p varco-api -p media-source -p varco-engine 2>&1 | tee log
-      # The fonts and the FFmpeg of the Linux machines.
-      - name: what the page tests need
-        run: |
-          get() { curl -fsSL -o "$3" "$1" && echo "$2  $3" | shasum -a 256 -c -; }
-          mkdir -p "$RUNNER_TEMP/get" ~/Library/Fonts
-          cd "$RUNNER_TEMP/get"
-          get https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2 fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7 dejavu.tar.bz2
-          get https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz 7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0 liberation.tar.gz
-          tar -xf dejavu.tar.bz2
-          tar -xf liberation.tar.gz
-          find . -name '*.ttf' -exec cp {} ~/Library/Fonts/ \;
-          brew install --quiet ffmpeg
-      - name: page tests
-        timeout-minutes: 40
-        run: cargo test --locked -p varco-engine --test local_page -- --ignored 2>&1 | tee log
-      - name: an app with a page in it, and the browser
-        run: cargo build --locked -p varco-example -p varco-window 2>&1 | tee log
-      - name: what went wrong
-        if: failure()
-        run: *wrong
-
-  # The browser's window, with pictures in place of pages: without Servo it takes minutes.
