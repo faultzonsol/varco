@@ -8,7 +8,7 @@ exclude = ["vendor"]
 default-members = ["crates/api", "crates/media-source", "crates/view"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 license = "MPL-2.0"
 publish = false

@@ -83,7 +83,7 @@ when you close them, but a crash can leave them there.
 
 ## If you run a website
 
-- **How to recognize it.** Every request says `Mozilla/5.0 (X11; Linux x86_64) Servo/0.9.0 Varco/0.2.0`, with the
+- **How to recognize it.** Every request says `Mozilla/5.0 (X11; Linux x86_64) Servo/0.9.0 Varco/0.2.1`, with the
   system in the parentheses: look for `Varco/`. It does not pass for another browser, in that or in anything else it
   sends, and nothing in it answers or gets around a check meant to tell people from programs.
 - **A person is using it.** The browser has no remote control: no WebDriver, no debugging port, no headless mode. It
