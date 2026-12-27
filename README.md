@@ -192,7 +192,8 @@ xvfb-run -a cargo test -p varco-engine --test local_page -- --ignored
 
 ## Contribute
 
-Bug reports and pull requests are welcome: [CONTRIBUTING.md](CONTRIBUTING.md). Security problems go
+What there is to do, and where Varco is going, is in [ROADMAP.md](ROADMAP.md). Bug reports and pull requests are welcome:
+[CONTRIBUTING.md](CONTRIBUTING.md). Security problems go
 [in private](https://github.com/faultzonsol/varco/security/advisories/new).
 
 ## License
