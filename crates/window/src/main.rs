@@ -3,6 +3,8 @@
 //! - `shell.rs`: a window, its tabs and what they do; `strip.rs`, `toolbar.rs`, `panels.rs`,
 //!   `start.rs`, `own.rs`, `failure.rs` draw its parts.
 //! - `store.rs`: what is kept between runs; `address.rs`, `suggest.rs`: the address field.
+//! - `import.rs`: what other browsers have; `default.rs`: links of other programs; `update.rs`:
+//!   newer versions.
 //! - `brand.rs`: the name.
 //!
 //! The page itself is `varco-view`'s, the engine `varco-engine`'s. Without the `engine`
@@ -18,8 +20,10 @@ mod assets;
 mod brand;
 #[cfg(target_os = "linux")]
 mod bus;
+mod default;
 mod failure;
 mod frame;
+mod import;
 mod notes;
 mod own;
 mod panels;
@@ -34,6 +38,7 @@ mod suggest;
 mod theme;
 mod toolbar;
 mod ui;
+mod update;
 
 use gpui_kit::*;
 
@@ -101,6 +106,13 @@ fn main() {
         }
         cx.activate(true);
         listen(dir, lock, cx);
+        update::start(cx);
+        cx.background_executor().spawn(async { default::refresh() }).detach();
+        store(cx).update(cx, |store, cx| {
+            if !store.settings.import_offered {
+                store.find_others(cx);
+            }
+        });
     });
 }
 

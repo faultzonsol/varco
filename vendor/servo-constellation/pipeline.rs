@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use embedder_traits::{AnimationState, FocusSequenceNumber};
@@ -83,6 +84,12 @@ pub struct Pipeline {
     /// no active document, the [`Pipeline`] will never be unthrottled. Throttled pipelines do
     /// not update animations and their timers are slowed.
     has_active_document: bool,
+
+    /// local patch: whether the last throttle message said yes.
+    throttled: Cell<bool>,
+
+    /// local patch: whether the frame of this [`Pipeline`], or one around it, is out of view.
+    unseen: bool,
 }
 
 impl Pipeline {
@@ -145,6 +152,8 @@ impl Pipeline {
             focus_sequence: FocusSequenceNumber::default(),
             // Assume that every new Pipeline has an active document until told otherwise.
             has_active_document: true,
+            throttled: Cell::new(false),
+            unseen: false,
         };
 
         if webview_hidden {
@@ -241,10 +250,36 @@ impl Pipeline {
         {
             warn!("Sending SetThrottled to script failed ({error}).");
         }
+        self.throttled.set(throttled);
+        self.send_throttle_message_to_paint();
+    }
+
+    fn send_throttle_message_to_paint(&self) {
         self.paint_proxy.send(PaintMessage::SetThrottled(
             self.webview_id,
             self.id,
-            throttled,
+            self.throttled.get() || self.unseen,
         ));
+    }
+
+    /// local patch
+    pub(crate) fn unseen(&self) -> bool {
+        self.unseen
+    }
+
+    /// local patch: a frame out of view gets no ticks from paint. Its timers keep their pace,
+    /// and the page in it is not told.
+    pub(crate) fn set_unseen(&mut self, unseen: bool) {
+        if self.unseen == unseen {
+            return;
+        }
+        self.unseen = unseen;
+        if let Err(error) = self
+            .event_loop
+            .send(ScriptThreadMessage::SetUnseen(self.id, unseen))
+        {
+            warn!("Sending SetUnseen to script failed ({error}).");
+        }
+        self.send_throttle_message_to_paint();
     }
 }

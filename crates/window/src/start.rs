@@ -1,12 +1,14 @@
 //! A new tab: the sites one goes to most, and the tabs closed last.
 
+use std::time::Instant;
+
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::shell::Shell;
-use crate::store::{Known, now, store};
-use crate::ui::{icon, site_icon};
-use crate::{address, brand};
+use crate::store::{Known, ONCE_IN, now, store};
+use crate::ui::{button, icon, site_icon, spinner};
+use crate::{address, brand, update};
 
 const COLUMN: f32 = 700.0;
 
@@ -41,6 +43,7 @@ impl Shell {
             let icons: Vec<_> = sites.iter().map(|site| the_store.read(cx).icon(&site.url)).collect();
             (sites, icons, self.closed().take(4).cloned().collect::<Vec<_>>())
         };
+        let offer = self.render_offer(cx);
         let title = |text: &'static str| div().pt(px(34.0)).pb(px(10.0)).text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(p.muted).child(text);
         let tiles: Vec<_> = sites
             .iter()
@@ -127,9 +130,74 @@ impl Shell {
                     )
                 })
                 .when(!rows.is_empty(), |el| el.child(title("Most visited")).child(div().flex().flex_col().gap(px(12.0)).children(rows)))
-                .when(!reopened.is_empty(), |el| el.child(title("Recently closed")).children(reopened)),
+                .when(!reopened.is_empty(), |el| el.child(title("Recently closed")).children(reopened))
+                .children(offer),
         )
         .into_any_element()
+    }
+}
+
+impl Shell {
+    /// What a person who is new here is asked, one thing at a time and each only once.
+    fn render_offer(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let p = self.palette;
+        let (others, first, importing, offer_import, unasked) = {
+            let store = store(cx).read(cx);
+            let left: Vec<_> = store.others.iter().filter(|other| !store.imported.contains(&other.name)).cloned().collect();
+            (left, store.imported.is_empty(), store.importing.clone(), store.offer_import, store.settings.updates.is_none())
+        };
+        let card = |name: &str, title: &'static str, words: &'static str, buttons: Div| {
+            div().mt(px(40.0)).flex().gap(px(14.0)).p(px(18.0)).rounded(px(14.0)).border_1().border_color(p.line).bg(p.card).child(div().pt(px(1.0)).child(icon(name, 18.0, p.accent))).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(div().pt(px(4.0)).text_size(px(13.0)).line_height(px(19.0)).text_color(p.muted).child(words))
+                    .child(buttons),
+            )
+        };
+        let buttons = || div().pt(px(14.0)).flex().flex_wrap().gap(px(8.0));
+        if offer_import {
+            let row = match importing {
+                Some(name) => buttons().items_center().h(px(46.0)).child(spinner("importing", 16.0, p.accent)).child(div().text_size(px(13.0)).child(format!("Copying from {name}…"))),
+                None => buttons()
+                    .children(others.into_iter().enumerate().map(|(n, from)| {
+                        button(("import", n), format!("From {}", from.name), n == 0, &p).on_click(cx.listener(move |this, _, _, cx| this.import(from.clone(), cx)))
+                    }))
+                    .child(button("import-no", if first { "No, thanks" } else { "Done" }, false, &p).on_click(cx.listener(|this, _, _, cx| {
+                        this.popped = Instant::now();
+                        store(cx).update(cx, |store, cx| {
+                            store.offer_import = false;
+                            cx.notify();
+                        });
+                    }))),
+            };
+            let words = "They are copied into Varco, on this computer. Passwords and cookies stay where they are.";
+            return Some(card("bookmark", "Bring your bookmarks and history", words, row));
+        }
+        unasked.then(|| {
+            let answer = |yes: bool| {
+                cx.listener(move |this: &mut Shell, _: &ClickEvent, _, cx| {
+                    // The second click of two on the card that was here before.
+                    if this.popped.elapsed() < ONCE_IN {
+                        return;
+                    }
+                    store(cx).update(cx, |store, cx| {
+                        store.settings.updates = Some(yes);
+                        store.save_settings();
+                        cx.notify();
+                    });
+                    if yes {
+                        update::look_now(cx);
+                    }
+                })
+            };
+            let words = "Once a day Varco would ask GitHub which version is the latest. GitHub sees your internet address, and nothing else about you. Nothing is installed by itself.";
+            let no = button("updates-no", "No, thanks", false, &p).on_click(answer(false));
+            card("rocket", "Look for new versions?", words, buttons().child(button("updates-yes", "Yes, look", true, &p).on_click(answer(true))).child(no))
+        })
     }
 }
 

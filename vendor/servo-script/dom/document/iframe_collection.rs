@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::cell::Ref;
+use std::cell::{Cell, Ref};
 use std::default::Default;
 use std::iter;
 
@@ -29,6 +29,10 @@ pub(crate) struct IFrame {
     pub(crate) element: Dom<HTMLIFrameElement>,
     #[no_trace]
     pub(crate) size: Option<ViewportDetails>,
+    /// local patch: what the constellation was last told, and of which frame: whether it is out
+    /// of view.
+    #[no_trace]
+    unseen: Cell<Option<(BrowsingContextId, bool)>>,
 }
 
 #[derive(Default, JSTraceable, MallocSizeOf)]
@@ -81,6 +85,7 @@ impl IFrameCollection {
             IFrame {
                 element: Dom::from_ref(iframe_element),
                 size,
+                unseen: Cell::new(None),
             },
         );
 
@@ -226,6 +231,29 @@ impl IFrameCollection {
 
         if !size_messages.is_empty() {
             window.send_to_constellation(ScriptToConstellationMessage::IFrameSizes(size_messages));
+        }
+    }
+
+    /// local patch: tells the constellation which frames went out of view, or came into it.
+    pub(crate) fn look_who_is_seen(&self, window: &Window) {
+        for iframe in self.iframes.borrow().iter() {
+            let Some(browsing_context_id) = iframe.element.browsing_context_id() else {
+                continue;
+            };
+            let node = iframe.element.upcast::<Node>();
+            let Some(is_near) = window
+                .layout()
+                .query_is_near_view(node.to_trusted_node_address())
+            else {
+                continue;
+            };
+            let now = Some((browsing_context_id, !is_near));
+            if iframe.unseen.replace(now) != now {
+                window.send_to_constellation(ScriptToConstellationMessage::IFrameUnseen(
+                    browsing_context_id,
+                    !is_near,
+                ));
+            }
         }
     }
 

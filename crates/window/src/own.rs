@@ -8,7 +8,8 @@ use varco_view::api::Command;
 use crate::panels::switch;
 use crate::shell::{Clearing, Own, Shell};
 use crate::store::{Appearance, Settings, now, store};
-use crate::ui::{button, danger, field, icon, rule, site_icon, small, tip};
+use crate::ui::{button, danger, field, icon, rule, site_icon, small, spinner, tip};
+use crate::update::{self, Looking};
 use crate::{address, brand};
 
 /// The visits shown at most: the search finds the others.
@@ -308,10 +309,44 @@ impl Shell {
         let folder = store(cx).read(cx).downloads_dir().display().to_string();
         let sites: Vec<(String, Vec<(String, bool)>)> =
             store(cx).read(cx).permissions.iter().map(|(origin, kinds)| (origin.clone(), kinds.iter().map(|(k, v)| (k.clone(), *v)).collect())).collect();
+        let (is_default, others, importing, looked, looking) = {
+            let store = store(cx).read(cx);
+            (store.is_default, store.others.clone(), store.importing.clone(), store.looked.clone(), store.looking)
+        };
+        let from_others = if let Some(name) = importing {
+            div().flex().items_center().gap(px(8.0)).child(spinner("importing", 15.0, p.accent)).child(div().text_size(px(12.5)).text_color(p.muted).child(format!("Copying from {name}…")))
+        } else if others.is_empty() {
+            div().text_size(px(12.5)).text_color(p.muted).child("No other browser found")
+        } else {
+            div().flex().flex_wrap().justify_end().gap(px(8.0)).max_w(relative(0.5)).children(others.into_iter().enumerate().map(|(n, from)| {
+                button(("import", n), format!("From {}", from.name), false, &p).on_click(cx.listener(move |this, _, _, cx| this.import(from.clone(), cx)))
+            }))
+        };
+        let links = match is_default {
+            Some(true) => line("Default browser", "Links in other programs open in Varco").child(icon("circle-check", 18.0, p.accent)),
+            _ if cfg!(windows) => line("Default browser", "On the page that opens, make Varco your default browser").child(button("default", "Open Windows settings", false, &p).on_click(cx.listener(|this, _, _, cx| this.make_default(cx)))),
+            _ => line("Default browser", "Links in other programs open in another browser")
+                .child(button("default", "Make default", false, &p).when(is_default.is_none(), |el| el.invisible()).on_click(cx.listener(|this, _, _, cx| this.make_default(cx)))),
+        };
+        let looks_for = switch("updates", settings.updates == Some(true), &p).on_click(change(|s| s.updates = Some(s.updates != Some(true))));
+        let newer = looked.newer().map(str::to_owned);
+        let (state, words) = match looking {
+            Looking::Failed => ("The latest version is not known", "GitHub did not answer"),
+            _ if newer.is_some() => ("There is a newer version", "Its page says what is new, and has the downloads"),
+            _ if looked.at > 0 => ("You have the latest version", ""),
+            _ => ("Latest version", "Not looked up yet"),
+        };
+        let look = match newer {
+            Some(newer) => button("newer", format!("See {} {newer}", brand::NAME), true, &p).on_click(cx.listener(|this, _, window, cx| this.open_newer(window, cx))),
+            None => button("look-now", if looking == Looking::Now { "Looking…" } else { "Look now" }, false, &p).on_click(|_, _, cx| update::look_now(cx)),
+        };
         div()
             .flex()
             .flex_col()
-            .child(title("Appearance").pt(px(4.0)))
+            .when(!cfg!(target_os = "macos"), |el| el.child(title("This computer").pt(px(4.0))).child(card().child(links).child(split()).child(
+                line("Bookmarks and history from another browser", "They are copied into Varco. Passwords and cookies stay where they are.").child(from_others),
+            )))
+            .child(title("Appearance"))
             .child(card().child(line("Theme", "").child(looks)).child(split()).child(
                 line("Show bookmarks bar", "").child(switch("bar", settings.bookmarks_bar, &p).on_click(change(|s| s.bookmarks_bar = !s.bookmarks_bar))),
             ))
@@ -361,7 +396,8 @@ impl Shell {
                     }))))
             .child(title("About"))
             .child(
-                card().child(
+                card()
+                    .child(
                     div()
                         .flex()
                         .items_center()
@@ -377,7 +413,14 @@ impl Shell {
                         .child(button("source", "Source code", false, &p).on_click(cx.listener(|this, _, window, cx| {
                             this.open_tab(brand::SOURCE, 0, false, window, cx);
                         }))),
-                ),
+                    )
+                    .child(split())
+                    .child(
+                        line("Look for new versions", "Once a day, asks GitHub which one is the latest. Installs nothing by itself.")
+                            .child(looks_for),
+                    )
+                    .child(split())
+                    .child(line(state, words).child(look)),
             )
             .into_any_element()
     }

@@ -3553,7 +3553,7 @@ impl Document {
         if self.animation_manager.is_rest_due() {
             return true;
         }
-        if !self.window().throttled() && self.animation_manager.has_events_without_ticks() {
+        if !self.window().rests() && self.animation_manager.has_events_without_ticks() {
             return true;
         }
         if self.window().has_pending_media_query_evaluation() {
