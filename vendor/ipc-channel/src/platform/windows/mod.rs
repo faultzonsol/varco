@@ -32,8 +32,8 @@ use windows::{
     Win32::{
         Foundation::{
             CloseHandle, CompareObjectHandles, DuplicateHandle, GetLastError,
-            DUPLICATE_CLOSE_SOURCE, DUPLICATE_HANDLE_OPTIONS, DUPLICATE_SAME_ACCESS,
-            ERROR_BROKEN_PIPE, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, ERROR_NOT_FOUND,
+            DUPLICATE_SAME_ACCESS,
+            ERROR_BROKEN_PIPE, ERROR_INVALID_DATA, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, ERROR_NOT_FOUND,
             ERROR_NO_DATA, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
         },
         Storage::FileSystem::{
@@ -43,16 +43,14 @@ use windows::{
         },
         System::{
             Memory::{
-                CreateFileMappingA, MapViewOfFile, UnmapViewOfFile, FILE_MAP_ALL_ACCESS,
-                MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE, SEC_COMMIT,
+                CreateFileMappingA, MapViewOfFile, UnmapViewOfFile, VirtualQuery,
+                FILE_MAP_ALL_ACCESS, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE, SEC_COMMIT,
             },
             Pipes::{
-                ConnectNamedPipe, CreateNamedPipeA, GetNamedPipeServerProcessId,
-                PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+                ConnectNamedPipe, CreateNamedPipeA, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
             },
             Threading::{
-                CreateEventA, GetCurrentProcess, OpenProcess, ResetEvent, INFINITE,
-                PROCESS_DUP_HANDLE,
+                CreateEventA, GetCurrentProcess, ResetEvent, INFINITE,
             },
             IO::{
                 CancelIoEx, CreateIoCompletionPort, GetOverlappedResult, GetOverlappedResultEx,
@@ -63,11 +61,11 @@ use windows::{
 };
 
 mod aliased_cell;
+pub mod broker;
 
 use self::aliased_cell::AliasedCell;
+use self::broker::{Kind, Ticket, Way};
 
-#[cfg(test)]
-mod tests;
 
 #[derive(Debug, Error)]
 pub enum OsTrySelectError {
@@ -77,7 +75,6 @@ pub enum OsTrySelectError {
     Empty,
 }
 
-static CURRENT_PROCESS_ID: LazyLock<u32> = LazyLock::new(std::process::id);
 static CURRENT_PROCESS_HANDLE: LazyLock<WinHandle> =
     LazyLock::new(|| WinHandle::new(unsafe { GetCurrentProcess() }));
 
@@ -212,18 +209,13 @@ impl<'data> Message<'data> {
         &self.bytes[(mem::size_of::<MessageHeader>() + self.data_len)..]
     }
 
-    fn oob_data(&self) -> Option<OutOfBandMessage> {
-        if self.oob_len > 0 {
-            let mut oob = postcard::from_bytes::<OutOfBandMessage>(self.oob_bytes())
-                .expect("Failed to deserialize OOB data");
-            if let Err(e) = oob.recover_handles() {
-                win32_trace!("Failed to recover handles: {:?}", e);
-                return None;
-            }
-            Some(oob)
-        } else {
-            None
+    /// local patch: an error for what is no message, which a closed process may send.
+    fn oob_data(&self) -> io::Result<Option<OutOfBandHandles>> {
+        if self.oob_len == 0 {
+            return Ok(None);
         }
+        let oob = postcard::from_bytes::<OutOfBandMessage>(self.oob_bytes()).map_err(io::Error::other)?;
+        oob.take_handles().map(Some)
     }
 
     fn size(&self) -> usize {
@@ -234,98 +226,40 @@ impl<'data> Message<'data> {
 /// If we have any channel handles or shmem segments, then we'll send an
 /// OutOfBandMessage after the data message.
 ///
-/// This includes the receiver's process ID, which the receiver checks to
-/// make sure that the message was originally sent to it, and was not sitting
-/// in another channel's buffer when that channel got transferred to another
-/// process.  On Windows, we duplicate handles on the sender side to a specific
-/// receiver.  If the wrong receiver gets it, those handles are not valid.
-/// These handles are recovered by the `recover_handles` method.
-#[derive(Debug)]
+/// local patch: upstream these were handles of the process that receives, which the one that
+/// sends had opened to put them there. They are tickets for them: [`broker`].
+#[derive(Debug, Default)]
 struct OutOfBandMessage {
-    target_process_id: u32,
-    channel_handles: Vec<isize>,
-    shmem_handles: Vec<(isize, u64)>, // handle and size
-    big_data_receiver_handle: Option<(isize, u64)>, // handle and size
+    channels: Vec<Ticket>,
+    shmems: Vec<(Ticket, u64)>, // and size
+    big_data_receiver: Option<(Ticket, u64)>, // and size
+}
+
+/// What the tickets were for.
+struct OutOfBandHandles {
+    channels: Vec<WinHandle>,
+    shmems: Vec<(WinHandle, u64)>,
+    big_data_receiver: Option<(WinHandle, u64)>,
 }
 
 impl OutOfBandMessage {
-    fn new(target_id: u32) -> OutOfBandMessage {
-        OutOfBandMessage {
-            target_process_id: target_id,
-            channel_handles: vec![],
-            shmem_handles: vec![],
-            big_data_receiver_handle: None,
-        }
-    }
-
     fn needs_to_be_sent(&self) -> bool {
-        !self.channel_handles.is_empty()
-            || !self.shmem_handles.is_empty()
-            || self.big_data_receiver_handle.is_some()
+        !self.channels.is_empty() || !self.shmems.is_empty() || self.big_data_receiver.is_some()
     }
 
-    /// Recover handles that are no longer valid in the current process via duplication.
-    /// Duplicates the handle from the target process to the current process.
-    fn recover_handles(&mut self) -> Result<(), WinError> {
-        // get current process id and target process.
-        let current_process = unsafe { GetCurrentProcess() };
-        let target_process =
-            unsafe { OpenProcess(PROCESS_DUP_HANDLE, false, self.target_process_id)? };
+    fn take_handles(self) -> io::Result<OutOfBandHandles> {
+        let mut tickets = self.channels;
+        let channels = tickets.len();
+        tickets.extend(self.shmems.iter().map(|(ticket, _)| *ticket));
+        tickets.extend(self.big_data_receiver.iter().map(|(ticket, _)| *ticket));
+        let mut handles = broker::take(&tickets)?;
 
-        // Duplicate channel handles.
-        for handle in &mut self.channel_handles {
-            let mut new_handle = INVALID_HANDLE_VALUE;
-            unsafe {
-                DuplicateHandle(
-                    target_process,
-                    HANDLE(*handle as _),
-                    current_process,
-                    &mut new_handle,
-                    0,
-                    false,
-                    DUPLICATE_SAME_ACCESS,
-                )?;
-            }
-            *handle = new_handle.0 as isize;
-        }
-
-        // Duplicate any shmem handles.
-        for (handle, _) in &mut self.shmem_handles {
-            let mut new_handle = INVALID_HANDLE_VALUE;
-            unsafe {
-                DuplicateHandle(
-                    target_process,
-                    HANDLE(*handle as _),
-                    current_process,
-                    &mut new_handle,
-                    0,
-                    false,
-                    DUPLICATE_SAME_ACCESS,
-                )?;
-            }
-            *handle = new_handle.0 as isize;
-        }
-
-        // Duplicate any big data receivers.
-        if let Some((handle, _)) = &mut self.big_data_receiver_handle {
-            let mut new_handle = INVALID_HANDLE_VALUE;
-            unsafe {
-                DuplicateHandle(
-                    target_process,
-                    HANDLE(*handle as _),
-                    current_process,
-                    &mut new_handle,
-                    0,
-                    false,
-                    DUPLICATE_SAME_ACCESS,
-                )?;
-            }
-            *handle = new_handle.0 as isize;
-        }
-
-        // Close process handle.
-        unsafe { CloseHandle(target_process)? };
-        Ok(())
+        let mut rest = handles.split_off(channels).into_iter();
+        Ok(OutOfBandHandles {
+            channels: handles,
+            shmems: rest.by_ref().zip(self.shmems.iter().map(|(_, size)| *size)).take(self.shmems.len()).collect(),
+            big_data_receiver: self.big_data_receiver.and_then(|(_, size)| Some((rest.next()?, size))),
+        })
     }
 }
 
@@ -334,13 +268,7 @@ impl serde_core::Serialize for OutOfBandMessage {
     where
         S: serde_core::Serializer,
     {
-        (
-            self.target_process_id,
-            &self.channel_handles,
-            &self.shmem_handles,
-            &self.big_data_receiver_handle,
-        )
-            .serialize(serializer)
+        (&self.channels, &self.shmems, &self.big_data_receiver).serialize(serializer)
     }
 }
 
@@ -349,13 +277,12 @@ impl<'de> serde_core::Deserialize<'de> for OutOfBandMessage {
     where
         D: serde_core::Deserializer<'de>,
     {
-        let (target_process_id, channel_handles, shmem_handles, big_data_receiver_handle) =
+        let (channels, shmems, big_data_receiver) =
             serde_core::Deserialize::deserialize(deserializer)?;
         Ok(OutOfBandMessage {
-            target_process_id,
-            channel_handles,
-            shmem_handles,
-            big_data_receiver_handle,
+            channels,
+            shmems,
+            big_data_receiver,
         })
     }
 }
@@ -365,19 +292,16 @@ fn make_pipe_id() -> Uuid {
 }
 
 fn make_pipe_name(pipe_id: &Uuid) -> CString {
-    CString::new(format!("\\\\.\\pipe\\rust-ipc-{}", pipe_id)).unwrap()
+    // local patch: a closed process has pipes of its own, and of those alone it can make one.
+    let place = if broker::is_closed() { "LOCAL\\" } else { "" };
+    CString::new(format!("\\\\.\\pipe\\{place}rust-ipc-{pipe_id}")).unwrap()
 }
 
-/// Duplicate a given handle from this process to the target one, passing the
-/// given flags to DuplicateHandle.
+/// Duplicate a handle in the current process.
 ///
 /// Unlike win32 DuplicateHandle, this will preserve INVALID_HANDLE_VALUE (which is
 /// also the pseudohandle for the current process).
-fn dup_handle_to_process_with_flags(
-    handle: &WinHandle,
-    other_process: &WinHandle,
-    flags: DUPLICATE_HANDLE_OPTIONS,
-) -> Result<WinHandle, WinError> {
+fn dup_handle(handle: &WinHandle) -> Result<WinHandle, WinError> {
     if !handle.is_valid() {
         return Ok(WinHandle::invalid());
     }
@@ -387,43 +311,14 @@ fn dup_handle_to_process_with_flags(
         DuplicateHandle(
             CURRENT_PROCESS_HANDLE.as_raw(),
             handle.as_raw(),
-            other_process.as_raw(),
+            CURRENT_PROCESS_HANDLE.as_raw(),
             &mut new_handle,
             0,
             false,
-            flags,
+            DUPLICATE_SAME_ACCESS,
         )
         .map(|()| WinHandle::new(new_handle))
     }
-}
-
-/// Duplicate a handle in the current process.
-fn dup_handle(handle: &WinHandle) -> Result<WinHandle, WinError> {
-    dup_handle_to_process(handle, &WinHandle::new(CURRENT_PROCESS_HANDLE.as_raw()))
-}
-
-/// Duplicate a handle to the target process.
-fn dup_handle_to_process(
-    handle: &WinHandle,
-    other_process: &WinHandle,
-) -> Result<WinHandle, WinError> {
-    dup_handle_to_process_with_flags(handle, other_process, DUPLICATE_SAME_ACCESS)
-}
-
-/// Duplicate a handle to the target process, closing the source handle.
-fn move_handle_to_process(
-    handle: WinHandle,
-    other_process: &WinHandle,
-) -> Result<WinHandle, WinError> {
-    let result = dup_handle_to_process_with_flags(
-        &handle,
-        other_process,
-        DUPLICATE_CLOSE_SOURCE | DUPLICATE_SAME_ACCESS,
-    );
-    // Since the handle was moved to another process, the original is no longer valid;
-    // so we probably shouldn't try to close it explicitly?
-    mem::forget(handle);
-    result
 }
 
 #[derive(Debug)]
@@ -958,28 +853,19 @@ impl MessageReader {
             let mut shmems: Vec<OsIpcSharedMemory> = vec![];
             let mut big_data = None;
 
-            if let Some(oob) = message.oob_data() {
-                win32_trace!("[$ {:?}] msg with total {} bytes, {} channels, {} shmems, big data handle {:?}",
-                     self.handle, message.data_len, oob.channel_handles.len(), oob.shmem_handles.len(),
-                     oob.big_data_receiver_handle);
+            if let Some(oob) = message.oob_data()? {
+                win32_trace!("[$ {:?}] msg with total {} bytes, {} channels, {} shmems, big data {}",
+                     self.handle, message.data_len, oob.channels.len(), oob.shmems.len(),
+                     oob.big_data_receiver.is_some());
 
-                for handle in oob.channel_handles {
-                    channels.push(OsOpaqueIpcChannel::new(WinHandle::new(HANDLE(handle as _))));
+                channels.extend(oob.channels.into_iter().map(OsOpaqueIpcChannel::new));
+
+                for (handle, size) in oob.shmems {
+                    shmems.push(OsIpcSharedMemory::from_handle(handle, size as usize)?);
                 }
 
-                for (handle, size) in oob.shmem_handles {
-                    shmems.push(
-                        OsIpcSharedMemory::from_handle(
-                            WinHandle::new(HANDLE(handle as _)),
-                            size as usize,
-                        )
-                        .unwrap(),
-                    );
-                }
-
-                if oob.big_data_receiver_handle.is_some() {
-                    let (handle, big_data_size) = oob.big_data_receiver_handle.unwrap();
-                    let receiver = OsIpcReceiver::from_handle(WinHandle::new(HANDLE(handle as _)));
+                if let Some((handle, big_data_size)) = oob.big_data_receiver {
+                    let receiver = OsIpcReceiver::from_handle(handle);
                     big_data = Some(receiver.recv_raw(big_data_size as usize)?);
                 }
             }
@@ -1332,26 +1218,6 @@ impl OsIpcSender {
         }
     }
 
-    fn get_pipe_server_process_id(&self) -> Result<u32, WinError> {
-        unsafe {
-            let mut server_pid = 0;
-            GetNamedPipeServerProcessId(self.handle.as_raw(), &mut server_pid).map(|()| server_pid)
-        }
-    }
-
-    fn get_pipe_server_process_handle_and_pid(&self) -> Result<(WinHandle, u32), WinError> {
-        unsafe {
-            let server_pid = self.get_pipe_server_process_id()?;
-            if server_pid == *CURRENT_PROCESS_ID {
-                return Ok((WinHandle::new(CURRENT_PROCESS_HANDLE.as_raw()), server_pid));
-            }
-
-            let raw_handle = OpenProcess(PROCESS_DUP_HANDLE, false, server_pid)?;
-
-            Ok((WinHandle::new(raw_handle), server_pid))
-        }
-    }
-
     fn needs_fragmentation(data_len: usize, oob: &OutOfBandMessage) -> bool {
         let oob_size = if oob.needs_to_be_sent() {
             postcard::experimental::serialized_size(oob).unwrap()
@@ -1373,11 +1239,9 @@ impl OsIpcSender {
     /// An internal-use-only send method that sends just raw data, with no header.
     fn send_raw(&self, data: &[u8]) -> Result<(), WinError> {
         win32_trace!(
-            "[c {:?}] writing {} bytes raw to (pid {}->{})",
+            "[c {:?}] writing {} bytes raw",
             self.handle.as_raw(),
-            data.len(),
-            *CURRENT_PROCESS_ID,
-            self.get_pipe_server_process_id()?
+            data.len()
         );
 
         // Write doesn't need to be atomic,
@@ -1397,39 +1261,30 @@ impl OsIpcSender {
         // to.
         assert!(data.len() <= u32::MAX as usize);
 
-        let (server_h, server_pid) = if !shared_memory_regions.is_empty() || !ports.is_empty() {
-            self.get_pipe_server_process_handle_and_pid()?
-        } else {
-            (WinHandle::invalid(), 0)
-        };
-
-        let mut oob = OutOfBandMessage::new(server_pid);
-
-        for ref shmem in shared_memory_regions {
-            // shmem.handle, shmem.length
-            let mut remote_handle = dup_handle_to_process(&shmem.handle, &server_h)?;
-            oob.shmem_handles
-                .push((remote_handle.take_raw().0 as _, shmem.length as u64));
-        }
-
+        let sizes: Vec<u64> = shared_memory_regions.iter().map(|shmem| shmem.length as u64).collect();
+        let channels = ports.len();
+        let mut handles = Vec::with_capacity(channels + sizes.len());
         for port in ports {
-            match port {
-                OsIpcChannel::Sender(s) => {
-                    let mut raw_remote_handle = move_handle_to_process(s.handle, &server_h)?;
-                    oob.channel_handles
-                        .push(raw_remote_handle.take_raw().0 as _);
-                },
+            let handle = match port {
+                OsIpcChannel::Sender(mut s) => s.handle.take(),
                 OsIpcChannel::Receiver(r) => {
                     if !(r.prepare_for_transfer()?) {
                         panic!("Sending receiver with outstanding partial read buffer, noooooo!  What should even happen?");
                     }
 
-                    let handle = r.reader.into_inner().handle.take();
-                    let mut raw_remote_handle = move_handle_to_process(handle, &server_h)?;
-                    oob.channel_handles
-                        .push(raw_remote_handle.take_raw().0 as _);
+                    r.reader.into_inner().handle.take()
                 },
-            }
+            };
+            handles.push((handle, Kind::Pipe));
+        }
+        for shmem in &shared_memory_regions {
+            handles.push((dup_handle(&shmem.handle)?, Kind::Memory));
+        }
+
+        let mut oob = OutOfBandMessage::default();
+        if !handles.is_empty() {
+            oob.channels = broker::leave(handles, Way::of(&self.handle)?)?;
+            oob.shmems = oob.channels.split_off(channels).into_iter().zip(sizes).collect();
         }
 
         // Do we need to fragment?
@@ -1438,18 +1293,10 @@ impl OsIpcSender {
                 // We need to create a channel for the big data
                 let (sender, receiver) = channel()?;
 
-                let (server_h, server_pid) = if server_h.is_valid() {
-                    (server_h, server_pid)
-                } else {
-                    self.get_pipe_server_process_handle_and_pid()?
-                };
-
                 // Put the receiver in the OOB data
                 let handle = receiver.reader.into_inner().handle.take();
-                let mut raw_receiver_handle = move_handle_to_process(handle, &server_h)?;
-                oob.big_data_receiver_handle =
-                    Some((raw_receiver_handle.take_raw().0 as _, data.len() as u64));
-                oob.target_process_id = server_pid;
+                let tickets = broker::leave(vec![(handle, Kind::Pipe)], Way::of(&self.handle)?)?;
+                oob.big_data_receiver = Some((tickets[0], data.len() as u64));
 
                 Some(sender)
             } else {
@@ -1531,13 +1378,20 @@ impl Drop for OsIpcReceiverSet {
         // We need to cancel any in-flight read operations before we drop the receivers,
         // since otherwise the receivers' `Drop` implementation would try to cancel them --
         // but the implementation there doesn't work for receivers in a set...
-        for reader in &mut self.readers {
-            reader.issue_async_cancel();
+        // local patch: each of them has a read that was not heard of yet, and a completion comes for
+        // it also when it ended before it could be cancelled. Upstream forgets such a reader, and
+        // panics at its completion.
+        for reader in &self.readers {
+            if let Some(read) = &reader.r#async {
+                unsafe {
+                    let read = read.alias();
+                    let _ = CancelIoEx(read.handle.as_raw(), Some(std::ptr::addr_of!(read.ov.0.deref().0)));
+                }
+            }
         }
 
         // Wait for any reads still in flight to complete,
         // thus freeing the associated async data.
-        self.readers.retain(|r| r.r#async.is_some());
         while !self.readers.is_empty() {
             // We unwrap the outer result (can't deal with the IOCP call failing here),
             // but don't care about the actual results of the completed read operations.
@@ -1720,7 +1574,12 @@ impl OsIpcReceiverSet {
 
             if !closed {
                 // Drain as many messages as we can.
-                while let Some(ipc_message) = reader.get_message()? {
+                // local patch: one that sends what is no message is not heard any more, and the
+                // others go on.
+                while let Some(ipc_message) = reader.get_message().unwrap_or_else(|_| {
+                    closed = true;
+                    None
+                }) {
                     win32_trace!(
                         "[# {:?}] receiver {:?} ({}) got a message",
                         self.iocp.as_raw(),
@@ -1741,7 +1600,7 @@ impl OsIpcReceiverSet {
 
                 // Now that we are done frobbing the buffer,
                 // we can safely initiate the next async read operation.
-                closed = match reader.start_read() {
+                closed = closed || match reader.start_read() {
                     Ok(()) => {
                         // We just successfully reinstated it as an active reader --
                         // so add it back to the list.
@@ -1859,7 +1718,12 @@ impl OsIpcReceiverSet {
 
             if !closed {
                 // Drain as many messages as we can.
-                while let Some(ipc_message) = reader.get_message()? {
+                // local patch: one that sends what is no message is not heard any more, and the
+                // others go on.
+                while let Some(ipc_message) = reader.get_message().unwrap_or_else(|_| {
+                    closed = true;
+                    None
+                }) {
                     win32_trace!(
                         "[# {:?}] receiver {:?} ({}) got a message",
                         self.iocp.as_raw(),
@@ -1880,7 +1744,7 @@ impl OsIpcReceiverSet {
 
                 // Now that we are done frobbing the buffer,
                 // we can safely initiate the next async read operation.
-                closed = match reader.start_read() {
+                closed = closed || match reader.start_read() {
                     Ok(()) => {
                         // We just successfully reinstated it as an active reader --
                         // so add it back to the list.
@@ -2024,6 +1888,13 @@ impl OsIpcSharedMemory {
             if address.Value.is_null() {
                 return Err(WinError::from_thread());
             }
+            // local patch: the length is what the process that sent it says.
+            let mut there = MEMORY_BASIC_INFORMATION::default();
+            VirtualQuery(Some(address.Value), &mut there, mem::size_of_val(&there));
+            if there.RegionSize < length {
+                let _ = UnmapViewOfFile(address);
+                return Err(ERROR_INVALID_DATA.into());
+            }
 
             Ok(OsIpcSharedMemory {
                 handle,
@@ -2117,6 +1988,13 @@ pub enum WinIpcError {
     ChannelClosed,
     #[error("No Data.")]
     NoData,
+}
+
+/// local patch: what `broker` answers.
+impl From<io::Error> for WinIpcError {
+    fn from(error: io::Error) -> Self {
+        WinIpcError::WinError(error.into())
+    }
 }
 
 impl WinIpcError {

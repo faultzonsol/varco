@@ -191,6 +191,22 @@ pub struct IpcReceiver<T> {
     phantom: PhantomData<T>,
 }
 
+/// local patch: for the ends that come over the line to a closed process.
+#[cfg(all(not(feature = "force-inprocess"), target_os = "windows"))]
+impl<T> IpcReceiver<T> {
+    pub(crate) fn of(os_receiver: OsIpcReceiver) -> Self {
+        IpcReceiver { os_receiver, phantom: PhantomData }
+    }
+}
+
+/// local patch: the other end.
+#[cfg(all(not(feature = "force-inprocess"), target_os = "windows"))]
+impl<T> IpcSender<T> {
+    pub(crate) fn of(os_sender: OsIpcSender) -> Self {
+        IpcSender { os_sender, phantom: PhantomData }
+    }
+}
+
 impl<T> IpcReceiver<T>
 where
     T: for<'de> Deserialize<'de> + Serialize,
@@ -653,6 +669,15 @@ impl IpcSharedMemory {
             IpcSharedMemory {
                 os_shared_memory: Some(OsIpcSharedMemory::from_byte(byte, length)),
             }
+        }
+    }
+
+    /// local patch: a file that another process can't open itself. It was opened to be read
+    /// alone: nobody can write in this memory, not even with `deref_mut`.
+    #[cfg(all(unix, not(target_os = "macos"), not(feature = "force-inprocess")))]
+    pub fn from_file(file: std::fs::File) -> IpcSharedMemory {
+        IpcSharedMemory {
+            os_shared_memory: Some(OsIpcSharedMemory::from_file(file)),
         }
     }
 

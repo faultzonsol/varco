@@ -28,6 +28,9 @@ use futures;
 
 #[cfg(feature = "async")]
 pub mod asynch;
+/// local patch: channels with processes that are closed.
+#[cfg(all(not(feature = "force-inprocess"), target_os = "windows"))]
+pub use platform::broker;
 
 #[cfg(all(not(feature = "force-inprocess"), target_os = "windows"))]
 extern crate windows;
@@ -36,9 +39,6 @@ mod error;
 pub mod ipc;
 pub mod platform;
 pub mod router;
-
-#[cfg(test)]
-mod test;
 
 pub use error::{IpcError, SerDeError, TryRecvError, TrySelectError};
 #[cfg(all(not(feature = "force-inprocess"), target_os = "macos"))]

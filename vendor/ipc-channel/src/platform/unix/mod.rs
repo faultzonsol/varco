@@ -848,14 +848,21 @@ impl BackingStore {
             // This will cause `mmap` to fail, so handle it explicitly.
             return (ptr::null_mut(), length);
         }
-        let address = libc::mmap(
-            ptr::null_mut(),
-            length,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            self.fd,
-            0,
-        );
+        let map = |protection| {
+            libc::mmap(
+                ptr::null_mut(),
+                length,
+                protection,
+                MAP_SHARED,
+                self.fd,
+                0,
+            )
+        };
+        let mut address = map(PROT_READ | PROT_WRITE);
+        // local patch: one that is only to be read, see `from_file`.
+        if address == MAP_FAILED {
+            address = map(PROT_READ);
+        }
         assert!(!address.is_null());
         assert!(address != MAP_FAILED);
         (address as *mut u8, length)
@@ -951,6 +958,12 @@ impl OsIpcSharedMemory {
         let store = BackingStore::from_fd(fd);
         let (ptr, length) = store.map_file(None);
         OsIpcSharedMemory::from_raw_parts(ptr, length, store)
+    }
+
+    /// local patch: a file, opened to be read alone.
+    pub fn from_file(file: std::fs::File) -> OsIpcSharedMemory {
+        use std::os::fd::IntoRawFd;
+        unsafe { OsIpcSharedMemory::from_fd(file.into_raw_fd()) }
     }
 
     pub fn from_byte(byte: u8, length: usize) -> OsIpcSharedMemory {

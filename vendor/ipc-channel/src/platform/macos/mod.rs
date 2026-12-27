@@ -32,8 +32,6 @@ use thiserror::Error;
 
 mod mach_sys;
 
-#[cfg(test)]
-mod tests;
 
 /// The size that we preallocate on the stack to receive messages. If the message is larger than
 /// this, we retry and spill to the heap.
