@@ -57,6 +57,9 @@ pub enum InputEvent {
     Ime(ImeEvent),
     Keyboard(KeyboardEvent),
     MouseButton(MouseButtonEvent),
+    /// local patch: the left button is still down, long enough for what repeats while it is held.
+    /// It is `Consumed` if something does.
+    MouseHeld,
     MouseLeftViewport(MouseLeftViewportEvent),
     MouseMove(MouseMoveEvent),
     Touch(TouchEvent),
@@ -139,6 +142,7 @@ impl InputEvent {
             InputEvent::Ime(..) => None,
             InputEvent::Keyboard(..) => None,
             InputEvent::MouseButton(event) => Some(event.point),
+            InputEvent::MouseHeld => None,
             InputEvent::MouseMove(event) => Some(event.point),
             InputEvent::MouseLeftViewport(_) => None,
             InputEvent::Touch(event) => Some(event.point),

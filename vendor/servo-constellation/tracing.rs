@@ -104,6 +104,7 @@ mod from_embedder {
                 InputEvent::Ime(..) => target_variant!("Ime"),
                 InputEvent::Keyboard(..) => target_variant!("Keyboard"),
                 InputEvent::MouseButton(..) => target_variant!("MouseButton"),
+                InputEvent::MouseHeld => target_variant!("MouseHeld"),
                 InputEvent::MouseMove(..) => target_variant!("MouseMove"),
                 InputEvent::MouseLeftViewport(..) => target_variant!("MouseLeftViewport"),
                 InputEvent::Touch(..) => target_variant!("Touch"),

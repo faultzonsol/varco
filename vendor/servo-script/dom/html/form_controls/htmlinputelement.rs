@@ -1157,13 +1157,16 @@ impl HTMLInputElement {
         ValueChangeEvents::Input | ValueChangeEvents::Change
     }
 
-    /// An arrow of the number field was held long enough for one more step (local patch).
-    pub(crate) fn repeat_number_arrow(&self, cx: &mut JSContext, press: u32) {
+    /// An arrow of the number field was held long enough for one more step (local patch). Returns
+    /// whether one is still held.
+    pub(crate) fn repeat_number_arrow(&self, cx: &mut JSContext) -> bool {
         let events = match &*self.input_type() {
-            InputType::Number(number) => number.repeat(cx, self, press),
-            _ => return,
+            InputType::Number(number) => number.repeat(cx, self),
+            _ => None,
         };
-        self.fire_value_change_events(cx, events);
+        let is_held = events.is_some();
+        self.fire_value_change_events(cx, events.unwrap_or(ValueChangeEvents::empty()));
+        is_held
     }
 
     /// The person chose a date or a time in the app's calendar (local patch).

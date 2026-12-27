@@ -30,7 +30,8 @@ use servo::{
     AllowOrDenyRequest, AuthenticationRequest, ClipboardAction, Code, ColorPicker,
     CompositionEvent, CompositionState, ContextMenuElementInformationFlags,
     CreateNewWebViewRequest, Cursor, DeviceIntRect, DevicePoint, EmbedderControl,
-    EmbedderControlId, FilePicker, ImeEvent, InputEvent, InputMethodType, JSValue, Key, KeyState,
+    EmbedderControlId, FilePicker, ImeEvent, InputEvent, InputEventId, InputEventResult, InputMethodType,
+    JSValue, Key, KeyState,
     KeyboardEvent, LoadStatus, Location, Modifiers, MouseButtonAction, MouseButtonEvent,
     MouseLeftViewportEvent, MouseMoveEvent, OffscreenRenderingContext, PermissionFeature,
     PermissionRequest, PixelFormat, RenderingContext, RgbColor, SelectElement,
@@ -57,6 +58,10 @@ const SHUTDOWN_WITHIN: Duration = Duration::from_secs(10);
 /// How long a hidden tab keeps its graphics memory.
 const FREED_AFTER: Duration = Duration::from_secs(5);
 
+/// An arrow of a number's field held by the mouse repeats after so long, and then so often: Firefox's times.
+const HELD_AFTER: Duration = Duration::from_millis(250);
+const HELD_EVERY: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 25 } else { 50 });
+
 /// What wakes the event loop.
 pub(crate) enum Wake {
     /// Servo has work (its waker).
@@ -71,6 +76,8 @@ pub(crate) enum Wake {
     Notify(NotificationRequest),
     /// Something of a download, from the network's threads.
     Download(downloads::Told),
+    /// The left button is still down on a tab's page ([`Engine::held`]).
+    Held(TabId),
     /// The app is done with the engine: shut down.
     Gone,
 }
@@ -273,6 +280,7 @@ impl App {
             Wake::Audible(webview, on) => engine.audible(webview, on),
             Wake::NoPlayer(webview) => engine.no_player(webview),
             Wake::Notify(request) => engine.notify(request),
+            Wake::Held(tab) => engine.still_held(tab),
             _ => {}
         }
         engine.pump();
@@ -285,7 +293,7 @@ impl App {
             return None;
         };
         engine.pump();
-        let next = engine.free_hidden();
+        let next = engine.free_hidden().into_iter().chain(engine.held()).min();
         #[cfg(target_os = "linux")]
         let next = next.into_iter().chain(engine.still_at()).min();
         next
@@ -314,6 +322,7 @@ pub(crate) struct Engine {
     screen: system::Screen,
     /// Servo asked for a turn that has not begun ([`Waker`]).
     asked: Arc<AtomicBool>,
+    proxy: system::Proxy,
 }
 
 struct Tab {
@@ -383,6 +392,18 @@ struct TabState {
     size: Cell<(i32, i32)>,
     /// The app's window on the screen ([`Command::Place`]).
     window: Cell<Option<(i32, i32, i32, i32)>>,
+    held: Cell<Option<Held>>,
+}
+
+/// The left button is down on the page.
+#[derive(Clone, Copy)]
+enum Held {
+    /// The page is to hear so at that moment.
+    Until(Instant),
+    /// The moment came: it goes through the queue, behind what the person did meanwhile.
+    Queued,
+    /// Told then, and the page has not answered yet.
+    Told(InputEventId, Instant),
 }
 
 impl TabState {
@@ -540,7 +561,7 @@ impl Engine {
         let servo = ServoBuilder::default()
             .opts(opts)
             .preferences(preferences(user_agent))
-            .event_loop_waker(Box::new(Waker { proxy, asked: asked.clone() }))
+            .event_loop_waker(Box::new(Waker { proxy: proxy.clone(), asked: asked.clone() }))
             .build();
         // No `servo.setup_logging()`: the app's tracing already takes the
         // `log` records (Servo's too), and a second logger can't be set.
@@ -557,6 +578,7 @@ impl Engine {
             pixels: (0, 0),
             screen,
             asked,
+            proxy,
         })
     }
 
@@ -730,6 +752,8 @@ impl Engine {
                         t.state
                             .behind
                             .set(button == MouseButton::Middle || t.state.command_key.get());
+                        let holds = action == MouseAction::Down && button == MouseButton::Left;
+                        t.state.held.set(holds.then(|| Held::Until(Instant::now() + HELD_AFTER)));
                     }
                     let point = WebViewPoint::Device(DevicePoint::new(x, y));
                     let event = match action {
@@ -1265,6 +1289,7 @@ impl Engine {
             screen: Cell::new(self.screen.size()),
             size: Cell::new((size.width as i32, size.height as i32)),
             window: Cell::new(None),
+            held: Cell::new(None),
         });
         let mut builder = WebViewBuilder::new(&self.servo, ctx.clone())
             .hidpi_scale_factor(Scale::new(scale.max(0.5)))
@@ -1295,6 +1320,34 @@ impl Engine {
             },
         );
         diagnostic(Step::TabOpened, tab);
+    }
+
+    /// When the page is to hear that the mouse is still held. What the person did while this thread
+    /// painted waits in its queue: the news goes there too, and a button let go comes before it.
+    fn held(&self) -> Option<Instant> {
+        let now = Instant::now();
+        let mut next = None;
+        for (id, tab) in &self.tabs {
+            let Some(Held::Until(at)) = tab.state.held.get() else {
+                continue;
+            };
+            if at <= now {
+                tab.state.held.set(Some(Held::Queued));
+                let _ = self.proxy.send_event(Wake::Held(*id));
+            } else {
+                next = Some(next.map_or(at, |next: Instant| next.min(at)));
+            }
+        }
+        next
+    }
+
+    fn still_held(&self, tab: TabId) {
+        if let Some(tab) = self.tabs.get(&tab) &&
+            let Some(Held::Queued) = tab.state.held.get()
+        {
+            let id = tab.webview.notify_input_event(InputEvent::MouseHeld);
+            tab.state.held.set(Some(Held::Told(id, Instant::now())));
+        }
     }
 
     /// The tabs hidden for a while give back their graphics memory, 100 to 300 MB each: not at
@@ -1718,6 +1771,16 @@ impl servo::WebViewDelegate for TabDelegate {
         // faster than the app draws costs nothing more.
         let _ = webview;
         self.0.dirty.set(true);
+    }
+
+    /// The page heard that the mouse is still held: again in a while, if something of it repeats.
+    fn notify_input_event_handled(&self, _webview: WebView, event: InputEventId, result: InputEventResult) {
+        if let Some(Held::Told(id, at)) = self.0.held.get() &&
+            id == event
+        {
+            let repeats = result.contains(InputEventResult::Consumed);
+            self.0.held.set(repeats.then(|| Held::Until(at + HELD_EVERY)));
+        }
     }
 
     fn notify_url_changed(&self, webview: WebView, url: url::Url) {

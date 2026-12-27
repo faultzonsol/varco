@@ -2,7 +2,6 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 use std::cell::Cell;
-use std::time::{Duration, Instant};
 
 use app_units::Au;
 use embedder_traits::MouseButton;
@@ -21,8 +20,6 @@ use crate::dom::bindings::codegen::Bindings::ElementBinding::ElementMethods;
 use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
 use crate::dom::bindings::codegen::Bindings::MouseEventBinding::MouseEventMethods;
 use crate::dom::bindings::codegen::Bindings::PointerEventBinding::PointerEventMethods;
-use crate::dom::bindings::refcounted::Trusted;
-use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::MutNullableDom;
 use crate::dom::bindings::str::DOMString;
 use crate::dom::element::{CustomElementCreationMode, Element, ElementCreator};
@@ -40,14 +37,6 @@ const ARROWS_STYLE: &str = "height: 100%; background: ButtonBorder; \
     height=\"18\"><path d=\"M5.5 6.5 9 3.5 12.5 6.5M5.5 11.5 9 14.5 12.5 11.5\" fill=\"none\" \
     stroke=\"black\" stroke-width=\"1.4\"/></svg>') no-repeat;";
 
-/// Firefox's times, in milliseconds: how long an arrow is held before it repeats, and how often
-/// it then does (local patch).
-const REPEAT_AFTER: i64 = 250;
-const REPEAT_EVERY: i64 = if cfg!(target_os = "macos") { 25 } else { 50 };
-
-/// A repeat that comes later than this after its time waits for what else there is to hear.
-const LATE: Duration = Duration::from_millis(30);
-
 #[derive(Default, JSTraceable, MallocSizeOf, PartialEq)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 pub(crate) struct NumberInputType {
@@ -56,11 +45,6 @@ pub(crate) struct NumberInputType {
     arrows: MutNullableDom<Element>,
     /// local patch: whether the arrow being held is the one up.
     held: Cell<Option<bool>>,
-    /// How many times an arrow was pressed: a repeat that waits is of one of them.
-    presses: Cell<u32>,
-    /// When the repeat that waits is to come.
-    #[ignore_malloc_size_of = "a time"]
-    due: Cell<Option<Instant>>,
     /// The value when it was pressed: `change` comes when it is let go, if the value is another.
     value_when_pressed: DomRefCell<String>,
 }
@@ -76,45 +60,22 @@ impl NumberInputType {
     /// An arrow goes down: one step now, and more while it is held (local patch).
     fn press(&self, cx: &mut JSContext, input: &HTMLInputElement, is_up: bool) -> ValueChangeEvents {
         self.held.set(Some(is_up));
-        self.presses.set(self.presses.get().wrapping_add(1));
         *self.value_when_pressed.safe_borrow_mut(cx.no_gc()) = input.Value().str().to_owned();
-        self.repeat_in(input, REPEAT_AFTER);
         input.step_by_user(cx, is_up) - ValueChangeEvents::Change
     }
 
-    fn repeat_in(&self, input: &HTMLInputElement, milliseconds: i64) {
-        let press = self.presses.get();
-        self.due
-            .set(Some(Instant::now() + Duration::from_millis(milliseconds as u64)));
-        let held = Trusted::new(input);
-        input.owner_global().run_steps_after_a_timeout(
-            DOMString::from("number arrows"),
-            milliseconds,
-            move |cx, _| held.root().repeat_number_arrow(cx, press),
-        );
-    }
-
-    /// The time to repeat the step came, if the arrow is still held since that `press`.
+    /// One more step of the arrow held, whose times are the embedder's: it is the one that knows
+    /// whether the button was let go meanwhile. `None` when no arrow is held.
     pub(crate) fn repeat(
         &self,
         cx: &mut JSContext,
         input: &HTMLInputElement,
-        press: u32,
-    ) -> ValueChangeEvents {
-        let Some(is_up) = self.held.get().filter(|_| press == self.presses.get()) else {
-            return ValueChangeEvents::empty();
-        };
+    ) -> Option<ValueChangeEvents> {
+        let is_up = self.held.get()?;
         if !input.is_mutable() {
-            return self.let_go(input);
+            return Some(self.let_go(input));
         }
-        // The page was busy, and the pointer may have let go meanwhile: that it hears first.
-        if self.due.take().is_some_and(|due| due.elapsed() > LATE) {
-            self.repeat_in(input, 1);
-            self.due.set(None);
-            return ValueChangeEvents::empty();
-        }
-        self.repeat_in(input, REPEAT_EVERY);
-        input.step_by_user(cx, is_up) - ValueChangeEvents::Change
+        Some(input.step_by_user(cx, is_up) - ValueChangeEvents::Change)
     }
 
     fn let_go(&self, input: &HTMLInputElement) -> ValueChangeEvents {

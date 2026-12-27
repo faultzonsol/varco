@@ -498,6 +498,7 @@ impl DocumentEventHandler {
                     }));
                     InputEventResult::default()
                 },
+                InputEvent::MouseHeld => self.handle_mouse_held(cx),
                 InputEvent::MouseLeftViewport(mouse_leave_event) => {
                     self.handle_mouse_left_viewport_event(cx, &event, &mouse_leave_event);
                     InputEventResult::default()
@@ -3184,6 +3185,15 @@ impl DocumentEventHandler {
             .get(&pointer_id)
             .map(|el| DomRoot::from_ref(&**el))
             .filter(|el| el.upcast::<Node>().is_connected())
+    }
+
+    /// local patch: the arrow of a number's field that holds the mouse steps once more.
+    fn handle_mouse_held(&self, cx: &mut JSContext) -> InputEventResult {
+        let target = self.get_pointer_capture_target(PointerId::Mouse as i32);
+        match target.as_deref().and_then(|it| it.downcast::<HTMLInputElement>()) {
+            Some(input) if input.repeat_number_arrow(cx) => InputEventResult::Consumed,
+            _ => InputEventResult::default(),
+        }
     }
 
     /// Check if the capture target is disconnected and release it if so.

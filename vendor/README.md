@@ -233,7 +233,7 @@ What each one changes:
 - Notifications: the app keeps the person's answers, asks for the ones it lacks and shows what a page sends, with its icon; the page hears what became of it. No push, and none in a private tab, a worker or a frame of another site (notifications.rs, dom/serviceworker/notification.rs, dom/permission/permissions.rs).
 - Hours are counted up to 12, with AM and PM, where the language does (datetime_widget.rs).
 - A shared worker's BroadcastChannels go on when the page that made it is gone (dom/globalscope/globalscope.rs, dom/workers/sharedworker.rs).
-- A number has its arrows, and is stepped as a decimal (number_input_type.rs, htmlinputelement.rs), also again and again while one is held; a file field speaks as Firefox's (file_input_type.rs); the handle of a box with `resize` can be dragged (drag/resize_drag.rs).
+- A number has its arrows, and is stepped as a decimal (number_input_type.rs, htmlinputelement.rs), also again and again while one is held (the embedder says that it still is, `InputEvent::MouseHeld`: a button let go while it paints is heard first); a file field speaks as Firefox's (file_input_type.rs); the handle of a box with `resize` can be dragged (drag/resize_drag.rs).
 - The full screen button of a video's own controls works (resources/media-controls.js): nothing listened to it.
 - A wait that begins while a longer one ends has its turn, as in an AbortSignal.timeout() that starts another (event_loop/timers.rs).
 - The sizes and the scroll of an element under a `zoom` (dom/element/element.rs).
