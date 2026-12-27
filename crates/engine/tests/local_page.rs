@@ -829,7 +829,7 @@ impl Engine {
 
         self.open(tab, &page);
         heard(&["frame denied"]);
-        // Nobody clicked: no question. No push, and nothing that looks like it.
+        // Nobody clicked: no question. Service workers are there, push is not.
         self.eval(
             tab,
             "log.push([Notification.permission, typeof PushManager, 'serviceWorker' in navigator].join());
@@ -838,7 +838,7 @@ impl Engine {
                .then(() => Notification.requestPermission()).then(s => log.push(s))
                .then(() => { make('none'); n.close(); }); ''",
         );
-        heard(&["default,undefined,false", "prompt", "denied", "default", "none error"]);
+        heard(&["default,undefined,true", "prompt", "denied", "default", "none error"]);
         // A click in the frame of another site: no question either (the next one is the page's).
         click(100.0, 250.0);
         heard(&["frame asked denied"]);
