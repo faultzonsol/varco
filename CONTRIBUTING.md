@@ -119,9 +119,8 @@ first run in a fork builds all of Servo; the next ones only what changed, from t
 - **The window** (`crates/window/src/shell.rs` to begin with) keeps its files in one place, `store.rs`, and has all of its
   keys in `actions.rs`. The name, wherever it is said, comes from `brand.rs`.
 
-Everything is one process today but those two decoders. The branch
-[`page-processes`](https://github.com/faultzonsol/varco/tree/page-processes) gives each site of a tab its own; if you
-work on something that a page and the browser both know, keep to these now:
+On Linux and Windows each site of a tab runs in a process of its own, closed by `crates/closed`; on the Mac all pages are
+in the browser's. If you work on something that a page and the browser both know:
 
 - no `static` that both sides read or write: say it in a message;
 - believe nothing a page's side says of itself, neither its address nor whether it is private;

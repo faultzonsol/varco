@@ -25,7 +25,7 @@ from Chrome, Firefox and Safari today, so those three are the measure.
 
 | What | Chrome | Firefox | Safari | Varco | Varco is there when |
 | --- | --- | --- | --- | --- | --- |
-| Pages closed off from the computer | yes | yes | yes | no | a page that takes over its process can read no file and start no program, on every system |
+| Pages closed off from the computer | yes | yes | yes | on Linux and Windows | a page that takes over its process can read no file and start no program, on every system |
 | One site closed off from another | [yes](https://www.chromium.org/Home/chromium-security/site-isolation/) | yes | | no | it cannot read another site's cookies either |
 | Signed, and updates itself | yes | yes | yes | no | a fix reaches everybody who left updates on, with no warning on the way |
 | [Web platform tests](https://wpt.fyi), files wholly passed ¹ | 89.9% | 84.8% | 82.9% | Servo: 72.2% | 83%, the lowest of the three |
@@ -230,11 +230,9 @@ computer, and each only hears of its own versions.
 
 **What you get.** A page that finds a fault in the engine can break itself, not read your files.
 
-**Now.** On main, pages run in the browser's process. The branch
-[`page-processes`](https://github.com/faultzonsol/varco/tree/page-processes) puts them in others and closes those on
-Linux (a list of allowed kernel calls) and on Windows (an AppContainer in a job); its `SECURITY.md` and
-`vendor/README.md` say how. On main there is Servo's own start of it: `servo-constellation/sandboxing.rs`, whose rules
-for Windows are empty.
+**Now.** Done on Linux (a list of allowed kernel calls) and on Windows (an AppContainer in a job), since 0.4.0. What it
+closes and what not is in [SECURITY.md](SECURITY.md), how in `vendor/README.md`. The test that takes the place of such a
+page is `crates/closed/tests/closed.rs`. The Mac is [further down](#closed-processes-on-the-mac).
 
 **Know first.** Whatever a page and the browser both read from a `static` stops being shared, silently: caches of the
 Cache API, web locks and the registrations of service workers were such. A test in one process does not show it. On
@@ -252,7 +250,7 @@ program and reach no network by itself, on Linux and Windows, and the page tests
 **What you get.** A page that takes its process over cannot read your mail in the next tab. And two tabs of one site
 share a `SharedWorker` again.
 
-**Now.** On the branch above each site of a tab has a process. Left open there: a page that has taken its process over
+**Now.** Each site of a tab has a process. Left open: a page that has taken its process over
 can still go to another site and become it, because the navigation it asks for is what tells the browser which site the
 process is for; and since a `SharedWorker` lives in one process, two tabs of the same site have one each.
 
@@ -280,7 +278,7 @@ allows only named things; `servo-constellation/sandboxing.rs` has the beginning 
 
 **What you get.** A fault in a card's driver costs you a blink, not the window.
 
-**Now.** They stay in the browser's process also on the branch: `servo-paint`, `servo-webgl`, and the players in
+**Now.** They stay in the browser's process: `servo-paint`, `servo-webgl`, and the players in
 `crates/engine/src/media.rs`. `varco-video` (`crates/gpu/video`) shows the way for a program that needs the card and
 nothing else: it opens the card, then gives everything else up.
 
