@@ -200,6 +200,7 @@ impl Handle {
             Command::NotifyAsked { id, .. } => view.evaluate_script(&format!("window.__siteNotifications.asked({id})")),
             Command::NotifyNews { id, news, .. } => {
                 let news = match news {
+                    NotifyNews::Shown => "show",
                     NotifyNews::Clicked => "click",
                     NotifyNews::Closed => "close",
                     NotifyNews::Failed => "error",

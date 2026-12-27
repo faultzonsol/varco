@@ -44,7 +44,6 @@
           id: id, title: mine.title, body: mine.body, tag: mine.tag, renotify: mine.renotify,
           silent: mine.silent === true, sticky: mine.requireInteraction, icon: image,
         } });
-        fire(at, 'show');
       });
     }
     close() {
@@ -132,6 +131,9 @@
     news: function (id, what) {
       var at = live.get(id), mine = at && hidden.get(at);
       if (!mine || mine.over) return;
+      // An app that only says what came after says this too.
+      if (what !== 'error' && !mine.seen) { mine.seen = true; fire(at, 'show'); }
+      if (what === 'show') return;
       if (what === 'click') return fire(at, 'click', true);
       mine.over = true;
       live.delete(id);
