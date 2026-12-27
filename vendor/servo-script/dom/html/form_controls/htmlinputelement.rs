@@ -2615,7 +2615,11 @@ impl HTMLInputElement {
         response: Option<RgbColor>,
     ) {
         // local patch
-        crate::date_picker::closed(self.owner_window().webview_id());
+        let webview = self.owner_window().webview_id();
+        for color in crate::date_picker::passed(webview) {
+            self.color_picked(cx, color, false);
+        }
+        crate::date_picker::closed(webview);
         if let Some(color) = response {
             self.color_picked(cx, color, true);
         }

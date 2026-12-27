@@ -913,6 +913,9 @@ impl Engine {
                 _ => None,
             });
             assert_eq!(asked, (opened, 10, 130, 30));
+            // The page is busy as they come: it has them in their order.
+            self.eval(tab, "setTimeout(() => { const end = performance.now() + 500; while (performance.now() < end); }); ''");
+            std::thread::sleep(Duration::from_millis(100));
             color(Some([1, 2, 3]), false);
             color(last, true);
         }

@@ -8,7 +8,7 @@
 //! here. Script threads run in the app's own process.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use embedder_traits::RgbColor;
 use servo_base::id::WebViewId;
@@ -17,26 +17,44 @@ use crate::dom::bindings::refcounted::Trusted;
 use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
 use crate::tasks::task_source::SendableTaskSource;
 
-type Asking = (Trusted<HTMLInputElement>, SendableTaskSource);
+/// Colours gone over that the page has not heard yet, in their order.
+type Passed = Arc<Mutex<Vec<RgbColor>>>;
+
+type Asking = (Trusted<HTMLInputElement>, SendableTaskSource, Passed);
 
 static ASKING: Mutex<Option<HashMap<WebViewId, Asking>>> = Mutex::new(None);
 
 pub(crate) fn ask(webview: WebViewId, field: Trusted<HTMLInputElement>, tasks: SendableTaskSource) {
     let mut asking = ASKING.lock().unwrap_or_else(|e| e.into_inner());
-    asking.get_or_insert_default().insert(webview, (field, tasks));
+    asking.get_or_insert_default().insert(webview, (field, tasks, Passed::default()));
 }
 
 /// The person goes over a colour in the panel of the colour field of `webview` (local patch):
 /// the page has it at once, as in other browsers. The one the panel closes with goes
-/// through Servo's own control.
+/// through Servo's own control, by another way that may be shorter: see [`passed`].
 pub fn color_passed(webview: WebViewId, [red, green, blue]: [u8; 3]) {
     let asking = ASKING.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((field, tasks)) = asking.as_ref().and_then(|asking| asking.get(&webview)) {
-        let field = field.clone();
+    if let Some((field, tasks, passed)) = asking.as_ref().and_then(|asking| asking.get(&webview)) {
+        passed.lock().unwrap_or_else(|e| e.into_inner()).push(RgbColor { red, green, blue });
+        let (field, passed) = (field.clone(), passed.clone());
         tasks.queue(task!(color_passed: move |cx| {
-            field.root().color_picked(cx, RgbColor { red, green, blue }, false);
+            let field = field.root();
+            for color in take(&passed) {
+                field.color_picked(cx, color, false);
+            }
         }));
     }
+}
+
+/// The colours the person went over in the panel of `webview` that its page has not heard yet:
+/// they come before the one the panel closes with.
+pub(crate) fn passed(webview: WebViewId) -> Vec<RgbColor> {
+    let asking = ASKING.lock().unwrap_or_else(|e| e.into_inner());
+    asking.as_ref().and_then(|asking| asking.get(&webview)).map_or(Vec::new(), |(.., passed)| take(passed))
+}
+
+fn take(passed: &Passed) -> Vec<RgbColor> {
+    std::mem::take(&mut *passed.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// The picker of `webview` is closed: its field may go.
@@ -50,7 +68,7 @@ pub fn date_picked(webview: WebViewId, value: Option<String>) {
     let mut asking = ASKING.lock().unwrap_or_else(|e| e.into_inner());
     let asked = asking.as_mut().and_then(|asking| asking.remove(&webview));
     drop(asking);
-    if let (Some((field, tasks)), Some(value)) = (asked, value) {
+    if let (Some((field, tasks, _)), Some(value)) = (asked, value) {
         tasks.queue(task!(date_picked: move |cx| {
             field.root().date_picked(cx, &value);
         }));
