@@ -20,6 +20,7 @@ pub enum Ask {
 }
 
 pub enum Said {
+    Shown(String),
     Clicked(String),
     /// A click on it may still come.
     Gone(String),
@@ -109,8 +110,8 @@ async fn serve(first: Ask, asks: &Receiver<Ask>, says: &Sender<Said>) -> zbus::R
                 match service.notify(brand::NAME, before.unwrap_or(0), brand::ID, &title, &text, &["default", "Open"], hints, timeout).await {
                     Ok(id) => {
                         before.map(|before| shown.remove(&before));
-                        shown.insert(id, key);
-                        continue;
+                        shown.insert(id, key.clone());
+                        Said::Shown(key)
                     }
                     Err(why) => {
                         eprintln!("a notification could not be shown: {why}");

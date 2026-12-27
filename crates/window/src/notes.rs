@@ -97,6 +97,12 @@ pub fn listen(cx: &mut App) {
         cx.spawn(async move |cx| {
             while let Ok(said) = said.recv().await {
                 cx.update(|cx| match said {
+                    bus::Said::Shown(key) => {
+                        if let Some(shown) = cx.default_global::<Notes>().shown.iter().find(|shown| shown.key == key) {
+                            let (page, id) = (shown.page.clone(), shown.id);
+                            let _ = page.update(cx, |page, cx| page.notify_news(id, NotifyNews::Shown, cx));
+                        }
+                    }
                     bus::Said::Clicked(key) => clicked(&key, cx),
                     bus::Said::Gone(key) => closed(key, cx),
                     bus::Said::Failed(key) => {
@@ -181,7 +187,11 @@ pub fn show(note: SiteNote, page: &Entity<PageView>, shell: WeakEntity<Shell>, w
     }
     #[cfg(not(target_os = "linux"))]
     cx.show_system_notification(SystemNotification { tag: key.clone().into(), title: title.into(), body: text.into(), actions: Vec::new() });
-    cx.default_global::<Notes>().shown.push(Shown { key, number, id, origin, page: page.downgrade(), shell, window });
+    let shown = Shown { key, number, id, origin, page: page.downgrade(), shell, window };
+    // GPUI does not say whether the system took it.
+    #[cfg(not(target_os = "linux"))]
+    shown.say(NotifyNews::Shown, cx);
+    cx.default_global::<Notes>().shown.push(shown);
 }
 
 /// The page took it back.
