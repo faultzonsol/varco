@@ -208,15 +208,16 @@ struct PendingInputEvents {
     /// Pending input events, to be handled at the next rendering opportunity.
     #[no_trace]
     pending_input_events: Vec<ConstellationInputEvent>,
-    /// The index of the last mouse move event in the pending input events queue.
+    /// The index of the mouse move event in the pending input events queue that the next one
+    /// takes the place of. local patch: none after a button or a key.
     mouse_move_event_index: Option<usize>,
-    /// The mousemove events that have been coalesced, and when each arrived
-    /// (local patch: for `getCoalescedEvents`; upstream kept their ids alone).
+    /// The mousemove events that have been coalesced, each with the index of the one that has its
+    /// place and when it arrived (local patch: for `getCoalescedEvents`; upstream kept their ids alone).
     #[no_trace]
-    coalesced_mouse_moves: Vec<(ConstellationInputEvent, CrossProcessInstant)>,
-    /// When the pending mousemove event arrived.
+    coalesced_mouse_moves: Vec<(usize, ConstellationInputEvent, CrossProcessInstant)>,
+    /// When each pending mousemove event arrived, by its index.
     #[no_trace]
-    mouse_move_arrival: Option<CrossProcessInstant>,
+    mouse_move_arrivals: Vec<(usize, CrossProcessInstant)>,
     /// The index of the last wheel event in the pending input events queue.
     /// This is non-standard behaviour.
     /// According to <https://www.w3.org/TR/pointerevents/#dfn-coalesced-events>,
@@ -327,18 +328,32 @@ impl DocumentEventHandler {
         let pending = &mut *self.pending_input_state.borrow_mut();
         if matches!(event.event.event, InputEvent::MouseMove(..)) {
             let now = CrossProcessInstant::now();
-            let arrival = pending.mouse_move_arrival.replace(now).unwrap_or(now);
             // First try to replace any existing mouse move event.
             if let Some(index) = pending.mouse_move_event_index &&
                 let Some(mouse_move_event) = pending.pending_input_events.get_mut(index)
             {
-                pending
-                    .coalesced_mouse_moves
-                    .push((std::mem::replace(mouse_move_event, event), arrival));
+                // The last one is of this event.
+                let arrival = pending
+                    .mouse_move_arrivals
+                    .last_mut()
+                    .map_or(now, |(_, arrival)| std::mem::replace(arrival, now));
+                pending.coalesced_mouse_moves.push((
+                    index,
+                    std::mem::replace(mouse_move_event, event),
+                    arrival,
+                ));
                 return;
             }
 
-            pending.mouse_move_event_index = Some(pending.pending_input_events.len());
+            let index = pending.pending_input_events.len();
+            pending.mouse_move_event_index = Some(index);
+            pending.mouse_move_arrivals.push((index, now));
+        } else if !matches!(event.event.event, InputEvent::Wheel(..)) {
+            // local patch: what comes after a button or a key stays after it. Upstream a movement
+            // took the place of the one before the button was let go, and a click on a page that
+            // was busy became a selection up to where the mouse went next.
+            pending.mouse_move_event_index = None;
+            pending.wheel_event_index = None;
         }
 
         if let InputEvent::Wheel(ref new_wheel_event) = event.event.event {
@@ -408,7 +423,7 @@ impl DocumentEventHandler {
         let outcomes: Vec<_> = pending_input_events
             .into_iter()
             .map(|event| event.event.id)
-            .chain(coalesced_mouse_moves.into_iter().map(|(event, _)| event.event.id))
+            .chain(coalesced_mouse_moves.into_iter().map(|(_, event, _)| event.event.id))
             .chain(coalesced_wheel_event_ids)
             .map(|id| InputEventOutcome {
                 id,
@@ -437,7 +452,7 @@ impl DocumentEventHandler {
         let PendingInputEvents {
             pending_input_events,
             mut coalesced_mouse_moves,
-            mouse_move_arrival,
+            mouse_move_arrivals,
             mut coalesced_wheel_event_ids,
             ..
         } = self.take_pending_input_events(cx.no_gc());
@@ -452,7 +467,7 @@ impl DocumentEventHandler {
         // these cases needs to be examined and some of them either fire more than one
         // event or fire events later. We have to make a good decision about what to
         // return to the embedder when that happens.
-        for event in pending_input_events {
+        for (index, event) in pending_input_events.into_iter().enumerate() {
             self.active_keyboard_modifiers
                 .set(event.active_keyboard_modifiers);
             // local patch: the event's point in the webview, less
@@ -478,9 +493,9 @@ impl DocumentEventHandler {
             // moment it happened, not of the one in which each is made.
             self.input_time
                 .set(event.event.happened.or_else(|| {
-                    matches!(event.event.event, InputEvent::MouseMove(_))
-                        .then_some(mouse_move_arrival)
-                        .flatten()
+                    mouse_move_arrivals
+                        .iter()
+                        .find_map(|(of, arrival)| (*of == index).then_some(*arrival))
                 }));
             let result = match event.event.event {
                 InputEvent::MouseButton(mouse_button_event) => {
@@ -488,7 +503,10 @@ impl DocumentEventHandler {
                     InputEventResult::default()
                 },
                 InputEvent::MouseMove(_) => {
-                    let coalesced = mem::take(&mut coalesced_mouse_moves);
+                    let coalesced: Vec<_> = coalesced_mouse_moves
+                        .extract_if(.., |(of, ..)| *of == index)
+                        .map(|(_, event, arrival)| (event, arrival))
+                        .collect();
                     self.handle_native_mouse_move_event(cx, &event, &coalesced);
                     input_event_outcomes.extend(coalesced.into_iter().map(|(event, _)| {
                         InputEventOutcome {
