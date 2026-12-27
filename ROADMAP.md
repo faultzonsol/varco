@@ -142,8 +142,9 @@ is what sites close their door to. So it is a program of its own that uses the e
 `testharness.js` leaves with `Command::Eval`, and the picture for the tests that compare two pages. The suite also asks
 for a set of names that point to this computer: `HOST_FILE`, read in `servo-net/hosts.rs`, gives them to the engine
 without touching the system. A test page may hang or end the process: one process for each page, with a limit. All of it
-is some 65,000 files: by area, on several of GitHub's machines at once, and only the area that a change touches for a
-pull request.
+is about 130,000 entries (130,206 in Chrome's run): an entry is one test — most are a file, some a file run
+several ways — and the share of them that passes whole is what the tables above count. They run by area, on several of
+GitHub's machines at once, and for a pull request only the area a change touches.
 
 **Done when.** A workflow started by hand gives the table above for Varco with the same count of files as wpt.fyi's, it
 is in every version's notes, and a file with the known failures makes a pull request red when a test that passed no
@@ -238,8 +239,9 @@ for Windows are empty.
 Cache API, web locks and the registrations of service workers were such. A test in one process does not show it. On
 Windows a closed process cannot open another, so handles must be given to it by the browser. What a page's process says
 of itself (its origin, whether it is private) is not to be believed: the browser must know it by itself. And what the
-browser reads from memory a page's process shares must be checked before it is used: WebRender, for one, takes an
-image's size and its bytes from the page and does not yet check that the bytes are as many as the size says.
+browser reads from memory a page's process shares it must check before it uses it, and a page must not stop the browser
+by it: WebRender, for one, takes an image's size and its bytes from the page, asserts that the bytes are as many as the
+size needs, and stops the browser if they are not (`vendor/webrender/src/device/gl.rs`) — a crash, not a read past the end.
 
 **Done when.** It is on main and in a version; a page's process that is taken over in a test can open no file, start no
 program and reach no network by itself, on Linux and Windows, and the page tests pass that way.
@@ -668,6 +670,18 @@ one more. A worklet runs on the thread that makes the sound: it may never wait. 
 **Done when.** A page with an `AudioWorklet` plays without gaps while the page is busy, the list of extensions is
 Firefox's on the same computer, and WebGL is on for Windows.
 
+### Colours beyond sRGB, and HDR
+
+**What you get.** Photographs and video show their full colour on a screen that can show it, and a bright screen shows
+bright video as bright.
+
+**Now.** Everything is drawn in sRGB. A wide-gamut colour (`color(display-p3 ...)`) is brought back to sRGB,
+`drawingBufferColorSpace` is missing (see [the WebGL piece](#sound-made-by-the-page-and-webgl)), and HDR video and
+images are shown in the usual range.
+
+**Done when.** A `display-p3` colour beside the same sRGB one differs on a wide-gamut screen, and an HDR film looks as
+it does in the system's own player.
+
 ### Where you are, and a screen that stays on
 
 **What you get.** "Near me" on a map, and a recipe that does not go dark.
@@ -698,6 +712,27 @@ record. They are here because they are good for people: never to look like anoth
 **Done when.** A server that has only HTTP/3 answers; a test page for ECH says yes; and a line that loses one packet in
 fifty opens the sites of the list as fast as Firefox does.
 
+### Ask for HTTPS first
+
+**What you get.** An address typed without a scheme, or a link to plain HTTP, is tried over HTTPS before it falls back,
+so who carries the line cannot read or change the page when the site has HTTPS.
+
+**Now.** An address without a scheme is opened as it is; there is no upgrade, and no setting for an HTTPS-only mode.
+
+**Done when.** A bare host opens over HTTPS, a site that has no HTTPS still opens after a visible fall back, and a mode
+that refuses the fall back can be turned on.
+
+### Names asked for in private
+
+**What you get.** Who carries your traffic does not see every site you look up by name.
+
+**Now.** The system's resolver is used, in the clear. The network piece above needs a resolver of ours for ECH's
+`HTTPS` record; the same resolver, asked over HTTPS (DoH), is what keeps the lookups private, with the choice of whom
+to ask.
+
+**Done when.** The person can choose a resolver reached over HTTPS, the lookups go there and nowhere else, and a test
+shows nothing asked for in the clear.
+
 ### Sites that ask whether you are human
 
 **What you get.** Fewer doors closed because the browser is new.
@@ -716,6 +751,13 @@ know the browser takes [a person](#what-needs-money-a-contract-or-a-person).*
 
 ### Small faults that are known
 
+- **A heading painted with its background can vanish.** `background-clip: text` is drawn only for a linear or radial
+  gradient (`build_text_fill` in `servo-layout/display_list/mod.rs`); with a `conic-gradient()` or a `url()` picture the
+  text gets only the `background-color`, so with `color: transparent` and none it is not seen at all. `background-size`
+  and `background-position` are not read either. Done when a heading with each of the three shows as in Firefox.
+- **A mask that is not a simple gradient or picture is ignored in part.** A `conic-gradient()` mask leaves the element
+  unmasked; for a picture mask, `mask-repeat`, `mask-mode: luminance`, `mask-clip`, `mask-composite` and the layers past
+  the first are not handled (`servo-layout/display_list/mask.rs`). Done when a box masked each way looks as in Firefox.
 - **A phone's video looks squashed.** FFmpeg turns the pictures as the file asks, and we go on using the width and
   height from before the turn: `parse_info` in `crates/engine/src/decode.rs`, where it meets `Display Matrix`. To see it:
   `ffmpeg -display_rotation 90 -i a.mp4 -c copy turned.mp4`. Look at `crates/media-source` too, which has the size from
@@ -868,6 +910,17 @@ closed, and what it may see is asked. Needs [service workers](#service-workers-a
 **Done when.** uBlock Origin, Bitwarden and Dark Reader work from their own published packages for Firefox, and what each
 may do is said before it is installed.
 
+### A site as a program of its own
+
+**What you get.** A site you use like an app opens in its own window, without the address bar and the tabs, with its
+own icon where programs are started.
+
+**Now.** Every site opens in the browser's window; there is no way to keep one as its own program, and the engine
+reads no web app manifest.
+
+**Done when.** A site with a manifest can be kept, opens in a plain window with its name and icon, and stays apart
+from the browser's other tabs.
+
 ### Bookmarks, tabs and passwords on your other computers
 
 **What you get.** Sync.
@@ -924,6 +977,44 @@ server, spoken to from inside and never through the network.
 **Done when.** Elements, styles, the console, the network and the debugger work from F12, on a page and on a worker.
 
 ## Phase 6: fast and light
+
+### The window answers at once
+
+**What you get.** Typing, clicking and moving between tabs feel instant; nothing stutters while a page loads, scrolls
+or animates; tabs and panels slide rather than jump; and the small things — a new tab, the settings, a page that
+failed — are a pleasure, as in the browsers people praise for this (Chrome, Safari, and the newer ones).
+
+**Now.** Nothing of the feel has a number yet: the time from a key to its letter, and from a click to the tab it
+opens, is measured and bounded nowhere. By design the window should stay quick under a busy page — the address bar and
+the strip are the window's own elements on its thread, the page is on the engine's (`view.rs`) — but this is not
+measured. Frames are not tied to the screen: the engine makes them on a fixed 8 ms timer
+(`vendor/servo-paint/refresh_driver.rs`), the window draws when something asks it to, and the page's next frame waits
+for the window to show the last (`view.rs`), so they do not pile up; how many drop while scrolling or animating is not
+measured. Nothing in the window moves but the spinner (`ui.rs`): a tab that opens, closes or is dragged past another
+jumps to its place. Gestures: none — two fingers do not go back or forward, and there is no pinch to zoom; the mouse's
+back and forward buttons work (`shell.rs`), and a wheel or touchpad scroll reaches the page as it comes, with no
+momentum of ours. A new tab (`start.rs`) shows up to eight most-visited sites and the last four closed, the mark and
+one line before there are any, and offers once to look for updates and to import from another browser; a private one
+says what it keeps. Settings (`own.rs`, Ctrl+comma): the look (system, light, dark), the search engine from a list,
+reopening the last tabs, the bookmarks bar, where downloads go, the default browser, import, updates, and deleting
+browsing data — with no search in it, no changing of shortcuts, and no fonts or default zoom. A page that failed shows
+one of the window's own (`failure.rs`): "Can't reach <host>" with the reason and Try again; a certificate with Go back
+and the way on behind details, and none when it is fatal; "The browser engine stopped" with quit and open again; a
+file the engine can't show offering the system's program. The reasons come from the engine, in its words, and some are
+technical.
+
+**Know first.** Measure each from the outside, as a person feels it: the time from a key to its letter in the address
+bar, from a click to the tab it opens, and the frames dropped while a page scrolls and while a tab opens — each beside
+Chrome and Safari on the same computer. Only then is it known what to mend. Left for later, because pages came first
+and not because they are not wanted: motion for tabs and panels, the gestures, touch tried on a screen, and reaching
+every one of the window's own controls with the keyboard and a screen reader (that last with [Phase
+4](#phase-4-everybody-can-use-it)). Trying again by itself when the network returns, and a guess at a mistyped name,
+are not there either.
+
+**Done when.** The time from a key to its letter and from a click to the tab are within a frame of the better of
+Chrome and Safari; frames hold the screen's rate while a page scrolls and while a tab opens; two fingers go back and
+forward; and the first start, the empty tab, the settings and the pages that say something went wrong stand beside
+theirs without looking the poorer.
 
 ### Scripts and layout
 
@@ -1099,8 +1190,8 @@ names of their own, for every version. The first is better, and slow: see
 
 **What you get.** The engine's faults mended once, for everybody, and new versions of Servo without a fight.
 
-**Now.** `vendor` is Servo 0.9.0 as published with more than two hundred changes, in some 375 files, marked
-`local patch`. How to move to a newer one is [in the guide](CONTRIBUTING.md#moving-to-a-newer-servo).
+**Now.** `vendor` is Servo 0.9.0 as published, with changes marked `local patch` in 504 of its files. How to move to a
+newer one is [in the guide](CONTRIBUTING.md#moving-to-a-newer-servo).
 
 **Know first.** Servo publishes a version each month: the further behind, the harder. It does not take
 [code written by AI tools](https://book.servo.org/policy/ai-usage.html), and much of ours was: a change goes there only
@@ -1118,6 +1209,7 @@ Each of these is the maintainer's to decide. Nothing here has been bought or ask
 | A certificate for Windows | An authority that signs for a name it has checked, paid by the year. Microsoft's own service, by the month, is for [organisations in some countries, those of the European Union among them, and for single persons only in the United States and Canada](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart). | Signed packages, the installer |
 | Apple's developer programme | [99 US dollars a year](https://developer.apple.com/programs/whats-included/), for a person or an organisation. The right to use the Mac's passkeys is asked for apart. | A version for the Mac |
 | Widevine | [An agreement with Google](https://developers.google.com/widevine/drm/overview), without a fee; they may say no. PlayReady is Microsoft's, by a licence of its own. | Protected video |
+| Patents on H.264 and AAC | The patents behind H.264/AVC are licensed as a pool by [Via LA](https://www.via-la.com/licensing-2/avc-h-264/): the published fees are per codec made or sold — none below a yearly number of units, then a set fee each, to a yearly cap — and streaming is licensed apart. AAC's are a [Via LA pool](https://www.via-la.com/licensing-2/aac/) too, with its own published per-unit and software terms. | The video and sound a page plays |
 | A list of dangerous sites | Google's terms accepted by somebody: [free if nothing is sold](https://developers.google.com/safe-browsing/terms), otherwise their paid service. | Dangerous sites |
 | Servers | For crash reports, for messages from sites, for sync: each with somebody who answers for the data and pays for the machine. | Those three |
 | Where the person is, on Windows and Linux without a chip for it | A service that knows the Wi-Fi around: [beaconDB](https://beacondb.net) is open and says itself that it is young; the others are paid. | Where you are |
