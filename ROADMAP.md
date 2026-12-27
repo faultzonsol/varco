@@ -297,10 +297,18 @@ of its own that would be a black square, and it could be on again.
 a canvas waited for ever. That font is mended; the thread is still one. `unwrap()` on a channel to a thread that is gone
 then ends the page's own thread too (`servo-script/dom/canvas/2d/canvas_state.rs`).
 
-**Know first.** Look for the threads that are born once: canvas, WebGL, the font store, storage, the network. For each,
-what a page sees when it ends: an error it can read, never a wait.
+One thread also hears what the pages' processes say to the constellation, to the canvases and to WebGL
+(`vendor/ipc-channel/src/router.rs`), and the network's thread hears them all too. A message too long for one piece is
+read to its end before the next one. Each piece has thirty seconds to come, but the whole has no limit (`recv_one` in
+`platform/unix/mod.rs` there, `read_raw_sized` in `platform/windows/mod.rs`): a process that was taken over can send one
+slowly and keep every tab waiting.
 
-**Done when.** A test ends each of them on purpose, and another tab goes on.
+**Know first.** Look for the threads that are born once: canvas, WebGL, the font store, storage, the network. For each,
+what a page sees when it ends: an error it can read, never a wait. The rest of a long message can be read outside the
+thread that hears the others, or kept as it comes until it is whole.
+
+**Done when.** A test ends each of them on purpose, and another tab goes on; and it goes on too while a page's process
+sends half of a long message and stops.
 
 ### Signed packages
 
