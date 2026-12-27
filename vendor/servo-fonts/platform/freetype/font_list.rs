@@ -40,6 +40,13 @@ use crate::{
     FontTemplateRef, LowercaseFontFamilyName,
 };
 
+/// local patch: a canvas reads no other formats than these, so an old Type 1 font is passed over like
+/// the bitmap ones, and the text has the next font.
+unsafe fn is_opentype(format: *const FcChar8) -> bool {
+    let format = unsafe { CStr::from_ptr(format as *const c_char) };
+    matches!(format.to_bytes(), b"TrueType" | b"CFF")
+}
+
 pub(crate) fn for_each_available_family<F>(mut callback: F)
 where
     F: FnMut(&str),
@@ -58,9 +65,7 @@ where
                 continue;
             }
 
-            // Skip bitmap fonts. They aren't supported by FreeType.
-            let fontformat = CStr::from_ptr(format as *const c_char);
-            if !matches!(fontformat.to_bytes(), b"TrueType" | b"CFF" | b"Type 1") {
+            if !is_opentype(format) {
                 continue;
             }
 
@@ -120,6 +125,7 @@ where
         }
 
         FcObjectSetAdd(object_set, FC_FILE.as_ptr() as *mut c_char);
+        FcObjectSetAdd(object_set, FC_FONTFORMAT.as_ptr() as *mut c_char);
         FcObjectSetAdd(object_set, FC_INDEX.as_ptr() as *mut c_char);
         FcObjectSetAdd(object_set, FC_WEIGHT.as_ptr() as *mut c_char);
         FcObjectSetAdd(object_set, FC_SLANT.as_ptr() as *mut c_char);
@@ -147,10 +153,14 @@ where
 unsafe fn font_template_from_fontconfig_pattern(font: *mut FcPattern) -> Option<FontTemplate> {
     let mut path: *mut FcChar8 = ptr::null_mut();
     let mut index: c_int = 0;
+    let mut format: *mut FcChar8 = ptr::null_mut();
     unsafe {
         if FcPatternGetString(font, FC_FILE.as_ptr() as *mut c_char, 0, &mut path) != FcResultMatch ||
             FcPatternGetInteger(font, FC_INDEX.as_ptr() as *mut c_char, 0, &mut index) !=
-                FcResultMatch
+                FcResultMatch ||
+            FcPatternGetString(font, FC_FONTFORMAT.as_ptr() as *mut c_char, 0, &mut format) !=
+                FcResultMatch ||
+            !is_opentype(format)
         {
             return None;
         }

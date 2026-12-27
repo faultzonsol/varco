@@ -9530,6 +9530,7 @@ dependencies = [
  "servo-pixels",
  "servo-profile-traits",
  "servo-tracing",
+ "skrifa 0.44.0",
  "stylo",
  "vello_cpu",
  "webrender_api",

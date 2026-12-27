@@ -28,6 +28,11 @@ use serde_json::{Value, json};
 
 const SMALL_PAGES: &str = include_str!("small_pages.json");
 
+/// Fonts of our own that a canvas cannot draw, as a machine may have them: "Old Box" is in PostScript's
+/// Type 1, and the letter of "Torn Box" is damaged. Both have an A that is a box.
+#[cfg(target_os = "linux")]
+const FONTS: [(&str, &[u8]); 2] = [("old.pfb", include_bytes!("fonts/old.pfb")), ("torn.ttf", include_bytes!("fonts/torn.ttf"))];
+
 /// "busy" of the page being tried.
 static BUSY: AtomicU64 = AtomicU64::new(0);
 
@@ -2410,6 +2415,15 @@ fn clicks_in_an_iframe_and_webdriver() {
     std::fs::write(&hosts, format!("127.0.0.1 localhost {}", HOSTS.join(" "))).unwrap();
     // SAFETY: as above.
     unsafe { std::env::set_var("HOST_FILE", hosts) };
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::create_dir(dir.path().join("fonts")).unwrap();
+        for (name, font) in FONTS {
+            std::fs::write(dir.path().join("fonts").join(name), font).unwrap();
+        }
+        // SAFETY: as above.
+        unsafe { std::env::set_var("XDG_DATA_HOME", dir.path()) };
+    }
     let (tx, rx) = channel();
     let browser = Browser::start(None, Some(ffmpeg()), move |incoming| {
         let is_title = matches!(incoming, Incoming::Event(Event::Title { .. }));

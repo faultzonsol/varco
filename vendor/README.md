@@ -157,6 +157,7 @@ What each one changes:
 
 - servo-canvas and servo-canvas-traits 0.9.0 that draw the text of a canvas at its weight, when its font is a variable one, and shadows, without which what had one was not drawn at all (canvas_data.rs, vello_cpu_backend.rs, canvas.rs). Whether a point is on a path's line (servo-canvas-traits, canvas.rs). Gradients around a point (peniko_conversions.rs).
 - `filter` of a canvas: what is drawn is a picture of its own first, blurred, with its colors changed, or with a shadow (vello_cpu_backend.rs, canvas_data.rs, canvas.rs).
+- A letter that vello cannot read, of a damaged font or of a kind it does not know, is left out: it ended the thread that draws every canvas (vello_cpu_backend.rs).
 
 ## servo-canvas-traits 0.9.0
 
@@ -166,6 +167,7 @@ What each one changes:
 
 - It takes the `freetype-sys` that the rest of the program uses, from 0.20 to 0.23, and webrender asks for none of its own.
 - Asks fontconfig for the equivalent of a family which is not installed (Arial, Helvetica: platform/freetype/font_list.rs).
+- Of the machine's fonts it takes the TrueType and OpenType ones, by what fontconfig says they are and not by the file's name: Type 1, PCF and the like are passed over, as in Firefox (platform/freetype/font_list.rs).
 - A shaped word can be cut between two characters (glyph.rs), and the Nimbus fonts have the ascent they are drawn with (platform/freetype/font.rs).
 - Which fonts of `@font-face` rules came and which did not (font_context.rs).
 - The font of a `@font-face` rule is fetched when some text needs it, not when it is declared (font_context.rs, font.rs; layout_impl.rs in servo-layout, dom/css/ in servo-script).

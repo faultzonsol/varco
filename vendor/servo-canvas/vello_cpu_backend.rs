@@ -19,6 +19,10 @@ use servo_canvas_traits::canvas::{
     FillRule, LineOptions, Path, ShadowOptions, TextRun,
 };
 use servo_config::pref;
+use skrifa::outline::{DrawSettings, OutlinePen};
+use skrifa::prelude::{LocationRef, Size};
+use skrifa::raw::TableProvider;
+use skrifa::{FontRef, GlyphId, MetadataProvider};
 use style::color::AbsoluteColor;
 use vello_cpu::{RenderSettings, kurbo, peniko};
 use webrender_api::{ImageDescriptor, ImageDescriptorFlags};
@@ -29,6 +33,48 @@ use crate::canvas_data::Filter;
 thread_local! {
     /// The shared font cache used by all canvases that render on a thread.
     static SHARED_FONT_CACHE: RefCell<HashMap<FontIdentifier, peniko::FontData>> = RefCell::default();
+    /// local patch: whether the outline of a glyph can be read, by font, index in its file and glyph.
+    static READABLE_GLYPHS: RefCell<HashMap<(u64, u32, u32), bool>> = RefCell::default();
+}
+
+struct NoPen;
+
+impl OutlinePen for NoPen {
+    fn move_to(&mut self, _: f32, _: f32) {}
+    fn line_to(&mut self, _: f32, _: f32) {}
+    fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {}
+    fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {}
+    fn close(&mut self) {}
+}
+
+/// local patch: the glyphs of `run` that can be drawn, `None` if `font` cannot be read. vello panics
+/// on a file that is not OpenType (Type 1, bitmaps), a damaged one, and an outline that makes no
+/// sense: that ended this thread, and with it the canvases of every page.
+fn drawable_glyphs(font: &peniko::FontData, run: &TextRun) -> Option<Vec<vello_cpu::Glyph>> {
+    let file = FontRef::from_index(font.data.data(), font.index).ok()?;
+    file.head().ok()?;
+    let outlines = file.outline_glyphs();
+    READABLE_GLYPHS.with_borrow_mut(|readable| {
+        let glyphs = run.glyphs_and_positions.iter().filter(|glyph| {
+            *readable
+                .entry((font.data.id(), font.index, glyph.id))
+                .or_insert_with(|| {
+                    let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default());
+                    outlines
+                        .get(GlyphId::new(glyph.id))
+                        .is_none_or(|outline| outline.draw(settings, &mut NoPen).is_ok())
+                })
+        });
+        Some(
+            glyphs
+                .map(|glyph| vello_cpu::Glyph {
+                    id: glyph.id,
+                    x: glyph.point.x,
+                    y: glyph.point.y,
+                })
+                .collect(),
+        )
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
@@ -579,19 +625,16 @@ impl GenericDrawTarget for VelloCPUDrawTarget {
                     let Some(font) = font_cache.get(identifier) else {
                         return;
                     };
+                    let Some(glyphs) = drawable_glyphs(font, text_run) else {
+                        return;
+                    };
                     self_
                         .ctx
                         .glyph_run(&mut self_.resources, font)
                         .font_size(text_run.pt_size)
                         // local patch
                         .normalized_coords(&text_run.font.normalized_coords)
-                        .fill_glyphs(text_run.glyphs_and_positions.iter().map(
-                            |glyph_and_position| vello_cpu::Glyph {
-                                id: glyph_and_position.id,
-                                x: glyph_and_position.point.x,
-                                y: glyph_and_position.point.y,
-                            },
-                        ));
+                        .fill_glyphs(glyphs.into_iter());
                 });
             }
         })
@@ -688,19 +731,16 @@ impl GenericDrawTarget for VelloCPUDrawTarget {
                     let Some(font) = font_cache.get(identifier) else {
                         return;
                     };
+                    let Some(glyphs) = drawable_glyphs(font, text_run) else {
+                        return;
+                    };
                     self_
                         .ctx
                         .glyph_run(&mut self_.resources, font)
                         .font_size(text_run.pt_size)
                         // local patch
                         .normalized_coords(&text_run.font.normalized_coords)
-                        .stroke_glyphs(text_run.glyphs_and_positions.iter().map(
-                            |glyph_and_position| vello_cpu::Glyph {
-                                id: glyph_and_position.id,
-                                x: glyph_and_position.point.x,
-                                y: glyph_and_position.point.y,
-                            },
-                        ));
+                        .stroke_glyphs(glyphs.into_iter());
                 });
             }
         })
