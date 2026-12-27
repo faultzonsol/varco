@@ -44,7 +44,7 @@ OpenStreetMap, and YouTube, with sound and full screen.
 - **Some sites behind Cloudflare's check** ("Verify you are human") may not let you in. npm, DexScreener, and pump.fun
   opened by themselves when we tried them, once each and from one connection, on 27 December 2026; but Cloudflare decides
   at each visit, and the stricter kind, which shows a box to everybody, has not opened for us yet. Varco shows the check
-  and leaves it alone: it does not pretend to be another browser, and nothing in it tries to get around a check.
+  and leaves it alone: its own name is in every request, and nothing in it tries to get around a check.
 - Some pages do not look right, or miss something that Chrome and Firefox have. Servo is not finished.
 - Calls with a camera or microphone, location, extensions, protected video (Netflix and the like), saved passwords,
   sync, and printing.
@@ -84,9 +84,11 @@ when you close them, but a crash can leave them there.
 
 ## If you run a website
 
-- **How to recognize it.** Every request says `Mozilla/5.0 (X11; Linux x86_64) Servo/0.9.0 Varco/0.2.0`, with the
-  system in the parentheses: look for `Varco/`. It does not pass for another browser, in that or in anything else it
-  sends, and nothing in it answers or gets around a check meant to tell people from programs.
+- **How to recognize it.** Look for `Varco/` in the user agent. Every request says `Mozilla/5.0 (X11; Linux x86_64;
+  rv:153.0) Servo/0.9.0 Firefox/153.0 Varco/0.2.0`, with the system in the parentheses: Servo's own name whole, then
+  ours. The word Firefox is there because some sites give an old page to a name they do not know, and Servo puts it
+  there too. Nothing else it sends is made to look like another browser's, and nothing in it answers or gets around a
+  check meant to tell people from programs.
 - **A person is using it.** The browser has no remote control: no WebDriver, no debugging port, no headless mode. It
   listens on no network port.
 - **The engine can also be part of other apps**, under a name of their own or this one. An app that drives a page by
