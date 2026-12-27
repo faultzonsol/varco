@@ -25,11 +25,12 @@ use crate::flexbox::FlexContainer;
 use crate::flow::inline::InlineFormattingContext;
 use crate::flow::multicol::BreakableContents;
 use crate::flow::{BlockFormattingContext, ContentAlignment};
+use crate::foreign_object::ForeignObjects;
 use crate::fragment_tree::{BaseFragmentInfo, CollapsedBlockMargins, FragmentFlags};
 use crate::geom::LogicalVec2;
 use crate::layout_box_base::{IndependentFormattingContextLayoutResult, LayoutBoxBase};
 use crate::positioned::{LayoutRootLayoutInputs, PositioningContext};
-use crate::replaced::ReplacedContents;
+use crate::replaced::{ReplacedContentKind, ReplacedContents};
 use crate::sizing::{
     self, ComputeInlineContentSizes, ContentSizes, InlineContentSizesResult, LazySize,
     Size, SizeConstraint,
@@ -73,9 +74,12 @@ pub(crate) enum IndependentFormattingContextContents {
 impl IndependentFormattingContextContents {
     fn subtree_size(&self) -> usize {
         match self {
-            IndependentFormattingContextContents::Replaced(_, widget) => widget
-                .as_ref()
-                .map_or(0, |widget| widget.borrow().subtree_size()),
+            IndependentFormattingContextContents::Replaced(replaced, widget) => {
+                replaced.foreign_objects.subtree_size() +
+                    widget
+                        .as_ref()
+                        .map_or(0, |widget| widget.borrow().subtree_size())
+            },
             IndependentFormattingContextContents::Flow(block_formatting_context) => {
                 block_formatting_context.contents.subtree_size()
             },
@@ -215,7 +219,7 @@ impl IndependentFormattingContext {
         propagated_data: PropagatedBoxTreeData,
     ) -> IndependentFormattingContextContents {
         let non_replaced_contents = match contents {
-            Contents::Replaced(contents) => {
+            Contents::Replaced(mut contents) => {
                 base_fragment_info.flags.insert(FragmentFlags::IS_REPLACED);
 
                 // Some replaced elements can have inner widgets, e.g. `<video controls>`.
@@ -226,6 +230,12 @@ impl IndependentFormattingContext {
                 let widget = should_make_widget.then(|| {
                     Self::construct_for_widget(context, node_and_style_info, propagated_data)
                 });
+
+                // local patch
+                if matches!(contents.kind, ReplacedContentKind::SVGElement { .. }) {
+                    contents.foreign_objects =
+                        ForeignObjects::construct(context, node_and_style_info, propagated_data);
+                }
 
                 return IndependentFormattingContextContents::Replaced(contents, widget);
             },
@@ -632,6 +642,18 @@ impl IndependentFormattingContext {
 
                     replaced_layout.fragments.append(widget_layout.fragments);
                 }
+                // local patch
+                let writing_mode = self.base.style.writing_mode;
+                let size = LogicalVec2 {
+                    inline: containing_block_for_children.inline_size(),
+                    block: resolved_block_size,
+                }
+                .to_physical_size(writing_mode);
+                let foreign_objects =
+                    replaced
+                        .foreign_objects
+                        .layout(layout_context, &self.base.style, size);
+                replaced_layout.fragments.append(foreign_objects);
                 replaced_layout
             },
             IndependentFormattingContextContents::Flow(bfc) => bfc.layout(
@@ -898,7 +920,10 @@ impl IndependentFormattingContext {
 
     pub(crate) fn attached_to_tree(&self, layout_box: WeakLayoutBox) {
         match &self.contents {
-            IndependentFormattingContextContents::Replaced(_, widget) => {
+            IndependentFormattingContextContents::Replaced(replaced, widget) => {
+                for context in replaced.foreign_objects.contexts() {
+                    context.borrow_mut().base.parent_box.replace(layout_box.clone());
+                }
                 if let Some(widget) = widget {
                     widget.borrow_mut().base.parent_box.replace(layout_box);
                 }

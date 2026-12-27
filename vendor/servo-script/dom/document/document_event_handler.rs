@@ -53,6 +53,7 @@ use servo_url::ServoUrl;
 use style::Atom;
 use style_traits::CSSPixel;
 use webrender_api::ExternalScrollId;
+use webrender_api::units::LayoutVector2D;
 
 use crate::dom::bindings::codegen::Bindings::MouseEventBinding::MouseEventMethods;
 #[cfg(feature = "gamepad")]
@@ -89,7 +90,9 @@ use crate::dom::types::{
     HTMLElement, HTMLImageElement, HTMLLabelElement, MouseEvent, Touch, TouchEvent, TouchList,
     WheelEvent, Window,
 };
-use crate::dom::window::scrolling_box::{ScrollAxisState, ScrollRequirement, ScrollingBoxAxis};
+use crate::dom::window::scrolling_box::{
+    ScrollAxisState, ScrollRequirement, ScrollingBoxAxis, ScrollingBoxSource,
+};
 use crate::dom::window::windowproxy::WindowOpenType;
 use crate::drag::drag_gesture::{DragGesture, DragHandler};
 use crate::drag::resize_drag::{ResizeDragHandler, cursor_at};
@@ -2667,10 +2670,15 @@ impl DocumentEventHandler {
 
     /// <https://drafts.csswg.org/cssom-view/#scrolling-events>
     #[expect(unsafe_code)]
-    pub(crate) fn handle_embedder_scroll_event(&self, scrolled_node: ExternalScrollId) {
+    pub(crate) fn handle_embedder_scroll_event(
+        &self,
+        scrolled_node: ExternalScrollId,
+        from: LayoutVector2D,
+    ) {
         // If it is a viewport scroll.
         let document = self.window.Document();
         if scrolled_node.is_root() {
+            self.window.scrolled_by_person(scrolled_node, None, from);
             document.handle_viewport_scroll_event();
         } else {
             // Otherwise, check whether it is for a relevant element within the document. For a `::before` or `::after`
@@ -2687,6 +2695,7 @@ impl DocumentEventHandler {
                 return;
             };
 
+            self.window.scrolled_by_person(scrolled_node, Some(&element), from);
             element.handle_scroll_event();
         }
     }
@@ -2941,7 +2950,15 @@ impl DocumentEventHandler {
         }
 
         let (current_scroll_offset, delta) = calculate_current_scroll_offset_and_delta(cx);
-        scrolling_box.scroll_to(cx, delta + current_scroll_offset, ScrollBehavior::Auto);
+        // local patch: with `scroll-snap-type` a key goes on to the next place.
+        match scrolling_box.target() {
+            ScrollingBoxSource::Element(element) => {
+                self.window.scroll_by_key(cx, element, delta + current_scroll_offset);
+            },
+            ScrollingBoxSource::Viewport(_) => {
+                scrolling_box.scroll_to(cx, delta + current_scroll_offset, ScrollBehavior::Auto);
+            },
+        }
     }
 
     /// Get or create a pointer ID for the given touch identifier.

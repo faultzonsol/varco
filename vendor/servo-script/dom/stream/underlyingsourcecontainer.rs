@@ -21,6 +21,7 @@ use crate::dom::globalscope::GlobalScope;
 use crate::dom::messageport::MessagePort;
 use crate::dom::promise::{Promise, RootedPromise, TracedPromise};
 use crate::dom::stream::defaultteeunderlyingsource::DefaultTeeUnderlyingSource;
+use crate::dom::stream::iterablesource::IterableSource;
 use crate::dom::stream::transformstream::TransformStream;
 
 /// A variation of [UnderlyingSourceType] used for storing state within UnderlyingContainer.
@@ -36,6 +37,8 @@ enum UnderlyingSource {
     Transfer(Dom<MessagePort>),
     Transform(Dom<TransformStream>, TracedPromise),
     TeeByte(Dom<ByteTeeUnderlyingSource>),
+    /// local patch: for `ReadableStream.from()`.
+    Iterable(IterableSource),
 }
 
 impl UnderlyingSource {
@@ -62,6 +65,7 @@ impl From<UnderlyingSourceType<'_>> for UnderlyingSource {
             UnderlyingSourceType::TeeByte(source) => {
                 UnderlyingSource::TeeByte(Dom::from_ref(source))
             },
+            UnderlyingSourceType::Iterable(source) => UnderlyingSource::Iterable(source),
         }
     }
 }
@@ -91,6 +95,8 @@ pub(crate) enum UnderlyingSourceType<'a> {
     Transform(&'a TransformStream, &'a RootedPromise),
     /// Tee Byte
     TeeByte(&'a ByteTeeUnderlyingSource),
+    /// local patch: for `ReadableStream.from()`.
+    Iterable(IterableSource),
 }
 
 impl UnderlyingSourceType<'_> {
@@ -200,6 +206,7 @@ impl UnderlyingSourceContainer {
                 // Call the cancel algorithm for the appropriate branch.
                 tee_underlyin_source.cancel_algorithm(cx, reason)
             },
+            UnderlyingSource::Iterable(source) => Some(source.cancel(cx, global, reason)),
             _ => None,
         }
     }
@@ -243,6 +250,9 @@ impl UnderlyingSourceContainer {
             UnderlyingSource::TeeByte(tee_underlyin_source) => {
                 // Call the pull algorithm for the appropriate branch.
                 Some(Ok(tee_underlyin_source.pull_algorithm(cx, None)))
+            },
+            UnderlyingSource::Iterable(source) => {
+                Some(source.pull(cx, &self.global(), controller))
             },
             // Note: other source type have no pull steps for now.
             UnderlyingSource::Transform(stream, _) => {

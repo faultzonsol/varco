@@ -65,7 +65,9 @@ use crate::dom::svg::svganimationelement::SVGAnimationElement;
 use crate::dom::svg::svgdata::{
     SVGAngle, SVGLength, SVGNumber, SVGTransform, svg_attributes,
 };
+use crate::dom::svg::svgelements::SVGForeignObjectElement;
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
+use crate::dom::svg::svgrectelement::SVGRectElement;
 use crate::dom::svg::svgtextelement::SVGTextElement;
 
 #[dom_struct]
@@ -761,6 +763,7 @@ impl SVGSVGElement {
         let document = self.owner_document();
         let base = document.base_url();
         self.files.borrow_mut().clear();
+        without_foreign_objects(cx, copy);
 
         let mut have = HashSet::new();
         let mut references = String::new();
@@ -1274,6 +1277,41 @@ fn take_references(cx: &mut JSContext, copy: &Node, have: &mut HashSet<String>) 
         }
     }
     references
+}
+
+/// local patch: the page itself lays out the HTML in a `<foreignObject>`, over the picture: the
+/// copy has the place it takes, for getBBox(), and as the choice of a `<switch>`.
+fn without_foreign_objects(cx: &mut JSContext, copy: &Node) {
+    let found: Vec<DomRoot<Element>> = copy
+        .traverse_preorder(ShadowIncluding::No)
+        .filter(|node| node.is::<SVGForeignObjectElement>())
+        .filter_map(DomRoot::downcast)
+        .collect();
+    for object in found {
+        // It may be in one that is out already.
+        let Some(parent) = object.upcast::<Node>().GetParentNode() else {
+            continue;
+        };
+        let document = object.owner_document();
+        let place = SVGRectElement::new(cx, local_name!("rect"), None, &document, None);
+        let place = place.upcast::<Element>();
+        for name in ["id", "x", "y", "width", "height", "transform", "style"] {
+            let name = LocalName::from(name);
+            if !object.has_attribute(&name) && name != local_name!("style") {
+                continue;
+            }
+            let mut value = String::from(object.get_string_attribute(&name));
+            if name == local_name!("style") {
+                // An empty declaration would end the list for resvg.
+                let own = value.trim_matches([';', ' ']);
+                let end = if own.is_empty() { "" } else { ";" };
+                value = format!("{own}{end}fill:none;stroke:none");
+            }
+            let value = place.parse_attribute(&ns!(), &name, DOMString::from(value));
+            place.set_attribute(cx, &name, value);
+        }
+        let _ = parent.ReplaceChild(cx, place.upcast(), object.upcast());
+    }
 }
 
 fn set_href(cx: &mut JSContext, element: &Element, href: String) {

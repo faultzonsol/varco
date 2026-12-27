@@ -264,6 +264,15 @@ pub struct ReferenceFrameNodeInfo {
     pub kind: ReferenceFrameKind,
 }
 
+/// local patch: the bars of a box, by `scrollbar-width` and `scrollbar-color`.
+#[derive(Clone, Copy, Debug, Default, Deserialize, MallocSizeOf, PartialEq, Serialize)]
+pub struct ScrollbarLook {
+    pub hidden: bool,
+    pub thin: bool,
+    /// The one of the thumb, and the one of the track.
+    pub colors: Option<(ColorF, ColorF)>,
+}
+
 /// Data stored for nodes in the [ScrollTree] that actually scroll,
 /// as opposed to reference frames and sticky nodes which do not.
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
@@ -291,6 +300,9 @@ pub struct ScrollableNodeInfo {
     /// goes no further, for `overscroll-behavior`.
     pub overscroll_stays: (bool, bool),
 
+    /// local patch.
+    pub bars: ScrollbarLook,
+
     /// The current offset of this scroll node.
     pub offset: LayoutVector2D,
 
@@ -300,7 +312,7 @@ pub struct ScrollableNodeInfo {
 }
 
 impl ScrollableNodeInfo {
-    fn scroll_range(&self) -> (LayoutVector2D, LayoutVector2D) {
+    pub fn scroll_range(&self) -> (LayoutVector2D, LayoutVector2D) {
         (
             (self.content_rect.min - self.clip_rect.min).min(LayoutVector2D::zero()),
             (self.content_rect.max - self.clip_rect.max).max(LayoutVector2D::zero()),
@@ -649,7 +661,7 @@ impl ScrollTree {
             .and_then(|parent| self.scroll_node_or_ancestor_inner(parent, scroll_location, context))
     }
 
-    fn node_with_external_scroll_node_id(
+    pub fn node_with_external_scroll_node_id(
         &self,
         external_id: ExternalScrollId,
     ) -> Option<ScrollTreeNodeId> {
@@ -1175,6 +1187,7 @@ impl PaintDisplayListInfo {
         pipeline_id: PipelineId,
         epoch: Epoch,
         viewport_scroll_sensitivity: AxesScrollSensitivity,
+        bars: ScrollbarLook,
         first_reflow: bool,
     ) -> Self {
         let mut scroll_tree = ScrollTree::default();
@@ -1200,6 +1213,7 @@ impl PaintDisplayListInfo {
                 scroll_sensitivity: viewport_scroll_sensitivity,
                 touch_action: TouchAction::Auto,
                 overscroll_stays: (false, false),
+                bars,
                 offset: LayoutVector2D::zero(),
                 offset_changed: Cell::new(false),
             }),

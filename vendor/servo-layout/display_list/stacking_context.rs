@@ -12,7 +12,7 @@ use euclid::{Point2D, Rect, SideOffsets2D, Size2D};
 use malloc_size_of_derive::MallocSizeOf;
 use paint_api::display_list::{
     AxesScrollSensitivity, PaintDisplayListInfo, ReferenceFrameNodeInfo, ScrollType,
-    ScrollableNodeInfo, SpatialTreeNodeInfo, StickyNodeInfo, TouchAction,
+    ScrollableNodeInfo, ScrollbarLook, SpatialTreeNodeInfo, StickyNodeInfo, TouchAction,
 };
 use servo_base::id::ScrollTreeNodeId;
 use servo_base::print_tree::PrintTree;
@@ -28,7 +28,9 @@ use style::dom::OpaqueNode;
 use style::properties::ComputedValues;
 use style::selector_parser::PseudoElement;
 use style::values::computed::angle::Angle;
-use style::values::computed::{ClipRectOrAuto, Length, OverscrollBehavior, TextDecorationLine};
+use style::values::computed::{
+    ClipRectOrAuto, Length, OverscrollBehavior, ScrollbarColor, ScrollbarWidth, TextDecorationLine,
+};
 use style::values::generics::box_::{OverflowClipMarginBox, Perspective};
 use style::values::generics::transform::{
     self, GenericRotate, GenericScale, GenericTranslate, get_normalized_vector_and_angle,
@@ -39,7 +41,7 @@ use webrender_api::{self as wr, BorderRadius};
 use wr::StickyOffsetBounds;
 use wr::units::{LayoutPixel, LayoutSize};
 
-use super::ClipId;
+use super::{ClipId, rgba};
 use super::moves::{MovingParts, is_2d_scale_translation};
 use super::clip::StackingContextTreeClipStore;
 use crate::display_list::conversions::ToWebRender;
@@ -233,6 +235,22 @@ pub(crate) struct StackingContextTree {
 }
 
 /// The content of the root scroll frame.
+/// local patch: how the bars of a box with this style are.
+fn scrollbar_look(style: &ComputedValues) -> ScrollbarLook {
+    let width = style.slow_clone_scrollbar_width();
+    ScrollbarLook {
+        hidden: width == ScrollbarWidth::None,
+        thin: width == ScrollbarWidth::Thin,
+        colors: match style.slow_clone_scrollbar_color() {
+            ScrollbarColor::Auto => None,
+            ScrollbarColor::Colors { thumb, track } => Some((
+                rgba(style.resolve_color(&thumb)),
+                rgba(style.resolve_color(&track)),
+            )),
+        },
+    }
+}
+
 pub(super) fn root_scroll_area(fragment_tree: &FragmentTree) -> LayoutRect {
     let scrollable_overflow = fragment_tree.scrollable_overflow();
     let scroll_area = scrollable_overflow.union(&fragment_tree.initial_containing_block);
@@ -269,6 +287,10 @@ impl StackingContextTree {
             // This epoch is set when the WebRender display list is built. For now use a dummy value.
             Default::default(),
             fragment_tree.viewport_scroll_sensitivity,
+            fragment_tree
+                .root_box_fragment()
+                .map(|root| scrollbar_look(&root.style()))
+                .unwrap_or_default(),
             first_reflow,
         );
 
@@ -370,6 +392,7 @@ impl StackingContextTree {
         scroll_sensitivity: AxesScrollSensitivity,
         touch_action: TouchAction,
         overscroll_stays: (bool, bool),
+        bars: ScrollbarLook,
     ) -> ScrollTreeNodeId {
         self.paint_info.scroll_tree.add_scroll_tree_node(
             Some(parent_scroll_node_id),
@@ -380,6 +403,7 @@ impl StackingContextTree {
                 scroll_sensitivity,
                 touch_action,
                 overscroll_stays,
+                bars,
                 offset: LayoutVector2D::zero(),
                 offset_changed: Cell::new(false),
             }),
@@ -1253,6 +1277,7 @@ impl BoxFragmentWithStyle<'_> {
             sensitivity,
             touch_action,
             overscroll_stays,
+            scrollbar_look(&style),
         );
         stacking_context_tree.moving.scroll_frames.insert(
             scroll_tree_node_id.index,

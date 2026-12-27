@@ -101,7 +101,7 @@ use crate::dom::svg::svgelements::{
     SVGFEFuncGElement, SVGFEFuncRElement, SVGFEGaussianBlurElement, SVGFEImageElement,
     SVGFEMergeElement, SVGFEMergeNodeElement, SVGFEMorphologyElement, SVGFEOffsetElement,
     SVGFEPointLightElement, SVGFESpecularLightingElement, SVGFESpotLightElement, SVGFETileElement,
-    SVGFETurbulenceElement, SVGFilterElement, SVGMarkerElement,
+    SVGFETurbulenceElement, SVGFilterElement, SVGForeignObjectElement, SVGMarkerElement,
     SVGMPathElement, SVGMaskElement, SVGMetadataElement, SVGSetElement, SVGSwitchElement, SVGTextPathElement, SVGTitleElement,
 };
 use crate::dom::svg::svgellipseelement::SVGEllipseElement;
@@ -175,6 +175,7 @@ fn create_svg_element(
         local_name!("animateTransform") => make!(SVGAnimateTransformElement),
         local_name!("animateMotion") => make!(SVGAnimateMotionElement),
         local_name!("mpath") => make!(SVGMPathElement),
+        local_name!("foreignObject") => make!(SVGForeignObjectElement),
         local_name!("filter") => make!(SVGFilterElement),
         local_name!("feBlend") => make!(SVGFEBlendElement),
         local_name!("feColorMatrix") => make!(SVGFEColorMatrixElement),

@@ -40,6 +40,7 @@ use crate::SharedStyle;
 use crate::containing_block::{ConstraintSpace, ContainingBlock};
 use crate::context::{LayoutContext, LayoutImageCacheResult};
 use crate::dom::NodeExt;
+use crate::foreign_object::ForeignObjects;
 use crate::fragment_tree::{
     BaseFragment, BaseFragmentInfo, CollapsedBlockMargins, Fragment, FragmentAndLogicalRect,
     FragmentChildren, IFrameFragment, ImageFragment,
@@ -65,6 +66,8 @@ pub(crate) struct ReplacedContents {
     pub selected_style: SharedStyle,
     /// The natural size of this replaced content.
     natural_size: NaturalSizes,
+    /// local patch: the HTML in an inline `<svg>`.
+    pub foreign_objects: ForeignObjects,
 }
 
 /// The natural dimensions of a replaced element, including a height, width, and
@@ -265,6 +268,7 @@ impl ReplacedContents {
             selected: Arc::new(AtomicBool::new(paint_selection_highlight)),
             selected_style: SharedStyle::new(node.selected_style(&context.style_context)),
             natural_size,
+            foreign_objects: Default::default(),
         })
     }
 
@@ -415,6 +419,7 @@ impl ReplacedContents {
             selected: Arc::new(AtomicBool::new(node.replaced_is_selected())),
             selected_style: SharedStyle::new(node.selected_style(&context.style_context)),
             natural_size,
+            foreign_objects: Default::default(),
         })
     }
 
@@ -445,6 +450,7 @@ impl ReplacedContents {
             selected: Default::default(),
             selected_style: SharedStyle::new(node.selected_style(&context.style_context)),
             natural_size: NaturalSizes::from_width_and_height(0., 0.),
+            foreign_objects: Default::default(),
         }
     }
 

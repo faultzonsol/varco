@@ -81,6 +81,7 @@ modules!(svgelements:
     svganimatetransformelement SVGAnimateTransformElement,
     svganimatemotionelement SVGAnimateMotionElement,
     svgmpathelement SVGMPathElement,
+    svgforeignobjectelement SVGForeignObjectElement,
     svgfilterelement SVGFilterElement,
     svgfeblendelement SVGFEBlendElement,
     svgfecolormatrixelement SVGFEColorMatrixElement,

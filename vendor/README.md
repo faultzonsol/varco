@@ -79,6 +79,7 @@ What each one changes:
 - `:has()` as the page changes (relative_selectors.rs).
 - `contain` and query containers (style_ext.rs, layout_box_base.rs).
 - Counters and the numbers of lists (counters.rs, counter_styles.rs).
+- The HTML in an inline SVG's `<foreignObject>`, as the labels of diagrams (foreign_object.rs): it is laid out over the picture that resvg makes, which knows no HTML. It is over all of the drawing, also what comes after it, and not cut by the drawing's masks.
 - Checkboxes and radio buttons that take a page's style (stylesheets/servo.css).
 - getComputedStyle() of a `border-box` gives its border box (query.rs).
 - The baseline of a text field and of a button is that of its text (fragment_tree/box_fragment.rs, flexbox/layout.rs, flow/mod.rs).
@@ -150,6 +151,7 @@ What each one changes:
 
 - Its half of the changes above.
 - `overscroll-behavior` (display_list.rs, and stacking_context.rs in servo-layout): a scroll that finds a box at its end stays there when the page asks for it.
+- The bars of what scrolls (scrollbars.rs), which Servo does not have: over the page, for a moment when a box is scrolled or the pointer comes upon it, with thumbs to drag, and `scrollbar-width` and `scrollbar-color`. Not with a pinch zoom, and `::-webkit-scrollbar` does nothing.
 
 ## servo-canvas 0.9.0
 
@@ -199,7 +201,9 @@ What each one changes:
 - CSSScopeRule (dom/css/cssscoperule.rs).
 - `element.animate()` (dom/animations/, dom/document/animation_manager.rs).
 - `<animate>`, `<set>`, `<animateTransform>` and `<animateMotion>` in an inline SVG, with `beginElement()`, `pauseAnimations()` and the like (dom/svg/svganimationelement.rs, svgsvgelement.rs; smil.rs in servo-net-traits writes the drawing as it is at a time). Not yet: what a click or a key starts (`begin="click"`), their events, and SVG files in an `<img>`, which stay as they start. Scripts and `getComputedStyle()` see the values before.
-- `navigator.clipboard.read()` and `write()` (dom/clipboard/): text only, the one kind the app gives and takes; an item without text is refused. `select.showPicker()`, and `document.caretPositionFromPoint()` (dom/document/caretposition.rs).
+- `navigator.clipboard.read()` and `write()` (dom/clipboard/): text only, the one kind the app gives and takes; an item without text is refused. `select.showPicker()`, and `document.caretPositionFromPoint()` (dom/document/caretposition.rs), and `document.designMode`.
+- `ReadableStream.from()` (dom/stream/iterablesource.rs).
+- Scrolls that take their time (dom/window/scrolling.rs): `scroll-behavior` and `behavior: "smooth"`, `scroll-snap-type` with `scroll-snap-align` and `scroll-snap-stop`, and `scrollend`, also of the page. Not yet: a page that changes under a scroll at rest is not taken back to its place, and a wheel moves in steps.
 - The color schemes in `<meta name=color-scheme>` (htmlmetaelement.rs).
 - The `viewBox` of a copied `<svg>` (svg/svgsvgelement.rs).
 - `document.fonts` says which fonts came, and has `check()` (dom/css/fontfaceset.rs).
