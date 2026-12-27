@@ -6,6 +6,8 @@ use std::rc::Rc;
 
 use euclid::Rect;
 use html5ever::LocalName;
+use js::jsapi::Heap;
+use js::jsval::JSVal;
 use rustc_hash::FxBuildHasher;
 use script_bindings::cell::DomRefCell;
 use style::selector_parser::PseudoElement;
@@ -137,4 +139,21 @@ pub(crate) struct ElementRareData {
     /// > element or null. It is initially null.
     pub(crate) explicitly_set_attr_elements:
         HashMapTracedValues<LocalName, Dom<Element>, FxBuildHasher>,
+
+    /// local patch: the same of an attribute that names more than one.
+    pub(crate) explicitly_set_attr_element_lists:
+        HashMapTracedValues<LocalName, Vec<Dom<Element>>, FxBuildHasher>,
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#cached-attr-associated-elements>
+    pub(crate) attr_associated_elements:
+        HashMapTracedValues<LocalName, Box<AttrAssociatedElements>, FxBuildHasher>,
+}
+
+/// local patch: the elements an attribute had when a page last asked, and the array it got.
+#[derive(JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+pub(crate) struct AttrAssociatedElements {
+    pub(crate) elements: Vec<Dom<Element>>,
+    #[ignore_malloc_size_of = "This is a heap value stored in mozjs"]
+    pub(crate) array: Heap<JSVal>,
 }

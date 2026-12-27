@@ -4,6 +4,7 @@
 
 pub(crate) use self::attributes::*;
 pub(crate) use self::element::*;
+mod attr_elements;
 pub(crate) mod attributes;
 pub(crate) mod create;
 #[expect(clippy::module_inception, reason = "The interface name is element")]

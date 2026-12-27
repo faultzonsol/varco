@@ -28,7 +28,7 @@ use js::context::{JSContext, NoGC};
 use js::jsapi::{Heap, JSObject};
 use js::jsval::JSVal;
 use js::realm::CurrentRealm;
-use js::rust::HandleObject;
+use js::rust::{HandleObject, HandleValue, MutableHandleValue};
 use layout_api::{
     ACCESSKIT_ROLE_TO_ARIA_ROLE, AccessibilityDamage, LayoutDamage, QueryMsg,
     ScrollContainerQueryFlags, StyleData, TextAreaSize, with_layout_state,
@@ -379,7 +379,7 @@ impl Element {
         self.rare_data.borrow()
     }
 
-    fn rare_data_mut(&self) -> RefMut<'_, Option<Box<ElementRareData>>> {
+    pub(super) fn rare_data_mut(&self) -> RefMut<'_, Option<Box<ElementRareData>>> {
         self.rare_data.borrow_mut()
     }
 
@@ -5262,6 +5262,86 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         self.set_nullable_string_attribute(cx, &local_name!("aria-valuetext"), value);
     }
 
+    // local patch
+    fn GetAriaActiveDescendantElement(&self, cx: &mut JSContext) -> Option<DomRoot<Element>> {
+        self.get_attr_associated_element(cx, &LocalName::from("aria-activedescendant"))
+    }
+
+    // local patch
+    fn SetAriaActiveDescendantElement(&self, cx: &mut JSContext, value: Option<&Element>) {
+        self.set_attr_associated_element(cx, &LocalName::from("aria-activedescendant"), value)
+    }
+
+    // local patch
+    fn AriaControlsElements(&self, cx: &mut JSContext, retval: MutableHandleValue) {
+        self.get_attr_associated_elements(cx, "aria-controls", retval)
+    }
+
+    // local patch
+    fn SetAriaControlsElements(&self, cx: &mut JSContext, value: HandleValue) -> ErrorResult {
+        self.set_attr_associated_elements(cx, "aria-controls", value)
+    }
+
+    // local patch
+    fn AriaDescribedByElements(&self, cx: &mut JSContext, retval: MutableHandleValue) {
+        self.get_attr_associated_elements(cx, "aria-describedby", retval)
+    }
+
+    // local patch
+    fn SetAriaDescribedByElements(&self, cx: &mut JSContext, value: HandleValue) -> ErrorResult {
+        self.set_attr_associated_elements(cx, "aria-describedby", value)
+    }
+
+    // local patch
+    fn AriaDetailsElements(&self, cx: &mut JSContext, retval: MutableHandleValue) {
+        self.get_attr_associated_elements(cx, "aria-details", retval)
+    }
+
+    // local patch
+    fn SetAriaDetailsElements(&self, cx: &mut JSContext, value: HandleValue) -> ErrorResult {
+        self.set_attr_associated_elements(cx, "aria-details", value)
+    }
+
+    // local patch
+    fn AriaErrorMessageElements(&self, cx: &mut JSContext, retval: MutableHandleValue) {
+        self.get_attr_associated_elements(cx, "aria-errormessage", retval)
+    }
+
+    // local patch
+    fn SetAriaErrorMessageElements(&self, cx: &mut JSContext, value: HandleValue) -> ErrorResult {
+        self.set_attr_associated_elements(cx, "aria-errormessage", value)
+    }
+
+    // local patch
+    fn AriaFlowToElements(&self, cx: &mut JSContext, retval: MutableHandleValue) {
+        self.get_attr_associated_elements(cx, "aria-flowto", retval)
+    }
+
+    // local patch
+    fn SetAriaFlowToElements(&self, cx: &mut JSContext, value: HandleValue) -> ErrorResult {
+        self.set_attr_associated_elements(cx, "aria-flowto", value)
+    }
+
+    // local patch
+    fn AriaLabelledByElements(&self, cx: &mut JSContext, retval: MutableHandleValue) {
+        self.get_attr_associated_elements(cx, "aria-labelledby", retval)
+    }
+
+    // local patch
+    fn SetAriaLabelledByElements(&self, cx: &mut JSContext, value: HandleValue) -> ErrorResult {
+        self.set_attr_associated_elements(cx, "aria-labelledby", value)
+    }
+
+    // local patch
+    fn AriaOwnsElements(&self, cx: &mut JSContext, retval: MutableHandleValue) {
+        self.get_attr_associated_elements(cx, "aria-owns", retval)
+    }
+
+    // local patch
+    fn SetAriaOwnsElements(&self, cx: &mut JSContext, value: HandleValue) -> ErrorResult {
+        self.set_attr_associated_elements(cx, "aria-owns", value)
+    }
+
     /// <https://dom.spec.whatwg.org/#dom-slotable-assignedslot>
     fn GetAssignedSlot(&self, cx: &JSContext) -> Option<DomRoot<HTMLSlotElement>> {
         // > The assignedSlot getter steps are to return the result of
@@ -5419,6 +5499,9 @@ impl VirtualMethods for Element {
         {
             rare_data
                 .explicitly_set_attr_elements
+                .remove(attr.local_name());
+            rare_data
+                .explicitly_set_attr_element_lists
                 .remove(attr.local_name());
         }
 

@@ -188,6 +188,18 @@ Element includes ParentNode;
 Element includes ActivatableElement;
 Element includes ARIAMixin;
 
+// local patch: of ARIAMixin, for elements alone.
+partial interface Element {
+  [CEReactions] attribute Element? ariaActiveDescendantElement;
+  [CEReactions, SetterThrows] attribute /* FrozenArray<Element>? */ any ariaControlsElements;
+  [CEReactions, SetterThrows] attribute /* FrozenArray<Element>? */ any ariaDescribedByElements;
+  [CEReactions, SetterThrows] attribute /* FrozenArray<Element>? */ any ariaDetailsElements;
+  [CEReactions, SetterThrows] attribute /* FrozenArray<Element>? */ any ariaErrorMessageElements;
+  [CEReactions, SetterThrows] attribute /* FrozenArray<Element>? */ any ariaFlowToElements;
+  [CEReactions, SetterThrows] attribute /* FrozenArray<Element>? */ any ariaLabelledByElements;
+  [CEReactions, SetterThrows] attribute /* FrozenArray<Element>? */ any ariaOwnsElements;
+};
+
 // https://drafts.csswg.org/css-shadow-parts/#idl
 partial interface Element {
   [SameObject, PutForwards=value] readonly attribute DOMTokenList part;
