@@ -8,7 +8,7 @@ use crate::shell::{ADDRESS_HINT, Panel, Place, Shell};
 use crate::store::store;
 use crate::suggest::Suggestion;
 use crate::ui::{icon, marked, shadow, site_icon, small, tip, tool};
-use crate::{address, theme::Palette};
+use crate::{address, brand, theme::Palette};
 
 const FIELD_MOST: f32 = 860.0;
 
@@ -48,6 +48,7 @@ impl Shell {
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
             )
             .child(div().flex_1().flex().justify_center().min_w_0().px(px(8.0)).child(self.render_field(cx)))
+            .children(self.render_newer(cx))
             // Its place is kept before there is any, so that the field never moves.
             .child(
                 tool("downloads", "download", "Downloads", true, &p)
@@ -61,6 +62,34 @@ impl Shell {
                     .when(self.panel == Some(Panel::Menu), |el| el.bg(p.pressed))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Menu, cx))),
             )
+    }
+
+    /// A newer version, until the person has seen its page.
+    fn render_newer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let p = self.palette;
+        let looked = &store(cx).read(cx).looked;
+        let newer = looked.newer().filter(|newer| !self.private && *newer != looked.seen)?;
+        let words = format!("{} {newer} is out", brand::NAME);
+        Some(
+            div()
+                .id("newer")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.0))
+                .h(px(28.0))
+                .px(px(10.0))
+                .rounded(px(8.0))
+                .bg(p.wash)
+                .text_color(p.accent)
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .hover(|s| s.opacity(0.8))
+                .tooltip(tip("New version"))
+                .child(icon("rocket", 14.0, p.accent))
+                .child(words)
+                .on_click(cx.listener(|this, _, window, cx| this.open_newer(window, cx))),
+        )
     }
 
     fn render_field(&mut self, cx: &mut Context<Self>) -> impl IntoElement {

@@ -157,7 +157,8 @@
         "position-text",
         "duration",
         "mute-button",
-        "volume-level"
+        "volume-level",
+        "fullscreen-switch"
       ];
 
       // Import elements.
@@ -226,7 +227,8 @@
         "emptied",
         "loadedmetadata",
         "error",
-        "suspend"
+        "suspend",
+        "fullscreenchange"
       ];
       this.mediaEvents.forEach(event => {
         this.media.addEventListener(event, this);
@@ -238,6 +240,10 @@
         { el: this.elements.scrubber, type: "input" },
         { el: this.elements.volumeLevel, type: "input" }
       ];
+      // An audio has none.
+      if (this.elements.fullscreenSwitch) {
+        this.controlEvents.push({ el: this.elements.fullscreenSwitch, type: "click" });
+      }
 
       this.controlEvents.forEach(({ el, type }) => {
         el.addEventListener(type, this);
@@ -361,6 +367,8 @@
         this.elements.muteButton.removeAttribute("muted");
       }
 
+      this.elements.fullscreenSwitch?.toggleAttribute("fullscreen-active", this.media.matches(":fullscreen"));
+
       // Volume slider.
       const volumeLevelValue = this.media.muted
         ? 0
@@ -435,6 +443,7 @@
         case "progress":
         case "playing":
         case "suspend":
+        case "fullscreenchange":
           this.render();
           break;
       }
@@ -462,18 +471,12 @@
     }
 
     toggleFullscreen() {
-      const { fullscreenEnabled, fullscreenElement } = document;
-
-      const isElementFullscreen = fullscreenElement && fullscreenElement === this.media;
-
-      if (fullscreenEnabled && isElementFullscreen) {
-        document.exitFullscreen().then(() => {
-          this.elements.fullscreenSwitch.removeAttribute("fullscreen-active");
-        });
+      // The icon follows "fullscreenchange": Escape and the page leave too.
+      if (this.media.matches(":fullscreen")) {
+        document.exitFullscreen();
       } else {
-        this.media.requestFullscreen().then(() => {
-          this.elements.fullscreenSwitch.setAttribute("fullscreen-active","");
-        });
+        // Where the page may not, nothing happens, and the page hears of no promise it did not make.
+        this.media.requestFullscreen().catch(() => {});
       }
     }
 

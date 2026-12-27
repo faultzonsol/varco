@@ -1238,7 +1238,7 @@ impl ScriptThread {
             let cx = &mut realm.current_realm();
 
             // Do not update animations or run rAFs if a Document is throttled.
-            if !document.window().throttled() {
+            if !document.window().rests() {
                 // > 11. For each doc of docs, update animations and send events for doc, passing
                 // > in relative high resolution time given frameTimestamp and doc's relevant
                 // > global object as the timestamp [WEBANIMATIONS]
@@ -1254,6 +1254,7 @@ impl ScriptThread {
                 // > in the relative high resolution time given frameTimestamp and doc's
                 // > relevant global object as the timestamp.
                 document.run_the_animation_frame_callbacks(cx);
+                document.window().unseen_frame_is_done();
             }
 
             // Run the resize observer steps. Note that this can cause a reflow
@@ -1295,6 +1296,7 @@ impl ScriptThread {
             }
 
             // local patch: what the layout, or the scroll, took out of view or brought in.
+            document.iframes().look_who_is_seen(document.window());
             if document.look_who_is_seen() {
                 document.add_rendering_update_reason(RenderingUpdateReason::SleepersAreDue);
             }
@@ -1336,7 +1338,7 @@ impl ScriptThread {
             .any(|(_, document)| document.needs_rendering_update(no_gc));
         let running_animations = self.documents.borrow().iter().any(|(_, document)| {
             document.is_fully_active() &&
-                !document.window().throttled() &&
+                !document.window().rests() &&
                 (document.animation_manager().has_running_animations() ||
                     document.has_active_request_animation_frame_callbacks())
         });
@@ -1933,6 +1935,9 @@ impl ScriptThread {
             },
             ScriptThreadMessage::SetThrottled(pipeline_id, throttled) => {
                 self.handle_set_throttled_msg(pipeline_id, throttled)
+            },
+            ScriptThreadMessage::SetUnseen(pipeline_id, unseen) => {
+                self.handle_set_unseen_msg(pipeline_id, unseen)
             },
             ScriptThreadMessage::PostMessage {
                 target: target_pipeline_id,
@@ -3018,6 +3023,21 @@ impl ScriptThread {
         warn!("SetThrottled sent to nonexistent pipeline");
     }
 
+    /// local patch
+    fn handle_set_unseen_msg(&self, pipeline_id: PipelineId, unseen: bool) {
+        let window = self.documents.borrow().find_window(pipeline_id);
+        if let Some(window) = window {
+            window.set_unseen(unseen);
+        } else if let Some(load) = self
+            .incomplete_loads
+            .borrow_mut()
+            .iter_mut()
+            .find(|load| load.pipeline_id == pipeline_id)
+        {
+            load.unseen = unseen;
+        }
+    }
+
     /// Handles activity change message
     fn handle_set_document_activity_msg(
         &self,
@@ -4050,6 +4070,9 @@ impl ScriptThread {
 
         if incomplete.throttled {
             window.set_throttled(true);
+        }
+        if incomplete.unseen {
+            window.set_unseen(true);
         }
 
         document

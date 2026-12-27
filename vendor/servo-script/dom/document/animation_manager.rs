@@ -353,7 +353,7 @@ impl AnimationManager {
                 script_thread.cancel_timer(timer_id);
             }
             // Ticks come anyway, or are not wanted.
-            if self.has_running_animations.get() || window.throttled() {
+            if self.has_running_animations.get() || window.throttled() || window.unseen() {
                 return;
             }
             let Some(next) = self.next_event_of_sleepers() else {
@@ -695,13 +695,14 @@ impl AnimationManager {
         }
 
         // local patch: those that nobody sees wait.
+        let nothing_is_seen = window.throttled() || window.unseen();
         let unseen_images = self.unseen_images.borrow();
         let updates = self
             .animating_images
             .write()
             .node_to_state_map
             .iter_mut()
-            .filter(|(node, _)| !window.throttled() && !unseen_images.contains(*node))
+            .filter(|(node, _)| !nothing_is_seen && !unseen_images.contains(*node))
             .filter_map(|(_, state)| {
                 if !state.update_frame_for_animation_timeline_value(now) {
                     return None;
@@ -749,7 +750,7 @@ impl AnimationManager {
             }
 
             // local patch
-            if window.throttled() {
+            if window.throttled() || window.unseen() {
                 return;
             }
 

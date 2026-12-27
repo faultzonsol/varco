@@ -1164,6 +1164,45 @@ where
             let Some(parent) = self.pipelines.get_mut(&parent_pipeline_id)
         {
             parent.add_child(browsing_context_id);
+            self.update_unseen(browsing_context_id);
+        }
+    }
+
+    /// local patch: tells the pipelines of a frame, and of those in it, whether they are out of
+    /// view. A frame is when its page says so, or when its page is itself.
+    fn update_unseen(&mut self, browsing_context_id: BrowsingContextId) {
+        if !self.browsing_contexts.contains_key(&browsing_context_id) {
+            return;
+        }
+        // Each frame comes after the one that holds it.
+        let frames: Vec<_> = self
+            .all_descendant_browsing_contexts_iter(browsing_context_id)
+            .filter_map(|browsing_context| {
+                Some((
+                    browsing_context.id,
+                    browsing_context.webview_id,
+                    browsing_context.parent_pipeline_id?,
+                    browsing_context
+                        .pipelines
+                        .iter()
+                        .copied()
+                        .collect::<Vec<_>>(),
+                ))
+            })
+            .collect();
+        for (browsing_context_id, webview_id, parent_pipeline_id, pipelines) in frames {
+            let unseen = self
+                .webviews
+                .get(&webview_id)
+                .is_some_and(|webview| webview.unseen_frames.contains(&browsing_context_id)) ||
+                self.pipelines
+                    .get(&parent_pipeline_id)
+                    .is_some_and(|parent| parent.unseen());
+            for pipeline_id in pipelines {
+                if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
+                    pipeline.set_unseen(unseen);
+                }
+            }
         }
     }
 
@@ -2083,6 +2122,16 @@ where
             },
             ScriptToConstellationMessage::IFrameSizes(iframe_sizes) => {
                 self.handle_iframe_size_msg(webview_id, iframe_sizes)
+            },
+            ScriptToConstellationMessage::IFrameUnseen(browsing_context_id, unseen) => {
+                if let Some(webview) = self.webviews.get_mut(&webview_id) {
+                    if unseen {
+                        webview.unseen_frames.insert(browsing_context_id);
+                    } else {
+                        webview.unseen_frames.remove(&browsing_context_id);
+                    }
+                }
+                self.update_unseen(browsing_context_id);
             },
             ScriptToConstellationMessage::ReportMemory(sender) => {
                 // get memory report and send it back.
@@ -5172,6 +5221,7 @@ where
 
         self.update_activity(old_pipeline_id);
         self.update_activity(new_pipeline_id);
+        self.update_unseen(browsing_context_id);
 
         if let Some(parent_pipeline_id) = parent_pipeline_id {
             let msg = ScriptThreadMessage::UpdatePipelineId(
@@ -5945,6 +5995,7 @@ where
 
                 self.update_activity(old_pipeline_id);
                 self.update_activity(change.new_pipeline_id);
+                self.update_unseen(change.browsing_context_id);
 
                 if let Some(states_to_close) = states_to_close {
                     for (pipeline_id, states) in states_to_close {
