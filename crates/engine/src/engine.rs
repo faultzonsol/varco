@@ -1508,13 +1508,10 @@ fn blocks(changed: &[DeviceIntRect], width: u32, height: u32) -> Vec<DeviceIntRe
         .collect()
 }
 
-/// Servo's name for itself, "Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Servo/0.9.0 Firefox/153.0", with ours in
-/// place of Firefox's: "Mozilla/5.0 (X11; Linux x86_64) Servo/0.9.0 Varco/0.2.0".
+/// Servo's name for itself whole, then ours: "Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Servo/0.9.0 Firefox/153.0
+/// Varco/0.2.0". The word Firefox is Servo's: some sites give an old page to a name they don't know.
 fn user_agent(servo: &str) -> String {
-    let (system, engine) = servo.split_once(") ").unwrap_or((servo, ""));
-    let system = system.split("; rv:").next().unwrap_or_default();
-    let engine = engine.split(" Firefox/").next().unwrap_or_default();
-    format!("{system}) {engine} Varco/{}", env!("CARGO_PKG_VERSION"))
+    format!("{servo} Varco/{}", env!("CARGO_PKG_VERSION"))
 }
 
 /// servoshell's `--enable-experimental-web-platform-features`, less the
@@ -2172,10 +2169,10 @@ mod tests {
         let varco = concat!("Varco/", env!("CARGO_PKG_VERSION"));
         assert_eq!(
             user_agent("Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Servo/0.9.0 Firefox/153.0"),
-            format!("Mozilla/5.0 (X11; Linux x86_64) Servo/0.9.0 {varco}")
+            format!("Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Servo/0.9.0 Firefox/153.0 {varco}")
         );
         let ours = preferences(None).user_agent;
-        assert!(ours.ends_with(varco) && !ours.contains("Firefox"), "{ours}");
+        assert!(ours.ends_with(varco) && ours.contains(" Servo/"), "{ours}");
         assert_eq!(preferences(Some("An app/1.0".into())).user_agent, "An app/1.0");
     }
 

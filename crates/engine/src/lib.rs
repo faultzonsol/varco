@@ -60,7 +60,8 @@ impl Browser {
     }
 
     /// The same, and what the browser calls itself to sites, in requests and to scripts (`User-Agent`): for an
-    /// app that has a name of its own, not to pass for another browser. `None` is Varco's.
+    /// app that has a name of its own, not to pass for another browser. `None` is Varco's: Servo's, with the word
+    /// Firefox that Servo has in it, and then `Varco/` and the version.
     pub fn start_as(
         user_agent: Option<String>,
         profile: Option<PathBuf>,
