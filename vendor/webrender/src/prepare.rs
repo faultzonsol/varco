@@ -132,7 +132,7 @@ fn prepare_primitives(
     let mut quad_transform = QuadTransformState::new();
 
     for cluster in &mut prim_list.clusters {
-        if !cluster.flags.contains(ClusterFlags::IS_VISIBLE) {
+        if !cluster.flags.contains(ClusterFlags::IS_VISIBLE) || cluster.is_culled.get() {
             continue;
         }
         profile_scope!("cluster");

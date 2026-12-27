@@ -127,6 +127,7 @@ use crate::surface::{SurfaceDescriptor, SurfaceTileDescriptor, get_surface_rects
 pub use crate::surface::{SurfaceIndex, SurfaceInfo, SubpixelMode};
 pub use crate::surface::calculate_screen_uv;
 use smallvec::SmallVec;
+use std::cell::Cell;
 use std::mem;
 use std::ops::Range;
 use crate::picture_textures::PictureCacheTextureHandle;
@@ -312,6 +313,10 @@ bitflags! {
     }
 }
 
+/// local patch: what is far from the screen is passed over a cluster at a time, see
+/// `visibility::update_prim_visibility`, so a cluster holds no more than this.
+const MAX_CLUSTER_LEN: usize = 64;
+
 /// Descriptor for a cluster of primitives. For now, this is quite basic but will be
 /// extended to handle more spatial clustering of primitives.
 #[cfg_attr(feature = "capture", derive(Serialize))]
@@ -333,6 +338,10 @@ pub struct PrimitiveCluster {
     pub prim_range: Range<usize>,
     /// Various flags / state for this cluster.
     pub flags: ClusterFlags,
+    /// local patch: whether there are pictures in it, which may draw outside of its rect.
+    pub has_pictures: bool,
+    /// local patch: whether nothing of it is in the tiles of this frame.
+    pub is_culled: Cell<bool>,
 }
 
 impl PrimitiveCluster {
@@ -347,7 +356,9 @@ impl PrimitiveCluster {
             snapped_bounding_rect: LayoutRect::zero(),
             spatial_node_index,
             flags,
-            prim_range: first_instance_index..first_instance_index
+            prim_range: first_instance_index..first_instance_index,
+            has_pictures: false,
+            is_culled: Cell::new(false),
         }
     }
 
@@ -360,6 +371,7 @@ impl PrimitiveCluster {
     ) -> bool {
         self.flags == flags &&
         self.spatial_node_index == spatial_node_index &&
+        self.prim_range.len() < MAX_CLUSTER_LEN &&
         instance_index == self.prim_range.end
     }
 
@@ -372,8 +384,10 @@ impl PrimitiveCluster {
         &mut self,
         culling_rect: &LayoutRect,
         instance_index: usize,
+        is_picture: bool,
     ) {
         debug_assert_eq!(instance_index, self.prim_range.end);
+        self.has_pictures |= is_picture;
         self.unsnapped_bounding_rect = self.unsnapped_bounding_rect.union(culling_rect);
         self.prim_range.end += 1;
     }
@@ -478,12 +492,13 @@ impl PrimitiveList {
             .intersection(&prim_rect)
             .unwrap_or_else(LayoutRect::zero);
 
+        let is_picture = matches!(prim_instance.kind, PrimitiveKind::Picture { .. });
         let instance_index = prim_instances.len();
         prim_instances.push(prim_instance);
 
         if let Some(cluster) = self.clusters.last_mut() {
             if cluster.is_compatible(spatial_node_index, flags, instance_index) {
-                cluster.add_instance(&culling_rect, instance_index);
+                cluster.add_instance(&culling_rect, instance_index, is_picture);
                 return;
             }
         }
@@ -506,7 +521,7 @@ impl PrimitiveList {
             instance_index,
         );
 
-        cluster.add_instance(&culling_rect, instance_index);
+        cluster.add_instance(&culling_rect, instance_index, is_picture);
         self.clusters.push(cluster);
     }
 

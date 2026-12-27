@@ -152,7 +152,7 @@ pub struct ClipTreeLeaf {
     pub unsnapped_local_clip_rect: LayoutRect,
     /// `unsnapped_local_clip_rect` snapped against the current spatial tree
     /// in the owning primitive's cluster spatial-node space. Written each
-    /// frame by `frame_snap::snap_frame_rects` from the cluster loop, using
+    /// frame by `frame_snap::PrimSnapper` in the visibility pass, using
     /// the cluster's (resolved) spatial node as the snap target. Picture /
     /// tile-cache leaves carry `max_rect` and pass through unchanged.
     pub snapped_local_clip_rect: LayoutRect,
@@ -344,8 +344,8 @@ impl ClipTree {
         &mut self.nodes
     }
 
-    /// Mutable accessor for a single leaf. Used by the frame-time snap pass
-    /// from inside the cluster loop to refresh `snapped_local_clip_rect`
+    /// Mutable accessor for a single leaf. Used by `frame_snap::PrimSnapper`
+    /// to refresh `snapped_local_clip_rect`
     /// against the same spatial node as the owning prim's rect.
     pub fn get_leaf_mut(&mut self, id: ClipLeafId) -> &mut ClipTreeLeaf {
         &mut self.leaves[id.0 as usize]
@@ -1433,7 +1433,7 @@ impl ClipStore {
         let clip_leaf = clip_tree.get_leaf(clip_leaf_id);
 
         // The leaf and each ancestor node have been pre-snapped by
-        // `frame_snap::snap_frame_rects` for this frame; we just consume the
+        // `frame_snap` for this frame; we just consume the
         // snapped values to build clip-chain geometry.
         let mut local_clip_rect = clip_leaf.snapped_local_clip_rect;
         let mut current = clip_leaf.node_id;

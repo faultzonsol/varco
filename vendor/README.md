@@ -20,6 +20,8 @@ What each one changes:
 - Text turned out of the screen's plane, as by `rotateY()`, is drawn whole (prim_store/text_run.rs).
 - Each part of the screen that a frame changed is told, not one box around them all (renderer/composite.rs).
 - After a frame that a newer one replaces before it is drawn, all of the newer one is drawn (renderer/mod.rs): what the first had changed stayed off the screen, a page white until something else moved.
+- What is out of view costs nothing in a frame: a long page is kept in groups of at most 64 things, and a group outside the tiles is passed over whole (picture.rs, visibility.rs, frame_snap.rs). It went over all of the page, sixty times a second, for one dot that moved.
+- Where something moves at the edge of what is in a tile, the tile and the rest of the page are not drawn again at each frame (tile_cache/mod.rs).
 
 ## servo-net 0.9.0
 

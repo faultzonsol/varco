@@ -404,6 +404,24 @@ impl Tile {
             .and_then(|r| r.intersection(&self.cached_surface.current_descriptor.local_valid_rect))
             .unwrap_or_else(PictureRect::zero);
 
+        // local patch: a tile whose valid rect is not the one it had is drawn again whole, and
+        // the embedder is told that all of the page changed. An animation at the edge of what is
+        // in a tile did it at each frame: the rect only grows, and a good step at a time.
+        let valid = self.cached_surface.current_descriptor.local_valid_rect;
+        let before = self.cached_surface.prev_descriptor.local_valid_rect;
+        if valid != before && !valid.is_empty() && !before.is_empty() {
+            const STEP: f32 = 64.0;
+            self.cached_surface.current_descriptor.local_valid_rect = if before.contains_box(&valid) {
+                before
+            } else {
+                (valid.union(&before) * euclid::Scale::<f32, PicturePixel, PicturePixel>::new(1.0 / STEP))
+                    .round_out()
+                    .scale(STEP, STEP)
+                    .intersection(&self.cached_surface.local_rect)
+                    .unwrap_or(valid)
+            };
+        }
+
         // The device_valid_rect is referenced during `update_content_validity` so it
         // must be updated here first.
         self.world_valid_rect = ctx.pic_to_world_mapper
@@ -1028,6 +1046,13 @@ impl TileCacheInstance {
         p1.y = clamp(p1.y, self.tile_bounds_p0.y, self.tile_bounds_p1.y);
 
         (p0, p1)
+    }
+
+    /// local patch: whether all that is drawn right on this picture cache in this rect is
+    /// outside of its tiles, where `update_prim_dependencies` culls it.
+    pub fn is_outside_of_tiles(&self, surface_index: SurfaceIndex, rect: &PictureRect) -> bool {
+        let (p0, p1) = self.get_tile_coords_for_rect(rect);
+        surface_index == self.surface_index && (p0.x == p1.x || p0.y == p1.y)
     }
 
     /// Update transforms, opacity, color bindings and tile rects.

@@ -22,7 +22,7 @@ use crate::picture::PictureInstance;
 use crate::picture::{SurfaceInfo, SurfaceIndex, ResolvedSurfaceTexture};
 use crate::picture::{SubpixelMode, RasterConfig, PictureCompositeMode, PictureScratch};
 use crate::prepare::prepare_picture;
-use crate::prim_store::{PictureIndex, PrimitiveScratchBuffer};
+use crate::prim_store::{PictureIndex, PrimitiveFrameScratch, PrimitiveScratchBuffer};
 use crate::prim_store::{DeferredResolve, PrimitiveInstance};
 use crate::prim_store::storage;
 use crate::profiler::{self, TransactionProfile};
@@ -43,6 +43,7 @@ use std::sync::Arc;
 use std::{f32, mem};
 use crate::util::{MaxRect, VecHelper, Preallocator};
 use crate::visibility::{update_prim_visibility, FrameVisibilityState, FrameVisibilityContext};
+use crate::visibility::PrimitiveDrawHeader;
 use crate::internal_types::{FrameVec, FrameMemory};
 
 #[derive(Clone, Copy, Debug)]
@@ -353,23 +354,27 @@ impl FrameBuilder {
         // Build the per-frame draw header storage with one entry per prim
         // instance. Identity-indexed by `PrimitiveInstanceIndex.0` for now;
         // a follow-up will switch this to push-per-draw. The per-prim
-        // `snapped_local_rect` is filled in by `snap_frame_rects` below.
-        scratch.primitive.frame.draws.clear();
-        scratch.primitive.frame.draws.resize_with(
-            scene.prim_instances.len(),
-            crate::visibility::PrimitiveDrawHeader::new,
-        );
+        // `snapped_local_rect` is filled in by `update_prim_visibility`.
+        //
+        // local patch: only those that the last frame changed are made anew.
+        let PrimitiveFrameScratch { draws, visited_draws, .. } = &mut scratch.primitive.frame;
+        if draws.len() == scene.prim_instances.len() {
+            for draw in visited_draws.drain(..).flatten() {
+                draws[draw] = PrimitiveDrawHeader::new();
+            }
+        } else {
+            visited_draws.clear();
+            draws.clear();
+            draws.resize_with(scene.prim_instances.len(), PrimitiveDrawHeader::new);
+        }
 
-        // Snap prim, cluster, and clip-tree rects against the current spatial
+        // Snap cluster and clip-tree rects against the current spatial
         // tree. Must precede `propagate_bounding_rects` (which reads
         // `cluster.snapped_bounding_rect`) and the visibility / prepare /
-        // batch passes (which read `draws[i].snapped_local_rect` and the
-        // clip-tree `snapped_*` fields).
+        // batch passes (which read the clip-tree `snapped_*` fields).
         crate::frame_snap::snap_frame_rects(
             &mut scene.prim_store,
-            &scene.prim_instances,
             &mut scene.clip_tree,
-            &mut scratch.primitive.frame.draws,
             spatial_tree,
         );
 

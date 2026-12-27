@@ -17,6 +17,7 @@ use crate::spatial_tree::{SpatialTree, SpatialNodeIndex};
 use crate::clip::{ClipChainInstance, ClipTree};
 use crate::composite::CompositorSurfaceKind;
 use crate::frame_builder::FrameBuilderConfig;
+use crate::frame_snap::PrimSnapper;
 use crate::picture::{PictureCompositeMode, ClusterFlags, SurfaceInfo};
 use crate::tile_cache::TileCacheInstance;
 use crate::picture::{PictureScratch, SurfaceIndex, RasterConfig};
@@ -228,8 +229,8 @@ pub struct PrimitiveDrawHeader {
     pub compositor_surface_kind: CompositorSurfaceKind,
 
     /// Local-space rect of the primitive after device-pixel snapping has
-    /// been applied. Populated for every prim each frame by
-    /// `frame_snap::snap_frame_rects` (snapping
+    /// been applied. Populated for every visited prim each frame by
+    /// `frame_snap::PrimSnapper` (snapping
     /// `PrimitiveInstance.unsnapped_prim_rect` against the current spatial
     /// tree) before any visibility / prepare consumer reads it.
     pub snapped_local_rect: LayoutRect,
@@ -237,7 +238,7 @@ pub struct PrimitiveDrawHeader {
 
 impl PrimitiveDrawHeader {
     /// Allocate a fresh draw header. `snapped_local_rect` is left at zero
-    /// here; the per-frame snap pass overwrites it before any consumer runs.
+    /// here; the visibility pass overwrites it before any consumer runs.
     pub fn new() -> Self {
         PrimitiveDrawHeader {
             prim_instance_index: PrimitiveInstanceIndex::INVALID,
@@ -336,8 +337,33 @@ pub fn update_prim_visibility(
     );
     let visibility_spatial_node_index = surface.visibility_spatial_node_index;
 
+    let mut snapper = PrimSnapper::new(frame_context.spatial_tree);
+
     for cluster in &pic.prim_list.clusters {
         profile_scope!("cluster");
+
+        // local patch: with nothing in the tiles, nothing has to be known of what is in it. On a
+        // long page that is most of it.
+        cluster.is_culled.set(false);
+        if let (Some(tile_cache), false, true) = (
+            tile_cache.as_deref(),
+            cluster.has_pictures,
+            cluster.flags.contains(ClusterFlags::IS_VISIBLE),
+        ) {
+            map_local_to_picture.set_target_spatial_node(
+                cluster.spatial_node_index,
+                frame_context.spatial_tree,
+            );
+            let surface_index = frame_state.surface_stack.last().unwrap().1;
+            if map_local_to_picture
+                .map(&cluster.snapped_bounding_rect)
+                .map_or(false, |rect| tile_cache.is_outside_of_tiles(surface_index, &rect))
+            {
+                cluster.is_culled.set(true);
+                continue;
+            }
+        }
+        frame_state.scratch.primitive.frame.visited_draws.push(cluster.prim_range());
 
         // Each prim instance must have reset called each frame, to clear
         // indices into various scratch buffers. If this doesn't occur,
@@ -367,7 +393,15 @@ pub fn update_prim_visibility(
             frame_context.spatial_tree,
         );
 
+        snapper.set_cluster(cluster, frame_context.spatial_tree);
+
         for prim_instance_index in cluster.prim_range() {
+            snapper.snap(
+                &frame_state.prim_instances[prim_instance_index],
+                frame_state.clip_tree,
+                &mut frame_state.scratch.primitive.frame.draws[prim_instance_index],
+            );
+
             if let PrimitiveKind::Picture { pic_index, .. } = frame_state.prim_instances[prim_instance_index].kind {
                 if !store.pictures[pic_index.0].is_visible(frame_context.spatial_tree) {
                     continue;
