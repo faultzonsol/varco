@@ -677,6 +677,8 @@ pub(crate) struct Document {
     fonts: MutNullableDom<FontFaceSet>,
     /// <https://html.spec.whatwg.org/multipage/#visibility-state>
     visibility_state: Cell<DocumentVisibilityState>,
+    /// <https://html.spec.whatwg.org/multipage/#design-mode-enabled>
+    design_mode: Cell<bool>,
     /// <https://www.iana.org/assignments/http-status-codes/http-status-codes.xhtml>
     status_code: Option<u16>,
     /// <https://html.spec.whatwg.org/multipage/#is-initial-about:blank>
@@ -1937,6 +1939,10 @@ impl Document {
 
         // Steps 3 and 4 are shared with other scroll targets.
         self.finish_handle_scroll_event(self.upcast());
+    }
+
+    pub(crate) fn is_design_mode_enabled(&self) -> bool {
+        self.design_mode.get()
     }
 
     /// local patch: a scroll came to its end, and nothing moved in the last step.
@@ -4642,6 +4648,7 @@ impl Document {
             // is always hidden. This should really be hooked with system visibility
             // which involves more work.
             visibility_state: Cell::new(DocumentVisibilityState::Visible),
+            design_mode: Cell::new(false),
             status_code,
             is_initial_about_blank: Cell::new(is_initial_about_blank),
             allow_declarative_shadow_roots: Cell::new(allow_declarative_shadow_roots),
@@ -6920,6 +6927,29 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
         self.get_html_element()
             .map(|html| html.upcast::<HTMLElement>().Dir())
             .unwrap_or_default()
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-document-designmode>
+    /// local patch.
+    fn DesignMode(&self) -> DOMString {
+        DOMString::from(if self.design_mode.get() { "on" } else { "off" })
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-document-designmode>
+    /// local patch.
+    fn SetDesignMode(&self, cx: &mut JSContext, value: DOMString) {
+        let is_on = match value.to_ascii_lowercase().as_str() {
+            "on" => true,
+            "off" => false,
+            _ => return,
+        };
+        if self.design_mode.replace(is_on) == is_on || !is_on {
+            return;
+        }
+        if let Some(root) = self.GetDocumentElement() {
+            root.upcast::<Node>()
+                .run_the_focusing_steps(cx, None, FocusTrigger::Script);
+        }
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-document-dir>
