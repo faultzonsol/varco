@@ -15,6 +15,51 @@ pub(super) struct Page {
     pub size: (u32, u32),
     /// By row and column.
     tiles: BTreeMap<(u32, u32), Piece>,
+    /// What moves, over the tiles: a picture as large as the page, and the part of it to show
+    /// (left, top, right, bottom).
+    moving: Option<(Arc<Shared>, [u32; 4])>,
+}
+
+/// A picture that the engine draws into, and the window shows from where it is.
+pub(super) struct Shared(Arc<RenderImage>);
+
+#[cfg(all(feature = "card", target_os = "linux"))]
+impl Shared {
+    /// The picture, and what the engine needs to draw into it.
+    pub fn new(width: u32, height: u32) -> Result<(Self, varco_api::WindowPicture), String> {
+        // What is in it is never looked at: it only gives the picture a number.
+        let image = Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(1, 1))]));
+        let made = gpui_wgpu::shared::share(image.id, width, height).map_err(|why| format!("{why:#}"))?;
+        let picture = varco_api::WindowPicture {
+            file: Arc::new(made.file),
+            bytes: made.bytes,
+            width,
+            height,
+            device: made.device,
+            driver: made.driver,
+        };
+        Ok((Self(image), picture))
+    }
+
+    /// The engine has just drawn into it. False: it went with the card the window drew with.
+    fn drawn(&self) -> bool {
+        gpui_wgpu::shared::drawn(self.0.id);
+        gpui_wgpu::shared::is_shared(self.0.id)
+    }
+}
+
+#[cfg(all(feature = "card", target_os = "linux"))]
+impl Drop for Shared {
+    fn drop(&mut self) {
+        gpui_wgpu::shared::unshare(self.0.id);
+    }
+}
+
+#[cfg(not(all(feature = "card", target_os = "linux")))]
+impl Shared {
+    fn drawn(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone)]
@@ -40,8 +85,12 @@ impl Piece {
 }
 
 impl Page {
-    /// The page after `frame`, which has what changed.
-    pub fn update(&mut self, frame: Frame) {
+    /// The page after `frame`, which has what changed; `pictures`: the ones the engine draws into.
+    pub fn update(&mut self, frame: Frame, pictures: &[Arc<Shared>]) {
+        self.moving = frame.moving.and_then(|moving| {
+            let picture = pictures.get(moving.picture).filter(|picture| picture.drawn())?;
+            Some((picture.clone(), [moving.left, moving.top, moving.right, moving.bottom]))
+        });
         if self.size != (frame.width, frame.height) {
             self.size = (frame.width, frame.height);
             self.tiles.clear();
@@ -63,6 +112,11 @@ impl Page {
         self.tiles.iter().map(|((row, column), piece)| ((column * TILE, row * TILE), &piece.image))
     }
 
+    /// What moves, over the pieces: a picture of the whole page, and the part of it to show.
+    pub fn moving(&self) -> Option<(&Arc<RenderImage>, [u32; 4])> {
+        self.moving.as_ref().map(|(shared, part)| (&shared.0, *part))
+    }
+
     /// The pieces that `after` does not have any more.
     pub fn gone(&self, after: &Page) -> Vec<Arc<RenderImage>> {
         let stays = |at, image: &Arc<RenderImage>| after.tiles.get(at).is_some_and(|p| Arc::ptr_eq(&p.image, image));
@@ -70,7 +124,7 @@ impl Page {
     }
 
     pub fn all_white(&self) -> bool {
-        self.tiles.values().all(|piece| piece.white)
+        self.moving.is_none() && self.tiles.values().all(|piece| piece.white)
     }
 
     /// The pixels along the right edge, top to bottom.
@@ -96,7 +150,9 @@ impl Page {
     /// nothing drawn around it yet.
     pub fn undrawn_margin(&self, before: (u32, u32)) -> bool {
         let (wider, taller) = (self.size.0 > before.0, self.size.1 > before.1);
-        (wider || taller)
+        // What moves is over the tiles, and comes only after the page was drawn at this size.
+        self.moving.is_none()
+            && (wider || taller)
             && (!wider || self.right().all(|p| p == [255; 4]))
             && (!taller || self.bottom().all(|p| p == [255; 4]))
     }
@@ -123,7 +179,7 @@ mod tests {
     /// A small page, one tile.
     fn page(width: u32, height: u32, bgra: Vec<u8>) -> Page {
         let mut page = Page::default();
-        page.update(Frame { tab: 1, width, height, tiles: vec![Tile { x: 0, y: 0, width, height, bgra }], moving: None });
+        page.update(Frame { tab: 1, width, height, tiles: vec![Tile { x: 0, y: 0, width, height, bgra }], moving: None }, &[]);
         page
     }
 
@@ -134,15 +190,15 @@ mod tests {
         };
         let mut page = Page::default();
         let whole = vec![tile(0, 0, 256, 256, [255; 4]), tile(256, 0, 44, 256, [255; 4])];
-        page.update(Frame { tab: 1, width: 300, height: 256, tiles: whole, moving: None });
+        page.update(Frame { tab: 1, width: 300, height: 256, tiles: whole, moving: None }, &[]);
         assert!(page.all_white());
         let before = page.clone();
-        page.update(Frame { tab: 1, width: 300, height: 256, tiles: vec![tile(256, 0, 44, 256, [1, 2, 3, 255])], moving: None });
+        page.update(Frame { tab: 1, width: 300, height: 256, tiles: vec![tile(256, 0, 44, 256, [1, 2, 3, 255])], moving: None }, &[]);
         assert!(!page.all_white());
         assert_eq!(before.gone(&page).len(), 1);
         // A new size: nothing of the old one stays.
         let before = page.clone();
-        page.update(Frame { tab: 1, width: 10, height: 10, tiles: vec![tile(0, 0, 10, 10, [0, 0, 0, 255])], moving: None });
+        page.update(Frame { tab: 1, width: 10, height: 10, tiles: vec![tile(0, 0, 10, 10, [0, 0, 0, 255])], moving: None }, &[]);
         assert_eq!((before.gone(&page).len(), page.pieces().count()), (2, 1));
     }
 
@@ -165,5 +221,10 @@ mod tests {
         assert!(margin.undrawn_margin((2, 3)), "only wider");
         assert!(!margin.undrawn_margin((3, 3)), "same size");
         assert!(!page(3, 3, [dark; 9].concat()).undrawn_margin((2, 2)));
+        // The tiles stay as they were under what moves.
+        let mut moves = margin;
+        let picture = Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(1, 1))]));
+        moves.moving = Some((Arc::new(Shared(picture)), [0, 0, 3, 3]));
+        assert!(!moves.undrawn_margin((2, 2)));
     }
 }

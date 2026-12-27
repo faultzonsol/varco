@@ -330,3 +330,11 @@ What each one changes:
 ## stylo_derive 0.25.0
 
 - Whose ToCss names the error type of an empty function's `Ok(())` (to_css.rs, "local patch"): GPUI turns on log's `kv_unstable_serde`, whose serde_fmt adds a `From<_> for fmt::Error`, and stylo stopped compiling on the ambiguity.
+
+# GPUI's drawing, for the browser's window
+
+`gpui-pre-wgpu` 0.3.8, a snapshot of [Zed](https://zed.dev)'s `gpui_wgpu` under the Apache licence, with a change marked
+`local patch`. Here a `[patch]` is what it takes: GPUI is not ours to point elsewhere, and nothing of the engine needs it.
+An app that shows pages with `varco-view` works without; with the same `[patch]` and the feature `card`, it has it too.
+
+- An image can be a texture that another part of the app draws into with OpenGL, on the same card (src/shared.rs, new, and where the atlas asks it for an image's texture): on Linux a page that moves is shown from there, and does not pass through memory.
