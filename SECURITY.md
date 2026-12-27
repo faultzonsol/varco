@@ -18,9 +18,19 @@ Fixes go into the latest version only.
 Varco is young. It is fine for trying out and for reading the web; we do not recommend it yet for your bank or your
 main accounts.
 
-- **Pages are not in a sandbox.** They run in the browser's own process, like in most Servo builds. A bug in the engine
-  that lets a page run code would let it do what you can do on your computer. Chrome, Firefox, and Safari have a sandbox
-  to stop that.
+- **Pages run in closed processes, on Linux and Windows.** Each site of a tab has a process of its own. A bug in the
+  engine that lets a page run code gives it that process, which can open no file, reach no network, start no program, and
+  touch no other process: for all it needs it asks the browser. On Linux that is a filter on the calls to the kernel
+  (seccomp), on Windows an AppContainer that no other process shares. [A test](crates/closed/tests/closed.rs) takes the
+  place of such a page and tries to get out. **On macOS pages still run in the browser's own process.**
+- **That does not close everything.** Such a page can still say to the browser what it likes, and the browser believes
+  more of it than it should:
+  - It could act as another site. It can ask for a page of a site where you are signed in and read it, and read what
+    other sites keep in their local storage and databases. It does not get the cookies that are kept from scripts, or
+    your files.
+  - It could make the whole browser crash.
+  - What draws the page on the screen, plays its videos and draws its WebGL is in the browser's process. A second bug,
+    there, would be a way out of the first process.
 - Rust rules out many memory errors, but not all of the engine is Rust: JavaScript runs in SpiderMonkey, Firefox's
   engine, which is C++.
 - Videos and sounds are decoded in processes of their own. On Linux the pictures of most videos are decoded by

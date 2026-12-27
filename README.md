@@ -60,8 +60,8 @@ Wayland), in a window of 1440 × 940:
 | | |
 | --- | --- |
 | First window | 0.14 s, or 0.35 s when the program is not in memory yet |
-| Memory, one tab (MDN) | 290 MB, and 270 MB for graphics |
-| Memory, ten tabs on ten real sites | 950 MB, and 390 MB for graphics |
+| Memory, one tab (MDN) | 470 MB, and 270 MB for graphics |
+| Memory, five tabs on five real sites | 770 MB, and 290 MB for graphics |
 | Processor, on a page that stands still | 0% to 0.1% |
 
 ## What it sends, and to whom
@@ -119,6 +119,7 @@ when you close them, but a crash can leave them there.
 | `crates/view` | `varco-view`: a page as a [GPUI](https://www.gpui.rs) view, for the window of any GPUI app. |
 | `crates/example` | `varco-example`: the smallest GPUI app with a page in it. |
 | `crates/api` | `varco-api`: those commands, events and pictures, without the engine. |
+| `crates/closed` | `varco-closed`: closes the process a page runs in: no files, no network, no other programs. |
 | `crates/media-source` | `media-source`: what a page's `MediaSource` holds, for the engine's player. |
 | `crates/gpu` | `varco-gpu`: videos that stay on the graphics card (Linux), and `varco-video`, the program in C that decodes them there. |
 | `packaging` | How the downloads are made, with our own small build of FFmpeg for videos and sounds. |
@@ -155,6 +156,8 @@ varco-engine = { git = "https://github.com/faultzonsol/varco" }
 ```rust
 use varco_engine::{Browser, Command, Event, Incoming, Picture};
 
+varco_engine::page_process(); // The first line of `main`.
+
 let (tx, incoming) = std::sync::mpsc::channel();
 let browser = Browser::start(None, None, move |what| drop(tx.send(what)))?;
 browser.send(Command::Open { tab: 1, url: "https://servo.org".into(), width: 1200, height: 800, scale: 1.0, private: false });
@@ -176,9 +179,14 @@ and the dialogs: [`crates/example`](crates/example/src/main.rs) is a whole app w
 
 An app with a name of its own can give it to sites, with `Browser::start_as` in place of `Browser::start`.
 
-No `[patch]` is needed. With one, on Linux, `varco-view` shows a page that moves straight from the graphics card, as the
-browser does: [`vendor/README.md`](vendor/README.md), at the end. Two things to know: Servo sets the program's global allocator, so an app can't set another, and
-on Linux the engine uses the system's FreeType.
+The pages run in processes of their own, closed on Linux and Windows ([SECURITY.md](SECURITY.md)), and those are your app's
+program, started again: with `page_process()` as the first line of its `main`, it becomes the process of a page when it
+is started for that. `Browser::start` is an error without it. A program that can't have that line, such as a test, says
+with `page_program` which one does ([an example](crates/engine/examples/page_process.rs)).
+
+No `[patch]` is needed. With one, on Linux, `varco-view` shows a page that moves straight from the graphics card, as
+the browser does: [`vendor/README.md`](vendor/README.md), at the end. Two things to know: Servo sets the program's
+global allocator, so an app can't set another, and on Linux the engine uses the system's FreeType.
 
 ## Test
 
@@ -187,6 +195,7 @@ the DejaVu, Liberation and Symbola fonts, `ffmpeg` and `openssl`:
 
 ```sh
 sudo apt install xvfb ffmpeg openssl fonts-dejavu fonts-liberation fonts-symbola
+cargo build -p varco-engine --examples
 xvfb-run -a cargo test -p varco-engine --test local_page -- --ignored
 ```
 

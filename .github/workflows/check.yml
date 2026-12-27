@@ -48,11 +48,11 @@ jobs:
       - name: build
         run: |
           (while sleep 5; do free -m | awk '/^Mem/ {print $3}'; done > memory) &
-          cargo build --locked --keep-going --all-targets -p varco-api -p media-source -p varco-gpu -p varco-engine 2>&1 | tee log
+          cargo build --locked --keep-going --all-targets -p varco-api -p varco-closed -p media-source -p varco-gpu -p varco-engine 2>&1 | tee log
           kill %1
           echo "::notice::the build took $(sort -n memory | tail -1) MB of memory at most and the folder is $(du -sm target | cut -f1) MB, on $(nproc) cores"
       - name: tests
-        run: cargo test --locked -p varco-api -p media-source -p varco-gpu -p varco-engine 2>&1 | tee log
+        run: cargo test --locked -p varco-api -p varco-closed -p media-source -p varco-gpu -p varco-engine 2>&1 | tee log
       - name: page tests
         timeout-minutes: 40
         run: |
@@ -98,9 +98,9 @@ jobs:
           cache-on-failure: true
       - name: build
         run: |
-          cargo build --locked --keep-going --all-targets -p varco-api -p media-source -p varco-engine 2>&1 | tee log
+          cargo build --locked --keep-going --all-targets -p varco-api -p varco-closed -p media-source -p varco-engine 2>&1 | tee log
       - name: tests
-        run: cargo test --locked -p varco-api -p media-source -p varco-engine 2>&1 | tee log
+        run: cargo test --locked -p varco-api -p varco-closed -p media-source -p varco-engine 2>&1 | tee log
       # The machines have no graphics card: Mesa draws, beside the program. And the fonts and the FFmpeg of
       # the Linux machines.
       - name: what the page tests need

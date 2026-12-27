@@ -35,9 +35,9 @@ jobs:
           cache-on-failure: true
       - name: build
         run: |
-          cargo build --locked --keep-going --all-targets -p varco-api -p media-source -p varco-engine 2>&1 | tee log
+          cargo build --locked --keep-going --all-targets -p varco-api -p varco-closed -p media-source -p varco-engine 2>&1 | tee log
       - name: tests
-        run: cargo test --locked -p varco-api -p media-source -p varco-engine 2>&1 | tee log
+        run: cargo test --locked -p varco-api -p varco-closed -p media-source -p varco-engine 2>&1 | tee log
       # The fonts and the FFmpeg of the Linux machines.
       - name: what the page tests need
         run: |
