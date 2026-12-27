@@ -99,6 +99,8 @@ pub struct Tab {
     pub place: Place,
     pub pinned: bool,
     pub title: String,
+    /// The page gave it: it goes when the page has none. One kept from the last time stays.
+    titled: bool,
     pub url: String,
     pub icon: Option<Arc<RenderImage>>,
     pub asks: VecDeque<Permission>,
@@ -302,6 +304,7 @@ impl Shell {
             place: Place::Start,
             pinned: saved.pinned,
             title: saved.title.clone(),
+            titled: false,
             url: String::new(),
             icon: None,
             asks: VecDeque::new(),
@@ -659,7 +662,8 @@ impl Shell {
         }
         if let Some(title) = title {
             tab.title = title;
-        } else if moved {
+            tab.titled = true;
+        } else if std::mem::take(&mut tab.titled) || moved {
             tab.title.clear();
         }
         if let Some(icon) = icon {
