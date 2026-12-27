@@ -115,8 +115,8 @@ when you close them, but a crash can leave them there.
 | Folder | What it is |
 | --- | --- |
 | `crates/window` | `varco-window`: the browser: tabs, address bar, history, bookmarks, downloads, and settings. |
-| `crates/engine` | `varco-engine`: Servo on a thread of its own. Commands go in, events and pictures of the page come out; no GUI toolkit is needed. On macOS it goes through the system's WebKit. |
-| `crates/view` | `varco-view`: a page as a [GPUI](https://www.gpui.rs) view, for the window of any GPUI app. On macOS it shows no pages yet. |
+| `crates/engine` | `varco-engine`: Servo on a thread of its own. Commands go in, events and pictures of the page come out; no GUI toolkit is needed. |
+| `crates/view` | `varco-view`: a page as a [GPUI](https://www.gpui.rs) view, for the window of any GPUI app. |
 | `crates/example` | `varco-example`: the smallest GPUI app with a page in it. |
 | `crates/api` | `varco-api`: those commands, events and pictures, without the engine. |
 | `crates/media-source` | `media-source`: what a page's `MediaSource` holds, for the engine's player. |
@@ -136,8 +136,7 @@ cargo run --release -p varco-window
 
 Windows wants Visual Studio's C++ tools, [LLVM](https://llvm.org) (`LIBCLANG_PATH` its `bin` folder), Python 3 and, when
 the C++ library is newer than that Clang takes, `BINDGEN_EXTRA_CLANG_ARGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`.
-macOS wants Xcode's command line tools; the engine there is WebKit, which lays its own views over the app's window
-instead of giving pictures (`Browser::place`): the browser, the page tests and, for now, `varco-view` are not for it.
+macOS wants Xcode's command line tools.
 
 Servo is large: a first build takes up to 6 GB of memory and 4 GB of disk. Have 8 GB of memory. Videos and sounds in pages
 play through FFmpeg: the browser looks for `ffmpeg` beside itself, then in the `PATH`. On Linux the graphics card decodes

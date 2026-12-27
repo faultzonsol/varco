@@ -11,8 +11,6 @@
 //! It needs a display and GL, so it is asked for by name:
 //! `xvfb-run -a cargo test -p varco-engine --test local_page -- --ignored`
 
-#![cfg(not(target_os = "macos"))]
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -627,8 +625,10 @@ impl Engine {
     /// it does show there.
     fn shows(&self, tab: TabId, pixels: &Value) -> Result<(), Value> {
         let pixels = pixels.as_array().unwrap();
-        let end = Instant::now() + Duration::from_secs(5);
+        // A Mac without a graphics card takes seconds for what it draws for the first time.
+        let end = Instant::now() + Duration::from_secs(20);
         let mut shown = Value::Null;
+        let mut frames = 0;
         while let Some(left) = end.checked_duration_since(Instant::now()) {
             if let Some(picture) = self.pictures.borrow().get(&tab) {
                 shown = pixels
@@ -646,8 +646,10 @@ impl Engine {
             }
             if let Ok(Incoming::Frame(frame)) = self.rx.recv_timeout(left) {
                 self.shown(&frame);
+                frames += usize::from(frame.tab == tab);
             }
         }
+        eprintln!("{frames} frames in the last 20 s of the page that is not as in Firefox");
         Err(shown)
     }
 
@@ -712,14 +714,25 @@ impl Engine {
     /// one and the next.
     fn press(&self, tab: TabId, chord: &str) {
         let (held, key) = chord.rsplit_once('+').map_or((None, chord), |(held, key)| (Some(held), key));
+        // What Ctrl does elsewhere is of Cmd on a Mac, and with the arrows and what deletes of Option.
+        let held = match held {
+            Some("Control") if cfg!(target_os = "macos") => Some(if key.len() == 1 { "Meta" } else { "Alt" }),
+            held => held,
+        };
         let send = |down: bool, key: &str, held: Option<&str>| {
             let code = match key {
                 " " => "Space".to_owned(),
-                "Shift" | "Control" => format!("{key}Left"),
+                "Shift" | "Control" | "Meta" | "Alt" => format!("{key}Left"),
                 letter if letter.len() == 1 => format!("Key{}", letter.to_uppercase()),
                 named => named.to_owned(),
             };
-            let modifiers = Modifiers { shift: held == Some("Shift"), ctrl: held == Some("Control"), ..Default::default() };
+            let modifiers = Modifiers {
+                shift: held == Some("Shift"),
+                ctrl: held == Some("Control"),
+                alt: held == Some("Alt"),
+                meta: held == Some("Meta"),
+                ..Default::default()
+            };
             self.browser.send(Command::Key { tab, down, key: key.into(), code, modifiers, repeat: false });
             std::thread::sleep(Duration::from_millis(50));
         };
@@ -999,8 +1012,9 @@ impl Engine {
         let served = serve(dir.to_owned());
         for (page, tab) in pages.iter().zip(100..) {
             let name = page["name"].as_str().unwrap();
-            // Its answer has the height of lines in pixels, which Firefox rounds in another way elsewhere.
-            if page["linux"] == true && !cfg!(target_os = "linux") {
+            // Its answer has the height of lines in pixels, which Firefox rounds in another way elsewhere;
+            // or what it holds for an instant would be held for as long as a slow machine draws.
+            if page["linux"] == true && !cfg!(target_os = "linux") || page["mac"] == false && cfg!(target_os = "macos") {
                 continue;
             }
             let file = dir.join(format!("{tab}.html"));
@@ -1031,6 +1045,13 @@ impl Engine {
             for key in page["keys"].as_array().into_iter().flatten() {
                 self.press(tab, key.as_str().unwrap());
             }
+            // The key that `press` holds there in place of Ctrl.
+            let firefox = match &page["firefox"] {
+                Value::Array(list) if cfg!(target_os = "macos") => {
+                    list.iter().map(|it| it.as_str().map_or(it.clone(), |it| it.replace("Control 17", "Meta 224").into())).collect()
+                }
+                it => it.clone(),
+            };
             if let Some(script) = page["script"].as_str() {
                 // What a page finds out by asking a server takes it a moment. One that goes
                 // to another origin is refused its own window for an instant.
@@ -1045,19 +1066,19 @@ impl Engine {
                         Ok(Err(error)) => Value::String(error),
                         Err(_) => break Value::String("no answer".into()),
                     };
-                    if answer == page["firefox"] || Instant::now() > end {
+                    if answer == firefox || Instant::now() > end {
                         break answer;
                     }
                     std::thread::sleep(Duration::from_millis(50));
                 };
-                if answer != page["firefox"] {
+                if answer != firefox {
                     // Of two lists only what differs, or the end is cut.
-                    let differ = match (answer.as_array(), page["firefox"].as_array()) {
+                    let differ = match (answer.as_array(), firefox.as_array()) {
                         (Some(ours), Some(theirs)) if ours.len() == theirs.len() => {
                             let pairs = ours.iter().zip(theirs).enumerate().filter(|(_, (ours, theirs))| ours != theirs);
                             pairs.map(|(at, (ours, theirs))| format!("[{at}] {ours}, in Firefox {theirs}")).collect::<Vec<_>>().join("; ")
                         }
-                        _ => format!("{answer}, in Firefox {}", page["firefox"]),
+                        _ => format!("{answer}, in Firefox {firefox}"),
                     };
                     wrong.push(format!("{name}: {differ}"));
                 }
@@ -1645,7 +1666,8 @@ impl Engine {
         };
         let none = Modifiers::default();
         let shift = Modifiers { shift: true, ..none };
-        let control = Modifiers { ctrl: true, ..none };
+        // By words: with Option on a Mac.
+        let control = Modifiers { ctrl: cfg!(not(target_os = "macos")), alt: cfg!(target_os = "macos"), ..none };
         for (name, modifiers, wanted) in [
             ("ArrowRight", none, "ab  1 «»"),
             ("End", none, "cd 2 «»"),
@@ -2074,8 +2096,8 @@ impl Engine {
         let here = serve(dir.to_owned());
         self.open(tab, &format!("{here}/again.html"));
         self.eval(tab, "document.cookie = 'who=me'; window.still = 1; ''");
-        let asked = || {
-            self.until("download", |event| match event {
+        let asked = |what: &str| {
+            self.until(what, |event| match event {
                 Event::Download { id, url, name, size, .. } => Some((*id, url.clone(), name.clone(), *size)),
                 _ => None,
             })
@@ -2101,20 +2123,20 @@ impl Engine {
             assert!(!dir.join(format!("{name}.part")).exists());
             kept
         };
-        self.eval(tab, "location = '/keep'; ''");
-        let (id, url, name, size) = asked();
+        self.run(tab, "location = '/keep'; ''");
+        let (id, url, name, size) = asked("the file that the server calls one");
         assert_eq!((url, name, size), (format!("{here}/keep"), "naïve file.txt".into(), Some(11)));
         assert_eq!(keep(id, "one"), "kept who=me");
 
         let blob = "const u = URL.createObjectURL(new Blob(['from memory'])); \
             Object.assign(document.createElement('a'), { href: u, download: 'a/b:c.txt' }).click(); URL.revokeObjectURL(u); ''";
-        self.eval(tab, blob);
-        let (id, _, name, _) = asked();
+        self.run(tab, blob);
+        let (id, _, name, _) = asked("the one from memory");
         assert_eq!(name, "b_c.txt");
         assert_eq!(keep(id, "two"), "from memory");
 
         self.browser.send(Command::Download { tab, url: format!("{here}/again.html") });
-        let (id, _, name, _) = asked();
+        let (id, _, name, _) = asked("the one the app asks for");
         assert_eq!(name, "again.html");
         assert_eq!(keep(id, "three"), "<!doctype html><body>again");
 
@@ -2123,16 +2145,16 @@ impl Engine {
         std::fs::write(dir.join("a.strict.html"), "<!doctype html><body>strict").unwrap();
         self.open(strict, &format!("{here}/a.strict.html"));
         self.browser.send(Command::Download { tab: strict, url: format!("{}/again.html", serve(dir.to_owned())) });
-        assert_eq!(keep(asked().0, "four"), "<!doctype html><body>again");
-        self.eval(strict, "Object.assign(document.createElement('a'), { href: '/again.html', download: '' }).click(); ''");
-        assert_eq!(keep(asked().0, "five"), "<!doctype html><body>again");
+        assert_eq!(keep(asked("the one of a strict page").0, "four"), "<!doctype html><body>again");
+        self.run(strict, "Object.assign(document.createElement('a'), { href: '/again.html', download: '' }).click(); ''");
+        assert_eq!(keep(asked("the link of a strict page").0, "five"), "<!doctype html><body>again");
         self.browser.send(Command::Close { tab: strict });
 
         self.browser.send(Command::Download { tab, url: format!("{here}/keep") });
-        let id = asked().0;
+        let id = asked("the refused one").0;
         self.browser.send(Command::DownloadTo { tab, id, path: None });
         self.browser.send(Command::Download { tab, url: format!("{here}/nowhere.zip") });
-        let id = asked().0;
+        let id = asked("the one that is nowhere").0;
         assert_eq!(end(id), (DownloadState::Failed("the server answered 404".into()), 0));
         assert_eq!(self.eval(tab, "location.pathname + window.still"), "/again.html1");
         self.browser.send(Command::Close { tab });
@@ -2392,7 +2414,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     let engine = Engine { browser, rx, pictures: RefCell::default() };
 
     // What Firefox answered in small_pages.json is with the fonts of a Linux: before anything is written.
-    #[cfg(windows)]
+    #[cfg(not(target_os = "linux"))]
     {
         engine.until("ready", |event| matches!(event, Event::Ready).then_some(()));
         let mut prefs = servo::prefs::get().clone();

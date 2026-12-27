@@ -18,11 +18,7 @@ const SIDE: f32 = 220.0;
 /// A window less wide than this shows the names of these pages as icons alone.
 const NARROW: f32 = 860.0;
 
-const ENGINE: &str = if cfg!(target_os = "macos") {
-    "Uses the system’s WebKit engine on macOS. Open source, MPL 2.0."
-} else {
-    "Built on the Servo engine. Open source, MPL 2.0."
-};
+const ENGINE: &str = "Built on the Servo engine. Open source, MPL 2.0.";
 
 impl Shell {
     pub fn render_own(&mut self, own: Own, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

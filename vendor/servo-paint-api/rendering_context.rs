@@ -505,6 +505,24 @@ impl WindowRenderingContext {
         })
     }
 
+    /// A context with a surface of its own in place of a window's, for the pages'
+    /// [`Self::offscreen_context`]: on macOS a window is the main thread's (local patch).
+    #[cfg(target_os = "macos")]
+    pub fn windowless(size: PhysicalSize<u32>) -> Result<Self, Error> {
+        let connection = Connection::new()?;
+        let adapter = connection.create_adapter()?;
+        let surfman_context = SurfmanRenderingContext::new(&connection, &adapter, None)?;
+        let surface = surfman_context.create_surface(SurfaceType::Generic {
+            size: Size2D::new(size.width as i32, size.height as i32),
+        })?;
+        surfman_context.bind_surface(surface)?;
+        surfman_context.make_current()?;
+        Ok(Self {
+            size: Cell::new(size),
+            surfman_context,
+        })
+    }
+
     pub fn offscreen_context(
         self: &Rc<Self>,
         size: PhysicalSize<u32>,

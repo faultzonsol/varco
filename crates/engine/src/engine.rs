@@ -4,6 +4,9 @@
 //! context (the GPU, so WebGL works) is shared by every tab's offscreen
 //! framebuffer. Commands reach it through the loop's proxy; events and
 //! frames leave through the app's callback, on this thread.
+//!
+//! On macOS windows are the main thread's, and that is the app's: there GL
+//! has a surface without a window, and the loop is a channel's ([`mac`]).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -12,7 +15,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::str::FromStr;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -34,13 +37,12 @@ use servo::{
     SelectElementOptionOrOptgroup, Servo, ServoBuilder, SimpleDialog, WebView, WebViewBuilder,
     WebViewId, WebViewPoint, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
 };
-use winit::application::ApplicationHandler;
-use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-use winit::window::{Window, WindowId};
 
+#[cfg(target_os = "macos")]
+use crate::mac as system;
 use crate::sound;
+#[cfg(not(target_os = "macos"))]
+use crate::winit_loop as system;
 use crate::{
     AskId, Command, DialogKind, DownloadState, EditAction, Event, Frame, Incoming, LoadState,
     MouseAction, MouseButton, NotifyNews, PermissionKind, SelectOption, SiteNote, TILE, TabId, Tile,
@@ -56,7 +58,7 @@ const SHUTDOWN_WITHIN: Duration = Duration::from_secs(10);
 const FREED_AFTER: Duration = Duration::from_secs(5);
 
 /// What wakes the event loop.
-enum Wake {
+pub(crate) enum Wake {
     /// Servo has work (its waker).
     Servo,
     /// A command from the app.
@@ -78,7 +80,7 @@ type Out = Rc<dyn Fn(Incoming)>;
 
 /// The app's side: the loop's proxy, and the thread's end.
 pub(crate) struct Handle {
-    proxy: EventLoopProxy<Wake>,
+    proxy: system::Proxy,
     done: Mutex<mpsc::Receiver<()>>,
 }
 
@@ -97,7 +99,7 @@ impl Handle {
         diagnostic(Step::EngineStarting, None);
         crate::media::sweep();
         crate::media::install(ffmpeg);
-        let (ready, proxy) = mpsc::channel::<io::Result<EventLoopProxy<Wake>>>();
+        let (ready, proxy) = mpsc::channel::<io::Result<system::Proxy>>();
         let (finished, done) = mpsc::channel::<()>();
         std::thread::Builder::new()
             .name("browser".into())
@@ -151,32 +153,10 @@ fn run(
     user_agent: Option<String>,
     profile: Option<PathBuf>,
     out: &Out,
-    ready: mpsc::Sender<io::Result<EventLoopProxy<Wake>>>,
+    ready: mpsc::Sender<io::Result<system::Proxy>>,
 ) -> Option<String> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let mut builder = EventLoop::<Wake>::with_user_event();
-    // the app owns the main thread.
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        use winit::platform::wayland::EventLoopBuilderExtWayland;
-        use winit::platform::x11::EventLoopBuilderExtX11;
-        EventLoopBuilderExtX11::with_any_thread(&mut builder, true);
-        EventLoopBuilderExtWayland::with_any_thread(&mut builder, true);
-        // The GL window must stay hidden, and Wayland has no hidden windows:
-        // winit maps it anyway and the desktop shows it as a second app.
-        // Under X11 (XWayland too) an unmapped window is invisible, and the
-        // pixels reach the app all the same, so X11 wins whenever there is
-        // one.
-        if std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty()) {
-            builder.with_x11();
-        }
-    }
-    #[cfg(windows)]
-    {
-        use winit::platform::windows::EventLoopBuilderExtWindows;
-        builder.with_any_thread(true);
-    }
-    let event_loop = match builder.build() {
+    let (event_loop, proxy) = match system::event_loop() {
         Ok(event_loop) => event_loop,
         Err(e) => {
             diagnostic(Step::EventLoopFailed, None);
@@ -186,9 +166,6 @@ fn run(
             return None;
         }
     };
-    #[cfg(windows)]
-    hide_message_window();
-    let proxy = event_loop.create_proxy();
     if ready.send(Ok(proxy.clone())).is_err() {
         return None;
     }
@@ -198,37 +175,13 @@ fn run(
         user_agent,
         profile,
     };
-    if let Err(e) = event_loop.run_app(&mut app) {
+    if let Err(e) = system::run(event_loop, &mut app) {
         return Some(format!("The browser stopped: {e}"));
     }
     match app {
         App::Failed(why) => Some(why),
         _ => None,
     }
-}
-
-/// winit gets its messages through a window that nobody sees but that Windows calls visible: a
-/// program that asks this one to close could pick it, and the engine would hear nothing any more,
-/// not even that the app ends.
-#[cfg(windows)]
-fn hide_message_window() {
-    use windows_sys::Win32::Foundation::{HWND, LPARAM};
-    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumThreadWindows, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SetWindowPos,
-    };
-    use windows_sys::core::BOOL;
-
-    unsafe extern "system" fn hide(window: HWND, _: LPARAM) -> BOOL {
-        let only_hide =
-            SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
-        // SAFETY: a window of this thread, that Windows has just given.
-        unsafe { SetWindowPos(window, std::ptr::null_mut(), 0, 0, 0, 0, only_hide) };
-        1
-    }
-    // SAFETY: `hide` lives as long as the program. This thread has only winit's windows.
-    unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(hide), 0) };
 }
 
 fn panic_text(panic: &Box<dyn std::any::Any + Send>) -> String {
@@ -240,21 +193,28 @@ fn panic_text(panic: &Box<dyn std::any::Any + Send>) -> String {
 }
 
 #[derive(Clone)]
-struct Waker(EventLoopProxy<Wake>);
+struct Waker {
+    proxy: system::Proxy,
+    /// It is asked already, and the engine has not begun yet: a busy page asks for more than there is
+    /// time for, and what the person does would wait behind all of it.
+    asked: Arc<AtomicBool>,
+}
 
 impl servo::EventLoopWaker for Waker {
     fn clone_box(&self) -> Box<dyn servo::EventLoopWaker> {
         Box::new(self.clone())
     }
     fn wake(&self) {
-        let _ = self.0.send_event(Wake::Servo);
+        if !self.asked.swap(true, Ordering::AcqRel) {
+            let _ = self.proxy.send_event(Wake::Servo);
+        }
     }
 }
 
 #[allow(clippy::large_enum_variant)]
-enum App {
+pub(crate) enum App {
     Starting {
-        proxy: EventLoopProxy<Wake>,
+        proxy: system::Proxy,
         out: Out,
         user_agent: Option<String>,
         profile: Option<PathBuf>,
@@ -265,8 +225,9 @@ enum App {
     Failed(String),
 }
 
-impl ApplicationHandler<Wake> for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+impl App {
+    /// Start Servo on the GL that `gl` opens, the first time; false if it could not.
+    pub(crate) fn start(&mut self, gl: impl FnOnce() -> Result<(WindowRenderingContext, system::Screen), String>) -> bool {
         let App::Starting {
             proxy,
             out,
@@ -274,23 +235,24 @@ impl ApplicationHandler<Wake> for App {
             profile,
         } = self
         else {
-            return;
+            return true;
         };
-        match Engine::start(event_loop, proxy.clone(), out.clone(), user_agent.take(), profile.take()) {
+        match Engine::start(gl, proxy.clone(), out.clone(), user_agent.take(), profile.take()) {
             Ok(engine) => {
                 diagnostic(Step::EngineReady, None);
                 (engine.out)(Incoming::Event(Event::Ready));
                 *self = App::Running(engine);
-                event_loop.set_control_flow(ControlFlow::Wait);
+                true
             }
             Err(why) => {
                 *self = App::Failed(why);
-                event_loop.exit();
+                false
             }
         }
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, wake: Wake) {
+    /// Something for the engine; false once the app is done with it.
+    pub(crate) fn wake(&mut self, wake: Wake) -> bool {
         if let Wake::Gone = wake {
             diagnostic(Step::EngineStopping, None);
             // Dropping the tabs, then Servo, shuts the engine down cleanly
@@ -300,11 +262,10 @@ impl ApplicationHandler<Wake> for App {
                 drop(engine.popups.take());
                 drop(engine);
             }
-            event_loop.exit();
-            return;
+            return false;
         }
         let App::Running(engine) = self else {
-            return;
+            return true;
         };
         match wake {
             Wake::Command(command) => engine.handle(command),
@@ -315,23 +276,24 @@ impl ApplicationHandler<Wake> for App {
             _ => {}
         }
         engine.pump();
+        true
     }
 
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if let App::Running(engine) = self {
-            engine.pump();
-            let next = engine.free_hidden();
-            #[cfg(target_os = "linux")]
-            let next = next.into_iter().chain(engine.still_at()).min();
-            event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
-        }
+    /// Nothing more to hear for now. Returns when to come back even if nothing comes.
+    pub(crate) fn rest(&mut self) -> Option<Instant> {
+        let App::Running(engine) = self else {
+            return None;
+        };
+        engine.pump();
+        let next = engine.free_hidden();
+        #[cfg(target_os = "linux")]
+        let next = next.into_iter().chain(engine.still_at()).min();
+        next
     }
-
-    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
 }
 
 /// Servo, its GL, and the open tabs.
-struct Engine {
+pub(crate) struct Engine {
     // Field order is drop order: tabs (and their webviews) before Servo,
     // the window last.
     tabs: HashMap<TabId, Tab>,
@@ -349,7 +311,9 @@ struct Engine {
     out: Out,
     /// The GL buffer a page's pixels are read into, and its size ([`read_page`]).
     pixels: (u32, usize),
-    window: Window,
+    screen: system::Screen,
+    /// Servo asked for a turn that has not begun ([`Waker`]).
+    asked: Arc<AtomicBool>,
 }
 
 struct Tab {
@@ -482,30 +446,15 @@ impl Tab {
 
 impl Engine {
     fn start(
-        event_loop: &ActiveEventLoop,
-        proxy: EventLoopProxy<Wake>,
+        gl: impl FnOnce() -> Result<(WindowRenderingContext, system::Screen), String>,
+        proxy: system::Proxy,
         out: Out,
         user_agent: Option<String>,
         profile: Option<PathBuf>,
     ) -> Result<Engine, String> {
         diagnostic(Step::GlStarting, None);
-        let window = event_loop
-            .create_window(
-                Window::default_attributes()
-                    .with_visible(false)
-                    .with_inner_size(winit::dpi::PhysicalSize::new(64, 64)),
-            )
-            .map_err(|e| format!("The browser can't open its GL window: {e}"))?;
-        let display = event_loop
-            .display_handle()
-            .map_err(|e| format!("The browser can't reach the display: {e}"))?;
-        let handle = window
-            .window_handle()
-            .map_err(|e| format!("The browser can't reach its GL window: {e}"))?;
-        let gl = Rc::new(
-            WindowRenderingContext::new(display, handle, dpi::PhysicalSize::new(64, 64))
-                .map_err(|e| format!("The browser has no GL: {e:?}"))?,
-        );
+        let (gl, screen) = gl()?;
+        let gl = Rc::new(gl);
         let _ = gl.make_current();
 
         let mut opts = servo::Opts::default();
@@ -587,10 +536,11 @@ impl Engine {
             let _ = proxy.send_event(Wake::Notify(request));
         });
         diagnostic(Step::ServoStarting, None);
+        let asked = Arc::new(AtomicBool::new(false));
         let servo = ServoBuilder::default()
             .opts(opts)
             .preferences(preferences(user_agent))
-            .event_loop_waker(Box::new(Waker(proxy)))
+            .event_loop_waker(Box::new(Waker { proxy, asked: asked.clone() }))
             .build();
         // No `servo.setup_logging()`: the app's tracing already takes the
         // `log` records (Servo's too), and a second logger can't be set.
@@ -605,19 +555,9 @@ impl Engine {
             gl,
             out,
             pixels: (0, 0),
-            window,
+            screen,
+            asked,
         })
-    }
-
-    /// The monitor's size in device pixels, for the pages' `screen`: the
-    /// hidden window sits on the desktop's monitor.
-    fn screen(&self) -> Option<(i32, i32)> {
-        self.window
-            .current_monitor()
-            .or_else(|| self.window.primary_monitor())
-            .map(|m| m.size())
-            .filter(|s| s.width > 0 && s.height > 0)
-            .map(|s| (s.width as i32, s.height as i32))
     }
 
     fn handle(&mut self, command: Command) {
@@ -652,7 +592,7 @@ impl Engine {
                     let size = dpi::PhysicalSize::new(width.max(1), height.max(1));
                     t.state.size.set((size.width as i32, size.height as i32));
                     // The monitor may have been rotated or changed too.
-                    t.state.screen.set(self.screen());
+                    t.state.screen.set(self.screen.size());
                     t.webview.resize(size);
                     t.webview.set_hidpi_scale_factor(Scale::new(scale.max(0.5)));
                 }
@@ -1322,7 +1262,7 @@ impl Engine {
             composing: RefCell::new(None),
             gl: self.gl.clone(),
             popups: self.popups.clone(),
-            screen: Cell::new(self.screen()),
+            screen: Cell::new(self.screen.size()),
             size: Cell::new((size.width as i32, size.height as i32)),
             window: Cell::new(None),
         });
@@ -1384,6 +1324,7 @@ impl Engine {
 
     /// Let Servo work, then send every tab's new frame the app is ready for.
     fn pump(&mut self) {
+        self.asked.store(false, Ordering::Release);
         self.servo.spin_event_loop();
         for tab in self.tabs.values() {
             let state = &tab.state;

@@ -9,9 +9,6 @@
 //!
 //! What the engine asks ([`Event::Dialog`], `SignIn`, `Permission`, `Certificate`) wants its answer: the page
 //! waits for it.
-//!
-//! On macOS, where the engine is the system's WebKit, none of the events after [`Event::Inspected`] come but
-//! [`Event::Found`], and [`Command::Mute`] does nothing.
 
 pub mod keys;
 
@@ -76,8 +73,7 @@ pub enum Command {
         shown: bool,
     },
     /// The app's appearance, for the page's `prefers-color-scheme` (
-    /// Servo starts every page light). macOS: WebKit follows the system by
-    /// itself.
+    /// Servo starts every page light).
     Theme {
         tab: TabId,
         dark: bool,
@@ -175,13 +171,13 @@ pub enum Command {
     },
     /// An agent drives this tab, from now until it closes: the page's
     /// `navigator.webdriver` is true. Before [`Command::Open`], from
-    /// its first page on. macOS: WebKit says false.
+    /// its first page on.
     Automated {
         tab: TabId,
     },
     /// The tab shows a window that a sandboxed page opened, and keeps its
     /// sandbox: `flags` are [`Event::OpenTab`]'s. Before
-    /// [`Command::Open`]. Not on macOS, where WebKit's pages open none here.
+    /// [`Command::Open`].
     Sandboxed {
         tab: TabId,
         flags: u32,
@@ -284,7 +280,6 @@ pub enum Command {
     /// Delete what every site has stored, but for private tabs: cookies (and the names and
     /// passwords given to servers), storage (local and session storage, IndexedDB, caches) and
     /// the network's cache. Pages already open keep what they have read until they load again.
-    /// macOS: only all three at once, with a page on screen.
     ClearData {
         cookies: bool,
         storage: bool,

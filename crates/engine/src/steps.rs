@@ -48,7 +48,6 @@ pub fn listen(listener: Listener) {
     let _ = LISTENER.set(listener);
 }
 
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn tell(step: Step, tab: impl Into<Option<TabId>>) {
     if let Some(listener) = LISTENER.get() {
         listener(step, tab.into());

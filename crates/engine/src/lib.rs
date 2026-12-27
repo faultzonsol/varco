@@ -1,5 +1,4 @@
-//! A browser engine for Rust apps: Servo, inside the app (on macOS WebKit, the
-//! system's own: [`mac`]).
+//! A browser engine for Rust apps: Servo, inside the app.
 //!
 //! [`Browser::start`] runs Servo on a thread of its own: every tab is a
 //! Servo `WebView` rendering into an offscreen framebuffer, and each new
@@ -8,8 +7,8 @@
 //! part of its UI (rounded corners, menus over it), not a native window on
 //! top.
 //!
-//! Servo starts once per process (SpiderMonkey initialises once, and winit,
-//! whose hidden window gives Servo its GL context, allows one event loop):
+//! Servo starts once per process (SpiderMonkey initialises once, and so does
+//! winit, whose hidden window gives Servo its GL context, but on macOS):
 //! the engine lives from the first page to the app's exit, and a page that
 //! brings it down leaves the browser stopped until the app restarts.
 //!
@@ -19,19 +18,17 @@
 #[cfg(target_os = "linux")]
 mod card;
 pub mod decode;
-#[cfg(not(target_os = "macos"))]
 mod engine;
 #[cfg(target_os = "macos")]
-pub mod mac;
-#[cfg(not(target_os = "macos"))]
+mod mac;
 mod media;
 #[cfg(target_os = "linux")]
 mod moving;
-#[cfg(not(target_os = "macos"))]
 mod mse;
-#[cfg(not(target_os = "macos"))]
 mod sound;
 pub mod steps;
+#[cfg(not(target_os = "macos"))]
+mod winit_loop;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -41,10 +38,7 @@ pub use varco_api::*;
 /// The running engine. Commands are cheap to send; dropping it shuts Servo
 /// down (cookies and site storage flushed), waiting a moment for that.
 pub struct Browser {
-    #[cfg(not(target_os = "macos"))]
     inner: engine::Handle,
-    #[cfg(target_os = "macos")]
-    inner: mac::Handle,
 }
 
 impl Browser {
@@ -55,8 +49,7 @@ impl Browser {
     /// decodes videos on the graphics card.
     /// `on_incoming` runs on the engine's thread for every event and
     /// frame, and once with [`Incoming::Exited`] if the engine stops on its
-    /// own. Once per process: a second start is an error. On macOS call it,
-    /// and everything else here, on the main thread: events come on it.
+    /// own. Once per process: a second start is an error.
     pub fn start(
         profile: Option<PathBuf>,
         ffmpeg: Option<PathBuf>,
@@ -77,20 +70,9 @@ impl Browser {
         if user_agent.as_ref().is_some_and(|name| name.is_empty() || !name.bytes().all(|b| (b' '..=b'~').contains(&b))) {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "a user agent is one line of plain ASCII"));
         }
-        #[cfg(not(target_os = "macos"))]
-        {
-            Ok(Browser {
-                inner: engine::Handle::start(user_agent, profile, ffmpeg, on_incoming)?,
-            })
-        }
-        #[cfg(target_os = "macos")]
-        {
-            // WebKit keeps cookies and site storage in the app's own store.
-            let _ = (profile, ffmpeg);
-            Ok(Browser {
-                inner: mac::Handle::start(user_agent, on_incoming),
-            })
-        }
+        Ok(Browser {
+            inner: engine::Handle::start(user_agent, profile, ffmpeg, on_incoming)?,
+        })
     }
 
     /// Queue a command (dropped silently once the engine has stopped: the
@@ -103,28 +85,7 @@ impl Browser {
     /// (`https://site.example`): what the pages read as `Notification.permission`. In private
     /// tabs it is always denied.
     pub fn set_notify_choices(&self, choices: HashMap<String, bool>) {
-        #[cfg(not(target_os = "macos"))]
         script::set_notification_choices(choices);
-        #[cfg(target_os = "macos")]
-        self.inner.set_notify_choices(choices);
-    }
-
-    /// Lay the tab's page over `place` in `window` (macOS: the page is a
-    /// native view there, not a [`Frame`]).
-    #[cfg(target_os = "macos")]
-    pub fn place(
-        &self,
-        tab: TabId,
-        window: &impl raw_window_handle::HasWindowHandle,
-        place: mac::Place,
-    ) -> std::io::Result<()> {
-        self.inner.place(tab, window, place)
-    }
-
-    /// Hide every page but those of `keep` (macOS).
-    #[cfg(target_os = "macos")]
-    pub fn hide(&self, keep: &[TabId]) {
-        self.inner.hide(keep);
     }
 }
 
