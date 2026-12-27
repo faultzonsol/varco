@@ -19,7 +19,7 @@ use crate::color::ColorPanel;
 use crate::dialog::Ask;
 use crate::host::Host;
 use crate::menu::{ContextMenu, SelectMenu};
-use crate::page::Page;
+use crate::page::{Page, Shared};
 
 /// A wheel's line, in CSS pixels.
 const LINE_PX: f32 = 48.0;
@@ -122,6 +122,8 @@ pub struct PageView {
     dark: Option<bool>,
     // The picture.
     frame: Option<Page>,
+    /// The ones the engine draws a page that moves into, by its count.
+    pictures: Vec<Arc<Shared>>,
     /// A picture not drawn yet that waits, and since when.
     blank: Option<(Instant, Page)>,
     retired: Vec<Arc<RenderImage>>,
@@ -234,6 +236,7 @@ impl PageView {
             private: false,
             dark: None,
             frame: None,
+            pictures: Vec::new(),
             blank: None,
             retired: Vec::new(),
             unshown: false,
@@ -541,7 +544,11 @@ impl PageView {
     pub(crate) fn on_frame(&mut self, frame: Frame, cx: &mut Context<Self>) {
         let (since, last) = self.blank.take().unzip();
         let mut page = last.or_else(|| self.frame.clone()).unwrap_or_default();
-        page.update(frame);
+        let moves = frame.moving.is_some();
+        page.update(frame, &self.pictures);
+        if moves && page.moving().is_none() {
+            self.lose_pictures(cx);
+        }
         let was_white = self.frame.is_some() && self.background == rgb(0xffffff);
         let blank = page.all_white();
         let margin = self.frame.as_ref().is_some_and(|shown| page.undrawn_margin(shown.size));
@@ -553,6 +560,30 @@ impl PageView {
         if !blank || !self.loading {
             self.show_blank_soon(cx);
         }
+    }
+
+    /// The page moves: pictures of the window's for the engine to draw it into. Where that cannot be, it
+    /// goes on coming in tiles.
+    #[cfg(all(feature = "card", target_os = "linux"))]
+    fn give_pictures(&mut self, width: u32, height: u32, cx: &mut Context<Self>) {
+        self.pictures.clear();
+        if let Ok(made) = (0..varco_api::PICTURES).map(|_| Shared::new(width, height)).collect::<Result<Vec<_>, _>>() {
+            let (ours, pictures): (Vec<_>, Vec<_>) = made.into_iter().unzip();
+            self.pictures = ours.into_iter().map(Arc::new).collect();
+            self.send(Command::Pictures { tab: self.tab, pictures }, cx);
+        }
+    }
+
+    #[cfg(not(all(feature = "card", target_os = "linux")))]
+    fn give_pictures(&mut self, _: u32, _: u32, _: &mut Context<Self>) {}
+
+    /// They went with the card the window drew with: the engine is not to draw into them any more, and
+    /// asks for others.
+    #[cfg_attr(not(target_os = "linux"), expect(unused_variables))]
+    fn lose_pictures(&mut self, cx: &mut Context<Self>) {
+        self.pictures.clear();
+        #[cfg(target_os = "linux")]
+        self.send(Command::Pictures { tab: self.tab, pictures: Vec::new() }, cx);
     }
 
     fn show_blank_soon(&mut self, cx: &mut Context<Self>) {
@@ -742,8 +773,7 @@ impl PageView {
             }
             Event::Found { current, total, .. } => cx.emit(PageEvent::Found { current, total }),
             Event::NoPlayer { .. } => cx.emit(PageEvent::NoPlayer),
-            // This view makes no pictures for a page that moves: it goes on coming in tiles.
-            Event::Moves { .. } => {}
+            Event::Moves { width, height, .. } => self.give_pictures(width, height, cx),
             Event::NotifyAsk { id, origin, .. } => cx.emit(PageEvent::NotifyAsk { id, origin }),
             Event::NotifyAskGone { id, .. } => cx.emit(PageEvent::NotifyAskGone(id)),
             Event::Notify { note, .. } => cx.emit(PageEvent::Notify(note)),
@@ -983,6 +1013,12 @@ impl Render for PageView {
                             let (x, y, size) = (x as i32, y as i32, image.size(0));
                             let piece = Bounds::from_corners(at(x, y), at(x + size.width.0, y + size.height.0));
                             let _ = window.paint_image(piece, piece, corners_of(piece, bounds, corners), image.clone(), 0, false);
+                        }
+                        if let Some((image, part)) = frame.moving() {
+                            let ([left, top, right, bottom], (width, height)) = (part.map(|side| side as i32), frame.size);
+                            let part = Bounds::from_corners(at(left, top), at(right, bottom));
+                            let whole = Bounds::from_corners(at(0, 0), at(width as i32, height as i32));
+                            let _ = window.paint_image(part, whole, corners_of(part, bounds, corners), image.clone(), 0, false);
                         }
                     });
                 }

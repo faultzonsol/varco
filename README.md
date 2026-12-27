@@ -174,7 +174,8 @@ and the dialogs: [`crates/example`](crates/example/src/main.rs) is a whole app w
 
 An app with a name of its own can give it to sites, with `Browser::start_as` in place of `Browser::start`.
 
-No `[patch]` is needed. Two things to know: Servo sets the program's global allocator, so an app can't set another, and
+No `[patch]` is needed. With one, on Linux, `varco-view` shows a page that moves straight from the graphics card, as the
+browser does: [`vendor/README.md`](vendor/README.md), at the end. Two things to know: Servo sets the program's global allocator, so an app can't set another, and
 on Linux the engine uses the system's FreeType.
 
 ## Test

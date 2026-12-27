@@ -29,6 +29,10 @@ tempfile = "3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+# Shows a page that moves from the graphics card: vendor/README.md. For the browser alone, an app chooses for itself.
+[patch.crates-io]
+gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
+
 [profile.release]
 lto = "thin"
 strip = "symbols"

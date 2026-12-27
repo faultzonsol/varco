@@ -17,7 +17,7 @@ engine = ["dep:varco-engine", "dep:ureq"]
 
 [dependencies]
 varco-engine = { workspace = true, optional = true }
-varco-view.workspace = true
+varco-view = { workspace = true, features = ["card"] }
 async-channel = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 gpui-kit.workspace = true
