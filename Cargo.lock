@@ -6281,7 +6281,7 @@ dependencies = [
 
 [[package]]
 name = "media-source"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "memchr"
@@ -13305,14 +13305,14 @@ dependencies = [
 
 [[package]]
 name = "varco-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "varco-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "dpi",
@@ -13348,7 +13348,7 @@ dependencies = [
 
 [[package]]
 name = "varco-example"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gpui-kit",
  "varco-engine",
@@ -13357,7 +13357,7 @@ dependencies = [
 
 [[package]]
 name = "varco-view"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "futures",
@@ -13368,7 +13368,7 @@ dependencies = [
 
 [[package]]
 name = "varco-window"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-channel",
  "chrono",

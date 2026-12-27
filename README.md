@@ -8,7 +8,7 @@ can be used on their own, to show web pages in any Rust app.
 **[Download for Linux and Windows](https://github.com/faultzonsol/varco/releases/latest)** · [What works](#what-works-and-what-does-not) ·
 [What it sends](#what-it-sends-and-to-whom) · [For websites](#if-you-run-a-website) · [Use it in your app](#use-it-in-your-app) · [Security](SECURITY.md)
 
-Varco is young: this is the first version people can download. It is good for reading the web and for trying out Servo.
+Varco is young. It is good for reading the web and for trying out Servo.
 Please keep your usual browser for your bank and your main accounts, and see [why](SECURITY.md#what-protects-you-and-what-does-not-yet).
 
 ## Install
@@ -35,17 +35,19 @@ Please keep your usual browser for your bank and your main accounts, and see [wh
 <sub>In the pictures: *Big Buck Bunny*, © Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/); the map, ©
 [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).</sub>
 
-**Works:** tabs, several windows, private windows, history, bookmarks, downloads, find in page, zoom, a dark theme, and
-tabs that come back after a restart. We used it on Wikipedia, GitHub, MDN, docs.rs, the Guardian, OpenStreetMap, and
-YouTube, with sound and full screen.
+**Works:** tabs, several windows, private windows, history, bookmarks, downloads, find in page, zoom, a dark theme, sites'
+notifications, and tabs that come back after a restart. We used it on Wikipedia, GitHub, MDN, docs.rs, the Guardian,
+OpenStreetMap, and YouTube, with sound and full screen.
 
 **Does not work yet:**
 
-- **Sites behind Cloudflare's check** ("Verify you are human") may not let you in. Varco shows the check and leaves it
-  alone: it does not pretend to be another browser, and nothing in it tries to get around a check.
+- **Some sites behind Cloudflare's check** ("Verify you are human") may not let you in. npm, DexScreener, and pump.fun
+  opened by themselves when we tried them, once each and from one connection, on 27 December 2026; but Cloudflare decides
+  at each visit, and the stricter kind, which shows a box to everybody, has not opened for us yet. Varco shows the check
+  and leaves it alone: it does not pretend to be another browser, and nothing in it tries to get around a check.
 - Some pages do not look right, or miss something that Chrome and Firefox have. Servo is not finished.
-- Calls with a camera or microphone, location, notifications, extensions, protected video (Netflix and the like),
-  saved passwords, sync, and printing.
+- Calls with a camera or microphone, location, extensions, protected video (Netflix and the like), saved passwords,
+  sync, and printing.
 - On Windows, WebGL is off because of a crash with some graphics drivers, and emoji are drawn in one color.
 - A page with an endless animation keeps the processor busy: some Wikipedia articles take about half of one core.
 
@@ -73,14 +75,15 @@ Varco has no telemetry, no account, and no server of its own. It opens connectio
 Cookies from other sites inside a page are not blocked yet.
 
 History, bookmarks, and cookies stay on your computer, unencrypted, in `~/.local/share/varco` or `%LOCALAPPDATA%\Varco`.
-Delete that folder and what is left is the files you downloaded and, as with any program that draws with the graphics
-card, the cache of its driver (`~/.cache/mesa_shader_cache_db`, for example). While Varco is open, the videos of a page
-and what sites keep in a private window may be in your system's temporary folder. They are deleted when you close them,
-but a crash can leave them there.
+Delete that folder and what is left is the files you downloaded; as with any program that draws with the graphics card,
+the cache of its driver (`~/.cache/mesa_shader_cache_db`, for example); and on Windows, once a site has shown a
+notification, the name "Varco" in the registry (`HKCU\Software\Classes\AppUserModelId\varco`). While Varco is open,
+the videos of a page and what sites keep in a private window may be in your system's temporary folder. They are deleted
+when you close them, but a crash can leave them there.
 
 ## If you run a website
 
-- **How to recognize it.** Every request says `Mozilla/5.0 (X11; Linux x86_64) Servo/0.9.0 Varco/0.1.0`, with the
+- **How to recognize it.** Every request says `Mozilla/5.0 (X11; Linux x86_64) Servo/0.9.0 Varco/0.2.0`, with the
   system in the parentheses: look for `Varco/`. It does not pass for another browser, in that or in anything else it
   sends, and nothing in it answers or gets around a check meant to tell people from programs.
 - **A person is using it.** The browser has no remote control: no WebDriver, no debugging port, no headless mode. It
