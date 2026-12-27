@@ -11,6 +11,7 @@ pub(crate) mod countqueuingstrategy;
 pub(crate) mod decompressionstream;
 pub(crate) mod defaultteereadrequest;
 pub(crate) mod defaultteeunderlyingsource;
+pub(crate) mod iterablesource;
 pub(crate) mod readablebytestreamcontroller;
 pub(crate) mod readablestream;
 pub(crate) mod readablestreamasynciterator;
