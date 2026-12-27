@@ -563,7 +563,7 @@ impl Engine {
             &file,
             "<!doctype html><meta charset=utf-8><style>body{margin:0}
              i{position:absolute;box-sizing:border-box;width:16px;height:20px;overflow:hidden;font:16px/20px sans-serif;
-             color:transparent;text-decoration:1px red;text-decoration-skip-ink:none}</style><script>
+             color:transparent;text-decoration:1px red;text-decoration-skip-ink:none}</style><body><script>
              for (let kind = 0; kind < 3; kind++) for (let k = 0; k < 60; k++) {
                const i = document.createElement('i'); i.textContent = 'mm';
                i.style.left = (kind * 6 + Math.floor(k / 10)) * 20 + 'px'; i.style.top = 10 + k % 10 * 24 + k / 60 + 'px';
