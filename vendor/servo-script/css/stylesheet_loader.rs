@@ -313,7 +313,11 @@ impl StylesheetContext {
         } else {
             document.invalidate_stylesheets(cx.no_gc());
         }
-        owner.set_origin_clean(cx, self.origin_clean);
+        // local patch: the flag is of the sheet of `owner`, not of one that it
+        // imports.
+        if !matches!(self.source, StylesheetContextSource::Import(_)) {
+            owner.set_origin_clean(cx, self.origin_clean);
+        }
 
         // Remaining steps are a combination of
         // https://html.spec.whatwg.org/multipage/#link-type-stylesheet%3Aprocess-the-linked-resource
