@@ -56,9 +56,40 @@ pub enum Image {
 pub struct VectorImage {
     pub id: VectorImageId,
     pub svg_id: Option<Uuid>,
+    /// local patch: the size it has where nothing else gives one: what it
+    /// states and, for the rest, its ratio and 300 by 150.
     pub metadata: ImageMetadata,
+    pub natural_sizes: SvgNaturalSizes,
+    /// local patch: the size of what it draws, before any scaling.
+    pub drawing: ImageMetadata,
     pub cors_status: CorsStatus,
     pub load_time: Option<CrossProcessInstant>,
+}
+
+/// local patch: the natural dimensions that an SVG file states, each on
+/// its own. Upstream takes the `viewBox` for the ones that are missing.
+/// <https://svgwg.org/svg2-draft/coords.html#SizingSVGInCSS>
+#[derive(Clone, Copy, Debug, Default, Deserialize, MallocSizeOf, PartialEq, Serialize)]
+pub struct SvgNaturalSizes {
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    pub ratio: Option<f32>,
+}
+
+impl SvgNaturalSizes {
+    /// The size it has in no place in particular.
+    /// <https://drafts.csswg.org/css-images-3/#default-sizing>
+    pub fn default_size(&self) -> (f32, f32) {
+        match (self.width, self.height, self.ratio) {
+            (Some(width), Some(height), _) => (width, height),
+            (Some(width), None, Some(ratio)) => (width, width / ratio),
+            (Some(width), None, None) => (width, 150.),
+            (None, Some(height), Some(ratio)) => (height * ratio, height),
+            (None, Some(height), None) => (300., height),
+            (None, None, Some(ratio)) => (300., 300. / ratio),
+            (None, None, None) => (300., 150.),
+        }
+    }
 }
 
 impl Image {

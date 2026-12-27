@@ -650,16 +650,37 @@ impl CanvasState {
         dw: Option<f64>,
         dh: Option<f64>,
     ) {
-        let Some(snapshot) = image.get_raster_image_data() else {
+        // Step 4. Establish the source and destination rectangles.
+        let Some(natural) = image.image_data().map(|image| image.metadata()) else {
             return;
         };
+        let (width, height) = (natural.width as f64, natural.height as f64);
+        if width == 0. || height == 0. {
+            return;
+        }
+        let dw = dw.unwrap_or(width);
+        let dh = dh.unwrap_or(height);
+        let sw = sw.unwrap_or(width);
+        let sh = sh.unwrap_or(height);
 
-        // Step 4. Establish the source and destination rectangles.
+        // local patch: an SVG is drawn at the size it takes on the
+        // canvas, by doublings: one that grows is not drawn at each step.
+        let most = (4096. / width.max(height)).max(1.);
+        let scale = (dw / sw).abs().max((dh / sh).abs());
+        let scale = if scale > 1. && scale.is_finite() {
+            scale.log2().ceil().exp2().min(most)
+        } else {
+            1.
+        };
+        let Some(snapshot) = image.get_scaled_raster_image_data(scale) else {
+            return;
+        };
         let image_size = snapshot.size();
-        let dw = dw.unwrap_or(image_size.width as f64);
-        let dh = dh.unwrap_or(image_size.height as f64);
-        let sw = sw.unwrap_or(image_size.width as f64);
-        let sh = sh.unwrap_or(image_size.height as f64);
+        let (x, y) = (
+            image_size.width as f64 / width,
+            image_size.height as f64 / height,
+        );
+        let (sx, sy, sw, sh) = (sx * x, sy * y, sw * x, sh * y);
 
         let (source_rect, dest_rect) =
             self.adjust_source_dest_rects(image_size, sx, sy, sw, sh, dx, dy, dw, dh);

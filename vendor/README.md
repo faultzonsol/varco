@@ -28,6 +28,7 @@ What each one changes:
 - With HTTP/2 response headers allowed up to 256 KiB (connector.rs): hyper's 16 KiB default reset the ~19 KiB of headers that some sites send.
 - Sec-Fetch-Site "none" and Sec-Fetch-User for an address the user opened, Upgrade-Insecure-Requests on navigations, the language's base in Accept-Language, image/webp in Accept (http_loader.rs, fetch/methods.rs); and at `RUST_LOG=browser::net=debug` a line for each request with its status and its cookies' names, never their values, which its own lines no longer print either (cookie.rs, cookie_storage.rs). With `BROWSER_SITE_LOG=example.com` only that site's, no tokens.
 - An SVG goes into its box with its `viewBox` and `preserveAspectRatio`, a small one drawn at once, and any at once for a canvas (image_cache.rs).
+- An SVG file has only the natural sizes it states (image_cache.rs here and in servo-net-traits, replaced.rs and display_list/mod.rs in servo-layout): upstream takes its `viewBox` for the ones missing, and an image that should fill its place came out at that size. On a canvas it is drawn as large as it is shown (htmlimageelement.rs, canvas_state.rs).
 - Identical inline SVGs, that share one picture, keep it until the last of them is gone (image_cache.rs): the others vanished when one changed color.
 - The protocol, status, type and sizes of a response, for the page's PerformanceResourceTiming (http_loader.rs, fetch/methods.rs).
 - SameSite cookies stay with their site, and those Firefox refuses are not kept (cookie.rs, cookie_storage.rs, http_loader.rs): upstream sent them all.

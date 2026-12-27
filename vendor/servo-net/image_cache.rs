@@ -2,10 +2,12 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
 use std::cmp::min;
 use std::collections::hash_map::Entry::{Occupied, Vacant};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::{mem, thread_local};
@@ -19,7 +21,8 @@ use mime::Mime;
 use net_traits::image_cache::{
     FontResolver, Image, ImageCache, ImageCacheFactory, ImageCacheResponseCallback,
     ImageCacheResponseMessage, ImageCacheResult, ImageLoadListener, ImageOrMetadataAvailable,
-    ImageResponse, PendingImageId, RasterizationCompleteResponse, RasterizationResult, VectorImage,
+    ImageResponse, PendingImageId, RasterizationCompleteResponse, RasterizationResult,
+    SvgNaturalSizes, VectorImage,
 };
 use net_traits::request::CorsSettings;
 use net_traits::{FetchResponseMsg, Metadata, NetworkError};
@@ -88,12 +91,14 @@ const MAX_SVG_PIXMAP_DIMENSION: u32 = 5000;
 fn parse_svg_document_in_memory(
     bytes: &[u8],
     usvg_options: Arc<usvg::Options>,
-) -> Result<(usvg::Tree, SvgFit), &'static str> {
-    usvg::Tree::from_data(bytes, &usvg_options)
+) -> Result<(usvg::Tree, SvgRoot), &'static str> {
+    // local patch
+    let (root, sized) = SvgRoot::of(bytes);
+    usvg::Tree::from_data(sized.as_deref().unwrap_or(bytes), &usvg_options)
         .inspect_err(|error| {
             warn!("Error when parsing SVG data: {error}");
         })
-        .map(|tree| (tree, SvgFit::of(bytes)))
+        .map(|tree| (tree, root))
         .map_err(|_| "Not a valid SVG document")
 }
 
@@ -110,37 +115,114 @@ enum SvgFit {
     Keep { x: f32, y: f32, slice: bool },
 }
 
-impl SvgFit {
-    /// Read from the root's start tag alone.
-    fn of(bytes: &[u8]) -> Self {
-        let text = String::from_utf8_lossy(bytes);
-        let Some(tag) = text
-            .match_indices("<svg")
-            .map(|(at, _)| &text[at + 4..])
-            .find(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '>'))
-        else {
-            return Self::Stretch;
+/// local patch: what the root of an SVG file says of its size.
+#[derive(Clone, Copy, Debug, MallocSizeOf)]
+struct SvgRoot {
+    fit: SvgFit,
+    natural_sizes: SvgNaturalSizes,
+}
+
+impl SvgRoot {
+    /// Read from the root's start tag alone. With a `viewBox` the file comes
+    /// back too, the root as large as that: then [`SvgFit`] alone takes the
+    /// drawing to its box, whatever `width` and `height` say.
+    fn of(bytes: &[u8]) -> (Self, Option<Vec<u8>>) {
+        let mut root = Self {
+            fit: SvgFit::Stretch,
+            natural_sizes: SvgNaturalSizes::default(),
         };
+        let text = String::from_utf8_lossy(bytes);
+        let Some(start) = text
+            .match_indices("<svg")
+            .map(|(at, _)| at + 4)
+            .find(|at| text[*at..].starts_with(|c: char| c.is_whitespace() || c == '>'))
+        else {
+            return (root, None);
+        };
+        let tag = &text[start..];
         let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
-        let attribute = |name: &str| -> Option<&str> {
+        // Where the value of an attribute is in the tag.
+        let place = |name: &str| -> Option<Range<usize>> {
             tag.match_indices(name).find_map(|(at, _)| {
                 let value = tag[at + name.len()..].trim_start().strip_prefix('=')?;
                 let value = value.trim_start();
                 let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-                (tag[..at].ends_with(char::is_whitespace)).then(|| value[1..].split(quote).next())?
+                let from = tag.len() - value.len() + 1;
+                let to = from + tag[from..].find(quote)?;
+                tag[..at].ends_with(char::is_whitespace).then_some(from..to)
             })
         };
-        let has_view_box = attribute("viewBox").is_some_and(|value| {
-            let numbers: Vec<f32> = value
-                .split(|c: char| c.is_whitespace() || c == ',')
-                .filter_map(|number| number.parse().ok())
-                .collect();
-            numbers.len() == 4 && numbers[2] > 0. && numbers[3] > 0.
-        });
-        if !has_view_box {
-            return Self::Stretch;
+        let attribute = |name: &str| place(name).map(|place| &tag[place]);
+        let natural = &mut root.natural_sizes;
+        natural.width = attribute("width").and_then(absolute_length);
+        natural.height = attribute("height").and_then(absolute_length);
+        if let (Some(width), Some(height)) = (natural.width, natural.height) &&
+            width > 0. &&
+            height > 0.
+        {
+            natural.ratio = Some(width / height);
         }
-        let value = attribute("preserveAspectRatio").unwrap_or("");
+
+        let view_box: Vec<f32> = attribute("viewBox")
+            .unwrap_or("")
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter_map(|number| number.parse().ok())
+            .collect();
+        let [_, _, width, height] = view_box[..] else {
+            return (root, None);
+        };
+        if !(width > 0. && height > 0.) {
+            return (root, None);
+        }
+        natural.ratio = natural.ratio.or(Some(width / height));
+        root.fit = SvgFit::of(attribute("preserveAspectRatio").unwrap_or(""));
+
+        // Places in `text` are places in `bytes` only if nothing was replaced.
+        if matches!(text, Cow::Owned(_)) {
+            return (root, None);
+        }
+        let mut old = [place("width"), place("height")];
+        old.sort_by_key(|place| place.as_ref().map(|place| place.start));
+        let mut sized = tag.to_owned();
+        for place in old.into_iter().flatten().rev() {
+            // The name goes with the value: the new ones are put in front.
+            let name = tag[..place.start].rfind('=').unwrap_or(place.start);
+            let name = tag[..name].trim_end().len();
+            let name = tag[..name].rfind(char::is_whitespace).unwrap_or(name);
+            sized.replace_range(name..place.end + 1, " ");
+        }
+        let sized = format!(
+            "{} width=\"{width}\" height=\"{height}\"{sized}{}",
+            &text[..start],
+            &text[start + tag.len()..],
+        );
+        (root, Some(sized.into_bytes()))
+    }
+}
+
+/// local patch: in CSS pixels, a length that depends on nothing else.
+/// `em` and `ex` are of the initial font, as a file has no other around it.
+fn absolute_length(value: &str) -> Option<f32> {
+    let value = value.trim();
+    let unit = value.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '+' | '-'));
+    let number: f32 = value[..value.len() - unit.len()].parse().ok()?;
+    let pixels = match unit.to_ascii_lowercase().as_str() {
+        "" | "px" => 1.,
+        "em" | "rem" => 16.,
+        "ex" => 8.,
+        "in" => 96.,
+        "cm" => 96. / 2.54,
+        "mm" => 96. / 25.4,
+        "pt" => 96. / 72.,
+        "pc" => 16.,
+        _ => return None,
+    };
+    Some(number * pixels).filter(|length| *length >= 0. && length.is_finite())
+}
+
+impl SvgFit {
+    /// From the value of `preserveAspectRatio`.
+    fn of(value: &str) -> Self {
         let mut words = value.split_whitespace();
         let align = words.next().unwrap_or("xMidYMid");
         if align == "none" {
@@ -217,10 +299,10 @@ fn decode_bytes_sync(
     let image = if is_svg_document {
         parse_svg_document_in_memory(bytes, usvg_options)
             .ok()
-            .map(|(svg_tree, fit)| {
+            .map(|(svg_tree, root)| {
                 DecodedImage::Vector(VectorImageData {
                     svg_tree: Arc::new(svg_tree),
-                    fit,
+                    root,
                     cors_status: cors,
                     is_small: bytes.len() <= SMALL_SVG_BYTES,
                 })
@@ -429,7 +511,7 @@ impl CompletedLoad {
 struct VectorImageData {
     #[conditional_malloc_size_of]
     svg_tree: Arc<usvg::Tree>,
-    fit: SvgFit,
+    root: SvgRoot,
     cors_status: CorsStatus,
     /// local patch: see [`SMALL_SVG_BYTES`].
     is_small: bool,
@@ -883,15 +965,23 @@ impl ImageCacheStore {
             LoadResult::LoadedVectorImage(vector_image) => {
                 self.vector_images.insert(key, vector_image.clone());
                 let natural_dimensions = vector_image.svg_tree.size().to_int_size();
-                let metadata = ImageMetadata {
+                let drawing = ImageMetadata {
                     width: natural_dimensions.width(),
                     height: natural_dimensions.height(),
                 };
+                // local patch
+                let natural_sizes = vector_image.root.natural_sizes;
+                let (width, height) = natural_sizes.default_size();
 
                 let vector_image = VectorImage {
                     id: key,
                     svg_id: None,
-                    metadata,
+                    metadata: ImageMetadata {
+                        width: width.round() as u32,
+                        height: height.round() as u32,
+                    },
+                    natural_sizes,
+                    drawing,
                     cors_status: vector_image.cors_status,
                     load_time: pending_load.response_end,
                 };
@@ -1400,7 +1490,7 @@ impl ImageCache for ImageCacheImpl {
         let store = self.store.clone();
         let rasterize = move || {
             let size = vector_image.svg_tree.size();
-            let transform = vector_image.fit.transform(
+            let transform = vector_image.root.fit.transform(
                 size.width(),
                 size.height(),
                 tinyskia_requested_size.width() as f32,

@@ -166,6 +166,12 @@ impl HTMLImageElement {
 
     /// Gets the copy of the raster image data.
     pub(crate) fn get_raster_image_data(&self) -> Option<Snapshot> {
+        self.get_scaled_raster_image_data(1.)
+    }
+
+    /// local patch: an SVG file is drawn `scale` times as large, to be as
+    /// sharp as the place on the canvas wants it.
+    pub(crate) fn get_scaled_raster_image_data(&self, scale: f64) -> Option<Snapshot> {
         let vector_image = match self.image_data()? {
             Image::Raster(raster_image) => return Some(raster_image.as_snapshot()),
             Image::Vector(vector_image) => vector_image,
@@ -173,8 +179,8 @@ impl HTMLImageElement {
         // local patch: an SVG file is drawn at its own size, and its pixels
         // are there at once (the nil id, see the image cache).
         let size = DeviceIntSize::new(
-            vector_image.metadata.width as i32,
-            vector_image.metadata.height as i32,
+            (vector_image.metadata.width as f64 * scale) as i32,
+            (vector_image.metadata.height as f64 * scale) as i32,
         );
         match self.owner_window().image_cache().rasterize_vector_image(
             vector_image.id,

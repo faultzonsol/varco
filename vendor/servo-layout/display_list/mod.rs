@@ -747,7 +747,7 @@ impl DisplayListBuilder<'_> {
         let Ok(ResolvedImage::Image { image, size, .. }) = resolved else {
             return None;
         };
-        let natural = NaturalSizes::from_width_and_height(size.width, size.height);
+        let natural = NaturalSizes::of_image(&image, size.width, size.height);
         let with_style = fragment.with_style();
         let fragment_builder =
             BuilderForBoxFragment::new(&with_style, stacking_context.containing_block_origin);
@@ -2641,7 +2641,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                     // FIXME: https://drafts.csswg.org/css-images-4/#the-image-resolution
                     let dppx = 1.0;
                     let intrinsic =
-                        NaturalSizes::from_width_and_height(size.width / dppx, size.height / dppx);
+                        NaturalSizes::of_image(&image, size.width / dppx, size.height / dppx);
                     let layer =
                         background::layout_layer(self, painter, builder, state, index, intrinsic);
 

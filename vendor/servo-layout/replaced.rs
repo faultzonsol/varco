@@ -11,7 +11,9 @@ use embedder_traits::ViewportDetails;
 use euclid::{Scale, Size2D};
 use layout_api::{IFrameSize, LayoutElement, LayoutImageDestination, LayoutNode, SVGElementData};
 use malloc_size_of_derive::MallocSizeOf;
-use net_traits::image_cache::{Image, ImageOrMetadataAvailable, VectorImage};
+use net_traits::image_cache::{
+    Image, ImageOrMetadataAvailable, SvgNaturalSizes, VectorImage,
+};
 use net_traits::request::InternalRequest;
 use script::layout_dom::ServoLayoutNode;
 use servo_arc::Arc as ServoArc;
@@ -117,6 +119,23 @@ impl NaturalSizes {
         Self::from_width_and_height(width, height)
     }
 
+    /// local patch: only what the SVG file states.
+    pub(crate) fn of_svg(sizes: &SvgNaturalSizes, dppx: f32) -> Self {
+        Self {
+            width: sizes.width.map(|width| Au::from_f32_px(width / dppx)),
+            height: sizes.height.map(|height| Au::from_f32_px(height / dppx)),
+            ratio: sizes.ratio,
+        }
+    }
+
+    /// Of an image that is `width` by `height` where nothing else gives its size.
+    pub(crate) fn of_image(image: &Image, width: f32, height: f32) -> Self {
+        match image {
+            Image::Vector(image) => Self::of_svg(&image.natural_sizes, 1.),
+            Image::Raster(..) => Self::from_width_and_height(width, height),
+        }
+    }
+
     pub(crate) fn empty() -> Self {
         Self {
             width: None,
@@ -187,14 +206,11 @@ impl ReplacedContents {
         }
 
         let (kind, natural_size) = {
-            if let Some((image_info, natural_size_in_dots)) = node.as_image() {
+            if let Some((image_info, natural_size)) = node.as_image() {
                 if let Some(content_image) = Self::from_content_property(node, context) {
                     return Some(content_image);
                 }
-                (
-                    ReplacedContentKind::Image(image_info),
-                    NaturalSizes::from_natural_size_in_dots(natural_size_in_dots),
-                )
+                (ReplacedContentKind::Image(image_info), natural_size)
             } else if let Some((canvas_info, natural_size_in_dots)) = node.as_canvas() {
                 (
                     ReplacedContentKind::Canvas(canvas_info),
@@ -359,7 +375,7 @@ impl ReplacedContents {
         let ComputedUrl::Valid(image_url) = image_url else {
             return None;
         };
-        let (image, width, height) = match context.image_resolver.get_or_request_image_or_meta(
+        let (image, natural_size) = match context.image_resolver.get_or_request_image_or_meta(
             node.opaque(),
             image_url.clone().into(),
             LayoutImageDestination::BoxTreeConstruction,
@@ -373,10 +389,16 @@ impl ReplacedContents {
                             .handle_animated_image(node.opaque(), image.clone());
                     }
                     let metadata = image.metadata();
-                    (Some(image), metadata.width as f32, metadata.height as f32)
+                    let natural_size = NaturalSizes::of_image(
+                        &image,
+                        metadata.width as f32,
+                        metadata.height as f32,
+                    );
+                    (Some(image), natural_size)
                 },
                 ImageOrMetadataAvailable::MetadataAvailable(metadata, _id) => {
-                    (None, metadata.width as f32, metadata.height as f32)
+                    let (width, height) = (metadata.width as f32, metadata.height as f32);
+                    (None, NaturalSizes::from_width_and_height(width, height))
                 },
             },
             LayoutImageCacheResult::Pending | LayoutImageCacheResult::LoadError => return None,
@@ -392,7 +414,7 @@ impl ReplacedContents {
             is_content_replacement: false,
             selected: Arc::new(AtomicBool::new(node.replaced_is_selected())),
             selected_style: SharedStyle::new(node.selected_style(&context.style_context)),
-            natural_size: NaturalSizes::from_width_and_height(width, height),
+            natural_size,
         })
     }
 
@@ -469,11 +491,6 @@ impl ReplacedContents {
             return (PhysicalSize::zero(), size.into());
         }
 
-        let natural_size = PhysicalSize::new(
-            self.natural_size.width.unwrap_or(size.width),
-            self.natural_size.height.unwrap_or(size.height),
-        );
-
         let object_fit_size = self.natural_size.ratio.map_or(size, |width_over_height| {
             let preserve_aspect_ratio_with_comparison =
                 |size: PhysicalSize<Au>, comparison: fn(&Au, &Au) -> bool| {
@@ -486,6 +503,18 @@ impl ReplacedContents {
                     debug_assert!(comparison(&candidate_height, &size.height));
                     PhysicalSize::new(size.width, candidate_height)
                 };
+
+            // local patch: a size that is missing comes from the ratio.
+            let natural_size = match (self.natural_size.width, self.natural_size.height) {
+                (Some(width), Some(height)) => PhysicalSize::new(width, height),
+                (Some(width), None) => {
+                    PhysicalSize::new(width, width.scale_by(1. / width_over_height))
+                },
+                (None, Some(height)) => {
+                    PhysicalSize::new(height.scale_by(width_over_height), height)
+                },
+                (None, None) => preserve_aspect_ratio_with_comparison(size, PartialOrd::le),
+            };
 
             match style.get_object_fit() {
                 ObjectFit::Fill => size,
@@ -535,10 +564,21 @@ impl ReplacedContents {
                 .image
                 .as_ref()
                 .and_then(|image| {
+                    // local patch: an SVG with neither a `viewBox` nor both its
+                    // sizes is not scaled: its box shows the part of it that fits.
+                    let drawing = match image {
+                        Image::Vector(image) if image.natural_sizes.ratio.is_none() => {
+                            let side = |side: u32| side.try_into().map_or(MAX_AU, Au::from_px);
+                            rect.size =
+                                PhysicalSize::new(side(image.drawing.width), side(image.drawing.height));
+                            rect.size
+                        },
+                        _ => object_fit_size,
+                    };
                     let scale = layout_context.style_context.device_pixel_ratio();
                     let size = Size2D::new(
-                        object_fit_size.width.scale_by(scale.0).to_px(),
-                        object_fit_size.height.scale_by(scale.0).to_px(),
+                        drawing.width.scale_by(scale.0).to_px(),
+                        drawing.height.scale_by(scale.0).to_px(),
                     );
                     layout_context.image_resolver.image_key_from_cached_image(
                         image,
@@ -656,12 +696,12 @@ impl ReplacedContents {
                         if !has_viewbox {
                             rect = PhysicalSize::new(
                                 vector_image
-                                    .metadata
+                                    .drawing
                                     .width
                                     .try_into()
                                     .map_or(MAX_AU, Au::from_px),
                                 vector_image
-                                    .metadata
+                                    .drawing
                                     .height
                                     .try_into()
                                     .map_or(MAX_AU, Au::from_px),
