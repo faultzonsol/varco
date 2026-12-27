@@ -5,7 +5,8 @@
 //! small_pages.json: a page for each thing our patches add to layout and drawing, with what Firefox answers
 //! on it (measures by a script, and the color of some pixels). Those that need an origin ("http": true) come
 //! from a small server, "mouse" (where it is pressed, where it is let go and, if it is held, for how many
-//! milliseconds) and "keys" are pressed before its script runs, and "dark" is for who prefers it.
+//! milliseconds), "wheel" (where, and how far) and "keys" come before its script runs, and "dark" is for who
+//! prefers it.
 //!
 //! It needs a display and GL, so it is asked for by name:
 //! `xvfb-run -a cargo test -p varco-engine --test local_page -- --ignored`
@@ -650,16 +651,7 @@ impl Engine {
 
     /// The same, held for some milliseconds where it is pressed.
     fn hold(&self, tab: TabId, from: (f32, f32), to: (f32, f32), milliseconds: u64) {
-        let end = Instant::now() + Duration::from_secs(5);
-        while !self.pictures.borrow().get(&tab).is_some_and(|picture| picture.bgra.iter().any(|byte| *byte != 255)) {
-            let left = end.checked_duration_since(Instant::now()).unwrap_or_else(|| {
-                let size = self.pictures.borrow().get(&tab).map(|picture| (picture.width, picture.height));
-                panic!("nothing is drawn in the page: {size:?}, {:?}", self.try_eval(tab, "document.documentElement.outerHTML.slice(0, 200)"))
-            });
-            if let Ok(Incoming::Frame(frame)) = self.rx.recv_timeout(left) {
-                self.shown(&frame);
-            }
-        }
+        self.drawn(tab);
         for (action, (x, y)) in [
             (MouseAction::Move, from),
             (MouseAction::Down, from),
@@ -669,6 +661,20 @@ impl Engine {
             self.browser.send(Command::Mouse { tab, action, button: MouseButton::Left, x, y, at: None });
             let wait = if action == MouseAction::Down { milliseconds } else { 30 };
             std::thread::sleep(Duration::from_millis(wait));
+        }
+    }
+
+    /// Waits for something to be on the page.
+    fn drawn(&self, tab: TabId) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !self.pictures.borrow().get(&tab).is_some_and(|picture| picture.bgra.iter().any(|byte| *byte != 255)) {
+            let left = end.checked_duration_since(Instant::now()).unwrap_or_else(|| {
+                let size = self.pictures.borrow().get(&tab).map(|picture| (picture.width, picture.height));
+                panic!("nothing is drawn in the page: {size:?}, {:?}", self.try_eval(tab, "document.documentElement.outerHTML.slice(0, 200)"))
+            });
+            if let Ok(Incoming::Frame(frame)) = self.rx.recv_timeout(left) {
+                self.shown(&frame);
+            }
         }
     }
 
@@ -916,6 +922,18 @@ impl Engine {
             for drag in page["mouse"].as_array().into_iter().flatten() {
                 let at: Vec<f32> = drag.as_array().unwrap().iter().map(|at| at.as_f64().unwrap() as f32).collect();
                 self.hold(tab, (at[0], at[1]), (at[2], at[3]), at.get(4).map_or(30, |held| *held as u64));
+            }
+            for turn in page["wheel"].as_array().into_iter().flatten() {
+                let turn: Vec<f64> = turn.as_array().unwrap().iter().map(|at| at.as_f64().unwrap()).collect();
+                self.drawn(tab);
+                self.browser.send(Command::Wheel { tab, dx: turn[2], dy: turn[3], x: turn[0] as f32, y: turn[1] as f32 });
+                // Two in the same frame would be one.
+                let end = Instant::now() + Duration::from_millis(300);
+                while let Some(left) = end.checked_duration_since(Instant::now()) {
+                    if let Ok(Incoming::Frame(frame)) = self.rx.recv_timeout(left) {
+                        self.shown(&frame);
+                    }
+                }
             }
             for key in page["keys"].as_array().into_iter().flatten() {
                 self.press(tab, key.as_str().unwrap());

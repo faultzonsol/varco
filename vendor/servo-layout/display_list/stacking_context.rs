@@ -28,7 +28,7 @@ use style::dom::OpaqueNode;
 use style::properties::ComputedValues;
 use style::selector_parser::PseudoElement;
 use style::values::computed::angle::Angle;
-use style::values::computed::{ClipRectOrAuto, Length, TextDecorationLine};
+use style::values::computed::{ClipRectOrAuto, Length, OverscrollBehavior, TextDecorationLine};
 use style::values::generics::box_::{OverflowClipMarginBox, Perspective};
 use style::values::generics::transform::{
     self, GenericRotate, GenericScale, GenericTranslate, get_normalized_vector_and_angle,
@@ -369,6 +369,7 @@ impl StackingContextTree {
         clip_rect: LayoutRect,
         scroll_sensitivity: AxesScrollSensitivity,
         touch_action: TouchAction,
+        overscroll_stays: (bool, bool),
     ) -> ScrollTreeNodeId {
         self.paint_info.scroll_tree.add_scroll_tree_node(
             Some(parent_scroll_node_id),
@@ -378,6 +379,7 @@ impl StackingContextTree {
                 clip_rect,
                 scroll_sensitivity,
                 touch_action,
+                overscroll_stays,
                 offset: LayoutVector2D::zero(),
                 offset_changed: Cell::new(false),
             }),
@@ -1234,6 +1236,15 @@ impl BoxFragmentWithStyle<'_> {
             y: y_sensitivity,
         };
 
+        // local patch
+        let stays = |behavior| {
+            matches!(behavior, OverscrollBehavior::Contain | OverscrollBehavior::None)
+        };
+        let overscroll_stays = (
+            stays(style.get_box().overscroll_behavior_x),
+            stays(style.get_box().overscroll_behavior_y),
+        );
+
         let scroll_tree_node_id = stacking_context_tree.define_scroll_frame(
             parent_scroll_node_id,
             external_scroll_id,
@@ -1241,6 +1252,7 @@ impl BoxFragmentWithStyle<'_> {
             scroll_frame_rect,
             sensitivity,
             touch_action,
+            overscroll_stays,
         );
         stacking_context_tree.moving.scroll_frames.insert(
             scroll_tree_node_id.index,

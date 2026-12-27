@@ -287,6 +287,10 @@ pub struct ScrollableNodeInfo {
     /// lock policy at pan-start.
     pub touch_action: TouchAction,
 
+    /// local patch: the axes on which a scroll that finds this node at its end
+    /// goes no further, for `overscroll-behavior`.
+    pub overscroll_stays: (bool, bool),
+
     /// The current offset of this scroll node.
     pub offset: LayoutVector2D,
 
@@ -615,14 +619,28 @@ impl ScrollTree {
     pub fn scroll_node_or_ancestor_inner(
         &mut self,
         scroll_node_id: ScrollTreeNodeId,
-        scroll_location: ScrollLocation,
+        scroll_location: &mut ScrollLocation,
         context: ScrollType,
     ) -> Option<(ExternalScrollId, LayoutVector2D)> {
         let parent = {
             let node = &mut self.get_node_mut(scroll_node_id);
-            let result = node.scroll(scroll_location, context);
+            let result = node.scroll(*scroll_location, context);
             if result.is_some() {
                 return result;
+            }
+            // local patch: what stays here is taken from what goes on.
+            if let SpatialTreeNodeInfo::Scroll(ref info) = node.info &&
+                let ScrollLocation::Delta(ref mut delta) = *scroll_location
+            {
+                if info.overscroll_stays.0 {
+                    delta.x = 0.;
+                }
+                if info.overscroll_stays.1 {
+                    delta.y = 0.;
+                }
+                if *delta == LayoutVector2D::zero() {
+                    return None;
+                }
             }
             node.parent
         };
@@ -672,7 +690,7 @@ impl ScrollTree {
     pub fn scroll_node_or_ancestor(
         &mut self,
         external_id: ExternalScrollId,
-        scroll_location: ScrollLocation,
+        scroll_location: &mut ScrollLocation,
         context: ScrollType,
     ) -> Option<(ExternalScrollId, LayoutVector2D)> {
         let scroll_node_id = self.node_with_external_scroll_node_id(external_id)?;
@@ -1181,6 +1199,7 @@ impl PaintDisplayListInfo {
                 ),
                 scroll_sensitivity: viewport_scroll_sensitivity,
                 touch_action: TouchAction::Auto,
+                overscroll_stays: (false, false),
                 offset: LayoutVector2D::zero(),
                 offset_changed: Cell::new(false),
             }),

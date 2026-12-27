@@ -912,7 +912,7 @@ impl WebViewRenderer {
         scroll: Scroll,
         scroll_type: ScrollType,
     ) -> Option<ScrollResult> {
-        let scroll_location = match scroll {
+        let mut scroll_location = match scroll {
             Scroll::Delta(delta) => {
                 let device_pixels_per_page = self.device_pixels_per_page_pixel();
                 let calculate_delta =
@@ -940,7 +940,7 @@ impl WebViewRenderer {
             {
                 let scroll_result = pipeline_details.scroll_tree.scroll_node_or_ancestor(
                     hit_test_result.external_scroll_id,
-                    scroll_location,
+                    &mut scroll_location,
                     scroll_type,
                 );
                 if let Some((external_scroll_id, offset)) = scroll_result {
@@ -996,7 +996,7 @@ impl WebViewRenderer {
         let remaining = remaining / device_pixels_per_page_pixel;
         let Some((external_scroll_id, offset)) = root_pipeline.scroll_tree.scroll_node_or_ancestor(
             ExternalScrollId(0, root_pipeline_id.into()),
-            ScrollLocation::Delta(remaining.cast_unit()),
+            &mut ScrollLocation::Delta(remaining.cast_unit()),
             // These are initiated only by keyboard events currently.
             ScrollType::InputEvents,
         ) else {

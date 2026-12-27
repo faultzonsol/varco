@@ -146,6 +146,7 @@ What each one changes:
 ## servo-paint-api 0.9.0
 
 - Its half of the changes above.
+- `overscroll-behavior` (display_list.rs, and stacking_context.rs in servo-layout): a scroll that finds a box at its end stays there when the page asks for it.
 
 ## servo-canvas 0.9.0
 

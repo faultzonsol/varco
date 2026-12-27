@@ -548,6 +548,8 @@ impl Engine {
         stylo_static_prefs::set_pref!("layout.css.zoom.enabled", true);
         // `text-box-trim` (servo-layout flow/mod.rs).
         stylo_static_prefs::set_pref!("layout.css.text-box.enabled", true);
+        // Where a scroll stops (servo-paint-api display_list.rs).
+        stylo_static_prefs::set_pref!("layout.css.overscroll-behavior.enabled", true);
         // `contain`: a box cut off from what is around it, by itself or as a
         // query container (servo-layout style_ext.rs).
         stylo_static_prefs::set_pref!("layout.css.contain.enabled", true);
