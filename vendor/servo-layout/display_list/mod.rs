@@ -1837,6 +1837,16 @@ impl Fragment {
 
         let font_size = parent_style.get_font().font_size;
         let dppx = builder.device_pixel_ratio.get();
+        // local patch: where a CSS pixel is not a whole number of device pixels, the line starts
+        // on one of these. WebRender rounds its two sides to them, and a line that began half way
+        // could come out a pixel thinner or thicker than its neighbors, or not at all.
+        let to_device_pixel = |length: f32| {
+            if dppx.fract() == 0.0 {
+                length
+            } else {
+                (length * dppx).round() / dppx
+            }
+        };
         let resolve_thickness = |thickness: &TextDecorationThickness| -> Au {
             let resolved = match thickness {
                 TextDecorationThickness::LengthPercentage(length_percentage) => {
@@ -1926,6 +1936,8 @@ impl Fragment {
             rect.size.height = height;
 
             let mut rect = rect.to_webrender();
+            rect.min.y = to_device_pixel(rect.min.y);
+            rect.max.y = rect.min.y + to_device_pixel(height.to_f32_px());
             let wavy_line_thickness = rect.height().ceil();
             if style == ComputedTextDecorationStyle::Wavy {
                 rect = rect.inflate(0.0, wavy_line_thickness);
@@ -1992,7 +2004,7 @@ impl Fragment {
                     TextDecorationLine::OVERLINE => -rect.height() - half_height,
                     _ => rect.height() + half_height,
                 };
-                let rect = rect.translate(Vector2D::new(0.0, y_offset));
+                let rect = rect.translate(Vector2D::new(0.0, to_device_pixel(y_offset)));
                 let common_properties = builder.common_properties(state, rect, parent_style);
                 for clip_rect in visible_parts(builder, rect) {
                     builder.wr().push_line(
@@ -2851,8 +2863,8 @@ impl<'a> BuilderForBoxFragment<'a> {
                     gap.origin.y,
                 ),
                 // One pixel wider than its left border, the line: WebRender rounds both sides
-                // of a rectangle to whole CSS pixels, and a line thinner than one, as on a
-                // screen at 150%, would be left with no width in some places.
+                // of a rectangle to whole device pixels, and a line a hair thinner than one, as
+                // on a screen at 175%, would be left with no width in some places.
                 PhysicalSize::new(width + Au::from_px(1), gap.size.height),
             )
             .translate(origin.to_vector())

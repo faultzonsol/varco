@@ -134,6 +134,7 @@ What each one changes:
 - servo-paint and servo-paint-api 0.9.0 with the message that says what moved in a page, and where it is until the next display list.
 - One frame asked from WebRender at a time: those it made while one was being drawn were all drawn too, and the wheel waited for them (painter.rs).
 - Only what changed is painted, over the last picture, and the app reads only that (painter.rs, rendering_context.rs).
+- Boxes, lines and images begin and end on the pixels of the screen, not on whole CSS pixels, also at 125% or 150% (painter.rs): a thin line was not drawn in some places and too thick in others.
 - A hidden page gives back its graphics memory, 100 to 300 MB, when the app asks: `free_hidden_memory()` (painter.rs, paint.rs; webview.rs in servo).
 
 ## servo-paint-api 0.9.0

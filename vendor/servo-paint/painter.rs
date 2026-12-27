@@ -716,7 +716,7 @@ impl Painter {
                 }
                 Some(PropertyValue {
                     key: webview_renderer.pinch_zoom_property_binding_key(),
-                    value: webview_renderer.root_transform(),
+                    value: webview_renderer.pinch_zoom_transform(),
                 })
             })
             .collect();
@@ -769,22 +769,31 @@ impl Painter {
                 continue;
             };
 
-            let transform = webview_renderer.root_transform();
-            let property_binding = PropertyBinding::Binding(
-                webview_renderer.pinch_zoom_property_binding_key(),
-                transform,
-            );
-
-            let webview_reference_frame = builder.push_reference_frame(
+            // local patch: the scale is a frame of its own, inside the pinch zoom's. WebRender takes
+            // a transform that is bound to a property for the identity when it rounds rectangles to
+            // pixels: with the scale in it these were CSS pixels, not the device's, and at 125% or
+            // 150% a thin line got no height in some places and twice its own in others.
+            let kind = ReferenceFrameKind::Transform {
+                is_2d_scale_translation: true,
+                should_snap: true,
+                paired_with_perspective: false,
+            };
+            let pinch_zoom_reference_frame = builder.push_reference_frame(
                 LayoutPoint::zero(),
                 root_reference_frame,
                 TransformStyle::Flat,
-                property_binding,
-                ReferenceFrameKind::Transform {
-                    is_2d_scale_translation: true,
-                    should_snap: true,
-                    paired_with_perspective: false,
-                },
+                PropertyBinding::Binding(
+                    webview_renderer.pinch_zoom_property_binding_key(),
+                    webview_renderer.pinch_zoom_transform(),
+                ),
+                kind,
+            );
+            let webview_reference_frame = builder.push_reference_frame(
+                LayoutPoint::zero(),
+                pinch_zoom_reference_frame,
+                TransformStyle::Flat,
+                PropertyBinding::Value(webview_renderer.scale_transform()),
+                kind,
             );
 
             let scaled_webview_rect = webview_renderer.rect /

@@ -555,6 +555,63 @@ impl Engine {
         Err(shown)
     }
 
+    /// Thin lines are all there, and all as thick, at any place between two pixels of the screen: an
+    /// underline, a line through and a border of 1px at 60 heights, 1/60 of a pixel apart.
+    fn thin_lines(&self, tab: TabId, dir: &std::path::Path) {
+        let file = dir.join("thin-lines.html");
+        std::fs::write(
+            &file,
+            "<!doctype html><meta charset=utf-8><style>body{margin:0}
+             i{position:absolute;box-sizing:border-box;width:16px;height:20px;overflow:hidden;font:16px/20px sans-serif;
+             color:transparent;text-decoration:1px red;text-decoration-skip-ink:none}</style><script>
+             for (let kind = 0; kind < 3; kind++) for (let k = 0; k < 60; k++) {
+               const i = document.createElement('i'); i.textContent = 'mm';
+               i.style.left = (kind * 6 + Math.floor(k / 10)) * 20 + 'px'; i.style.top = 10 + k % 10 * 24 + k / 60 + 'px';
+               if (kind < 2) i.style.textDecorationLine = ['underline', 'line-through'][kind]; else i.style.borderTop = '1px solid red';
+               document.body.append(i);
+             }</script>",
+        )
+        .unwrap();
+        for (scale, thickness) in [(1.0, 1), (1.25, 1), (1.5, 1), (1.75, 1), (2.0, 2)] {
+            self.open_at(tab, &address(&file), scale);
+            let device = |length: usize| (length as f32 * scale) as usize;
+            let end = Instant::now() + Duration::from_secs(5);
+            let mut wrong = vec!["no picture".to_owned()];
+            while let Some(left) = end.checked_duration_since(Instant::now()) {
+                if let Some(picture) = self.pictures.borrow().get(&tab) {
+                    let red = |x: usize, y: usize| {
+                        let at = (y * picture.width as usize + x) * 4;
+                        picture.bgra[at..at + 3] == [0, 0, 255]
+                    };
+                    let tinted = |x: usize, y: usize| {
+                        let at = (y * picture.width as usize + x) * 4;
+                        picture.bgra[at..at + 3] != [255, 255, 255]
+                    };
+                    wrong.clear();
+                    for (kind, name) in ["underline", "line through", "border"].iter().enumerate() {
+                        for k in 0..60 {
+                            let x = device((kind * 6 + k / 10) * 20 + 6);
+                            let rows = device(10 + k % 10 * 24 - 2)..device(10 + k % 10 * 24 + 21);
+                            let all = rows.clone().filter(|y| tinted(x, *y)).count();
+                            let whole = rows.filter(|y| red(x, *y)).count();
+                            if (all, whole) != (thickness, thickness) {
+                                wrong.push(format!("{name} {k}: {whole} of {all}"));
+                            }
+                        }
+                    }
+                    if wrong.is_empty() {
+                        break;
+                    }
+                }
+                if let Ok(Incoming::Frame(frame)) = self.rx.recv_timeout(left) {
+                    self.shown(&frame);
+                }
+            }
+            self.browser.send(Command::Close { tab });
+            assert!(wrong.is_empty(), "at {scale}: {}", wrong.join(", "));
+        }
+    }
+
     /// A key as a person presses it, "Shift+ArrowLeft" too, with the time a page has between
     /// one and the next.
     fn press(&self, tab: TabId, chord: &str) {
@@ -2082,6 +2139,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     part("left_half_way", &|| engine.left_half_way(6));
     part("ended_videos", &|| engine.ended_videos(5, dir.path()));
     part("fields_the_app_fills", &|| engine.fields_the_app_fills(8, dir.path()));
+    part("thin_lines", &|| engine.thin_lines(90, dir.path()));
     part("small_pages", &|| engine.small_pages(dir.path()));
     assert!(failed.is_empty(), "failed: {failed:?}");
     // None of its windows is one that a program would close for the app's.
