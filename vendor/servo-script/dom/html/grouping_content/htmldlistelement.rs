@@ -8,6 +8,7 @@ use dom_struct::dom_struct;
 use html5ever::{LocalName, Prefix};
 use js::rust::HandleObject;
 
+use crate::dom::bindings::codegen::Bindings::HTMLDListElementBinding::HTMLDListElementMethods;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::document::Document;
 use crate::dom::html::htmlelement::HTMLElement;
@@ -45,4 +46,11 @@ impl HTMLDListElement {
             proto,
         )
     }
+}
+
+impl HTMLDListElementMethods<crate::DomTypeHolder> for HTMLDListElement {
+    // local patch.
+    reflect_attributes!(
+        Bool Compact SetCompact "compact";
+    );
 }

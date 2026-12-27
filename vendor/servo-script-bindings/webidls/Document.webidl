@@ -158,6 +158,7 @@ partial /*sealed*/ interface Document {
 
   // special event handler IDL attributes that only apply to Document objects
   [LegacyLenientThis] attribute EventHandler onreadystatechange;
+  attribute EventHandler onvisibilitychange;
 
   // also has obsolete members
 };
@@ -168,17 +169,14 @@ partial interface Document {
   [CEReactions]
   attribute [LegacyNullToEmptyString] DOMString fgColor;
 
-  // https://github.com/servo/servo/issues/8715
-  // [CEReactions, LegacyNullToEmptyString]
-  // attribute DOMString linkColor;
+  [CEReactions]
+  attribute [LegacyNullToEmptyString] DOMString linkColor;
 
-  // https://github.com/servo/servo/issues/8716
-  // [CEReactions, LegacyNullToEmptyString]
-  // attribute DOMString vlinkColor;
+  [CEReactions]
+  attribute [LegacyNullToEmptyString] DOMString vlinkColor;
 
-  // https://github.com/servo/servo/issues/8717
-  // [CEReactions, LegacyNullToEmptyString]
-  // attribute DOMString alinkColor;
+  [CEReactions]
+  attribute [LegacyNullToEmptyString] DOMString alinkColor;
 
   [CEReactions]
   attribute [LegacyNullToEmptyString] DOMString bgColor;

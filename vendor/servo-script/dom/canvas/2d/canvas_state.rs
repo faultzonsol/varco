@@ -30,7 +30,7 @@ use servo_base::{Epoch, generic_channel};
 use servo_canvas_traits::canvas::{
     CanvasCommand, CanvasFont, CanvasId, CanvasMsg, CompositionOptions, CompositionOrBlending,
     FillOrStrokeStyle, FillRule, GlyphAndPosition, LineCapStyle, LineJoinStyle, LineOptions,
-    LinearGradientStyle, Path, RadialGradientStyle, RangeError, RepetitionStyle, RoundRectRadius,
+    ConicGradientStyle, LinearGradientStyle, Path, RadialGradientStyle, RangeError, RepetitionStyle, RoundRectRadius,
     ShadowOptions, TextRun,
 };
 use servo_config::pref;
@@ -50,7 +50,8 @@ use style::values::computed::{
     FontVariantNumeric, NonNegativeLength, font as computed_font,
 };
 use style::values::specified::color::Color;
-use style::values::specified::font::{self as specified_font, KeywordInfo};
+use style::values::specified::font::{self as specified_font, FontWidthKeyword, KeywordInfo};
+use style::values::specified::length::NoCalcLength;
 use style::values::specified::{LengthPercentage, LengthUnit};
 use style::{Atom, Zero};
 use style_traits::values::ToCss;
@@ -62,8 +63,9 @@ use crate::canvas_context::{CanvasContext, OffscreenRenderingContext, RenderingC
 use crate::conversions::Convert;
 use crate::css::css::{ANONYMOUS_CONTENT_URL_DATA, parser_context_for_anonymous_content};
 use crate::dom::bindings::codegen::Bindings::CanvasRenderingContext2DBinding::{
-    CanvasDirection, CanvasFillRule, CanvasImageSource, CanvasLineCap, CanvasLineJoin,
-    CanvasTextAlign, CanvasTextBaseline, ImageDataMethods,
+    CanvasDirection, CanvasFillRule, CanvasFontKerning, CanvasFontStretch, CanvasImageSource,
+    CanvasLineCap, CanvasLineJoin, CanvasTextAlign, CanvasTextBaseline, CanvasTextRendering,
+    ImageDataMethods,
 };
 use crate::dom::bindings::codegen::Bindings::DOMMatrixBinding::DOMMatrix2DInit;
 use crate::dom::bindings::codegen::UnionTypes::{
@@ -90,6 +92,7 @@ use crate::dom::node::{Node, NodeTraits};
 use crate::dom::offscreencanvas::OffscreenCanvas;
 use crate::dom::paintworkletglobalscope::PaintWorkletGlobalScope;
 use crate::dom::textmetrics::TextMetrics;
+use style::parser::Parse;
 
 const HANGING_BASELINE_DEFAULT: f64 = 0.8;
 const IDEOGRAPHIC_BASELINE_DEFAULT: f64 = 0.5;
@@ -142,6 +145,17 @@ pub(super) struct CanvasContextState {
     text_align: CanvasTextAlign,
     text_baseline: CanvasTextBaseline,
     direction: CanvasDirection,
+    /// local patch, with the four below: the space after each letter and each word as the page
+    /// wrote it (a length can depend on the size of the font), and how the text is drawn.
+    #[no_trace]
+    #[ignore_malloc_size_of = "Two words"]
+    letter_spacing: NoCalcLength,
+    #[no_trace]
+    #[ignore_malloc_size_of = "Two words"]
+    word_spacing: NoCalcLength,
+    font_kerning: CanvasFontKerning,
+    font_stretch: CanvasFontStretch,
+    text_rendering: CanvasTextRendering,
     /// The number of clips pushed onto the context while in this state.
     /// When restoring old state, same number of clips will be popped to restore state.
     clips_pushed: usize,
@@ -172,6 +186,11 @@ impl CanvasContextState {
             text_align: CanvasTextAlign::Start,
             text_baseline: CanvasTextBaseline::Alphabetic,
             direction: CanvasDirection::Inherit,
+            letter_spacing: NoCalcLength::new(LengthUnit::Px, 0.),
+            word_spacing: NoCalcLength::new(LengthUnit::Px, 0.),
+            font_kerning: CanvasFontKerning::Auto,
+            font_stretch: CanvasFontStretch::Normal,
+            text_rendering: CanvasTextRendering::Auto,
             line_dash: Vec::new(),
             line_dash_offset: 0.0,
             clips_pushed: 0,
@@ -1391,6 +1410,27 @@ impl CanvasState {
         ))
     }
 
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-createconicgradient>
+    pub(super) fn create_conic_gradient(
+        &self,
+        global: &GlobalScope,
+        cx: &mut JSContext,
+        start_angle: Finite<f64>,
+        x: Finite<f64>,
+        y: Finite<f64>,
+    ) -> DomRoot<CanvasGradient> {
+        CanvasGradient::new(
+            global,
+            cx,
+            CanvasGradientStyle::Conic(ConicGradientStyle {
+                start_angle: *start_angle,
+                x: *x,
+                y: *y,
+                stops: Vec::new(),
+            }),
+        )
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-createpattern>
     pub(super) fn create_pattern(
         &self,
@@ -1659,6 +1699,7 @@ impl CanvasState {
 
         let font_context = &global.font_context();
         let font_style = self.font_style();
+        let drawing = self.text_drawing(font_style.font_size.computed_size().px() as f64);
         let font_group = font_context.font_group(font_style);
         let Some(font) = font_group.first(font_context) else {
             warn!("Could not measure canvas text, because there was no first font.");
@@ -1674,7 +1715,7 @@ impl CanvasState {
         let shaped_runs: Vec<_> = runs
             .into_iter()
             .filter_map(|unshaped_text_run| {
-                let text_run = unshaped_text_run.into_shaped_text_run(total_advance)?;
+                let text_run = unshaped_text_run.into_shaped_text_run(total_advance, &drawing)?;
                 total_advance += text_run.advance;
                 Some(text_run)
             })
@@ -1755,11 +1796,97 @@ impl CanvasState {
     }
 
     fn font_style(&self) -> ServoArc<Font> {
-        self.state
-            .borrow()
+        let state = self.state.borrow();
+        let font_style = state
             .font_style
             .clone()
-            .unwrap_or_else(|| ServoArc::new(Font::initial_values()))
+            .unwrap_or_else(|| ServoArc::new(Font::initial_values()));
+        // local patch: `fontStretch` picks the width of the face.
+        let width = match state.font_stretch {
+            CanvasFontStretch::Normal => return font_style,
+            CanvasFontStretch::Ultra_condensed => FontWidthKeyword::UltraCondensed,
+            CanvasFontStretch::Extra_condensed => FontWidthKeyword::ExtraCondensed,
+            CanvasFontStretch::Condensed => FontWidthKeyword::Condensed,
+            CanvasFontStretch::Semi_condensed => FontWidthKeyword::SemiCondensed,
+            CanvasFontStretch::Semi_expanded => FontWidthKeyword::SemiExpanded,
+            CanvasFontStretch::Expanded => FontWidthKeyword::Expanded,
+            CanvasFontStretch::Extra_expanded => FontWidthKeyword::ExtraExpanded,
+            CanvasFontStretch::Ultra_expanded => FontWidthKeyword::UltraExpanded,
+        };
+        let mut font_style = (*font_style).clone();
+        font_style.set_font_width(width.compute());
+        font_style.compute_font_hash();
+        ServoArc::new(font_style)
+    }
+
+    /// local patch: what the page asked of the text besides its font, for letters of `size` pixels.
+    fn text_drawing(&self, size: f64) -> TextDrawing {
+        let state = self.state.borrow();
+        let mut flags = ShapingFlags::empty();
+        let speed = state.text_rendering == CanvasTextRendering::OptimizeSpeed;
+        if speed || state.font_kerning == CanvasFontKerning::None {
+            flags.insert(ShapingFlags::DISABLE_KERNING_SHAPING_FLAG);
+        }
+        TextDrawing {
+            letter_spacing: spacing_in_pixels(&state.letter_spacing, size).unwrap_or_default(),
+            word_spacing: spacing_in_pixels(&state.word_spacing, size).unwrap_or_default(),
+            flags,
+            ligatures: !speed,
+        }
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-letterspacing>
+    pub(super) fn letter_spacing(&self) -> DOMString {
+        self.state.borrow().letter_spacing.to_css_string().into()
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-letterspacing>
+    pub(super) fn set_letter_spacing(&self, value: DOMString) {
+        if let Some(spacing) = parse_spacing(&value) {
+            self.state.borrow_mut().letter_spacing = spacing;
+        }
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-wordspacing>
+    pub(super) fn word_spacing(&self) -> DOMString {
+        self.state.borrow().word_spacing.to_css_string().into()
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-wordspacing>
+    pub(super) fn set_word_spacing(&self, value: DOMString) {
+        if let Some(spacing) = parse_spacing(&value) {
+            self.state.borrow_mut().word_spacing = spacing;
+        }
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-fontkerning>
+    pub(super) fn font_kerning(&self) -> CanvasFontKerning {
+        self.state.borrow().font_kerning
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-fontkerning>
+    pub(super) fn set_font_kerning(&self, value: CanvasFontKerning) {
+        self.state.borrow_mut().font_kerning = value;
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-fontstretch>
+    pub(super) fn font_stretch(&self) -> CanvasFontStretch {
+        self.state.borrow().font_stretch
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-fontstretch>
+    pub(super) fn set_font_stretch(&self, value: CanvasFontStretch) {
+        self.state.borrow_mut().font_stretch = value;
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-textrendering>
+    pub(super) fn text_rendering(&self) -> CanvasTextRendering {
+        self.state.borrow().text_rendering
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-textrendering>
+    pub(super) fn set_text_rendering(&self, value: CanvasTextRendering) {
+        self.state.borrow_mut().text_rendering = value;
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-font>
@@ -2509,6 +2636,7 @@ impl CanvasState {
         let runs = self.build_unshaped_text_runs(font_context, &text, &font_group);
         // local patch: nothing else asks for a font that only a canvas uses.
         font_context.load_needed_web_fonts();
+        let drawing = self.text_drawing(size);
 
         // TODO: This doesn't do any kind of line layout at all. In particular, there needs
         // to be some alignment along a baseline and also support for bidi text.
@@ -2516,7 +2644,7 @@ impl CanvasState {
         let mut shaped_runs: Vec<_> = runs
             .into_iter()
             .filter_map(|unshaped_text_run| {
-                let text_run = unshaped_text_run.into_shaped_text_run(total_advance)?;
+                let text_run = unshaped_text_run.into_shaped_text_run(total_advance, &drawing)?;
                 total_advance += text_run.advance;
                 Some(text_run)
             })
@@ -2681,6 +2809,45 @@ impl Drop for CanvasState {
     }
 }
 
+/// local patch: what a page asks of the text of a canvas besides its font.
+struct TextDrawing {
+    letter_spacing: Au,
+    word_spacing: Au,
+    flags: ShapingFlags,
+    ligatures: bool,
+}
+
+/// local patch: a length for `letterSpacing` or `wordSpacing`. Percentages, sums, and the units
+/// that need more than the font to be measured are refused, and the value stays what it was.
+fn parse_spacing(value: &DOMString) -> Option<NoCalcLength> {
+    let value = value.str();
+    let mut parser = Parser::new(&value);
+    let context = parser_context_for_anonymous_content(
+        CssRuleType::Style,
+        ParsingMode::DEFAULT,
+        &ANONYMOUS_CONTENT_URL_DATA,
+    );
+    let LengthPercentage::Length(length) = parser
+        .parse_entirely(|input| LengthPercentage::parse(&context, input))
+        .ok()?
+    else {
+        return None;
+    };
+    spacing_in_pixels(&length, 0.).map(|_| length)
+}
+
+/// local patch: how long a space is beside letters of `size` pixels.
+fn spacing_in_pixels(length: &NoCalcLength, size: f64) -> Option<Au> {
+    let value = length.unitless_value() as f64;
+    let pixels = match length.length_unit() {
+        LengthUnit::Em | LengthUnit::Ic => value * size,
+        LengthUnit::Ex | LengthUnit::Ch => value * size * 0.5,
+        LengthUnit::Rem => value * pref!(fonts_default_size) as f64,
+        _ => length.to_px_if_absolute()? as f64,
+    };
+    Some(Au::from_f64_px(pixels))
+}
+
 struct UnshapedTextRun<'a> {
     font: Option<FontRef>,
     script: Script,
@@ -2710,18 +2877,38 @@ impl UnshapedTextRun<'_> {
         }
     }
 
-    fn into_shaped_text_run(self, previous_advance: f32) -> Option<TextRun> {
+    fn into_shaped_text_run(
+        self,
+        previous_advance: f32,
+        drawing: &TextDrawing,
+    ) -> Option<TextRun> {
         debug_assert!(!self.string.is_empty() && self.font.is_some());
         let font = self.font?;
 
+        // local patch: as in the text of a page, letters that join stay joined, and the others do
+        // not merge when they are set apart.
+        let letter_spacing = match self.script {
+            Script::Arabic |
+            Script::Hanifi_Rohingya |
+            Script::Mandaic |
+            Script::Mongolian |
+            Script::Nko |
+            Script::Phags_Pa |
+            Script::Syriac => Au::zero(),
+            _ => drawing.letter_spacing,
+        };
         let options = ShapingOptions {
-            letter_spacing: Au::zero(),
-            word_spacing: Au::zero(),
+            letter_spacing,
+            word_spacing: drawing.word_spacing,
             script: self.script,
             language: self.language,
             language_override: None,
-            flags: ShapingFlags::empty(),
-            ligatures: FontVariantLigatures::NORMAL,
+            flags: drawing.flags,
+            ligatures: if drawing.ligatures && letter_spacing.is_zero() {
+                FontVariantLigatures::NORMAL
+            } else {
+                FontVariantLigatures::NONE
+            },
             numeric: FontVariantNumeric::NORMAL,
             east_asian: FontVariantEastAsian::NORMAL,
             feature_settings: FontFeatureSettings::normal(),

@@ -12,6 +12,7 @@ use crate::dom::bindings::codegen::Bindings::PermissionStatusBinding::{
     PermissionDescriptor, PermissionName, PermissionState, PermissionStatusMethods,
 };
 use crate::dom::bindings::root::DomRoot;
+use crate::dom::bindings::str::DOMString;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
 
@@ -54,6 +55,11 @@ impl PermissionStatus {
 }
 
 impl PermissionStatusMethods<crate::DomTypeHolder> for PermissionStatus {
+    /// local patch: <https://w3c.github.io/permissions/#dom-permissionstatus-name>
+    fn Name(&self) -> DOMString {
+        DOMString::from_static(self.query.get().as_str())
+    }
+
     /// <https://w3c.github.io/permissions/#dom-permissionstatus-state>
     fn State(&self) -> PermissionState {
         self.state.get()

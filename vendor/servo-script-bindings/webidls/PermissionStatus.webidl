@@ -33,6 +33,7 @@ enum PermissionName {
 [Pref="dom_permissions_enabled", Exposed=(Window,Worker)]
 interface PermissionStatus : EventTarget {
   readonly attribute PermissionState state;
+  readonly attribute DOMString name;
   attribute EventHandler onchange;
 };
 

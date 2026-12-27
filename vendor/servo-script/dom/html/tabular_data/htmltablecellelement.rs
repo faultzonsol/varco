@@ -66,6 +66,18 @@ impl HTMLTableCellElement {
 }
 
 impl HTMLTableCellElementMethods<crate::DomTypeHolder> for HTMLTableCellElement {
+    // local patch.
+    reflect_attributes!(
+        String Headers SetHeaders "headers";
+        String Abbr SetAbbr "abbr";
+        String Align SetAlign "align";
+        String Axis SetAxis "axis";
+        String Ch SetCh "char";
+        String ChOff SetChOff "charoff";
+        Bool NoWrap SetNoWrap "nowrap";
+        String VAlign SetVAlign "valign";
+    );
+
     // https://html.spec.whatwg.org/multipage/#dom-tdth-colspan
     make_uint_getter!(ColSpan, "colspan", DEFAULT_COLSPAN);
 

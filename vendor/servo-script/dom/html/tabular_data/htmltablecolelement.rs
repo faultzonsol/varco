@@ -58,6 +58,14 @@ impl HTMLTableColElement {
 }
 
 impl HTMLTableColElementMethods<crate::DomTypeHolder> for HTMLTableColElement {
+    // local patch.
+    reflect_attributes!(
+        String Align SetAlign "align";
+        String Ch SetCh "char";
+        String ChOff SetChOff "charoff";
+        String VAlign SetVAlign "valign";
+    );
+
     // <https://html.spec.whatwg.org/multipage/#attr-col-span>
     make_uint_getter!(Span, "span", 1);
     // <https://html.spec.whatwg.org/multipage/#attr-col-span>

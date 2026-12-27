@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use dom_struct::dom_struct;
 use js::context::JSContext;
@@ -12,6 +13,7 @@ use js::jsval::{JSVal, NullValue, UndefinedValue};
 use js::rust::{HandleValue, MutableHandleValue};
 use net_traits::CoreResourceMsg;
 use profile_traits::generic_channel;
+use script_bindings::cell::DomRefCell;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
 use servo_base::generic_channel::GenericSend;
 use servo_base::id::HistoryStateId;
@@ -21,9 +23,9 @@ use servo_constellation_traits::{
 };
 use servo_url::ServoUrl;
 
-use crate::dom::bindings::codegen::Bindings::HistoryBinding::HistoryMethods;
+use crate::dom::bindings::codegen::Bindings::HistoryBinding::{HistoryMethods, ScrollRestoration};
 use crate::dom::bindings::codegen::Bindings::LocationBinding::Location_Binding::LocationMethods;
-use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+use crate::dom::bindings::codegen::Bindings::WindowBinding::{ScrollBehavior, WindowMethods};
 use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
@@ -50,6 +52,18 @@ pub(crate) struct History {
     state: Heap<JSVal>,
     #[no_trace]
     state_id: Cell<Option<HistoryStateId>>,
+    /// local patch: how the entries of this document were left.
+    #[no_trace]
+    #[ignore_malloc_size_of = "small"]
+    scrolls: DomRefCell<HashMap<Option<HistoryStateId>, EntryScroll>>,
+}
+
+/// <https://html.spec.whatwg.org/multipage/#she-scroll-position>
+#[derive(Clone, Copy, Default)]
+struct EntryScroll {
+    /// <https://html.spec.whatwg.org/multipage/#she-scroll-restoration-mode>
+    manual: bool,
+    position: Option<(f32, f32)>,
 }
 
 impl History {
@@ -59,6 +73,7 @@ impl History {
             window: Dom::from_ref(window),
             state: Heap::default(),
             state_id: Cell::new(None),
+            scrolls: Default::default(),
         }
     }
 
@@ -70,6 +85,16 @@ impl History {
 }
 
 impl History {
+    /// The page is about to go to another entry: remember where it was. Whether
+    /// that one is to be left to the page.
+    fn leave_entry(&self, cx: &mut JSContext) -> bool {
+        let position = self.window.scroll_offset(cx);
+        let mut scrolls = self.scrolls.borrow_mut();
+        let left = scrolls.entry(self.state_id.get()).or_default();
+        left.position = Some((position.x, position.y));
+        left.manual
+    }
+
     fn traverse_history(&self, direction: TraversalDirection) -> ErrorResult {
         if !self.window.Document().is_fully_active() {
             return Err(Error::Security(Some("Document is not fully active".into())));
@@ -96,6 +121,10 @@ impl History {
         state_id: Option<HistoryStateId>,
         url: ServoUrl,
     ) {
+        if state_id != self.state_id.get() {
+            self.leave_entry(cx);
+        }
+
         // Steps 5
         let document = self.window.Document();
         let old_url = document.url();
@@ -159,6 +188,15 @@ impl History {
                 &self.window,
                 self.state.as_handle_value(),
             );
+
+            // <https://html.spec.whatwg.org/multipage/#restore-scroll-position-data>
+            let scroll = self.scrolls.borrow().get(&state_id).copied().unwrap_or_default();
+            if let Some((x, y)) = scroll.position &&
+                !scroll.manual &&
+                self.state_id.get() == state_id
+            {
+                self.window.scroll(cx, x, y, ScrollBehavior::Instant);
+            }
         }
 
         // Step 16.3
@@ -240,7 +278,12 @@ impl History {
         let state_id = match push_or_replace {
             PushOrReplace::Push => {
                 let state_id = HistoryStateId::new();
+                let manual = self.leave_entry(cx);
                 self.state_id.set(Some(state_id));
+                let position = None;
+                self.scrolls
+                    .borrow_mut()
+                    .insert(Some(state_id), EntryScroll { manual, position });
                 let msg = ScriptToConstellationMessage::PushHistoryState(state_id, new_url.clone());
                 let _ = self
                     .window
@@ -255,6 +298,10 @@ impl History {
                     None => {
                         let state_id = HistoryStateId::new();
                         self.state_id.set(Some(state_id));
+                        let mut scrolls = self.scrolls.borrow_mut();
+                        if let Some(scroll) = scrolls.remove(&None) {
+                            scrolls.insert(Some(state_id), scroll);
+                        }
                         state_id
                     },
                 };
@@ -339,6 +386,30 @@ impl History {
 }
 
 impl HistoryMethods<crate::DomTypeHolder> for History {
+    /// <https://html.spec.whatwg.org/multipage/#dom-history-scroll-restoration>
+    fn GetScrollRestoration(&self) -> Fallible<ScrollRestoration> {
+        if !self.window.Document().is_fully_active() {
+            return Err(Error::Security(Some("Document is not fully active".into())));
+        }
+        let scroll = self.scrolls.borrow().get(&self.state_id.get()).copied();
+        Ok(if scroll.unwrap_or_default().manual {
+            ScrollRestoration::Manual
+        } else {
+            ScrollRestoration::Auto
+        })
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-history-scroll-restoration>
+    fn SetScrollRestoration(&self, _cx: &mut JSContext, value: ScrollRestoration) -> ErrorResult {
+        if !self.window.Document().is_fully_active() {
+            return Err(Error::Security(Some("Document is not fully active".into())));
+        }
+        let mut scrolls = self.scrolls.borrow_mut();
+        scrolls.entry(self.state_id.get()).or_default().manual =
+            value == ScrollRestoration::Manual;
+        Ok(())
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#dom-history-state>
     fn GetState(&self, _cx: &mut JSContext, mut retval: MutableHandleValue) -> Fallible<()> {
         if !self.window.Document().is_fully_active() {

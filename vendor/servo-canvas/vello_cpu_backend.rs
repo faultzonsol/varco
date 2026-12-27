@@ -697,6 +697,9 @@ impl Convert<vello_cpu::PaintType> for FillOrStrokeStyle {
                 gradient.stops = style.stops.convert();
                 vello_cpu::PaintType::Gradient(gradient)
             },
+            ConicGradient(style) => {
+                vello_cpu::PaintType::Gradient(crate::peniko_conversions::conic_gradient(style))
+            },
             Surface(surface_style) => {
                 let pixmap = snapshot_as_pixmap(surface_style.surface_data.to_owned());
                 vello_cpu::PaintType::Image(vello_cpu::Image {

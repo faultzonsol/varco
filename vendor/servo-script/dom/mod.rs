@@ -320,6 +320,8 @@ pub(crate) mod storage;
 pub(crate) use self::storage::*;
 pub(crate) mod stream;
 pub(crate) use self::stream::*;
+pub(crate) mod scheduler;
+pub(crate) use self::scheduler::{taskcontroller, taskprioritychangeevent, tasksignal};
 pub(crate) mod svg;
 pub(crate) use self::svg::*;
 #[cfg(feature = "testbinding")]

@@ -7,6 +7,7 @@ use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
 use rustc_hash::FxHashMap;
 use script_bindings::reflector::{reflect_dom_object, reflect_dom_object_with_proto};
+use script_bindings::script_runtime::temp_cx;
 use script_bindings::serializable::Serializable;
 use script_bindings::structuredclone::StructuredData;
 use servo_base::id::{DomRectId, DomRectIndex};
@@ -17,19 +18,48 @@ use crate::dom::bindings::codegen::Bindings::DOMRectReadOnlyBinding::{
     DOMRectInit, DOMRectReadOnlyMethods,
 };
 use crate::dom::bindings::error::Fallible;
-use crate::dom::bindings::root::DomRoot;
+use crate::dom::bindings::root::{DomRoot, MutNullableDom};
 use crate::dom::domrectreadonly::{DOMRectReadOnly, create_a_domrectreadonly_from_the_dictionary};
 use crate::dom::globalscope::GlobalScope;
+use crate::dom::svg::svgdata::SVGAnimatedRect;
 
 #[dom_struct]
 pub(crate) struct DOMRect {
     rect: DOMRectReadOnly,
+    /// local patch: the `viewBox` that it is of.
+    view_box: MutNullableDom<SVGAnimatedRect>,
 }
 
 impl DOMRect {
     fn new_inherited(x: f64, y: f64, width: f64, height: f64) -> DOMRect {
         DOMRect {
             rect: DOMRectReadOnly::new_inherited(x, y, width, height),
+            view_box: Default::default(),
+        }
+    }
+
+    /// local patch, with the two below: the rectangle of a `viewBox` reads and
+    /// writes the attribute.
+    pub(crate) fn belongs_to(&self, view_box: &SVGAnimatedRect) {
+        self.view_box.set(Some(view_box));
+    }
+
+    fn read(&self) {
+        if let Some(view_box) = self.view_box.get() {
+            let [x, y, width, height] = view_box.current();
+            self.rect.set_x(x);
+            self.rect.set_y(y);
+            self.rect.set_width(width);
+            self.rect.set_height(height);
+        }
+    }
+
+    #[expect(unsafe_code)]
+    fn write(&self) {
+        if let Some(view_box) = self.view_box.get() {
+            let rect = &self.rect;
+            let numbers = [rect.X(), rect.Y(), rect.Width(), rect.Height()];
+            view_box.change(&mut unsafe { temp_cx() }, numbers);
         }
     }
 
@@ -83,47 +113,59 @@ impl DOMRectMethods<crate::DomTypeHolder> for DOMRect {
     fn FromRect(cx: &mut JSContext, global: &GlobalScope, other: &DOMRectInit) -> DomRoot<DOMRect> {
         let rect = create_a_domrectreadonly_from_the_dictionary(other);
 
-        reflect_dom_object(cx, Box::new(Self { rect }), global)
+        reflect_dom_object(cx, Box::new(Self { rect, view_box: Default::default() }), global)
     }
 
     /// <https://drafts.csswg.org/geometry/#dom-domrect-x>
     fn X(&self) -> f64 {
+        self.read();
         self.rect.X()
     }
 
     /// <https://drafts.csswg.org/geometry/#dom-domrect-x>
     fn SetX(&self, value: f64) {
+        self.read();
         self.rect.set_x(value);
+        self.write();
     }
 
     /// <https://drafts.csswg.org/geometry/#dom-domrect-y>
     fn Y(&self) -> f64 {
+        self.read();
         self.rect.Y()
     }
 
     /// <https://drafts.csswg.org/geometry/#dom-domrect-y>
     fn SetY(&self, value: f64) {
+        self.read();
         self.rect.set_y(value);
+        self.write();
     }
 
     /// <https://drafts.csswg.org/geometry/#dom-domrect-width>
     fn Width(&self) -> f64 {
+        self.read();
         self.rect.Width()
     }
 
     /// <https://drafts.csswg.org/geometry/#dom-domrect-width>
     fn SetWidth(&self, value: f64) {
+        self.read();
         self.rect.set_width(value);
+        self.write();
     }
 
     /// <https://drafts.csswg.org/geometry/#dom-domrect-height>
     fn Height(&self) -> f64 {
+        self.read();
         self.rect.Height()
     }
 
     /// <https://drafts.csswg.org/geometry/#dom-domrect-height>
     fn SetHeight(&self, value: f64) {
+        self.read();
         self.rect.set_height(value);
+        self.write();
     }
 }
 

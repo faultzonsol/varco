@@ -20,6 +20,7 @@ use crate::dom::geometry::domrect::DOMRect;
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{Node, NodeTraits};
+use crate::dom::svg::svgdata::{self, svg_attributes};
 use crate::dom::svg::svgtextelement::SVGTextElement;
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
 
@@ -176,6 +177,12 @@ impl TextLayout {
 /// local patch: what pages measure of an SVG text.
 /// <https://svgwg.org/svg2-draft/text.html#InterfaceSVGTextContentElement>
 impl SVGTextContentElementMethods<crate::DomTypeHolder> for SVGTextContentElement {
+    // local patch: the SVG DOM, here and below.
+    svg_attributes!(
+        TextLength, SVGAnimatedLength("textLength", "0");
+        LengthAdjust, SVGAnimatedEnumeration("lengthAdjust", svgdata::LENGTH_ADJUST, 1);
+    );
+
     fn GetNumberOfChars(&self, cx: &mut JSContext) -> i32 {
         self.text_layout(cx)
             .map_or_else(|| self.collapsed_text_length(), |layout| layout.length)

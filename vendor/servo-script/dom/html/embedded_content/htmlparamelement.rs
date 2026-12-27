@@ -8,7 +8,9 @@ use dom_struct::dom_struct;
 use html5ever::{LocalName, Prefix};
 use js::rust::HandleObject;
 
+use crate::dom::bindings::codegen::Bindings::HTMLParamElementBinding::HTMLParamElementMethods;
 use crate::dom::bindings::root::DomRoot;
+use crate::dom::bindings::str::DOMString;
 use crate::dom::document::Document;
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::node::Node;
@@ -45,4 +47,14 @@ impl HTMLParamElement {
             proto,
         )
     }
+}
+
+impl HTMLParamElementMethods<crate::DomTypeHolder> for HTMLParamElement {
+    // local patch.
+    reflect_attributes!(
+        String Name SetName "name";
+        String Value SetValue "value";
+        String Type SetType "type";
+        String ValueType SetValueType "valuetype";
+    );
 }

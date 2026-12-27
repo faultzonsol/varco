@@ -1002,6 +1002,15 @@ impl LayoutDom<'_, HTMLIFrameElement> {
 }
 
 impl HTMLIFrameElementMethods<crate::DomTypeHolder> for HTMLIFrameElement {
+    // local patch.
+    reflect_attributes!(
+        String Allow SetAllow "allow";
+        String Align SetAlign "align";
+        String Scrolling SetScrolling "scrolling";
+        String MarginHeight SetMarginHeight "marginheight";
+        String MarginWidth SetMarginWidth "marginwidth";
+    );
+
     // https://html.spec.whatwg.org/multipage/#dom-iframe-src
     make_url_getter!(Src, "src");
 

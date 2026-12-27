@@ -62,6 +62,7 @@ interface mixin CanvasState {
   undefined save(); // push state on state stack
   undefined restore(); // pop state stack and restore state
   undefined reset();
+  boolean isContextLost();
 };
 
 interface mixin CanvasTransform {
@@ -109,6 +110,7 @@ interface mixin CanvasFillStrokeStyles {
   CanvasGradient createLinearGradient(double x0, double y0, double x1, double y1);
   [Throws]
   CanvasGradient createRadialGradient(double x0, double y0, double r0, double x1, double y1, double r1);
+  CanvasGradient createConicGradient(double startAngle, double x, double y);
   [Throws]
   CanvasPattern? createPattern(CanvasImageSource image, [LegacyNullToEmptyString] DOMString repetition);
 };
@@ -203,6 +205,12 @@ enum CanvasLineJoin { "round", "bevel", "miter"};
 enum CanvasTextAlign { "start", "end", "left", "right", "center" };
 enum CanvasTextBaseline { "top", "hanging", "middle", "alphabetic", "ideographic", "bottom" };
 enum CanvasDirection { "ltr", "rtl", "inherit" };
+enum CanvasFontKerning { "auto", "normal", "none" };
+enum CanvasFontStretch {
+  "ultra-condensed", "extra-condensed", "condensed", "semi-condensed", "normal",
+  "semi-expanded", "expanded", "extra-expanded", "ultra-expanded"
+};
+enum CanvasTextRendering { "auto", "optimizeSpeed", "optimizeLegibility", "geometricPrecision" };
 
 interface mixin CanvasPathDrawingStyles {
   // line caps/joins
@@ -224,6 +232,11 @@ interface mixin CanvasTextDrawingStyles {
   attribute CanvasTextBaseline textBaseline; // "top", "hanging", "middle", "alphabetic",
                                       // "ideographic", "bottom" (default: "alphabetic")
   attribute CanvasDirection direction; // "ltr", "rtl", "inherit" (default: "inherit")
+  attribute DOMString letterSpacing; // (default: "0px")
+  attribute CanvasFontKerning fontKerning; // "auto", "normal", "none" (default: "auto")
+  attribute CanvasFontStretch fontStretch; // (default: "normal")
+  attribute DOMString wordSpacing; // (default: "0px")
+  attribute CanvasTextRendering textRendering; // (default: "auto")
 };
 
 interface mixin CanvasPath {

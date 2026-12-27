@@ -14,9 +14,9 @@ use webrender_api::ImageKey;
 use super::canvas_state::CanvasState;
 use crate::canvas_context::{CanvasContext, CanvasHelpers, HTMLCanvasElementOrOffscreenCanvas};
 use crate::dom::bindings::codegen::Bindings::CanvasRenderingContext2DBinding::{
-    CanvasColorType, CanvasDirection, CanvasFillRule, CanvasImageSource, CanvasLineCap,
+    CanvasColorType, CanvasDirection, CanvasFillRule, CanvasFontKerning, CanvasFontStretch, CanvasImageSource, CanvasLineCap,
     CanvasLineJoin, CanvasRenderingContext2DMethods, CanvasRenderingContext2DSettings,
-    CanvasTextAlign, CanvasTextBaseline, PredefinedColorSpace,
+    CanvasTextAlign, CanvasTextBaseline, CanvasTextRendering, PredefinedColorSpace,
 };
 use crate::dom::bindings::codegen::Bindings::DOMMatrixBinding::DOMMatrix2DInit;
 use crate::dom::bindings::codegen::UnionTypes::{
@@ -237,6 +237,12 @@ impl CanvasRenderingContext2DMethods<crate::DomTypeHolder> for CanvasRenderingCo
     /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-reset>
     fn Reset(&self) {
         self.canvas_state.reset()
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-iscontextlost>
+    /// The pixels live in the browser's memory, and are never taken away.
+    fn IsContextLost(&self) -> bool {
+        false
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-scale>
@@ -471,6 +477,56 @@ impl CanvasRenderingContext2DMethods<crate::DomTypeHolder> for CanvasRenderingCo
     /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-direction>
     fn SetDirection(&self, value: CanvasDirection) {
         self.canvas_state.set_direction(value)
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-letterspacing>
+    fn LetterSpacing(&self) -> DOMString {
+        self.canvas_state.letter_spacing()
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-letterspacing>
+    fn SetLetterSpacing(&self, value: DOMString) {
+        self.canvas_state.set_letter_spacing(value)
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-wordspacing>
+    fn WordSpacing(&self) -> DOMString {
+        self.canvas_state.word_spacing()
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-wordspacing>
+    fn SetWordSpacing(&self, value: DOMString) {
+        self.canvas_state.set_word_spacing(value)
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-fontkerning>
+    fn FontKerning(&self) -> CanvasFontKerning {
+        self.canvas_state.font_kerning()
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-fontkerning>
+    fn SetFontKerning(&self, value: CanvasFontKerning) {
+        self.canvas_state.set_font_kerning(value)
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-fontstretch>
+    fn FontStretch(&self) -> CanvasFontStretch {
+        self.canvas_state.font_stretch()
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-fontstretch>
+    fn SetFontStretch(&self, value: CanvasFontStretch) {
+        self.canvas_state.set_font_stretch(value)
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-textrendering>
+    fn TextRendering(&self) -> CanvasTextRendering {
+        self.canvas_state.text_rendering()
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-textrendering>
+    fn SetTextRendering(&self, value: CanvasTextRendering) {
+        self.canvas_state.set_text_rendering(value)
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-drawimage>
@@ -708,6 +764,18 @@ impl CanvasRenderingContext2DMethods<crate::DomTypeHolder> for CanvasRenderingCo
     ) -> Fallible<DomRoot<CanvasGradient>> {
         self.canvas_state
             .create_radial_gradient(&self.global(), cx, x0, y0, r0, x1, y1, r1)
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-createconicgradient>
+    fn CreateConicGradient(
+        &self,
+        cx: &mut JSContext,
+        start_angle: Finite<f64>,
+        x: Finite<f64>,
+        y: Finite<f64>,
+    ) -> DomRoot<CanvasGradient> {
+        self.canvas_state
+            .create_conic_gradient(&self.global(), cx, start_angle, x, y)
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-createpattern>

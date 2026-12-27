@@ -122,6 +122,12 @@ impl PaintRenderingContext2DMethods<crate::DomTypeHolder> for PaintRenderingCont
         self.canvas_state.reset()
     }
 
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-iscontextlost>
+    /// The pixels live in the browser's memory, and are never taken away.
+    fn IsContextLost(&self) -> bool {
+        false
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-scale>
     fn Scale(&self, x: f64, y: f64) {
         self.canvas_state.scale(x, y)
@@ -418,6 +424,18 @@ impl PaintRenderingContext2DMethods<crate::DomTypeHolder> for PaintRenderingCont
     ) -> Fallible<DomRoot<CanvasGradient>> {
         self.canvas_state
             .create_radial_gradient(&self.global(), cx, x0, y0, r0, x1, y1, r1)
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-createconicgradient>
+    fn CreateConicGradient(
+        &self,
+        cx: &mut JSContext,
+        start_angle: Finite<f64>,
+        x: Finite<f64>,
+        y: Finite<f64>,
+    ) -> DomRoot<CanvasGradient> {
+        self.canvas_state
+            .create_conic_gradient(&self.global(), cx, start_angle, x, y)
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-createpattern>

@@ -79,6 +79,14 @@ impl HTMLTableRowElement {
 }
 
 impl HTMLTableRowElementMethods<crate::DomTypeHolder> for HTMLTableRowElement {
+    // local patch.
+    reflect_attributes!(
+        String Align SetAlign "align";
+        String Ch SetCh "char";
+        String ChOff SetChOff "charoff";
+        String VAlign SetVAlign "valign";
+    );
+
     // https://html.spec.whatwg.org/multipage/#dom-tr-bgcolor
     make_getter!(BgColor, "bgcolor");
 

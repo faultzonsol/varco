@@ -14,6 +14,7 @@ use html5ever::{LocalName, Prefix, local_name, ns};
 use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
 use layout_api::SVGElementData;
+use script_bindings::num::Finite;
 use net_traits::image_cache::ImageCacheResult;
 use net_traits::request::RequestId;
 use net_traits::{
@@ -27,28 +28,40 @@ use style::str::char_is_whitespace;
 use style::stylesheets::Origin;
 use style::values::specified::LengthPercentage;
 use style_traits::ParsingMode;
+use stylo_atoms::Atom;
 use uuid::Uuid;
 use xml5ever::serialize::TraversalScope;
 
+use crate::dom::bindings::codegen::Bindings::DOMMatrixBinding::DOMMatrix2DInit;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::DocumentFragmentBinding::DocumentFragmentMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
+use crate::dom::bindings::codegen::Bindings::SVGSVGElementBinding::SVGSVGElementMethods;
+use crate::dom::bindings::codegen::Bindings::SelectionBinding::SelectionMethods;
 use crate::dom::bindings::codegen::Bindings::ShadowRootBinding::ShadowRootMethods;
+use crate::dom::bindings::error::Fallible;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
-use crate::dom::bindings::root::{DomRoot, LayoutDom};
+use crate::dom::bindings::root::{DomRoot, LayoutDom, MutNullableDom};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::console::Console;
 use crate::dom::document::Document;
 use crate::dom::documentfragment::DocumentFragment;
 use crate::dom::element::attributes::storage::AttrRef;
 use crate::dom::element::{AttributeMutation, Element};
+use crate::dom::geometry::dommatrix::DOMMatrix;
+use crate::dom::geometry::dompoint::DOMPoint;
+use crate::dom::geometry::dompointreadonly::DOMPointReadOnly;
+use crate::dom::geometry::domrect::DOMRect;
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{
     ChildrenMutation, CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext,
 };
-use crate::dom::svg::external::external_svg;
+use crate::dom::svg::external_documents::external_svg;
+use crate::dom::svg::svgdata::{
+    SVGAngle, SVGLength, SVGNumber, SVGTransform, svg_attributes,
+};
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
 use crate::dom::svg::svgtextelement::SVGTextElement;
 
@@ -81,6 +94,8 @@ pub(crate) struct SVGSVGElement {
     /// local patch: the clip paths that the page's CSS draws
     /// (`clip-path: path(…)`), which its copy refers to.
     drawn_clip_paths: std::cell::RefCell<String>,
+    /// local patch.
+    current_translate: MutNullableDom<DOMPointReadOnly>,
 }
 
 impl SVGSVGElement {
@@ -99,6 +114,7 @@ impl SVGSVGElement {
             files: Default::default(),
             copied_styles: Default::default(),
             drawn_clip_paths: Default::default(),
+            current_translate: Default::default(),
         }
     }
 
@@ -830,6 +846,107 @@ impl<'dom> LayoutDom<'dom, SVGSVGElement> {
             svg_id,
         }
     }
+}
+
+// local patch: the SVG DOM.
+impl SVGSVGElementMethods<crate::DomTypeHolder> for SVGSVGElement {
+    svg_attributes!(
+        X, SVGAnimatedLength("x", "0");
+        Y, SVGAnimatedLength("y", "0");
+        Width, SVGAnimatedLength("width", "100%");
+        Height, SVGAnimatedLength("height", "100%");
+        ViewBox, SVGAnimatedRect("viewBox");
+        PreserveAspectRatio, SVGAnimatedPreserveAspectRatio("preserveAspectRatio");
+    );
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__currentScale>
+    /// Only a document that is an `<svg>` can be magnified, and here none is.
+    fn CurrentScale(&self) -> Finite<f32> {
+        Finite::wrap(1.)
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__currentScale>
+    fn SetCurrentScale(&self, _cx: &mut JSContext, _value: Finite<f32>) {}
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__currentTranslate>
+    fn CurrentTranslate(&self, cx: &mut JSContext) -> DomRoot<DOMPointReadOnly> {
+        self.current_translate
+            .or_init(|| DOMPointReadOnly::new(cx, self.owner_window().upcast(), 0., 0., 0., 1.))
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__deselectAll>
+    fn DeselectAll(&self, cx: &mut JSContext) {
+        if let Some(selection) = self.owner_document().GetSelection(cx) {
+            selection.RemoveAllRanges(cx.no_gc());
+        }
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__createSVGNumber>
+    fn CreateSVGNumber(&self, cx: &mut JSContext) -> DomRoot<SVGNumber> {
+        SVGNumber::new(cx, self.owner_window().upcast())
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__createSVGLength>
+    fn CreateSVGLength(&self, cx: &mut JSContext) -> DomRoot<SVGLength> {
+        SVGLength::new(cx, self.owner_window().upcast())
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__createSVGAngle>
+    fn CreateSVGAngle(&self, cx: &mut JSContext) -> DomRoot<SVGAngle> {
+        SVGAngle::new(cx, self.owner_window().upcast())
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__createSVGPoint>
+    fn CreateSVGPoint(&self, cx: &mut JSContext) -> DomRoot<DOMPoint> {
+        DOMPoint::new(cx, self.owner_window().upcast(), 0., 0., 0., 1.)
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__createSVGMatrix>
+    fn CreateSVGMatrix(&self, cx: &mut JSContext) -> DomRoot<DOMMatrix> {
+        DOMMatrix::new(cx, self.owner_window().upcast(), true, Default::default())
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__createSVGRect>
+    fn CreateSVGRect(&self, cx: &mut JSContext) -> DomRoot<DOMRect> {
+        DOMRect::new(cx, self.owner_window().upcast(), 0., 0., 0., 0.)
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__createSVGTransform>
+    fn CreateSVGTransform(&self, cx: &mut JSContext) -> DomRoot<SVGTransform> {
+        SVGTransform::new(cx, self.owner_window().upcast())
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__createSVGTransformFromMatrix>
+    fn CreateSVGTransformFromMatrix(
+        &self,
+        cx: &mut JSContext,
+        matrix: &DOMMatrix2DInit,
+    ) -> Fallible<DomRoot<SVGTransform>> {
+        SVGTransform::from_matrix(cx, self.owner_window().upcast(), matrix)
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__getElementById>
+    fn GetElementById(&self, id: DOMString) -> Option<DomRoot<Element>> {
+        let id = Atom::from(&*id.str());
+        self.upcast::<Node>()
+            .traverse_preorder(ShadowIncluding::No)
+            .filter_map(DomRoot::downcast::<Element>)
+            .find(|element| element.get_id().is_some_and(|own| own == id))
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__suspendRedraw>
+    fn SuspendRedraw(&self, _: u32) -> u32 {
+        1
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__unsuspendRedraw>
+    fn UnsuspendRedraw(&self, _: u32) {}
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__unsuspendRedrawAll>
+    fn UnsuspendRedrawAll(&self) {}
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__forceRedraw>
+    fn ForceRedraw(&self) {}
 }
 
 impl VirtualMethods for SVGSVGElement {

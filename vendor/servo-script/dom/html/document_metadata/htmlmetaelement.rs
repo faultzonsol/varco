@@ -295,6 +295,11 @@ impl HTMLMetaElement {
 }
 
 impl HTMLMetaElementMethods<crate::DomTypeHolder> for HTMLMetaElement {
+    // local patch.
+    reflect_attributes!(
+        String Media SetMedia "media";
+    );
+
     // https://html.spec.whatwg.org/multipage/#dom-meta-name
     make_getter!(Name, "name");
 

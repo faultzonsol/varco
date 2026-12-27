@@ -12,8 +12,7 @@
 
 [Exposed=Window, Abstract]
 interface SVGGraphicsElement : SVGElement {
-  //[SameObject] readonly attribute SVGAnimatedTransformList transform;
-
+  [SameObject] readonly attribute SVGAnimatedTransformList transform;
   // local patch: measured on the copy usvg lays out.
   // The fill box, without SVG 2's options (stroke, markers, clipped).
   DOMRect getBBox();
@@ -21,4 +20,4 @@ interface SVGGraphicsElement : SVGElement {
   DOMMatrix? getScreenCTM();
 };
 
-//SVGGraphicsElement includes SVGTests;
+SVGGraphicsElement includes SVGTests;

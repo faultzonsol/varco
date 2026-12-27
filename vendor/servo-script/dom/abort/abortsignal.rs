@@ -34,6 +34,7 @@ use crate::dom::internalclosewatcher::InternalCloseWatcher;
 use crate::dom::lockmanager::LockManager;
 use crate::dom::readablestream::PipeTo;
 use crate::dom::request::Request;
+use crate::dom::scheduler::Scheduler;
 use crate::fetch::fetch::DeferredFetchRecordId;
 use crate::realms::enter_auto_realm;
 
@@ -57,6 +58,8 @@ pub(crate) enum AbortAlgorithm {
     CloseWatcher(#[conditional_malloc_size_of] Rc<InternalCloseWatcher>),
     /// <https://w3c.github.io/web-locks/#request-a-lock> (local patch)
     LockRequest(Dom<LockManager>, u64),
+    /// <https://wicg.github.io/scheduling-apis/#dom-scheduler-posttask> (local patch)
+    ScheduledTask(Dom<Scheduler>, u64),
 }
 
 #[derive(Clone, JSTraceable, MallocSizeOf)]
@@ -93,7 +96,7 @@ pub(crate) struct AbortSignal {
 }
 
 impl AbortSignal {
-    fn new_inherited() -> AbortSignal {
+    pub(crate) fn new_inherited() -> AbortSignal {
         AbortSignal {
             eventtarget: EventTarget::new_inherited(),
             abort_reason: Default::default(),
@@ -217,6 +220,11 @@ impl AbortSignal {
                 reason.set(self.abort_reason.get());
                 manager.abort(cx, *id, reason.handle());
             },
+            AbortAlgorithm::ScheduledTask(scheduler, id) => {
+                rooted!(&in(cx) let mut reason = UndefinedValue());
+                reason.set(self.abort_reason.get());
+                scheduler.abort(cx, *id, reason.handle());
+            },
         }
     }
 
@@ -247,12 +255,25 @@ impl AbortSignal {
     ) -> DomRoot<AbortSignal> {
         // Step 1. Let resultSignal be a new object implementing signalInterface using realm.
         let result_signal = Self::new_with_proto(cx, global, None);
+        result_signal.depend_on(cx, signals, global);
+        result_signal
+    }
+
+    /// local patch: the other steps of the above, for a signal that is also
+    /// a `TaskSignal`.
+    pub(crate) fn depend_on(
+        &self,
+        cx: &mut JSContext,
+        signals: Vec<DomRoot<AbortSignal>>,
+        global: &GlobalScope,
+    ) {
+        let result_signal = self;
         // Step 2. For each signal of signals: if signal is aborted,
         // then set resultSignal’s abort reason to signal’s abort reason and return resultSignal.
         for signal in signals.iter() {
             if signal.aborted() {
                 result_signal.abort_reason.set(signal.abort_reason.get());
-                return result_signal;
+                return;
             }
         }
         // Step 3. Set resultSignal’s dependent to true.
@@ -270,7 +291,7 @@ impl AbortSignal {
                 signal
                     .dependent_signals
                     .safe_borrow_mut(cx.no_gc())
-                    .insert(WeakRef::new(&*result_signal));
+                    .insert(WeakRef::new(result_signal));
             } else {
                 // Step 4.2. Otherwise, for each sourceSignal of signal’s source signals:
                 for source_signal_weak in signal.source_signals.borrow().iter() {
@@ -286,14 +307,13 @@ impl AbortSignal {
                         source_signal
                             .dependent_signals
                             .safe_borrow_mut(cx.no_gc())
-                            .insert(WeakRef::new(&*result_signal));
+                            .insert(WeakRef::new(result_signal));
                     }
                 }
             }
         }
         // Step 5. Return resultSignal.
-        global.register_dependent_abort_signal(&result_signal);
-        result_signal
+        global.register_dependent_abort_signal(result_signal);
     }
 
     /// Remove weak references whose target has been collected.

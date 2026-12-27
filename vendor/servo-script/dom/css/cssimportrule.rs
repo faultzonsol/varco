@@ -80,6 +80,13 @@ impl SpecificCSSRule for CSSImportRule {
 }
 
 impl CSSImportRuleMethods<crate::DomTypeHolder> for CSSImportRule {
+    /// local patch: <https://drafts.csswg.org/cssom/#dom-cssimportrule-href>
+    fn Href(&self) -> DOMString {
+        let guard = self.css_rule.shared_lock().read();
+        let rule = self.import_rule.borrow();
+        rule.read_with(&guard).url.as_str().into()
+    }
+
     /// <https://drafts.csswg.org/cssom-1/#dom-cssimportrule-layername>
     fn GetLayerName(&self) -> Option<DOMString> {
         let guard = self.css_rule.shared_lock().read();

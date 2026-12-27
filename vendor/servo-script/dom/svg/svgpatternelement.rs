@@ -9,11 +9,13 @@ use html5ever::{LocalName, Prefix};
 use js::rust::HandleObject;
 use stylo_dom::ElementState;
 
+use crate::dom::bindings::codegen::Bindings::SVGPatternElementBinding::SVGPatternElementMethods;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::document::Document;
 use crate::dom::node::Node;
 use crate::dom::node::virtualmethods::VirtualMethods;
+use crate::dom::svg::svgdata::{self, svg_attributes};
 use crate::dom::svg::svgelement::SVGElement;
 
 #[dom_struct]
@@ -53,6 +55,22 @@ impl SVGPatternElement {
             proto,
         )
     }
+}
+
+// local patch: the SVG DOM.
+impl SVGPatternElementMethods<crate::DomTypeHolder> for SVGPatternElement {
+    svg_attributes!(
+        PatternUnits, SVGAnimatedEnumeration("patternUnits", svgdata::UNITS, 2);
+        PatternContentUnits, SVGAnimatedEnumeration("patternContentUnits", svgdata::UNITS, 1);
+        PatternTransform, SVGAnimatedTransformList("patternTransform");
+        X, SVGAnimatedLength("x", "0");
+        Y, SVGAnimatedLength("y", "0");
+        Width, SVGAnimatedLength("width", "0");
+        Height, SVGAnimatedLength("height", "0");
+        ViewBox, SVGAnimatedRect("viewBox");
+        PreserveAspectRatio, SVGAnimatedPreserveAspectRatio("preserveAspectRatio");
+        Href, SVGAnimatedString("href");
+    );
 }
 
 impl VirtualMethods for SVGPatternElement {

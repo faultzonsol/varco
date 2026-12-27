@@ -17,7 +17,7 @@ use style::attr::{AttrValue, LengthOrPercentageOrAuto};
 use crate::dom::bindings::codegen::Bindings::HTMLObjectElementBinding::HTMLObjectElementMethods;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::root::{DomRoot, LayoutDom, MutNullableDom};
-use crate::dom::bindings::str::DOMString;
+use crate::dom::bindings::str::{DOMString, USVString};
 use crate::dom::document::Document;
 use crate::dom::element::attributes::storage::AttrRef;
 use crate::dom::element::{AttributeMutation, Element};
@@ -91,6 +91,20 @@ impl ProcessDataURL for &HTMLObjectElement {
 }
 
 impl HTMLObjectElementMethods<crate::DomTypeHolder> for HTMLObjectElement {
+    // local patch.
+    reflect_attributes!(
+        Url Data SetData "data";
+        String Name SetName "name";
+        String Align SetAlign "align";
+        String Archive SetArchive "archive";
+        String Code SetCode "code";
+        Bool Declare SetDeclare "declare";
+        String Standby SetStandby "standby";
+        Url CodeBase SetCodeBase "codebase";
+        String CodeType SetCodeType "codetype";
+        String Border SetBorder "border";
+    );
+
     // https://html.spec.whatwg.org/multipage/#dom-object-type
     make_getter!(Type, "type");
 

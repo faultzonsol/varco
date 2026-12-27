@@ -89,6 +89,7 @@ use crate::dom::performance::performanceresourcetiming::InitiatorType;
 use crate::dom::promise::RootedPromise;
 use crate::dom::reporting::reportingendpoint::{ReportingEndpoint, SendReportsToEndpoints};
 use crate::dom::reporting::reportingobserver::ReportingObserver;
+use crate::dom::scheduler::Scheduler;
 use crate::dom::serviceworker::cachestorage::CacheStorage;
 use crate::dom::sharedworkerglobalscope::SharedWorkerGlobalScope;
 use crate::dom::trustedtypes::trustedscripturl::TrustedScriptURL;
@@ -396,6 +397,8 @@ pub(crate) struct WorkerGlobalScope {
 
     /// <https://w3c.github.io/ServiceWorker/#global-caches-attribute>
     caches: MutNullableDom<CacheStorage>,
+    /// local patch.
+    scheduler: MutNullableDom<Scheduler>,
 
     /// The [`TaskManager`] for this [`WorkerGlobalScope`].
     #[conditional_malloc_size_of]
@@ -458,6 +461,7 @@ impl WorkerGlobalScope {
                 init.unminify_js,
             ),
             caches: Default::default(),
+            scheduler: Default::default(),
             worker_id: init.worker_id,
             worker_name: worker_name.traced(),
             worker_type,
@@ -1063,6 +1067,12 @@ impl WorkerGlobalScopeMethods<crate::DomTypeHolder> for WorkerGlobalScope {
             Duration::from_millis(timeout.max(0) as u64),
             IsInterval::Interval,
         )
+    }
+
+    /// local patch: <https://wicg.github.io/scheduling-apis/#dom-windoworworkerglobalscope-scheduler>
+    fn Scheduler(&self, cx: &mut JSContext) -> DomRoot<Scheduler> {
+        self.scheduler
+            .or_init(|| Scheduler::new(cx, self.upcast::<GlobalScope>()))
     }
 
     /// <https://w3c.github.io/ServiceWorker/#global-caches-attribute>

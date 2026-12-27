@@ -8,11 +8,13 @@ use dom_struct::dom_struct;
 use html5ever::{LocalName, Prefix};
 use js::rust::HandleObject;
 
+use crate::dom::bindings::codegen::Bindings::SVGRectElementBinding::SVGRectElementMethods;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::document::Document;
 use crate::dom::node::Node;
 use crate::dom::node::virtualmethods::VirtualMethods;
+use crate::dom::svg::svgdata::svg_attributes;
 use crate::dom::svg::svggeometryelement::SVGGeometryElement;
 
 #[dom_struct]
@@ -45,6 +47,18 @@ impl SVGRectElement {
             proto,
         )
     }
+}
+
+// local patch: the SVG DOM.
+impl SVGRectElementMethods<crate::DomTypeHolder> for SVGRectElement {
+    svg_attributes!(
+        X, SVGAnimatedLength("x", "0");
+        Y, SVGAnimatedLength("y", "0");
+        Width, SVGAnimatedLength("width", "0");
+        Height, SVGAnimatedLength("height", "0");
+        Rx, SVGAnimatedLength("rx", "0");
+        Ry, SVGAnimatedLength("ry", "0");
+    );
 }
 
 impl VirtualMethods for SVGRectElement {

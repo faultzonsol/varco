@@ -31,6 +31,9 @@ interface ElementInternals {
   [SameObject] readonly attribute CustomStateSet states;
 };
 
+// https://w3c.github.io/aria/#ARIAMixin (local patch)
+ElementInternals includes ARIAMixin;
+
 // https://html.spec.whatwg.org/multipage/#elementinternals
 dictionary ValidityStateFlags {
   boolean valueMissing = false;

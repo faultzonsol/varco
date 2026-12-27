@@ -848,13 +848,13 @@ pub(crate) struct Document {
     /// local patch: the SVG files its inline `<svg>`s take elements from.
     #[ignore_malloc_size_of = "Rc"]
     #[no_trace]
-    external_svgs: RefCell<crate::dom::svg::external::ExternalSvgs>,
+    external_svgs: RefCell<crate::dom::svg::external_documents::ExternalSvgs>,
     /// local patch: the sizes `@container` queries were answered with.
     container_queries: super::container_queries::ContainerQueries,
 }
 
 impl Document {
-    pub(crate) fn external_svgs(&self) -> &RefCell<crate::dom::svg::external::ExternalSvgs> {
+    pub(crate) fn external_svgs(&self) -> &RefCell<crate::dom::svg::external_documents::ExternalSvgs> {
         &self.external_svgs
     }
 
@@ -7186,6 +7186,36 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
         self.set_body_attribute(cx, &local_name!("text"), value)
     }
 
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-document-linkcolor>
+    fn LinkColor(&self) -> DOMString {
+        self.get_body_attribute(&local_name!("link"))
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-document-linkcolor>
+    fn SetLinkColor(&self, cx: &mut JSContext, value: DOMString) {
+        self.set_body_attribute(cx, &local_name!("link"), value)
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-document-vlinkcolor>
+    fn VlinkColor(&self) -> DOMString {
+        self.get_body_attribute(&local_name!("vlink"))
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-document-vlinkcolor>
+    fn SetVlinkColor(&self, cx: &mut JSContext, value: DOMString) {
+        self.set_body_attribute(cx, &local_name!("vlink"), value)
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-document-alinkcolor>
+    fn AlinkColor(&self) -> DOMString {
+        self.get_body_attribute(&local_name!("alink"))
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-document-alinkcolor>
+    fn SetAlinkColor(&self, cx: &mut JSContext, value: DOMString) {
+        self.set_body_attribute(cx, &local_name!("alink"), value)
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#dom-tree-accessors:dom-document-nameditem-filter>
     fn NamedGetter(&self, cx: &mut JSContext, name: DOMString) -> Option<NamedPropertyValue> {
         if name.is_empty() {
@@ -7336,6 +7366,9 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
 
     // https://html.spec.whatwg.org/multipage/#globaleventhandlers
     global_event_handlers!();
+
+    // local patch: https://html.spec.whatwg.org/multipage/#handler-onvisibilitychange
+    event_handler!(visibilitychange, GetOnvisibilitychange, SetOnvisibilitychange);
 
     // https://html.spec.whatwg.org/multipage/#handler-onreadystatechange
     event_handler!(

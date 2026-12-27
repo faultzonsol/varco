@@ -140,6 +140,11 @@ impl VirtualMethods for HTMLAnchorElement {
 }
 
 impl HTMLAnchorElementMethods<crate::DomTypeHolder> for HTMLAnchorElement {
+    // local patch.
+    reflect_attributes!(
+        Usv Ping SetPing "ping";
+    );
+
     /// <https://html.spec.whatwg.org/multipage/#dom-a-text>
     fn Text(&self) -> DOMString {
         self.upcast::<Node>().GetTextContent().unwrap()

@@ -51,6 +51,11 @@ impl HTMLLIElement {
 }
 
 impl HTMLLIElementMethods<crate::DomTypeHolder> for HTMLLIElement {
+    // local patch.
+    reflect_attributes!(
+        String Type SetType "type";
+    );
+
     // https://html.spec.whatwg.org/multipage/#dom-li-value
     make_int_getter!(Value, "value");
 

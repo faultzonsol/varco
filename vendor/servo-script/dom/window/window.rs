@@ -185,6 +185,7 @@ use crate::dom::performanceresourcetiming::InitiatorType;
 use crate::dom::promise::RootedPromise;
 use crate::dom::reporting::reportingendpoint::{ReportingEndpoint, SendReportsToEndpoints};
 use crate::dom::reporting::reportingobserver::ReportingObserver;
+use crate::dom::scheduler::Scheduler;
 use crate::dom::selection::Selection;
 use crate::dom::selection_range::RootedSelectionBoundary;
 use crate::dom::serviceworker::cachestorage::CacheStorage;
@@ -197,6 +198,8 @@ use crate::dom::types::{FontFace, ImageBitmap, SVGSVGElement, UIEvent};
 use crate::dom::visualviewport::{VisualViewport, VisualViewportChanges};
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::identityhub::IdentityHub;
+use crate::dom::window::barprop::BarProp;
+use crate::dom::window::external::External;
 use crate::dom::window::idledeadline::IdleCallbacks;
 use crate::dom::window::layout_image::fetch_image_for_layout;
 use crate::dom::window::screen::Screen;
@@ -350,6 +353,11 @@ pub(crate) struct Window {
 
     /// <https://w3c.github.io/ServiceWorker/#global-caches-attribute>
     caches: MutNullableDom<CacheStorage>,
+    /// local patch, with the two below: `locationbar`, `menubar`, `personalbar`,
+    /// `scrollbars`, `statusbar` and `toolbar`.
+    bars: [MutNullableDom<BarProp>; 6],
+    external: MutNullableDom<External>,
+    scheduler: MutNullableDom<Scheduler>,
 
     /// For sending timeline markers. Will be ignored if
     /// no devtools server
@@ -1386,6 +1394,53 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
 
         // Step 7: Invoke WebDriver BiDi user prompt closed with this, "alert", and true.
         // TODO: Implement support for WebDriver BiDi.
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-window-locationbar>
+    fn Locationbar(&self, cx: &mut JSContext) -> DomRoot<BarProp> {
+        self.bars[0].or_init(|| BarProp::new(cx, self))
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-window-menubar>
+    fn Menubar(&self, cx: &mut JSContext) -> DomRoot<BarProp> {
+        self.bars[1].or_init(|| BarProp::new(cx, self))
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-window-personalbar>
+    fn Personalbar(&self, cx: &mut JSContext) -> DomRoot<BarProp> {
+        self.bars[2].or_init(|| BarProp::new(cx, self))
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-window-scrollbars>
+    fn Scrollbars(&self, cx: &mut JSContext) -> DomRoot<BarProp> {
+        self.bars[3].or_init(|| BarProp::new(cx, self))
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-window-statusbar>
+    fn Statusbar(&self, cx: &mut JSContext) -> DomRoot<BarProp> {
+        self.bars[4].or_init(|| BarProp::new(cx, self))
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-window-toolbar>
+    fn Toolbar(&self, cx: &mut JSContext) -> DomRoot<BarProp> {
+        self.bars[5].or_init(|| BarProp::new(cx, self))
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-external>
+    fn External(&self, cx: &mut JSContext) -> DomRoot<External> {
+        self.external.or_init(|| External::new(cx, self))
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-originagentcluster>
+    /// Same-site documents share an agent: see `document.domain`.
+    fn OriginAgentCluster(&self) -> bool {
+        false
+    }
+
+    /// local patch: <https://wicg.github.io/scheduling-apis/#dom-windoworworkerglobalscope-scheduler>
+    fn Scheduler(&self, cx: &mut JSContext) -> DomRoot<Scheduler> {
+        self.scheduler
+            .or_init(|| Scheduler::new(cx, self.upcast::<GlobalScope>()))
     }
 
     /// <https://w3c.github.io/ServiceWorker/#global-caches-attribute>
@@ -4412,6 +4467,9 @@ impl Window {
                 unminify_js,
             ),
             caches: Default::default(),
+            bars: Default::default(),
+            external: Default::default(),
+            scheduler: Default::default(),
             ongoing_navigation: Default::default(),
             script_chan,
             layout: RefCell::new(layout),

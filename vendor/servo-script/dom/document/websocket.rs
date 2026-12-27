@@ -420,6 +420,12 @@ impl WebSocketMethods<crate::DomTypeHolder> for WebSocket {
         self.binary_type.set(btype)
     }
 
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-websocket-extensions>
+    /// None is offered to the server, so none is in use.
+    fn Extensions(&self) -> DOMString {
+        DOMString::new()
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#dom-websocket-protocol>
     fn Protocol(&self) -> DOMString {
         DOMString::from(self.protocol.borrow().clone())

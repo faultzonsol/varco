@@ -1375,6 +1375,11 @@ impl TextControlElement for HTMLInputElement {
 }
 
 impl HTMLInputElementMethods<crate::DomTypeHolder> for HTMLInputElement {
+    // local patch.
+    reflect_attributes!(
+        String Align SetAlign "align";
+    );
+
     // https://html.spec.whatwg.org/multipage/#dom-input-accept
     make_getter!(Accept, "accept");
 

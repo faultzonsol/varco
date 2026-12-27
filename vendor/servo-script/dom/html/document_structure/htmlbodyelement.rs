@@ -58,6 +58,13 @@ impl HTMLBodyElement {
 }
 
 impl HTMLBodyElementMethods<crate::DomTypeHolder> for HTMLBodyElement {
+    // local patch.
+    reflect_attributes!(
+        String Link SetLink "link";
+        String VLink SetVLink "vlink";
+        String ALink SetALink "alink";
+    );
+
     // https://html.spec.whatwg.org/multipage/#dom-body-bgcolor
     make_getter!(BgColor, "bgcolor");
 

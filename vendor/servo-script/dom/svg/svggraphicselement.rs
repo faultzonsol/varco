@@ -16,6 +16,7 @@ use crate::dom::geometry::domrect::DOMRect;
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{Node, NodeTraits};
+use crate::dom::svg::svgdata::svg_attributes;
 use crate::dom::svg::svgelement::SVGElement;
 use crate::dom::svg::svgsvgelement::SVGSVGElement;
 
@@ -113,6 +114,13 @@ impl SVGGraphicsElement {
 }
 
 impl SVGGraphicsElementMethods<crate::DomTypeHolder> for SVGGraphicsElement {
+    // local patch: the SVG DOM, here and below.
+    svg_attributes!(
+        Transform, SVGAnimatedTransformList("transform");
+        RequiredExtensions, SVGStringList("requiredExtensions");
+        SystemLanguage, SVGStringList("systemLanguage");
+    );
+
     /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGGraphicsElement__getBBox>
     /// local patch. The fill box, and zeros for an element not drawn.
     fn GetBBox(&self, cx: &mut JSContext) -> DomRoot<DOMRect> {

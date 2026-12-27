@@ -1629,7 +1629,68 @@ impl<'dom> LayoutDom<'dom, HTMLImageElement> {
     }
 }
 
+impl HTMLImageElement {
+    /// local patch: where its border box begins, from the start of the page.
+    fn place_in_page(&self, cx: &mut JSContext) -> (i32, i32) {
+        let Some(area) = self.upcast::<Node>().border_box(cx) else {
+            return (0, 0);
+        };
+        let scroll = self.owner_window().scroll_offset(cx);
+        (
+            (area.origin.x.to_f32_px() + scroll.x).round() as i32,
+            (area.origin.y.to_f32_px() + scroll.y).round() as i32,
+        )
+    }
+}
+
 impl HTMLImageElementMethods<crate::DomTypeHolder> for HTMLImageElement {
+    // local patch: hints, which Servo is free not to take: every
+    // image is fetched at once.
+    // https://html.spec.whatwg.org/multipage/#dom-img-decoding
+    make_enumerated_getter!(
+        Decoding,
+        "decoding",
+        "sync" | "async" | "auto",
+        missing => "auto",
+        invalid => "auto"
+    );
+    make_setter!(SetDecoding, "decoding");
+
+    // https://html.spec.whatwg.org/multipage/#dom-img-loading
+    make_enumerated_getter!(
+        Loading,
+        "loading",
+        "lazy" | "eager",
+        missing => "eager",
+        invalid => "eager"
+    );
+    make_setter!(SetLoading, "loading");
+
+    // https://html.spec.whatwg.org/multipage/#dom-img-fetchpriority
+    make_enumerated_getter!(
+        FetchPriority,
+        "fetchpriority",
+        "high" | "low" | "auto",
+        missing => "auto",
+        invalid => "auto"
+    );
+    make_setter!(SetFetchPriority, "fetchpriority");
+
+    /// <https://drafts.csswg.org/cssom-view/#dom-htmlimageelement-x>
+    fn X(&self, cx: &mut JSContext) -> i32 {
+        self.place_in_page(cx).0
+    }
+
+    /// <https://drafts.csswg.org/cssom-view/#dom-htmlimageelement-y>
+    fn Y(&self, cx: &mut JSContext) -> i32 {
+        self.place_in_page(cx).1
+    }
+
+    // local patch.
+    reflect_attributes!(
+        Url Lowsrc SetLowsrc "lowsrc";
+    );
+
     /// <https://html.spec.whatwg.org/multipage/#dom-image>
     fn Image(
         cx: &mut JSContext,

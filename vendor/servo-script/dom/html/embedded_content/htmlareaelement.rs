@@ -379,6 +379,14 @@ impl VirtualMethods for HTMLAreaElement {
 }
 
 impl HTMLAreaElementMethods<crate::DomTypeHolder> for HTMLAreaElement {
+    // local patch.
+    reflect_attributes!(
+        String Alt SetAlt "alt";
+        String Coords SetCoords "coords";
+        String Shape SetShape "shape";
+        Usv Ping SetPing "ping";
+    );
+
     // https://html.spec.whatwg.org/multipage/#attr-hyperlink-target
     make_getter!(Target, "target");
 

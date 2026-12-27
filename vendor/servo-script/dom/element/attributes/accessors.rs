@@ -227,6 +227,19 @@ impl Element {
         self.set_attribute(cx, local_name, value.str().to_string().into());
     }
 
+    /// local patch: as `setAttribute()` does, so that an attribute
+    /// that layout reads is parsed.
+    pub(crate) fn set_attribute_text(
+        &self,
+        cx: &mut JSContext,
+        local_name: &LocalName,
+        value: DOMString,
+    ) {
+        let value = self.parse_attribute(&ns!(), local_name, value);
+        let name = local_name.clone();
+        self.set_attribute_with_namespace(cx, name.clone(), value, name, ns!(), None);
+    }
+
     /// Used for string attribute reflections where absence of the attribute returns `null`,
     /// e.g. `element.ariaLabel` returning `null` when the `aria-label` attribute is absent.
     pub(crate) fn get_nullable_string_attribute(

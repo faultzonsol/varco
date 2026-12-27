@@ -92,6 +92,9 @@ use crate::dom::svg::svgaelement::SVGAElement;
 use crate::dom::svg::svgcircleelement::SVGCircleElement;
 use crate::dom::svg::svgdefselement::SVGDefsElement;
 use crate::dom::svg::svgelement::SVGElement;
+use crate::dom::svg::svgelements::{
+    SVGClipPathElement, SVGMaskElement, SVGMarkerElement, SVGTextPathElement, SVGTitleElement, SVGDescElement, SVGMetadataElement, SVGSwitchElement, SVGFilterElement, SVGFEBlendElement, SVGFEColorMatrixElement, SVGFEComponentTransferElement, SVGFECompositeElement, SVGFEConvolveMatrixElement, SVGFEDiffuseLightingElement, SVGFEDisplacementMapElement, SVGFEDropShadowElement, SVGFEFloodElement, SVGFEGaussianBlurElement, SVGFEImageElement, SVGFEMergeElement, SVGFEMorphologyElement, SVGFEOffsetElement, SVGFESpecularLightingElement, SVGFETileElement, SVGFETurbulenceElement, SVGFEMergeNodeElement, SVGFEDistantLightElement, SVGFEPointLightElement, SVGFESpotLightElement, SVGFEFuncRElement, SVGFEFuncGElement, SVGFEFuncBElement, SVGFEFuncAElement,
+};
 use crate::dom::svg::svgellipseelement::SVGEllipseElement;
 use crate::dom::svg::svggelement::SVGGElement;
 use crate::dom::svg::svgimageelement::SVGImageElement;
@@ -149,6 +152,41 @@ fn create_svg_element(
         local_name!("text") => make!(SVGTextElement),
         local_name!("tspan") => make!(SVGTSpanElement),
         local_name!("use") => make!(SVGUseElement),
+        // local patch, from here.
+        local_name!("clipPath") => make!(SVGClipPathElement),
+        local_name!("mask") => make!(SVGMaskElement),
+        local_name!("marker") => make!(SVGMarkerElement),
+        local_name!("textPath") => make!(SVGTextPathElement),
+        local_name!("title") => make!(SVGTitleElement),
+        local_name!("desc") => make!(SVGDescElement),
+        local_name!("metadata") => make!(SVGMetadataElement),
+        local_name!("switch") => make!(SVGSwitchElement),
+        local_name!("filter") => make!(SVGFilterElement),
+        local_name!("feBlend") => make!(SVGFEBlendElement),
+        local_name!("feColorMatrix") => make!(SVGFEColorMatrixElement),
+        local_name!("feComponentTransfer") => make!(SVGFEComponentTransferElement),
+        local_name!("feComposite") => make!(SVGFECompositeElement),
+        local_name!("feConvolveMatrix") => make!(SVGFEConvolveMatrixElement),
+        local_name!("feDiffuseLighting") => make!(SVGFEDiffuseLightingElement),
+        local_name!("feDisplacementMap") => make!(SVGFEDisplacementMapElement),
+        local_name!("feDropShadow") => make!(SVGFEDropShadowElement),
+        local_name!("feFlood") => make!(SVGFEFloodElement),
+        local_name!("feGaussianBlur") => make!(SVGFEGaussianBlurElement),
+        local_name!("feImage") => make!(SVGFEImageElement),
+        local_name!("feMerge") => make!(SVGFEMergeElement),
+        local_name!("feMorphology") => make!(SVGFEMorphologyElement),
+        local_name!("feOffset") => make!(SVGFEOffsetElement),
+        local_name!("feSpecularLighting") => make!(SVGFESpecularLightingElement),
+        local_name!("feTile") => make!(SVGFETileElement),
+        local_name!("feTurbulence") => make!(SVGFETurbulenceElement),
+        local_name!("feMergeNode") => make!(SVGFEMergeNodeElement),
+        local_name!("feDistantLight") => make!(SVGFEDistantLightElement),
+        local_name!("fePointLight") => make!(SVGFEPointLightElement),
+        local_name!("feSpotLight") => make!(SVGFESpotLightElement),
+        local_name!("feFuncR") => make!(SVGFEFuncRElement),
+        local_name!("feFuncG") => make!(SVGFEFuncGElement),
+        local_name!("feFuncB") => make!(SVGFEFuncBElement),
+        local_name!("feFuncA") => make!(SVGFEFuncAElement),
         _ => make!(SVGElement),
     }
 }

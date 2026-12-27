@@ -12,6 +12,7 @@ use js::typedarray::{Float32Array, Float64Array};
 use rustc_hash::FxHashMap;
 use script_bindings::reflector::reflect_dom_object_with_proto;
 use script_bindings::serializable::Serializable;
+use script_bindings::script_runtime::temp_cx;
 use script_bindings::str::DOMString;
 use script_bindings::structuredclone::StructuredData;
 use servo_base::id::{DomMatrixId, DomMatrixIndex};
@@ -23,16 +24,19 @@ use crate::dom::bindings::codegen::UnionTypes::StringOrUnrestrictedDoubleSequenc
 use crate::dom::bindings::error;
 use crate::dom::bindings::error::Fallible;
 use crate::dom::bindings::inheritance::Castable;
-use crate::dom::bindings::root::DomRoot;
+use crate::dom::bindings::root::{DomRoot, MutNullableDom};
 use crate::dom::dommatrixreadonly::{
     DOMMatrixReadOnly, dommatrixinit_to_matrix, entries_to_matrix, transform_to_matrix,
 };
 use crate::dom::globalscope::GlobalScope;
+use crate::dom::svg::svgdata::SVGTransform;
 use crate::dom::window::Window;
 
 #[dom_struct]
 pub(crate) struct DOMMatrix {
     parent: DOMMatrixReadOnly,
+    /// local patch: the SVG transform that it is of.
+    transform: MutNullableDom<SVGTransform>,
 }
 
 #[expect(non_snake_case)]
@@ -61,6 +65,21 @@ impl DOMMatrix {
     pub(crate) fn new_inherited(is2D: bool, matrix: Transform3D<f64>) -> Self {
         DOMMatrix {
             parent: DOMMatrixReadOnly::new_inherited(is2D, matrix),
+            transform: Default::default(),
+        }
+    }
+
+    /// local patch, with the one below: the matrix of an SVG transform
+    /// changes it when it is changed.
+    pub(crate) fn belongs_to(&self, transform: &SVGTransform) {
+        self.transform.set(Some(transform));
+    }
+
+    #[expect(unsafe_code)]
+    fn changed(&self) {
+        if let Some(transform) = self.transform.get() {
+            let matrix = *self.parent.matrix();
+            transform.matrix_changed(&mut unsafe { temp_cx() }, matrix);
         }
     }
 
@@ -163,6 +182,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m11>
     fn SetM11(&self, value: f64) {
         self.upcast::<DOMMatrixReadOnly>().set_m11(value);
+        self.changed();
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m12>
@@ -173,6 +193,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m12>
     fn SetM12(&self, value: f64) {
         self.upcast::<DOMMatrixReadOnly>().set_m12(value);
+        self.changed();
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m13>
@@ -183,6 +204,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m13>
     fn SetM13(&self, value: f64) {
         self.upcast::<DOMMatrixReadOnly>().set_m13(value);
+        self.changed();
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m14>
@@ -193,6 +215,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m14>
     fn SetM14(&self, value: f64) {
         self.upcast::<DOMMatrixReadOnly>().set_m14(value);
+        self.changed();
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m21>
@@ -203,6 +226,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m21>
     fn SetM21(&self, value: f64) {
         self.upcast::<DOMMatrixReadOnly>().set_m21(value);
+        self.changed();
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m22>
@@ -213,6 +237,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m22>
     fn SetM22(&self, value: f64) {
         self.upcast::<DOMMatrixReadOnly>().set_m22(value);
+        self.changed();
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m23>
@@ -223,6 +248,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m23>
     fn SetM23(&self, value: f64) {
         self.upcast::<DOMMatrixReadOnly>().set_m23(value);
+        self.changed();
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m24>
@@ -233,6 +259,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m24>
     fn SetM24(&self, value: f64) {
         self.upcast::<DOMMatrixReadOnly>().set_m24(value);
+        self.changed();
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m31>
@@ -243,6 +270,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m31>
     fn SetM31(&self, value: f64) {
         self.upcast::<DOMMatrixReadOnly>().set_m31(value);
+        self.changed();
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m32>
@@ -253,6 +281,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m32>
     fn SetM32(&self, value: f64) {
         self.upcast::<DOMMatrixReadOnly>().set_m32(value);
+        self.changed();
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m33>
@@ -263,6 +292,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m33>
     fn SetM33(&self, value: f64) {
         self.upcast::<DOMMatrixReadOnly>().set_m33(value);
+        self.changed();
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m34>
@@ -273,6 +303,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m34>
     fn SetM34(&self, value: f64) {
         self.upcast::<DOMMatrixReadOnly>().set_m34(value);
+        self.changed();
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m41>
@@ -283,6 +314,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m41>
     fn SetM41(&self, value: f64) {
         self.upcast::<DOMMatrixReadOnly>().set_m41(value);
+        self.changed();
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m42>
@@ -293,6 +325,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m42>
     fn SetM42(&self, value: f64) {
         self.upcast::<DOMMatrixReadOnly>().set_m42(value);
+        self.changed();
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m43>
@@ -303,6 +336,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m43>
     fn SetM43(&self, value: f64) {
         self.upcast::<DOMMatrixReadOnly>().set_m43(value);
+        self.changed();
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m44>
@@ -313,6 +347,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-m44>
     fn SetM44(&self, value: f64) {
         self.upcast::<DOMMatrixReadOnly>().set_m44(value);
+        self.changed();
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-a>
@@ -323,6 +358,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-a>
     fn SetA(&self, value: f64) {
         self.upcast::<DOMMatrixReadOnly>().set_m11(value);
+        self.changed();
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-b>
@@ -333,6 +369,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-b>
     fn SetB(&self, value: f64) {
         self.upcast::<DOMMatrixReadOnly>().set_m12(value);
+        self.changed();
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-c>
@@ -343,6 +380,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-c>
     fn SetC(&self, value: f64) {
         self.upcast::<DOMMatrixReadOnly>().set_m21(value);
+        self.changed();
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-d>
@@ -353,6 +391,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-d>
     fn SetD(&self, value: f64) {
         self.upcast::<DOMMatrixReadOnly>().set_m22(value);
+        self.changed();
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-e>
@@ -363,6 +402,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-e>
     fn SetE(&self, value: f64) {
         self.upcast::<DOMMatrixReadOnly>().set_m41(value);
+        self.changed();
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-f>
@@ -373,6 +413,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrixreadonly-f>
     fn SetF(&self, value: f64) {
         self.upcast::<DOMMatrixReadOnly>().set_m42(value);
+        self.changed();
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrix-multiplyself>
@@ -381,7 +422,10 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
         self.upcast::<DOMMatrixReadOnly>()
             .multiply_self(other)
             // Step 4.
-            .and(Ok(DomRoot::from_ref(self)))
+            .map(|_| {
+                self.changed();
+                DomRoot::from_ref(self)
+            })
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrix-premultiplyself>
@@ -390,7 +434,10 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
         self.upcast::<DOMMatrixReadOnly>()
             .pre_multiply_self(other)
             // Step 4.
-            .and(Ok(DomRoot::from_ref(self)))
+            .map(|_| {
+                self.changed();
+                DomRoot::from_ref(self)
+            })
     }
 
     /// <https://drafts.csswg.org/geometry-1/#dom-dommatrix-translateself>
@@ -399,6 +446,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
         self.upcast::<DOMMatrixReadOnly>()
             .translate_self(tx, ty, tz);
         // Step 3.
+        self.changed();
         DomRoot::from_ref(self)
     }
 
@@ -416,6 +464,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
         self.upcast::<DOMMatrixReadOnly>()
             .scale_self(scaleX, scaleY, scaleZ, originX, originY, originZ);
         // Step 7.
+        self.changed();
         DomRoot::from_ref(self)
     }
 
@@ -431,6 +480,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
         self.upcast::<DOMMatrixReadOnly>()
             .scale_3d_self(scale, originX, originY, originZ);
         // Step 5.
+        self.changed();
         DomRoot::from_ref(self)
     }
 
@@ -440,6 +490,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
         self.upcast::<DOMMatrixReadOnly>()
             .rotate_self(rotX, rotY, rotZ);
         // Step 8.
+        self.changed();
         DomRoot::from_ref(self)
     }
 
@@ -449,6 +500,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
         self.upcast::<DOMMatrixReadOnly>()
             .rotate_from_vector_self(x, y);
         // Step 2.
+        self.changed();
         DomRoot::from_ref(self)
     }
 
@@ -458,6 +510,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
         self.upcast::<DOMMatrixReadOnly>()
             .rotate_axis_angle_self(x, y, z, angle);
         // Step 3.
+        self.changed();
         DomRoot::from_ref(self)
     }
 
@@ -466,6 +519,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
         // Step 1.
         self.upcast::<DOMMatrixReadOnly>().skew_x_self(sx);
         // Step 2.
+        self.changed();
         DomRoot::from_ref(self)
     }
 
@@ -474,6 +528,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
         // Step 1.
         self.upcast::<DOMMatrixReadOnly>().skew_y_self(sy);
         // Step 2.
+        self.changed();
         DomRoot::from_ref(self)
     }
 
@@ -482,6 +537,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
         // Steps 1-2.
         self.upcast::<DOMMatrixReadOnly>().invert_self();
         // Step 3.
+        self.changed();
         DomRoot::from_ref(self)
     }
 
@@ -497,6 +553,7 @@ impl DOMMatrixMethods<crate::DomTypeHolder> for DOMMatrix {
         self.parent.set_matrix(matrix);
 
         // 4. Return the current matrix.
+        self.changed();
         Ok(DomRoot::from_ref(self))
     }
 }

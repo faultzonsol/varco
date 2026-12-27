@@ -16,12 +16,12 @@
     readonly attribute Location location;
   readonly attribute History history;
   readonly attribute CustomElementRegistry customElements;
-  //[Replaceable] readonly attribute BarProp locationbar;
-  //[Replaceable] readonly attribute BarProp menubar;
-  //[Replaceable] readonly attribute BarProp personalbar;
-  //[Replaceable] readonly attribute BarProp scrollbars;
-  //[Replaceable] readonly attribute BarProp statusbar;
-  //[Replaceable] readonly attribute BarProp toolbar;
+  [Replaceable] readonly attribute BarProp locationbar;
+  [Replaceable] readonly attribute BarProp menubar;
+  [Replaceable] readonly attribute BarProp personalbar;
+  [Replaceable] readonly attribute BarProp scrollbars;
+  [Replaceable] readonly attribute BarProp statusbar;
+  [Replaceable] readonly attribute BarProp toolbar;
   attribute DOMString status;
   [CrossOriginCallable] undefined close();
   [CrossOriginReadable] readonly attribute boolean closed;
@@ -172,4 +172,12 @@ dictionary DeferredRequestInit : RequestInit {
 
 partial interface Window {
   [NewObject, SecureContext, Throws] FetchLaterResult fetchLater(RequestInfo input, optional DeferredRequestInit init = {});
+};
+
+// https://html.spec.whatwg.org/multipage/#external
+// https://html.spec.whatwg.org/multipage/#dom-originagentcluster
+// local patch.
+partial interface Window {
+  [Replaceable, SameObject] readonly attribute External external;
+  readonly attribute boolean originAgentCluster;
 };

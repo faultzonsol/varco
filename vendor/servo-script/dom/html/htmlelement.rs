@@ -27,6 +27,7 @@ use crate::dom::bindings::codegen::Bindings::EventHandlerBinding::{
 use crate::dom::bindings::codegen::Bindings::HTMLElementBinding::{
     HTMLElementMethods, ShowPopoverOptions,
 };
+use crate::dom::bindings::codegen::Bindings::HTMLInputElementBinding::HTMLInputElementMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLLabelElementBinding::HTMLLabelElementMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLOrSVGOrMathMLElementBinding::FocusOptions;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::Node_Binding::NodeMethods;
@@ -64,11 +65,14 @@ use crate::dom::html::form_controls::input_type::InputType;
 use crate::dom::html::htmlanchorelement::HTMLAnchorElement;
 use crate::dom::html::htmlbodyelement::HTMLBodyElement;
 use crate::dom::html::htmldetailselement::HTMLDetailsElement;
+use crate::dom::html::htmlfieldsetelement::HTMLFieldSetElement;
 use crate::dom::html::htmlformelement::{FormControl, HTMLFormElement};
 use crate::dom::html::htmlframesetelement::HTMLFrameSetElement;
 use crate::dom::html::htmlhtmlelement::HTMLHtmlElement;
 use crate::dom::html::htmlimageelement::HTMLImageElement;
 use crate::dom::html::htmllabelelement::HTMLLabelElement;
+use crate::dom::html::htmloutputelement::HTMLOutputElement;
+use crate::dom::html::htmlselectelement::HTMLSelectElement;
 use crate::dom::html::htmltextareaelement::HTMLTextAreaElement;
 use crate::dom::html::interactive::htmldialogelement::HTMLDialogElement;
 use crate::dom::html::internals::elementinternals::ElementInternals;
@@ -1186,6 +1190,117 @@ impl HTMLElementMethods<crate::DomTypeHolder> for HTMLElement {
                 CSSModificationAccess::ReadWrite,
             )
         })
+    }
+
+    // local patch, down to `inputmode`: hints for the keyboard of a
+    // phone and for a spelling checker, which are for the app to take.
+    /// <https://html.spec.whatwg.org/multipage/#dom-enterkeyhint>
+    fn EnterKeyHint(&self) -> DOMString {
+        let value = self
+            .upcast::<Element>()
+            .get_attribute_string_value(&LocalName::from("enterkeyhint"))
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let known = ["enter", "done", "go", "next", "previous", "search", "send"];
+        DOMString::from_static(known.into_iter().find(|hint| *hint == value).unwrap_or(""))
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-enterkeyhint>
+    fn SetEnterKeyHint(&self, cx: &mut JSContext, value: DOMString) {
+        self.upcast::<Element>()
+            .set_attribute_text(cx, &LocalName::from("enterkeyhint"), value);
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-spellcheck>
+    /// Nothing is checked unless the page asks for it.
+    fn Spellcheck(&self) -> bool {
+        self.upcast::<Node>()
+            .inclusive_ancestors(ShadowIncluding::Yes)
+            .filter_map(DomRoot::downcast::<Element>)
+            .find_map(|element| {
+                let value = element.get_attribute_string_value_with_namespace(
+                    &ns!(),
+                    &LocalName::from("spellcheck"),
+                )?;
+                match &*value.to_ascii_lowercase() {
+                    "" | "true" => Some(true),
+                    "false" => Some(false),
+                    _ => None,
+                }
+            })
+            .unwrap_or(false)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-spellcheck>
+    fn SetSpellcheck(&self, cx: &mut JSContext, value: bool) {
+        self.upcast::<Element>().set_attribute_text(
+            cx,
+            &LocalName::from("spellcheck"),
+            value.to_string().into(),
+        );
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-autocapitalize>
+    fn Autocapitalize(&self) -> DOMString {
+        let own = |element: &Element| {
+            let value =
+                element.get_attribute_string_value(&LocalName::from("autocapitalize"))?;
+            Some(match &*value.to_ascii_lowercase() {
+                "" => "",
+                "off" | "none" => "none",
+                "words" => "words",
+                "characters" => "characters",
+                _ => "sentences",
+            })
+        };
+        let state = own(self.upcast()).filter(|state| !state.is_empty());
+        // Those that a form gathers take after it.
+        let state = state.or_else(|| {
+            let takes = self.is::<HTMLInputElement>() ||
+                self.is::<HTMLTextAreaElement>() ||
+                self.is::<HTMLButtonElement>() ||
+                self.is::<HTMLFieldSetElement>() ||
+                self.is::<HTMLOutputElement>() ||
+                self.is::<HTMLSelectElement>();
+            let form = self.upcast::<Element>().as_maybe_form_control()?.form_owner()?;
+            takes.then(|| own(form.upcast())).flatten()
+        });
+        DOMString::from_static(state.unwrap_or(""))
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-autocapitalize>
+    fn SetAutocapitalize(&self, cx: &mut JSContext, value: DOMString) {
+        self.upcast::<Element>()
+            .set_attribute_text(cx, &LocalName::from("autocapitalize"), value);
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-autocorrect>
+    fn Autocorrect(&self) -> bool {
+        if let Some(input) = self.downcast::<HTMLInputElement>() &&
+            ["url", "email", "password"].contains(&&*input.Type().str())
+        {
+            return false;
+        }
+        let name = LocalName::from("autocorrect");
+        let off = |element: &Element| {
+            let value = element.get_attribute_string_value(&name)?;
+            Some(value.eq_ignore_ascii_case("off"))
+        };
+        let own = off(self.upcast());
+        let form = || {
+            let control = self.upcast::<Element>().as_maybe_form_control()?;
+            off(control.form_owner()?.upcast())
+        };
+        !own.or_else(form).unwrap_or(false)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-autocorrect>
+    fn SetAutocorrect(&self, cx: &mut JSContext, value: bool) {
+        self.upcast::<Element>().set_attribute_text(
+            cx,
+            &LocalName::from("autocorrect"),
+            DOMString::from_static(if value { "on" } else { "off" }),
+        );
     }
 
     // https://html.spec.whatwg.org/multipage/#attr-inputmode

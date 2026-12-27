@@ -5,6 +5,7 @@
 use std::rc::Rc;
 
 use dom_struct::dom_struct;
+use script_bindings::cell::DomRefCell;
 use html5ever::{LocalName, Prefix, local_name, ns};
 use js::context::JSContext;
 use js::rust::HandleObject;
@@ -36,11 +37,13 @@ use crate::dom::node::focus::FocusTrigger;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{Node, NodeTraits};
 use crate::dom::svg::svgcircleelement::SVGCircleElement;
+use crate::dom::svg::svgdata::{AttributeObject, svg_attributes};
 use crate::dom::svg::svgellipseelement::SVGEllipseElement;
 use crate::dom::svg::svgimageelement::SVGImageElement;
 use crate::dom::svg::svgpathelement::SVGPathElement;
 use crate::dom::svg::svgrectelement::SVGRectElement;
 use crate::dom::svg::svgsvgelement::SVGSVGElement;
+use crate::dom::svg::svgsymbolelement::SVGSymbolElement;
 use crate::dom::window::scrolling_box::{ScrollAxisState, ScrollRequirement};
 
 #[dom_struct]
@@ -48,10 +51,16 @@ pub(crate) struct SVGElement {
     element: Element,
     style_decl: MutNullableDom<CSSStyleDeclaration>,
     dataset: MutNullableDom<DOMStringMap>,
+    /// local patch: the objects of its attributes that a page has.
+    attribute_objects: DomRefCell<Vec<AttributeObject>>,
 }
 
 impl SVGElement {
-    fn new_inherited(
+    pub(crate) fn attribute_objects(&self) -> &DomRefCell<Vec<AttributeObject>> {
+        &self.attribute_objects
+    }
+
+    pub(crate) fn new_inherited(
         tag_name: LocalName,
         prefix: Option<Prefix>,
         document: &Document,
@@ -69,6 +78,7 @@ impl SVGElement {
             element: Element::new_inherited_with_state(state, tag_name, ns!(svg), prefix, document),
             style_decl: Default::default(),
             dataset: Default::default(),
+            attribute_objects: Default::default(),
         }
     }
 
@@ -159,6 +169,28 @@ impl VirtualMethods for SVGElement {
 }
 
 impl SVGElementMethods<crate::DomTypeHolder> for SVGElement {
+    // local patch: the SVG DOM, here and below.
+    svg_attributes!(
+        ClassName, SVGAnimatedString("class");
+    );
+
+    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGElement__ownerSVGElement>
+    fn GetOwnerSVGElement(&self) -> Option<DomRoot<SVGSVGElement>> {
+        self.upcast::<Node>()
+            .ancestors()
+            .take_while(|node| node.is::<SVGElement>())
+            .find_map(DomRoot::downcast::<SVGSVGElement>)
+    }
+
+    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGElement__viewportElement>
+    fn GetViewportElement(&self) -> Option<DomRoot<SVGElement>> {
+        self.upcast::<Node>()
+            .ancestors()
+            .take_while(|node| node.is::<SVGElement>())
+            .find(|node| node.is::<SVGSVGElement>() || node.is::<SVGSymbolElement>())
+            .and_then(DomRoot::downcast::<SVGElement>)
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#the-style-attribute>
     fn Style(&self, cx: &mut JSContext) -> DomRoot<CSSStyleDeclaration> {
         self.style_decl.or_init(|| {

@@ -169,6 +169,7 @@ impl Convert<peniko::Brush> for FillOrStrokeStyle {
                 gradient.stops = style.stops.convert();
                 peniko::Brush::Gradient(gradient)
             },
+            ConicGradient(style) => peniko::Brush::Gradient(conic_gradient(style)),
             Surface(surface_style) => {
                 let snapshot = &surface_style.surface_data;
                 peniko::Brush::Image(peniko::ImageBrush {
@@ -203,6 +204,21 @@ impl Convert<peniko::color::DynamicColor> for AbsoluteColor {
     fn convert(self) -> peniko::color::DynamicColor {
         peniko::color::DynamicColor::from_alpha_color(self.convert())
     }
+}
+
+/// local patch: the gradient around a point. The pixels' angles go from 0 to a whole turn, so the
+/// start is brought to the turn before, and the colors repeat turn after turn.
+pub(crate) fn conic_gradient(style: ConicGradientStyle) -> peniko::Gradient {
+    let turn = std::f64::consts::TAU;
+    let start = style.start_angle.rem_euclid(turn) - turn;
+    let mut gradient = peniko::Gradient::new_sweep(
+        kurbo::Point::new(style.x, style.y),
+        start as f32,
+        (start + turn) as f32,
+    )
+    .with_extend(peniko::Extend::Repeat);
+    gradient.stops = style.stops.convert();
+    gradient
 }
 
 impl Convert<peniko::ColorStop> for CanvasGradientStop {

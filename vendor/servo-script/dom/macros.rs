@@ -14,6 +14,57 @@ macro_rules! make_getter(
     );
 );
 
+/// local patch: attributes that an interface only passes on, each
+/// as `kind getter setter "name";`.
+macro_rules! reflect_attributes(
+    ($($kind:ident $getter:ident $setter:ident $name:literal;)+) => {$(
+        reflect_attributes!(@$kind $getter $setter $name);
+    )+};
+    (@String $getter:ident $setter:ident $name:literal) => {
+        reflect_attributes!(@read $getter $name, DOMString, |element, name| {
+            element.get_string_attribute(name)
+        });
+        reflect_attributes!(@write $setter $name, DOMString, |value| value);
+    };
+    (@Usv $getter:ident $setter:ident $name:literal) => {
+        reflect_attributes!(@read $getter $name, USVString, |element, name| {
+            USVString(element.get_string_attribute(name).into())
+        });
+        reflect_attributes!(@write $setter $name, USVString, |value| value.0.into());
+    };
+    (@Url $getter:ident $setter:ident $name:literal) => {
+        reflect_attributes!(@read $getter $name, USVString, |element, name| {
+            element.get_url_attribute(name)
+        });
+        reflect_attributes!(@write $setter $name, USVString, |value| value.0.into());
+    };
+    (@Bool $getter:ident $setter:ident $name:literal) => {
+        reflect_attributes!(@read $getter $name, bool, |element, name| {
+            element.has_attribute(name)
+        });
+        fn $setter(&self, cx: &mut js::context::JSContext, value: bool) {
+            use $crate::dom::bindings::inheritance::Castable as _;
+            self.upcast::<$crate::dom::element::Element>()
+                .set_bool_attribute(cx, &html5ever::LocalName::from($name), value);
+        }
+    };
+    (@read $getter:ident $name:literal, $type:ty, |$element:ident, $local:ident| $read:expr) => {
+        fn $getter(&self) -> $type {
+            use $crate::dom::bindings::inheritance::Castable as _;
+            let $element = self.upcast::<$crate::dom::element::Element>();
+            let $local = &html5ever::LocalName::from($name);
+            $read
+        }
+    };
+    (@write $setter:ident $name:literal, $type:ty, |$value:ident| $text:expr) => {
+        fn $setter(&self, cx: &mut js::context::JSContext, $value: $type) {
+            use $crate::dom::bindings::inheritance::Castable as _;
+            self.upcast::<$crate::dom::element::Element>()
+                .set_attribute_text(cx, &html5ever::LocalName::from($name), $text);
+        }
+    };
+);
+
 #[macro_export]
 macro_rules! make_bool_getter(
     ( $attr:ident, $htmlname:tt ) => (
@@ -662,6 +713,8 @@ macro_rules! global_event_handlers(
         event_handler!(pause, GetOnpause, SetOnpause);
         event_handler!(play, GetOnplay, SetOnplay);
         event_handler!(playing, GetOnplaying, SetOnplaying);
+        event_handler!(gotpointercapture, GetOngotpointercapture, SetOngotpointercapture);
+        event_handler!(lostpointercapture, GetOnlostpointercapture, SetOnlostpointercapture);
         event_handler!(pointercancel, GetOnpointercancel, SetOnpointercancel);
         event_handler!(pointerdown, GetOnpointerdown, SetOnpointerdown);
         event_handler!(pointerenter, GetOnpointerenter, SetOnpointerenter);

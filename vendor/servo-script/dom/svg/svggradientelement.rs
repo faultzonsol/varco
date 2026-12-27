@@ -6,9 +6,11 @@ use dom_struct::dom_struct;
 use html5ever::{LocalName, Prefix};
 use stylo_dom::ElementState;
 
+use crate::dom::bindings::codegen::Bindings::SVGGradientElementBinding::SVGGradientElementMethods;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::document::Document;
 use crate::dom::node::virtualmethods::VirtualMethods;
+use crate::dom::svg::svgdata::{self, svg_attributes};
 use crate::dom::svg::svgelement::SVGElement;
 
 #[dom_struct]
@@ -40,6 +42,16 @@ impl SVGGradientElement {
             svgelement: SVGElement::new_inherited_with_state(state, tag_name, prefix, document),
         }
     }
+}
+
+// local patch: the SVG DOM.
+impl SVGGradientElementMethods<crate::DomTypeHolder> for SVGGradientElement {
+    svg_attributes!(
+        GradientUnits, SVGAnimatedEnumeration("gradientUnits", svgdata::UNITS, 2);
+        GradientTransform, SVGAnimatedTransformList("gradientTransform");
+        SpreadMethod, SVGAnimatedEnumeration("spreadMethod", svgdata::SPREAD, 1);
+        Href, SVGAnimatedString("href");
+    );
 }
 
 impl VirtualMethods for SVGGradientElement {

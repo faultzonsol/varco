@@ -16,6 +16,7 @@ use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::root::{DomRoot, MutNullableDom};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::document::Document;
+use crate::dom::domtokenlist::DOMTokenList;
 use crate::dom::element::attributes::storage::AttrRef;
 use crate::dom::element::{AttributeMutation, Element};
 use crate::dom::html::htmlelement::HTMLElement;
@@ -33,6 +34,8 @@ pub(crate) struct HTMLOutputElement {
     labels_node_list: MutNullableDom<NodeList>,
     default_value_override: DomRefCell<Option<TracedDOMString>>,
     validity_state: MutNullableDom<ValidityState>,
+    /// local patch.
+    html_for: MutNullableDom<DOMTokenList>,
 }
 
 impl HTMLOutputElement {
@@ -47,6 +50,7 @@ impl HTMLOutputElement {
             labels_node_list: Default::default(),
             default_value_override: DomRefCell::new(None),
             validity_state: Default::default(),
+            html_for: Default::default(),
         }
     }
 
@@ -74,6 +78,12 @@ impl HTMLOutputElement {
 }
 
 impl HTMLOutputElementMethods<crate::DomTypeHolder> for HTMLOutputElement {
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-output-htmlfor>
+    fn HtmlFor(&self, cx: &mut JSContext) -> DomRoot<DOMTokenList> {
+        self.html_for
+            .or_init(|| DOMTokenList::new(cx, self.upcast(), &local_name!("for"), None))
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#dom-fae-form>
     fn GetForm(&self) -> Option<DomRoot<HTMLFormElement>> {
         self.form_owner()

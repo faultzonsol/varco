@@ -143,7 +143,7 @@ What each one changes:
 
 ## servo-canvas 0.9.0
 
-- servo-canvas and servo-canvas-traits 0.9.0 that draw the text of a canvas at its weight, when its font is a variable one, and shadows, without which what had one was not drawn at all (canvas_data.rs, vello_cpu_backend.rs, canvas.rs). Whether a point is on a path's line (servo-canvas-traits, canvas.rs).
+- servo-canvas and servo-canvas-traits 0.9.0 that draw the text of a canvas at its weight, when its font is a variable one, and shadows, without which what had one was not drawn at all (canvas_data.rs, vello_cpu_backend.rs, canvas.rs). Whether a point is on a path's line (servo-canvas-traits, canvas.rs). Gradients around a point (peniko_conversions.rs).
 
 ## servo-canvas-traits 0.9.0
 
@@ -176,7 +176,7 @@ What each one changes:
 - Element.checkVisibility() (dom/element/element.rs): without it the menus and search boxes of some sites never closed.
 - A reload keeps the Referer the page was opened with, as the HTML standard has it (dom/window/location.rs); upstream sent the page's own address.
 - MediaSource, SourceBuffer and SourceBufferList (dom/media/), which the players of most video sites need: URL.createObjectURL() and srcObject take one, and the element's ready state follows what is buffered (dom/html/embedded_content/htmlmediaelement.rs). Its `waiting` event, which upstream sent only to an element in error. A video's new picture is painted without laying out the page again.
-- An inline SVG's copy has what it refers to elsewhere in the page or in another file (dom/svg/external.rs), its gradients', clips' and symbols' CSS, and is drawn in the frame that asked for it (dom/window/window.rs).
+- An inline SVG's copy has what it refers to elsewhere in the page or in another file (dom/svg/external_documents.rs), its gradients', clips' and symbols' CSS, and is drawn in the frame that asked for it (dom/window/window.rs).
 - The text of an SVG finds its characters in every file of its font, not only in the first (event_loop/svg_font.rs).
 - An SVG image is drawn on a canvas (htmlimageelement.rs).
 - A canvas says its font with the weight, 500 too, and a text of more pieces keeps its end when it has a shadow (dom/canvas/2d/canvas_state.rs).
@@ -227,6 +227,12 @@ What each one changes:
 - A frame just added has its size (dom/window/window.rs); a sound parameter's defaultValue (dom/audio/audioparam.rs); the length of an SVG shape and the rotation of its letters (dom/svg/); Server-Timing, the cache, what blocks drawing and the paint times in the timeline (dom/performance/).
 - IndexedDB's indexes answer, and a cursor on one follows its keys (dom/indexeddb/).
 - A SharedWorker ends when the last page that has it goes away, and private pages have their own (dom/workers/sharedworker.rs).
+- The SVG DOM (dom/svg/svgdata.rs, svgelements.rs): lengths, angles, numbers, transforms and their lists, `className.baseVal`, `href.baseVal`, `viewBox.baseVal`, and an interface for each element that is drawn, with the filters'. Every value reads and writes its attribute; nothing is animated by SMIL, so `animVal` is `baseVal`.
+- What HTML reflects and Servo did not: the older attributes of tables, lists, images, frames and links; `decoding`, `loading`, `fetchPriority`, `x` and `y` of an image; `enterKeyHint`, `spellcheck`, `autocapitalize` and `autocorrect`; `link.sizes`, `output.htmlFor`, `document.linkColor` (dom/html/, `reflect_attributes!` in dom/macros.rs).
+- `scheduler.postTask()` and `scheduler.yield()`, with TaskController and TaskSignal (dom/scheduler/).
+- Going back in a page's own history takes it where it was scrolled to, and `history.scrollRestoration` says if it should (dom/window/history.rs).
+- `locationbar` and the other bars, `external`, `originAgentCluster`; the ARIA attributes of ElementInternals; `PopStateEvent.hasUAVisualTransition`; `PermissionStatus.name`; `WebSocket.extensions`; `CSSImportRule.href`.
+- `createConicGradient()`, `letterSpacing`, `wordSpacing`, `fontKerning`, `fontStretch`, `textRendering` and `isContextLost()` of a canvas (dom/canvas/2d/).
 
 ## servo-script-bindings 0.9.0
 
@@ -242,6 +248,7 @@ What each one changes:
 - PerformanceResourceTiming's responseStatus and contentType.
 - PerformanceEventTiming, EventCounts, isPointInStroke, BiquadFilterNode's getFrequencyResponse, and Screen as an EventTarget with onchange.
 - LockManager and Lock.
+- The interfaces of the SVG DOM, Scheduler, TaskController, TaskSignal, TaskPriorityChangeEvent, BarProp and External.
 - PerformanceServerTiming, the rest of PerformanceResourceTiming and PerformanceEventTiming, getTotalLength, getPointAtLength and getRotationOfChar; toJSON() without what a preference hides (codegen.py).
 - IDBIndex's get, getKey, getAll, getAllKeys and count, and what IDBRequest.source is.
 - The media backend can ask whose page a player is for (automation.rs), so that a tab can be muted.

@@ -27,6 +27,7 @@ use crate::dom::links::htmlhyperlinkelementutils::{HyperlinkElement, HyperlinkEl
 use crate::dom::links::relations::LinkRelations;
 use crate::dom::node::Node;
 use crate::dom::node::virtualmethods::VirtualMethods;
+use crate::dom::svg::svgdata::svg_attributes;
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
 
 #[dom_struct]
@@ -70,6 +71,33 @@ impl SVGAElement {
 }
 
 impl SVGAElementMethods<crate::DomTypeHolder> for SVGAElement {
+    // local patch: the SVG DOM, here and below.
+    svg_attributes!(
+        Target, SVGAnimatedString("target");
+        Href, SVGAnimatedString("href");
+    );
+
+    // https://svgwg.org/svg2-draft/linking.html#__svg__SVGAElement__download
+    make_getter!(Download, "download");
+
+    // https://svgwg.org/svg2-draft/linking.html#__svg__SVGAElement__download
+    make_setter!(SetDownload, "download");
+
+    /// <https://svgwg.org/svg2-draft/linking.html#__svg__SVGAElement__ping>
+    fn Ping(&self) -> USVString {
+        USVString(
+            self.upcast::<Element>()
+                .get_string_attribute(&local_name!("ping"))
+                .into(),
+        )
+    }
+
+    /// <https://svgwg.org/svg2-draft/linking.html#__svg__SVGAElement__ping>
+    fn SetPing(&self, cx: &mut JSContext, value: USVString) {
+        self.upcast::<Element>()
+            .set_attribute(cx, &local_name!("ping"), value.0.into());
+    }
+
     // https://svgwg.org/svg2-draft/linking.html#__svg__SVGAElement__rel
     make_getter!(Rel, "rel");
 
@@ -106,14 +134,6 @@ impl SVGAElementMethods<crate::DomTypeHolder> for SVGAElement {
 
     // https://svgwg.org/svg2-draft/linking.html#__svg__SVGAElement__type
     make_setter!(SetType, "type");
-
-    /// <https://html.spec.whatwg.org/multipage/#dom-hyperlink-href>
-    fn Href(&self, no_gc: &NoGC) -> USVString {
-        self.get_href(no_gc)
-    }
-
-    // https://html.spec.whatwg.org/multipage/#dom-hyperlink-href
-    make_url_setter!(SetHref, "href");
 
     /// <https://html.spec.whatwg.org/multipage/#dom-hyperlink-origin>
     fn Origin(&self, no_gc: &NoGC) -> USVString {

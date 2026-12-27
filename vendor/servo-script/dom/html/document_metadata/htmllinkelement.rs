@@ -76,6 +76,8 @@ pub(crate) struct HTMLLinkElement {
     htmlelement: HTMLElement,
     /// The relations as specified by the "rel" attribute
     rel_list: MutNullableDom<DOMTokenList>,
+    /// local patch.
+    sizes: MutNullableDom<DOMTokenList>,
 
     /// The link relations as they are used in practice.
     ///
@@ -124,6 +126,7 @@ impl HTMLLinkElement {
         HTMLLinkElement {
             htmlelement: HTMLElement::new_inherited(local_name, prefix, document),
             rel_list: Default::default(),
+            sizes: Default::default(),
             relations: Cell::new(LinkRelations::empty()),
             parser_inserted: Cell::new(creator.is_parser_created()),
             stylesheet: DomRefCell::new(None),
@@ -1164,6 +1167,12 @@ impl HTMLLinkElementMethods<crate::DomTypeHolder> for HTMLLinkElement {
 
     // https://html.spec.whatwg.org/multipage/#dom-link-disabled
     make_bool_setter!(SetDisabled, "disabled");
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-link-sizes>
+    fn Sizes(&self, cx: &mut js::context::JSContext) -> DomRoot<DOMTokenList> {
+        self.sizes
+            .or_init(|| DOMTokenList::new(cx, self.upcast(), &local_name!("sizes"), None))
+    }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-link-rellist>
     fn RelList(&self, cx: &mut js::context::JSContext) -> DomRoot<DOMTokenList> {

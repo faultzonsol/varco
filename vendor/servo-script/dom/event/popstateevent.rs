@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::cell::Cell;
+
 use dom_struct::dom_struct;
 use js::context::JSContext;
 use js::jsapi::Heap;
@@ -28,6 +30,9 @@ pub(crate) struct PopStateEvent {
     event: Event,
     #[ignore_malloc_size_of = "Defined in rust-mozjs"]
     state: Heap<JSVal>,
+    /// local patch: whether the browser showed the change itself,
+    /// which this one never does.
+    has_ua_visual_transition: Cell<bool>,
 }
 
 impl PopStateEvent {
@@ -35,6 +40,7 @@ impl PopStateEvent {
         PopStateEvent {
             event: Event::new_inherited(),
             state: Heap::default(),
+            has_ua_visual_transition: Default::default(),
         }
     }
 
@@ -84,7 +90,7 @@ impl PopStateEventMethods<crate::DomTypeHolder> for PopStateEvent {
         type_: DOMString,
         init: &PopStateEventInit,
     ) -> Fallible<DomRoot<PopStateEvent>> {
-        Ok(PopStateEvent::new(
+        let event = PopStateEvent::new(
             cx,
             window,
             proto,
@@ -92,7 +98,14 @@ impl PopStateEventMethods<crate::DomTypeHolder> for PopStateEvent {
             init.parent.bubbles,
             init.parent.cancelable,
             init.state.as_handle_value(),
-        ))
+        );
+        event.has_ua_visual_transition.set(init.hasUAVisualTransition);
+        Ok(event)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-popstateevent-hasuavisualtransition>
+    fn HasUAVisualTransition(&self) -> bool {
+        self.has_ua_visual_transition.get()
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-popstateevent-state>

@@ -11,9 +11,9 @@ use servo_canvas_traits::canvas::CanvasCommand;
 
 use crate::canvas_context::{CanvasContext, HTMLCanvasElementOrOffscreenCanvas};
 use crate::dom::bindings::codegen::Bindings::CanvasRenderingContext2DBinding::{
-    CanvasDirection, CanvasFillRule, CanvasImageSource, CanvasLineCap, CanvasLineJoin,
+    CanvasDirection, CanvasFillRule, CanvasFontKerning, CanvasFontStretch, CanvasImageSource, CanvasLineCap, CanvasLineJoin,
     CanvasRenderingContext2DMethods, CanvasRenderingContext2DSettings, CanvasTextAlign,
-    CanvasTextBaseline,
+    CanvasTextBaseline, CanvasTextRendering,
 };
 use crate::dom::bindings::codegen::Bindings::DOMMatrixBinding::DOMMatrix2DInit;
 use crate::dom::bindings::codegen::Bindings::OffscreenCanvasRenderingContext2DBinding::OffscreenCanvasRenderingContext2DMethods;
@@ -228,6 +228,17 @@ impl OffscreenCanvasRenderingContext2DMethods<crate::DomTypeHolder>
     ) -> Fallible<DomRoot<CanvasGradient>> {
         self.context
             .CreateRadialGradient(cx, x0, y0, r0, x1, y1, r1)
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-createconicgradient>
+    fn CreateConicGradient(
+        &self,
+        cx: &mut JSContext,
+        start_angle: Finite<f64>,
+        x: Finite<f64>,
+        y: Finite<f64>,
+    ) -> DomRoot<CanvasGradient> {
+        self.context.CreateConicGradient(cx, start_angle, x, y)
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-createpattern>
@@ -474,6 +485,56 @@ impl OffscreenCanvasRenderingContext2DMethods<crate::DomTypeHolder>
         )
     }
 
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-letterspacing>
+    fn LetterSpacing(&self) -> DOMString {
+        self.context.LetterSpacing()
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-letterspacing>
+    fn SetLetterSpacing(&self, value: DOMString) {
+        self.context.SetLetterSpacing(value)
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-wordspacing>
+    fn WordSpacing(&self) -> DOMString {
+        self.context.WordSpacing()
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-wordspacing>
+    fn SetWordSpacing(&self, value: DOMString) {
+        self.context.SetWordSpacing(value)
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-fontkerning>
+    fn FontKerning(&self) -> CanvasFontKerning {
+        self.context.FontKerning()
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-fontkerning>
+    fn SetFontKerning(&self, value: CanvasFontKerning) {
+        self.context.SetFontKerning(value)
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-fontstretch>
+    fn FontStretch(&self) -> CanvasFontStretch {
+        self.context.FontStretch()
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-fontstretch>
+    fn SetFontStretch(&self, value: CanvasFontStretch) {
+        self.context.SetFontStretch(value)
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-textrendering>
+    fn TextRendering(&self) -> CanvasTextRendering {
+        self.context.TextRendering()
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-textrendering>
+    fn SetTextRendering(&self, value: CanvasTextRendering) {
+        self.context.SetTextRendering(value)
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-drawimage>
     fn DrawImage(&self, image: CanvasImageSource, dx: f64, dy: f64) -> ErrorResult {
         self.context.DrawImage(image, dx, dy)
@@ -561,6 +622,12 @@ impl OffscreenCanvasRenderingContext2DMethods<crate::DomTypeHolder>
     /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-ispointinstroke>
     fn IsPointInStroke_(&self, path: &Path2D, x: f64, y: f64) -> bool {
         self.context.IsPointInStroke_(path, x, y)
+    }
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-context-2d-iscontextlost>
+    /// The pixels live in the browser's memory, and are never taken away.
+    fn IsContextLost(&self) -> bool {
+        self.context.IsContextLost()
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-scale>

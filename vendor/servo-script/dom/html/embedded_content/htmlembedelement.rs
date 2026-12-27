@@ -12,7 +12,7 @@ use style::attr::{AttrValue, LengthOrPercentageOrAuto};
 use crate::dom::Element;
 use crate::dom::bindings::codegen::Bindings::HTMLEmbedElementBinding::HTMLEmbedElementMethods;
 use crate::dom::bindings::root::{DomRoot, LayoutDom};
-use crate::dom::bindings::str::DOMString;
+use crate::dom::bindings::str::{DOMString, USVString};
 use crate::dom::document::Document;
 use crate::dom::element::attributes::storage::AttrRef;
 use crate::dom::html::htmlelement::HTMLElement;
@@ -55,6 +55,14 @@ impl HTMLEmbedElement {
 }
 
 impl HTMLEmbedElementMethods<crate::DomTypeHolder> for HTMLEmbedElement {
+    // local patch.
+    reflect_attributes!(
+        Url Src SetSrc "src";
+        String Type SetType "type";
+        String Align SetAlign "align";
+        String Name SetName "name";
+    );
+
     // <https://html.spec.whatwg.org/multipage/#dom-embed-width>
     make_getter!(Width, "width");
     // <https://html.spec.whatwg.org/multipage/#dom-embed-width>

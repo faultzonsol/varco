@@ -9,14 +9,18 @@ use html5ever::{LocalName, Prefix, local_name, ns};
 use js::rust::HandleObject;
 use style::attr::AttrValue;
 
+use crate::dom::bindings::codegen::Bindings::SVGImageElementBinding::SVGImageElementMethods;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::DOMString;
 use crate::dom::document::Document;
-use crate::dom::element::AttributeMutation;
+use crate::dom::element::{
+    AttributeMutation, Element, reflect_cross_origin_attribute, set_cross_origin_attribute,
+};
 use crate::dom::element::attributes::storage::AttrRef;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{Node, NodeTraits};
+use crate::dom::svg::svgdata::svg_attributes;
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
 
 /// <https://svgwg.org/svg2-draft/embedded.html#Placement>
@@ -62,6 +66,28 @@ impl SVGImageElement {
             .task_manager()
             .dom_manipulation_task_source()
             .queue_simple_event(self.upcast(), atom!("error"));
+    }
+}
+
+// local patch: the SVG DOM.
+impl SVGImageElementMethods<crate::DomTypeHolder> for SVGImageElement {
+    svg_attributes!(
+        X, SVGAnimatedLength("x", "0");
+        Y, SVGAnimatedLength("y", "0");
+        Width, SVGAnimatedLength("width", "0");
+        Height, SVGAnimatedLength("height", "0");
+        PreserveAspectRatio, SVGAnimatedPreserveAspectRatio("preserveAspectRatio");
+        Href, SVGAnimatedString("href");
+    );
+
+    /// <https://svgwg.org/svg2-draft/embedded.html#__svg__SVGImageElement__crossOrigin>
+    fn GetCrossOrigin(&self) -> Option<DOMString> {
+        reflect_cross_origin_attribute(self.upcast::<Element>())
+    }
+
+    /// <https://svgwg.org/svg2-draft/embedded.html#__svg__SVGImageElement__crossOrigin>
+    fn SetCrossOrigin(&self, cx: &mut js::context::JSContext, value: Option<DOMString>) {
+        set_cross_origin_attribute(cx, self.upcast::<Element>(), value);
     }
 }
 

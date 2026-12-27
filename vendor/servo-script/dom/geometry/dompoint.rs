@@ -7,6 +7,7 @@ use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
 use rustc_hash::FxHashMap;
 use script_bindings::reflector::reflect_dom_object_with_proto;
+use script_bindings::script_runtime::temp_cx;
 use script_bindings::serializable::Serializable;
 use script_bindings::structuredclone::StructuredData;
 use servo_base::id::{DomPointId, DomPointIndex};
@@ -15,20 +16,52 @@ use servo_constellation_traits::DomPoint;
 use crate::dom::bindings::codegen::Bindings::DOMPointBinding::{DOMPointInit, DOMPointMethods};
 use crate::dom::bindings::codegen::Bindings::DOMPointReadOnlyBinding::DOMPointReadOnlyMethods;
 use crate::dom::bindings::error::Fallible;
-use crate::dom::bindings::root::DomRoot;
+use crate::dom::bindings::root::{DomRoot, MutNullableDom};
 use crate::dom::dompointreadonly::{DOMPointReadOnly, DOMPointWriteMethods};
 use crate::dom::globalscope::GlobalScope;
+use crate::dom::svg::svgdata::{PointValue, SVGPointList};
 
 // http://dev.w3.org/csswg/geometry/Overview.html#dompoint
 #[dom_struct]
 pub(crate) struct DOMPoint {
     point: DOMPointReadOnly,
+    /// local patch: the `points` of an SVG shape that it is one of.
+    list: MutNullableDom<SVGPointList>,
 }
 
 impl DOMPoint {
     fn new_inherited(x: f64, y: f64, z: f64, w: f64) -> DOMPoint {
         DOMPoint {
             point: DOMPointReadOnly::new_inherited(x, y, z, w),
+            list: Default::default(),
+        }
+    }
+
+    /// local patch, with the three below: a point of an SVG shape reads and
+    /// writes the attribute it comes from.
+    pub(crate) fn list(&self) -> &MutNullableDom<SVGPointList> {
+        &self.list
+    }
+
+    pub(crate) fn own(&self) -> PointValue {
+        PointValue { x: self.point.X(), y: self.point.Y() }
+    }
+
+    pub(crate) fn set_own(&self, value: PointValue) {
+        self.point.SetX(value.x);
+        self.point.SetY(value.y);
+    }
+
+    fn read(&self) {
+        if let Some(list) = self.list.get() {
+            list.sync();
+        }
+    }
+
+    #[expect(unsafe_code)]
+    fn write(&self) {
+        if let Some(list) = self.list.get() {
+            list.write(&mut unsafe { temp_cx() });
         }
     }
 
@@ -90,22 +123,28 @@ impl DOMPointMethods<crate::DomTypeHolder> for DOMPoint {
 
     /// <https://dev.w3.org/csswg/geometry/Overview.html#dom-dompointreadonly-x>
     fn X(&self) -> f64 {
+        self.read();
         self.point.X()
     }
 
     /// <https://dev.w3.org/csswg/geometry/Overview.html#dom-dompointreadonly-x>
     fn SetX(&self, value: f64) {
+        self.read();
         self.point.SetX(value);
+        self.write();
     }
 
     /// <https://dev.w3.org/csswg/geometry/Overview.html#dom-dompointreadonly-y>
     fn Y(&self) -> f64 {
+        self.read();
         self.point.Y()
     }
 
     /// <https://dev.w3.org/csswg/geometry/Overview.html#dom-dompointreadonly-y>
     fn SetY(&self, value: f64) {
+        self.read();
         self.point.SetY(value);
+        self.write();
     }
 
     /// <https://dev.w3.org/csswg/geometry/Overview.html#dom-dompointreadonly-z>

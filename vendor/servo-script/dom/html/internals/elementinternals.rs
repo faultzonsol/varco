@@ -2,7 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 use dom_struct::dom_struct;
 use html5ever::local_name;
@@ -82,6 +83,25 @@ pub(crate) struct ElementInternals {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-elementinternals-states>
     states: MutNullableDom<CustomStateSet>,
+
+    /// local patch: <https://html.spec.whatwg.org/multipage/#native-accessibility-semantics-map>
+    aria: RefCell<HashMap<&'static str, String>>,
+}
+
+/// The attributes of `ARIAMixin`, kept in the element's internals.
+macro_rules! aria_attributes {
+    ($($getter:ident $setter:ident $name:literal;)+) => {$(
+        fn $getter(&self) -> Option<DOMString> {
+            self.aria.borrow().get($name).map(|value| value.as_str().into())
+        }
+
+        fn $setter(&self, _cx: &mut JSContext, value: Option<DOMString>) {
+            match value {
+                Some(value) => self.aria.borrow_mut().insert($name, value.into()),
+                None => self.aria.borrow_mut().remove($name),
+            };
+        }
+    )+};
 }
 
 impl ElementInternals {
@@ -99,6 +119,7 @@ impl ElementInternals {
             form_owner: MutNullableDom::new(None),
             labels_node_list: MutNullableDom::new(None),
             states: MutNullableDom::new(None),
+            aria: Default::default(),
         }
     }
 
@@ -212,6 +233,54 @@ impl ElementInternals {
 }
 
 impl ElementInternalsMethods<crate::DomTypeHolder> for ElementInternals {
+    // <https://w3c.github.io/aria/#ARIAMixin>
+    aria_attributes!(
+        GetRole SetRole "role";
+        GetAriaAtomic SetAriaAtomic "ariaAtomic";
+        GetAriaAutoComplete SetAriaAutoComplete "ariaAutoComplete";
+        GetAriaBrailleLabel SetAriaBrailleLabel "ariaBrailleLabel";
+        GetAriaBrailleRoleDescription SetAriaBrailleRoleDescription "ariaBrailleRoleDescription";
+        GetAriaBusy SetAriaBusy "ariaBusy";
+        GetAriaChecked SetAriaChecked "ariaChecked";
+        GetAriaColCount SetAriaColCount "ariaColCount";
+        GetAriaColIndex SetAriaColIndex "ariaColIndex";
+        GetAriaColIndexText SetAriaColIndexText "ariaColIndexText";
+        GetAriaColSpan SetAriaColSpan "ariaColSpan";
+        GetAriaCurrent SetAriaCurrent "ariaCurrent";
+        GetAriaDescription SetAriaDescription "ariaDescription";
+        GetAriaDisabled SetAriaDisabled "ariaDisabled";
+        GetAriaExpanded SetAriaExpanded "ariaExpanded";
+        GetAriaHasPopup SetAriaHasPopup "ariaHasPopup";
+        GetAriaHidden SetAriaHidden "ariaHidden";
+        GetAriaInvalid SetAriaInvalid "ariaInvalid";
+        GetAriaKeyShortcuts SetAriaKeyShortcuts "ariaKeyShortcuts";
+        GetAriaLabel SetAriaLabel "ariaLabel";
+        GetAriaLevel SetAriaLevel "ariaLevel";
+        GetAriaLive SetAriaLive "ariaLive";
+        GetAriaModal SetAriaModal "ariaModal";
+        GetAriaMultiLine SetAriaMultiLine "ariaMultiLine";
+        GetAriaMultiSelectable SetAriaMultiSelectable "ariaMultiSelectable";
+        GetAriaOrientation SetAriaOrientation "ariaOrientation";
+        GetAriaPlaceholder SetAriaPlaceholder "ariaPlaceholder";
+        GetAriaPosInSet SetAriaPosInSet "ariaPosInSet";
+        GetAriaPressed SetAriaPressed "ariaPressed";
+        GetAriaReadOnly SetAriaReadOnly "ariaReadOnly";
+        GetAriaRelevant SetAriaRelevant "ariaRelevant";
+        GetAriaRequired SetAriaRequired "ariaRequired";
+        GetAriaRoleDescription SetAriaRoleDescription "ariaRoleDescription";
+        GetAriaRowCount SetAriaRowCount "ariaRowCount";
+        GetAriaRowIndex SetAriaRowIndex "ariaRowIndex";
+        GetAriaRowIndexText SetAriaRowIndexText "ariaRowIndexText";
+        GetAriaRowSpan SetAriaRowSpan "ariaRowSpan";
+        GetAriaSelected SetAriaSelected "ariaSelected";
+        GetAriaSetSize SetAriaSetSize "ariaSetSize";
+        GetAriaSort SetAriaSort "ariaSort";
+        GetAriaValueMax SetAriaValueMax "ariaValueMax";
+        GetAriaValueMin SetAriaValueMin "ariaValueMin";
+        GetAriaValueNow SetAriaValueNow "ariaValueNow";
+        GetAriaValueText SetAriaValueText "ariaValueText";
+    );
+
     /// <https://html.spec.whatwg.org/multipage/#dom-elementinternals-shadowroot>
     fn GetShadowRoot(&self) -> Option<DomRoot<ShadowRoot>> {
         // Step 1. Let target be this's target element.

@@ -8,11 +8,13 @@ use dom_struct::dom_struct;
 use html5ever::{LocalName, Prefix};
 use js::rust::HandleObject;
 
+use crate::dom::bindings::codegen::Bindings::SVGRadialGradientElementBinding::SVGRadialGradientElementMethods;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::document::Document;
 use crate::dom::node::Node;
 use crate::dom::node::virtualmethods::VirtualMethods;
+use crate::dom::svg::svgdata::svg_attributes;
 use crate::dom::svg::svggradientelement::SVGGradientElement;
 
 #[dom_struct]
@@ -47,6 +49,18 @@ impl SVGRadialGradientElement {
             proto,
         )
     }
+}
+
+// local patch: the SVG DOM.
+impl SVGRadialGradientElementMethods<crate::DomTypeHolder> for SVGRadialGradientElement {
+    svg_attributes!(
+        Cx, SVGAnimatedLength("cx", "50%");
+        Cy, SVGAnimatedLength("cy", "50%");
+        R, SVGAnimatedLength("r", "50%");
+        Fx, SVGAnimatedLength("fx", "50%");
+        Fy, SVGAnimatedLength("fy", "50%");
+        Fr, SVGAnimatedLength("fr", "0%");
+    );
 }
 
 impl VirtualMethods for SVGRadialGradientElement {

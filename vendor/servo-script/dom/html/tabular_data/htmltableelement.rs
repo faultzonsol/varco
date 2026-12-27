@@ -193,6 +193,14 @@ impl HTMLTableElement {
 }
 
 impl HTMLTableElementMethods<crate::DomTypeHolder> for HTMLTableElement {
+    // local patch.
+    reflect_attributes!(
+        String Border SetBorder "border";
+        String Frame SetFrame "frame";
+        String Rules SetRules "rules";
+        String Summary SetSummary "summary";
+    );
+
     /// <https://html.spec.whatwg.org/multipage/#dom-table-rows>
     fn Rows(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
         let filter = self.get_rows();

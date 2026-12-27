@@ -64,6 +64,14 @@ impl HTMLTableSectionElement {
 }
 
 impl HTMLTableSectionElementMethods<crate::DomTypeHolder> for HTMLTableSectionElement {
+    // local patch.
+    reflect_attributes!(
+        String Align SetAlign "align";
+        String Ch SetCh "char";
+        String ChOff SetChOff "charoff";
+        String VAlign SetVAlign "valign";
+    );
+
     /// <https://html.spec.whatwg.org/multipage/#dom-tbody-rows>
     fn Rows(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
         HTMLCollection::new_with_filter_fn(

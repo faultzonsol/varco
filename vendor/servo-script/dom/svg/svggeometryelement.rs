@@ -5,12 +5,14 @@
 use dom_struct::dom_struct;
 use html5ever::{LocalName, Prefix, local_name, ns};
 use js::context::JSContext;
-use kurbo::{ParamCurve, ParamCurveArclen, PathSeg, Point};
+use kurbo::{BezPath, ParamCurve, ParamCurveArclen, PathSeg, Point, Shape};
 use resvg::usvg;
 use resvg::usvg::tiny_skia_path::PathSegment;
 use script_bindings::num::Finite;
+use style::properties::{LonghandId, PropertyDeclarationId};
 use stylo_dom::ElementState;
 
+use crate::dom::bindings::codegen::Bindings::DOMPointBinding::DOMPointInit;
 use crate::dom::bindings::codegen::Bindings::SVGGeometryElementBinding::SVGGeometryElementMethods;
 use crate::dom::bindings::error::{Error, Fallible};
 use crate::dom::bindings::inheritance::Castable;
@@ -20,6 +22,8 @@ use crate::dom::element::Element;
 use crate::dom::geometry::dompoint::DOMPoint;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{Node, NodeTraits};
+use crate::dom::svg::svgdata::{computed_length, svg_attributes};
+use crate::dom::svg::svgelement::SVGElement;
 use crate::dom::svg::svgsvgelement::SVGSVGElement;
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
 
@@ -71,6 +75,13 @@ fn first_path(group: &usvg::Group) -> Option<&usvg::Path> {
 /// local patch: the outline of this element as usvg makes it of its attributes alone,
 /// so an element that is not drawn has one too.
 impl SVGGeometryElement {
+    /// A property of its style, as text.
+    fn property(&self, cx: &mut JSContext, property: LonghandId) -> String {
+        self.upcast::<Element>().style(cx).map_or(String::new(), |style| {
+            style.computed_value_to_string(PropertyDeclarationId::Longhand(property))
+        })
+    }
+
     /// The lines and curves of its equivalent path, and where the path begins.
     fn outline(&self) -> Option<(Point, Vec<PathSeg>)> {
         let attributes = |element: &Element, names: &[&str]| {
@@ -139,6 +150,75 @@ impl SVGGeometryElement {
 }
 
 impl SVGGeometryElementMethods<crate::DomTypeHolder> for SVGGeometryElement {
+    // local patch: the SVG DOM, here and below.
+    svg_attributes!(
+        PathLength, SVGAnimatedNumber("pathLength", 0, 0.);
+    );
+
+    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGGeometryElement__isPointInFill>
+    fn IsPointInFill(&self, cx: &mut JSContext, point: &DOMPointInit) -> bool {
+        let Some((_, lines)) = self.outline() else {
+            return false;
+        };
+        // Every subpath is filled as if it were closed.
+        let mut closed = Vec::with_capacity(lines.len());
+        let mut start: Option<Point> = None;
+        for (index, line) in lines.iter().enumerate() {
+            let from = *start.get_or_insert(line.start());
+            closed.push(*line);
+            if lines.get(index + 1).is_none_or(|next| next.start() != line.end()) {
+                closed.push(PathSeg::Line(kurbo::Line::new(line.end(), from)));
+                start = None;
+            }
+        }
+        let winding = BezPath::from_path_segments(closed.into_iter())
+            .winding(Point::new(point.x, point.y));
+        let even_odd = self.property(cx, LonghandId::FillRule) == "evenodd";
+        if even_odd { winding % 2 != 0 } else { winding != 0 }
+    }
+
+    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGGeometryElement__isPointInStroke>
+    fn IsPointInStroke(&self, cx: &mut JSContext, point: &DOMPointInit) -> bool {
+        let Some((_, lines)) = self.outline() else {
+            return false;
+        };
+        let element = self.upcast::<SVGElement>();
+        let width = computed_length(cx, element, LonghandId::StrokeWidth) as f64;
+        if width <= 0. {
+            return false;
+        }
+        let cap = match &*self.property(cx, LonghandId::StrokeLinecap) {
+            "round" => kurbo::Cap::Round,
+            "square" => kurbo::Cap::Square,
+            _ => kurbo::Cap::Butt,
+        };
+        let join = match &*self.property(cx, LonghandId::StrokeLinejoin) {
+            "round" => kurbo::Join::Round,
+            "bevel" => kurbo::Join::Bevel,
+            _ => kurbo::Join::Miter,
+        };
+        let limit = self.property(cx, LonghandId::StrokeMiterlimit).parse();
+        let dashes: Vec<f64> = self
+            .property(cx, LonghandId::StrokeDasharray)
+            .split([',', ' '])
+            .filter_map(|dash| dash.trim_end_matches("px").parse().ok())
+            .collect();
+        let mut stroke = kurbo::Stroke::new(width)
+            .with_caps(cap)
+            .with_join(join)
+            .with_miter_limit(limit.unwrap_or(4.));
+        if dashes.iter().sum::<f64>() > 0. {
+            let offset = computed_length(cx, element, LonghandId::StrokeDashoffset) as f64;
+            // An odd number of them is said twice.
+            let twice = dashes.len() % 2 + 1;
+            stroke = stroke.with_dashes(offset, dashes.repeat(twice));
+        }
+        let path = BezPath::from_path_segments(lines.into_iter());
+        kurbo::stroke(path, &stroke, &kurbo::StrokeOpts::default(), 0.01)
+            .winding(Point::new(point.x, point.y)) !=
+            0
+    }
+
     /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGGeometryElement__getTotalLength>
     fn GetTotalLength(&self) -> Fallible<Finite<f32>> {
         let (_, lines) = self.outline().ok_or(Error::InvalidState(None))?;
