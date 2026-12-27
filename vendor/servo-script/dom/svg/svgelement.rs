@@ -33,13 +33,15 @@ use crate::dom::document::focus::FocusableArea;
 use crate::dom::domstringmap::DOMStringMap;
 use crate::dom::element::attributes::storage::AttrRef;
 use crate::dom::element::{AttributeMutation, Element};
+use crate::dom::iterators::ShadowIncluding;
 use crate::dom::node::focus::FocusTrigger;
 use crate::dom::node::virtualmethods::VirtualMethods;
-use crate::dom::node::{Node, NodeTraits};
+use crate::dom::node::{Node, NodeDamage, NodeTraits};
 use crate::dom::svg::svganimationelement::SVGAnimationElement;
 use crate::dom::svg::svgcircleelement::SVGCircleElement;
 use crate::dom::svg::svgdata::{AttributeObject, svg_attributes};
 use crate::dom::svg::svgellipseelement::SVGEllipseElement;
+use crate::dom::svg::svgforeignobjectelement::SVGForeignObjectElement;
 use crate::dom::svg::svgimageelement::SVGImageElement;
 use crate::dom::svg::svgpathelement::SVGPathElement;
 use crate::dom::svg::svgrectelement::SVGRectElement;
@@ -126,6 +128,19 @@ impl VirtualMethods for SVGElement {
                 .last()
         {
             svg.has_other_moves(cx.no_gc());
+        }
+        // local patch: the HTML in a `<foreignObject>` is not in the picture, which stays the
+        // same when it moves: its box is made again.
+        let node = self.upcast::<Node>();
+        if node
+            .traverse_preorder(ShadowIncluding::No)
+            .any(|node| node.is::<SVGForeignObjectElement>()) &&
+            let Some(svg) = node
+                .inclusive_ancestors(ShadowIncluding::No)
+                .filter_map(DomRoot::downcast::<SVGSVGElement>)
+                .last()
+        {
+            svg.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
         }
         let element = self.as_element();
         if let (&local_name!("nonce"), mutation) = (attr.local_name(), mutation) {
