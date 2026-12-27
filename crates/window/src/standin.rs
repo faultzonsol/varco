@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use serde::Deserialize;
-use varco_view::api::{Command, DialogKind, DownloadState, Event, Frame, Incoming, LoadState, PermissionKind, TILE, TabId, Tile};
+use varco_view::api::{Command, DialogKind, DownloadState, Event, Frame, Incoming, LoadState, TILE, TabId, Tile};
 use varco_view::{Commands, Incomings};
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -164,7 +164,7 @@ impl Standin {
             "alert" => self.say(Event::Dialog { tab, id: 1, kind: DialogKind::Confirm, message: "Remove this draft? You can’t get it back.".into(), origin }),
             "prompt" => self.say(Event::Dialog { tab, id: 1, kind: DialogKind::Prompt("Notes".into()), message: "A name for the new folder".into(), origin }),
             "sign-in" => self.say(Event::SignIn { tab, id: 2, host, realm: String::new(), proxy: false }),
-            "permission" => self.say(Event::Permission { tab, id: 3, origin: format!("https://{host}"), kind: PermissionKind::Notifications }),
+            "permission" => self.say(Event::NotifyAsk { tab, id: 3, origin: format!("https://{host}") }),
             "download" => self.say(Event::Download {
                 tab,
                 id: 4,

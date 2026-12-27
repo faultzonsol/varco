@@ -13373,6 +13373,7 @@ dependencies = [
  "async-channel",
  "chrono",
  "embed-resource",
+ "futures",
  "gpui-kit",
  "image",
  "notify",
@@ -13381,6 +13382,7 @@ dependencies = [
  "url",
  "varco-engine",
  "varco-view",
+ "zbus",
 ]
 
 [[package]]

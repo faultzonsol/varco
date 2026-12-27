@@ -15,7 +15,7 @@ use varco_view::DownloadProgress;
 use varco_view::api::{AskId, DownloadState, PermissionKind, TabId};
 
 use crate::shell::Shell;
-use crate::{address, brand};
+use crate::{address, brand, notes};
 
 /// How often what a page makes the browser do is done: written on the disk, or taken for a click.
 pub const ONCE_IN: Duration = Duration::from_secs(1);
@@ -171,6 +171,8 @@ pub struct Store {
     pub downloads: Vec<Download>,
     /// By origin, what the person answered.
     pub permissions: BTreeMap<String, BTreeMap<String, bool>>,
+    /// Those about notifications, for the engine.
+    pub choices: notes::Choices,
     /// By site.
     pub zooms: BTreeMap<String, f32>,
     pub windows: Windows,
@@ -220,6 +222,7 @@ impl Store {
             settings: read(&dir.join("settings.json")),
             bookmarks: read(&dir.join("bookmarks.json")),
             permissions: read(&dir.join("permissions.json")),
+            choices: notes::Choices::default(),
             zooms: read(&dir.join("zooms.json")),
             history: Vec::new(),
             known: HashMap::new(),
@@ -236,6 +239,7 @@ impl Store {
         let history = fs::read_to_string(store.dir.join("history.jsonl")).unwrap_or_default();
         store.history = history.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
         store.index();
+        store.choices.set(&store.permissions);
         let store = cx.new(|_| store);
         cx.set_global(TheStore(store));
     }
@@ -380,6 +384,9 @@ impl Store {
         };
         self.permissions.retain(|_, kinds| !kinds.is_empty());
         self.write("permissions.json", &self.permissions);
+        if kind == notes::KIND {
+            self.choices.set(&self.permissions);
+        }
     }
 
     pub fn zoom(&self, url: &str) -> f32 {
@@ -554,6 +561,7 @@ mod tests {
             known: HashMap::new(),
             downloads: Vec::new(),
             permissions: BTreeMap::new(),
+            choices: notes::Choices::default(),
             zooms: BTreeMap::new(),
             windows: Windows::default(),
             quitting: false,

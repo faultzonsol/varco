@@ -11,7 +11,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 use varco_api::{
     keys, AskId, Command, EditAction, Event, Frame, LoadState, MouseAction, MouseButton as WebButton, NotifyNews,
-    PermissionKind, TabId,
+    PermissionKind, SiteNote, TabId,
 };
 
 use crate::calendar::{self, Calendar};
@@ -41,6 +41,15 @@ pub enum PageEvent {
     File { url: String, mime: String },
     /// The site asks to use something of the person's: answer with [`PageView::permit`].
     Permission { id: AskId, origin: String, kind: PermissionKind },
+    /// The site asks to show notifications, after a click: answer with [`PageView::notify_asked`],
+    /// once the engine has the choices with the new one (`Browser::set_notify_choices`).
+    NotifyAsk { id: u64, origin: String },
+    /// The page that asked is gone.
+    NotifyAskGone(u64),
+    /// A notification to show: say what becomes of it with [`PageView::notify_news`].
+    Notify(SiteNote),
+    /// The page took this notification back.
+    NotifyClose(u64),
     /// How many places a search found, and which one is shown (from 1).
     Found { current: usize, total: usize },
     Fullscreen(bool),
@@ -412,6 +421,16 @@ impl PageView {
         self.send(Command::PermissionDone { tab: self.tab, id, allow }, cx);
     }
 
+    /// The question of a [`PageEvent::NotifyAsk`] has its answer, or was put away without one.
+    pub fn notify_asked(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.send(Command::NotifyAsked { tab: self.tab, id }, cx);
+    }
+
+    /// What became of a [`PageEvent::Notify`].
+    pub fn notify_news(&mut self, id: u64, news: NotifyNews, cx: &mut Context<Self>) {
+        self.send(Command::NotifyNews { tab: self.tab, id, news }, cx);
+    }
+
     /// Go on to a site whose certificate is not good ([`Failure::Certificate`]).
     pub fn trust(&mut self, cx: &mut Context<Self>) {
         self.failure = None;
@@ -707,9 +726,10 @@ impl PageView {
             }
             Event::Found { current, total, .. } => cx.emit(PageEvent::Found { current, total }),
             Event::NoPlayer { .. } => cx.emit(PageEvent::NoPlayer),
-            // Sites' notifications are not shown yet: the page hears so, and does not wait.
-            Event::NotifyAsk { tab, id, .. } => self.send(Command::NotifyAsked { tab, id }, cx),
-            Event::Notify { tab, note } => self.send(Command::NotifyNews { tab, id: note.id, news: NotifyNews::Failed }, cx),
+            Event::NotifyAsk { id, origin, .. } => cx.emit(PageEvent::NotifyAsk { id, origin }),
+            Event::NotifyAskGone { id, .. } => cx.emit(PageEvent::NotifyAskGone(id)),
+            Event::Notify { note, .. } => cx.emit(PageEvent::Notify(note)),
+            Event::NotifyClose { id, .. } => cx.emit(PageEvent::NotifyClose(id)),
             Event::Fullscreen { on, .. } => cx.emit(PageEvent::Fullscreen(on)),
             Event::Download { id, url, name, mime, size, .. } => {
                 self.stay();

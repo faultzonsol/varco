@@ -18,20 +18,19 @@ use crate::actions::*;
 use crate::store::{Appearance, Download, ONCE_IN, Saved, Session, free_name, store};
 use crate::suggest::{Suggestion, complete, suggest};
 use crate::theme::{self, Palette};
-use crate::{address, brand};
+use crate::{address, brand, notes};
 
 pub const ADDRESS_HINT: &str = "Search or enter address";
 /// The longest address the history keeps, and how many addresses one page may add to it.
 const ADDRESS_MOST: usize = 8192;
 const RECORDS_MOST: usize = 200;
 
-/// The permissions a site may be given. The others are refused without a question: in the engine
-/// the camera and the microphone are not real yet, nothing says where one is, and a notification
-/// does not reach the system.
+/// The permissions a site may be given, besides the notifications. The others are refused without a
+/// question: in the engine the camera and the microphone are not real yet, and nothing says where one is.
 const OFFERED: &[PermissionKind] = if cfg!(feature = "engine") {
     &[]
 } else {
-    &[PermissionKind::Camera, PermissionKind::Microphone, PermissionKind::Location, PermissionKind::Notifications, PermissionKind::Clipboard]
+    &[PermissionKind::Camera, PermissionKind::Microphone, PermissionKind::Location, PermissionKind::Clipboard]
 };
 
 /// The browser's own pages.
@@ -455,6 +454,12 @@ impl Shell {
         had
     }
 
+    pub fn show_page(&mut self, page: &WeakEntity<PageView>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(at) = self.tabs.iter().position(|tab| tab.page().is_some_and(|there| page.entity_id() == there.entity_id())) {
+            self.show(at, window, cx);
+        }
+    }
+
     pub fn show_id(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(at) = self.index(id) {
             self.show(at, window, cx);
@@ -602,14 +607,19 @@ impl Shell {
             PageEvent::Permission { id, kind, .. } if !OFFERED.contains(&kind) => page.update(cx, |page, cx| page.permit(id, false, cx)),
             PageEvent::Permission { id, origin, kind } => match store(cx).read(cx).permission(&origin, kind) {
                 Some(allow) => page.update(cx, |page, cx| page.permit(id, allow, cx)),
-                None => {
-                    self.tabs[at].asks.push_back(Permission { id, origin, kind });
-                    self.popped = Instant::now();
-                    if at == self.active {
-                        self.leave_fullscreen(window, cx);
-                    }
-                }
+                None => self.ask(at, Permission { id, origin, kind }, window, cx),
             },
+            PageEvent::NotifyAsk { id, origin } => {
+                let kind = PermissionKind::Notifications;
+                if self.private || store(cx).read(cx).permission(&origin, kind).is_some() {
+                    page.update(cx, |page, cx| page.notify_asked(id, cx));
+                } else {
+                    self.ask(at, Permission { id, origin, kind }, window, cx);
+                }
+            }
+            PageEvent::NotifyAskGone(id) => self.tabs[at].asks.retain(|ask| ask.kind != PermissionKind::Notifications || ask.id != id),
+            PageEvent::Notify(note) => notes::show(note, page, cx.weak_entity(), window.window_handle(), cx),
+            PageEvent::NotifyClose(id) => notes::close(id, page, cx),
             PageEvent::Download { id, url, name, .. } => {
                 let acts = page.read(cx).acts();
                 let tab = &mut self.tabs[at];
@@ -769,6 +779,14 @@ impl Shell {
         .detach();
     }
 
+    fn ask(&mut self, at: usize, ask: Permission, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs[at].asks.push_back(ask);
+        self.popped = Instant::now();
+        if at == self.active {
+            self.leave_fullscreen(window, cx);
+        }
+    }
+
     /// The person's answer to the site's question, kept for the site unless `keep` is off.
     pub fn answer_permission(&mut self, allow: bool, keep: bool, cx: &mut Context<Self>) {
         if allow && self.popped.elapsed() < ONCE_IN {
@@ -781,7 +799,11 @@ impl Shell {
             store(cx).update(cx, |store, _| store.permit(&ask.origin, &format!("{:?}", ask.kind), Some(allow)));
         }
         if let Some(page) = self.page() {
-            page.update(cx, |page, cx| page.permit(ask.id, allow, cx));
+            page.update(cx, |page, cx| match ask.kind {
+                // The engine has the answer already, from the store.
+                PermissionKind::Notifications => page.notify_asked(ask.id, cx),
+                _ => page.permit(ask.id, allow, cx),
+            });
         }
         cx.notify();
     }
