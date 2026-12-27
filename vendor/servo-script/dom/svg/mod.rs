@@ -75,6 +75,7 @@ modules!(svgelements:
     svgdescelement SVGDescElement,
     svgmetadataelement SVGMetadataElement,
     svgswitchelement SVGSwitchElement,
+    svgforeignobjectelement SVGForeignObjectElement,
     svgfilterelement SVGFilterElement,
     svgfeblendelement SVGFEBlendElement,
     svgfecolormatrixelement SVGFEColorMatrixElement,

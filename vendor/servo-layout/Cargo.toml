@@ -235,6 +235,9 @@ version = "0.25.0"
 path = "../stylo_traits"
 version = "0.25.0"
 
+[dependencies.svgtypes]
+version = "0.16.2"
+
 [dependencies.taffy]
 path = "../taffy"
 version = "0.16.1"

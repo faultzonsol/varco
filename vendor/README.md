@@ -79,6 +79,7 @@ What each one changes:
 - `:has()` as the page changes (relative_selectors.rs).
 - `contain` and query containers (style_ext.rs, layout_box_base.rs).
 - Counters and the numbers of lists (counters.rs, counter_styles.rs).
+- The HTML in an inline SVG's `<foreignObject>`, as the labels of diagrams (foreign_object.rs): it is laid out over the picture that resvg makes, which knows no HTML. It is over all of the drawing, also what comes after it, and not cut by the drawing's masks.
 - Checkboxes and radio buttons that take a page's style (stylesheets/servo.css).
 - getComputedStyle() of a `border-box` gives its border box (query.rs).
 - The baseline of a text field and of a button is that of its text (fragment_tree/box_fragment.rs, flexbox/layout.rs, flow/mod.rs).

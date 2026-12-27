@@ -41,6 +41,7 @@ use crate::dom::bindings::codegen::Bindings::SVGFETileElementBinding::SVGFETileE
 use crate::dom::bindings::codegen::Bindings::SVGFETurbulenceElementBinding::SVGFETurbulenceElementMethods;
 use crate::dom::bindings::codegen::Bindings::SVGFilterElementBinding::SVGFilterElementMethods;
 use crate::dom::bindings::codegen::Bindings::SVGMarkerElementBinding::SVGMarkerElementMethods;
+use crate::dom::bindings::codegen::Bindings::SVGForeignObjectElementBinding::SVGForeignObjectElementMethods;
 use crate::dom::bindings::codegen::Bindings::SVGMaskElementBinding::SVGMaskElementMethods;
 use crate::dom::bindings::codegen::Bindings::SVGTextPathElementBinding::SVGTextPathElementMethods;
 use crate::dom::bindings::inheritance::Castable;
@@ -108,6 +109,7 @@ elements!(
     SVGDescElement: SVGElement;
     SVGMetadataElement: SVGElement;
     SVGSwitchElement: SVGGraphicsElement;
+    SVGForeignObjectElement: SVGGraphicsElement;
     SVGFilterElement: SVGElement;
     SVGFEBlendElement: SVGElement;
     SVGFEColorMatrixElement: SVGElement;
@@ -146,6 +148,7 @@ constructors!(
     SVGDescElement,
     SVGMetadataElement,
     SVGSwitchElement,
+    SVGForeignObjectElement,
     SVGFilterElement,
     SVGFEBlendElement,
     SVGFEColorMatrixElement,
@@ -178,6 +181,15 @@ impl SVGClipPathElementMethods<crate::DomTypeHolder> for SVGClipPathElement {
     svg_attributes!(
         ClipPathUnits, SVGAnimatedEnumeration("clipPathUnits", svgdata::UNITS, 1);
         Transform, SVGAnimatedTransformList("transform");
+    );
+}
+
+impl SVGForeignObjectElementMethods<crate::DomTypeHolder> for SVGForeignObjectElement {
+    svg_attributes!(
+        X, SVGAnimatedLength("x", "0");
+        Y, SVGAnimatedLength("y", "0");
+        Width, SVGAnimatedLength("width", "0");
+        Height, SVGAnimatedLength("height", "0");
     );
 }
 
