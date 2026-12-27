@@ -490,7 +490,7 @@ impl IndependentFormattingContext {
     /// is by default when its `width` is a percentage of what depends on it. With `auto` it
     /// has no width at all then.
     /// <https://drafts.csswg.org/css-images-3/#default-object-size>
-    fn inline_size_without_a_natural_one(&self) -> Option<Au> {
+    pub(crate) fn inline_size_without_a_natural_one(&self) -> Option<Au> {
         let IndependentFormattingContextContents::Replaced(contents, _) = &self.contents else {
             return None;
         };
