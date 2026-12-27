@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::sync::Arc;
+
 use dom_struct::dom_struct;
 use js::context::JSContext;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
@@ -14,8 +16,10 @@ use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::DOMString;
 use crate::dom::globalscope::GlobalScope;
-use crate::dom::serviceworker::cache::{Cache, CachedItems, Query, request_from_info, settled, with_caches};
 use crate::dom::promise::RootedPromise;
+use crate::dom::serviceworker::cache::{
+    Cache, CachedItems, Query, keeper, new_cache, request_from_info, settled, with_caches,
+};
 
 /// <https://w3c.github.io/ServiceWorker/#cachestorage>
 ///
@@ -53,7 +57,7 @@ impl CacheStorageMethods<crate::DomTypeHolder> for CacheStorage {
                 caches
                     .iter()
                     .filter(|(name, _)| only.as_ref().is_none_or(|only| only == name))
-                    .find_map(|(_, items)| items.lock().iter().find(|item| query.matches(item)).cloned())
+                    .find_map(|(_, items)| items.lock().items.iter().find(|item| query.matches(item)).cloned())
             })
         });
         match item {
@@ -79,11 +83,12 @@ impl CacheStorageMethods<crate::DomTypeHolder> for CacheStorage {
     fn Open(&self, cx: &mut JSContext, cache_name: DOMString) -> RootedPromise {
         let global = self.global();
         let name = cache_name.to_string();
+        let keeper = keeper(&global);
         let items = with_caches(&global, |caches| {
             if let Some((_, items)) = caches.iter().find(|(known, _)| *known == name) {
                 return items.clone();
             }
-            let items = CachedItems::default();
+            let items = new_cache(&keeper, &name);
             caches.push((name, items.clone()));
             items
         });
@@ -96,9 +101,13 @@ impl CacheStorageMethods<crate::DomTypeHolder> for CacheStorage {
         let global = self.global();
         let cache_name = cache_name.to_string();
         let deleted = with_caches(&global, |caches| {
-            let count = caches.len();
-            caches.retain(|(name, _)| *name != cache_name);
-            caches.len() < count
+            let index = caches.iter().position(|(name, _)| *name == cache_name);
+            if let Some(index) = index {
+                let (_, items) = caches.remove(index);
+                let is_open = Arc::strong_count(&items) > 1;
+                items.lock().leave_the_disk(is_open);
+            }
+            index.is_some()
         });
         settled(cx, &global, deleted)
     }

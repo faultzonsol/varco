@@ -3007,7 +3007,9 @@ impl Document {
                 update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
                 // Step 6.4. Enable the client message queue of the ServiceWorkerContainer object
                 // whose associated service worker client is the Document object's relevant settings object.
-                // TODO
+                if let Some(container) = document.window().Navigator(cx).used_service_worker_container() {
+                    container.take_messages(cx);
+                }
 
                 // Step 6.5. Invoke WebDriver BiDi DOM content loaded with the Document's browsing context,
                 // and a new WebDriver BiDi navigation status whose id is the Document object's during-loading
@@ -4948,6 +4950,14 @@ impl Document {
 
     pub(crate) fn resource_fetch_timing(&self) -> Ref<'_, Option<ResourceFetchTiming>> {
         self.resource_fetch_timing.borrow()
+    }
+
+    /// Whether `DOMContentLoaded` was fired.
+    pub(crate) fn has_loaded_dom_content(&self) -> bool {
+        self.navigation_timing
+            .dom_content_loaded_event_end
+            .get()
+            .is_some()
     }
 
     pub(crate) fn navigation_timing(&self) -> Rc<NavigationTiming> {

@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>App</title>
+<style>* { margin: 0 } body { background: #369 }</style>
+<script src="late.js"></script>
+<script>
+  // The answers of one address, as the page has them.
+  const text = async (address, options) => {
+    try {
+      const answer = await fetch(address, options);
+      return [answer.status, answer.type, answer.headers.get('x-made'), answer.redirected,
+        answer.url.replace(location.origin, ''), await answer.text()];
+    } catch (error) {
+      return error.name;
+    }
+  };
+  const container = navigator.serviceWorker;
+  const until = async found => { while (!found()) await new Promise(done => setTimeout(done, 10)); };
+  // What the worker says of itself and of this page.
+  const ask = worker => new Promise(done => {
+    container.onmessage = event => done([...event.data, event.source === worker, event.origin === location.origin]);
+    worker.postMessage({ word: 'hello', bytes: new Uint8Array([1, 2]) });
+  });
+</script>
+<p>The page of an app.

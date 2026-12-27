@@ -10042,6 +10042,7 @@ dependencies = [
  "servo-url",
  "servo-webxr-api",
  "stylo",
+ "uuid",
 ]
 
 [[package]]

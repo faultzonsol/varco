@@ -23,12 +23,11 @@ use crate::dom::bindings::root::{AsHandleValue, Dom, DomRoot};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::client::Client;
 use crate::dom::event::Event;
-use crate::dom::eventtarget::EventTarget;
 use crate::dom::extendableevent::ExtendableEvent;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::messageport::MessagePort;
 use crate::dom::serviceworker::ServiceWorker;
-use crate::dom::serviceworkerglobalscope::ServiceWorkerGlobalScope;
+use crate::dom::serviceworkerglobalscope::{ServiceWorkerEvent, ServiceWorkerGlobalScope};
 
 /// <https://w3c.github.io/ServiceWorker/#dom-extendablemessageevent-source>
 #[derive(JSTraceable, MallocSizeOf)]
@@ -170,43 +169,34 @@ impl ExtendableMessageEvent {
         ev
     }
 
-    pub(crate) fn dispatch_jsval(
+    /// Fires a `message`, or a `messageerror` when what was sent could not be read.
+    pub(crate) fn fire_at(
         cx: &mut JSContext,
-        target: &EventTarget,
-        scope: &GlobalScope,
+        worker: &ServiceWorkerGlobalScope,
         message: HandleValue,
+        origin: DOMString,
         source: Option<&ClientOrServiceWorkerOrMessagePort>,
-        ports: Vec<DomRoot<MessagePort>>,
+        ports: Option<Vec<DomRoot<MessagePort>>>,
     ) {
-        let Extendablemessageevent = ExtendableMessageEvent::new(
+        let event = ExtendableMessageEvent::new(
             cx,
-            scope,
-            atom!("message"),
+            worker.upcast(),
+            if ports.is_some() {
+                atom!("message")
+            } else {
+                atom!("messageerror")
+            },
             false,
             false,
             message,
-            DOMString::new(),
+            origin,
             DOMString::new(),
             source,
-            ports,
+            ports.unwrap_or_default(),
         );
-        Extendablemessageevent.upcast::<Event>().fire(cx, target);
-    }
-
-    pub(crate) fn dispatch_error(cx: &mut JSContext, target: &EventTarget, scope: &GlobalScope) {
-        let ExtendableMsgEvent = ExtendableMessageEvent::new(
-            cx,
-            scope,
-            atom!("messageerror"),
-            false,
-            false,
-            HandleValue::null(),
-            DOMString::new(),
-            DOMString::new(),
-            None,
-            Vec::new(),
-        );
-        ExtendableMsgEvent.upcast::<Event>().fire(cx, target);
+        event
+            .upcast::<ExtendableEvent>()
+            .fire(cx, worker, ServiceWorkerEvent::Other);
     }
 }
 

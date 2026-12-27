@@ -311,6 +311,13 @@ impl Navigator {
     }
 }
 
+impl Navigator {
+    /// The page's `navigator.serviceWorker`, when it has used it.
+    pub(crate) fn used_service_worker_container(&self) -> Option<DomRoot<ServiceWorkerContainer>> {
+        self.service_worker.get()
+    }
+}
+
 impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
     /// <https://html.spec.whatwg.org/multipage/#dom-navigator-product>
     fn Product(&self) -> DOMString {

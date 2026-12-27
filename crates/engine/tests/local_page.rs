@@ -524,6 +524,41 @@ fn serve_half(go: Arc<AtomicBool>) -> (u16, Arc<Mutex<Vec<String>>>) {
     (port, asked)
 }
 
+/// The app of `tests/app`, which keeps itself in its service worker. While `silent`, nobody
+/// answers. `version` is the one of the worker's script.
+fn serve_app(silent: Arc<AtomicBool>, version: Arc<AtomicUsize>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            if silent.load(Ordering::SeqCst) {
+                continue;
+            }
+            let version = version.load(Ordering::SeqCst);
+            std::thread::spawn(move || {
+                let mut request = [0; 8192];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..read]);
+                let path = request.split(' ').nth(1).unwrap_or_default();
+                let (html, script, plain) = ("200 OK\r\nContent-Type: text/html", "200 OK\r\nContent-Type: text/javascript", "200 OK\r\nContent-Type: text/plain");
+                let (head, body) = match path.split('?').next().unwrap_or_default() {
+                    "/app/" => (html, include_str!("app/index.html").to_owned()),
+                    "/app/sw.js" => (script, include_str!("app/sw.js").to_owned()),
+                    "/app/names.js" => (script, format!("const name = 'version {version}';")),
+                    "/app/late.js" => (script, "window.late = 'server'".to_owned()),
+                    "/app/data.txt" => (plain, "data".to_owned()),
+                    "/app/network" => (plain, "from the server".to_owned()),
+                    "/app/framed" => (html, "<p>A frame".to_owned()),
+                    "/app/hop" => ("302 Found\r\nLocation: data.txt", String::new()),
+                    _ => ("404 Not Found\r\nContent-Type: text/plain", "not here".to_owned()),
+                };
+                let _ = write!(stream, "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            });
+        }
+    });
+    port
+}
+
 struct Engine {
     browser: Browser,
     rx: Receiver<Incoming>,
@@ -2188,6 +2223,55 @@ impl Engine {
         }
     }
 
+    /// A site's service worker, through some visits, against Firefox's answers.
+    fn app_with_a_worker(&self, tab: TabId) {
+        let (silent, version) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(1)));
+        let site = format!("http://127.0.0.1:{}/app/", serve_app(silent.clone(), version.clone()));
+        let visits: Vec<Value> = serde_json::from_str(include_str!("app/visits.json")).unwrap();
+        for (number, visit) in visits.iter().enumerate() {
+            silent.store(visit["silent"] == true, Ordering::SeqCst);
+            version.store(visit["version"].as_u64().unwrap_or(1) as usize, Ordering::SeqCst);
+            if let Some(query) = visit["open"].as_str() {
+                let url = format!("{site}{query}");
+                if number == 0 {
+                    self.open(tab, &url);
+                } else {
+                    self.browser.send(Command::Navigate { tab, url });
+                }
+                self.becomes(tab, "location.search + document.readyState", &format!("{query}complete"));
+            }
+            let (what, script) = (visit["what"].as_str().unwrap(), visit["script"].as_str().unwrap());
+            self.eval(
+                tab,
+                &format!("window.out = ''; (async () => {{ {script} }})().then(all => out = JSON.stringify(all), error => out = JSON.stringify(String(error))); ''"),
+            );
+            let mut out = String::new();
+            for _ in 0..200 {
+                out = self.eval(tab, "out");
+                if !out.is_empty() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let out: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+            let empty = vec![];
+            let (got, wanted) = (out.as_array().unwrap_or(&empty), visit["firefox"].as_array().unwrap());
+            let wrong: Vec<_> = (0..wanted.len())
+                .filter(|&i| got.get(i) != wanted.get(i))
+                .map(|i| format!("[{i}] {}, in Firefox {}", got.get(i).unwrap_or(&Value::Null), wanted[i]))
+                .collect();
+            assert!(wrong.is_empty(), "{what}: {}{}", wrong.join("; "), if out.is_array() { String::new() } else { format!(" ({out})") });
+        }
+        // A private tab has none, and leaves none.
+        self.browser.send(Command::Open { tab: tab + 1, url: site.clone(), width: 800, height: 600, scale: 1.0, private: true });
+        self.becomes(tab + 1, "location.pathname + document.readyState", "/app/complete");
+        self.eval(tab + 1, "window.out = ''; container.register('sw.js').then(() => out = 'done', error => out = error.name); ''");
+        self.becomes(tab + 1, "out", "SecurityError");
+        for tab in [tab, tab + 1] {
+            self.browser.send(Command::Close { tab });
+        }
+    }
+
     /// What a private tab stores is its and the other private ones', until the last is closed;
     /// and what all the others have stored can be deleted.
     fn private_tabs(&self, tab: TabId, dir: &std::path::Path) {
@@ -2422,6 +2506,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     part("kept_out", &|| engine.kept_out(60, dir.path()));
     part("downloads", &|| engine.downloads(30, dir.path()));
     part("private_tabs", &|| engine.private_tabs(20, dir.path()));
+    part("app_with_a_worker", &|| engine.app_with_a_worker(90));
     part("sandboxes", &|| engine.sandboxes(8, dir.path()));
     part("composes", &|| engine.composes(10, dir.path()));
     part("notifies", &|| engine.notifies(14, dir.path()));

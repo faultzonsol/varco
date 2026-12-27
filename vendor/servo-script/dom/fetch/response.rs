@@ -30,6 +30,7 @@ use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{DomRoot, MutNullableDom};
 use crate::dom::bindings::str::{ByteString, USVString, serialize_jsval_to_json_utf8};
 use crate::dom::globalscope::GlobalScope;
+use crate::dom::fetch::internal_response::InternalResponse;
 use crate::dom::headers::{Guard, Headers, is_obs_text, is_vchar};
 use crate::dom::stream::readablestream::ReadableStream;
 use crate::dom::stream::underlyingsourcecontainer::UnderlyingSourceType;
@@ -59,6 +60,10 @@ pub(crate) struct Response {
     fetch_body_stream: MutNullableDom<ReadableStream>,
     /// FIXME: This should be removed.
     redirected: Cell<bool>,
+    /// local patch: of an opaque one.
+    #[no_trace]
+    #[ignore_malloc_size_of = "Shared with its clones"]
+    internal: DomRefCell<Option<InternalResponse>>,
 }
 
 impl Response {
@@ -73,6 +78,7 @@ impl Response {
             body_stream: MutNullableDom::new(body_stream),
             fetch_body_stream: MutNullableDom::new(body_stream),
             redirected: Cell::new(false),
+            internal: DomRefCell::new(None),
         }
     }
 
@@ -355,6 +361,12 @@ impl ResponseMethods<crate::DomTypeHolder> for Response {
             .borrow_mut()
             .clone_from(&self.url_list.borrow());
 
+        new_response.redirected.set(self.redirected.get());
+        new_response
+            .internal
+            .borrow_mut()
+            .clone_from(&self.internal.borrow());
+
         // Step 3. Return the result of creating a Response object,
         // given clonedResponse, this’s headers’s guard, and this’s relevant realm.
         clone_body_stream_for_dom_body(cx, &self.body_stream, &new_response.body_stream)?;
@@ -544,13 +556,39 @@ impl Response {
         }
     }
 
+    /// local patch: what the script cannot read of an opaque response.
+    pub(crate) fn internal(&self) -> Option<InternalResponse> {
+        self.internal.borrow().clone()
+    }
+
+    pub(crate) fn set_internal(&self, internal: InternalResponse) {
+        *self.internal.borrow_mut() = Some(internal);
+    }
+
+    /// <https://fetch.spec.whatwg.org/#concept-response-url>
+    pub(crate) fn final_url(&self) -> Option<ServoUrl> {
+        self.url.borrow().clone()
+    }
+
+    pub(crate) fn http_status(&self) -> HttpStatus {
+        self.status.borrow().clone()
+    }
+
     pub(crate) fn stream_chunk(&self, cx: &mut js::context::JSContext, chunk: Bytes) {
+        if let Some(internal) = self.internal() {
+            internal.chunk(cx, chunk);
+            return;
+        }
         if let Some(body) = self.fetch_body_stream.get() {
             body.enqueue_native(cx, chunk.to_vec());
         }
     }
 
     pub(crate) fn finish(&self, cx: &mut js::context::JSContext) {
+        if let Some(internal) = self.internal() {
+            internal.end(cx, true);
+            return;
+        }
         if let Some(body) = self.fetch_body_stream.get() {
             body.controller_close_native(cx);
         }

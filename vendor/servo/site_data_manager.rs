@@ -256,6 +256,9 @@ impl SiteDataManager {
         }
         if storage {
             script::forget_caches(storages.is_private());
+            if !storages.is_private() {
+                script::forget_service_workers();
+            }
             storages.delete_all();
         }
         if cache {

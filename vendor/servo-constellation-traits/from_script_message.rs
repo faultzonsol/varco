@@ -87,23 +87,16 @@ pub enum LoadOrigin {
     Script(OriginSnapshot),
 }
 
-/// Messages sent from the service worker manager to the constellation.
+/// Messages sent to the constellation about service workers.
 #[derive(Debug, Deserialize, Serialize)]
 pub enum ServiceWorkerManagerMsg {
-    /// <https://w3c.github.io/ServiceWorker/#update-worker-state>
-    UpdateWorkerState {
-        /// The identity of the service worker.
-        worker_id: ServiceWorkerId,
-        /// The new state of the service worker.
-        state: ServiceWorkerState,
-        /// The script url origin.
-        origin: ImmutableOrigin,
-    },
+    /// local patch: a request needs the workers of this origin, which are on the disk.
+    Start(ImmutableOrigin),
 }
 
 /// <https://w3c.github.io/ServiceWorker/#dfn-state>
 /// A service worker has an associated state, which is one of:
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 pub enum ServiceWorkerState {
     /// "parsed".
     /// It is initially "parsed".
@@ -265,27 +258,6 @@ pub enum NavigationHistoryBehavior {
     Replace,
 }
 
-/// Entities required to spawn service workers
-#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
-pub struct ScopeThings {
-    /// script resource url
-    pub script_url: ServoUrl,
-    /// network load origin of the resource
-    pub worker_load_origin: WorkerScriptLoadOrigin,
-    /// base resources required to create worker global scopes
-    pub init: WorkerGlobalScopeInit,
-    /// the port to receive devtools message from
-    #[cfg(feature = "devtools")]
-    pub devtools_chan: Option<GenericCallback<ScriptToDevtoolsControlMsg>>,
-    /// service worker id
-    #[cfg(feature = "devtools")]
-    pub worker_id: WorkerId,
-    /// the browsing context id of the page that registered the service worker
-    pub browsing_context_id: BrowsingContextId,
-    /// the webview id of the page that registered the service worker
-    pub webview_id: WebViewId,
-}
-
 /// Message that gets passed to service worker scope on postMessage
 #[derive(Debug, Deserialize, Serialize)]
 pub struct DOMMessage {
@@ -299,16 +271,13 @@ pub struct DOMMessage {
 /// Channels to allow service worker manager to communicate with constellation and resource thread
 #[derive(Deserialize, Serialize)]
 pub struct SWManagerSenders {
-    /// Sender of messages to the constellation.
-    pub constellation_sender: GenericSender<ServiceWorkerManagerMsg>,
-    /// [`ResourceThreads`] for initating fetches or using i/o.
-    pub resource_threads: ResourceThreads,
+    /// local patch: what the workers start with. They belong to no page: a page may be gone, or
+    /// not be there yet, when its worker runs.
+    pub init: WorkerGlobalScopeInit,
     /// [`CrossProcessPaintApi`] for communicating with `Paint`.
     pub paint_api: CrossProcessPaintApi,
     /// The [`SystemFontServiceProxy`] used to communicate with the `SystemFontService`.
     pub system_font_service_sender: SystemFontServiceProxySender,
-    /// Sender of messages to the manager.
-    pub own_sender: GenericSender<ServiceWorkerMsg>,
     /// Receiver of messages from the constellation.
     pub receiver: GenericReceiver<ServiceWorkerMsg>,
 }
@@ -316,19 +285,14 @@ pub struct SWManagerSenders {
 /// Messages sent to Service Worker Manager thread
 #[derive(Debug, Deserialize, Serialize)]
 pub enum ServiceWorkerMsg {
-    /// Timeout message sent by active service workers
-    Timeout(ServoUrl),
-    /// Message sent by constellation to forward to a running service worker
-    ForwardDOMMessage(DOMMessage, ServoUrl),
-    ForwardWorkerMessage {
-        data: StructuredSerializedData,
-        url: ServoUrl,
-        source: ServiceWorkerId,
-        origin: ImmutableOrigin,
-    },
+    /// Message sent by constellation to forward to a service worker
+    ForwardDOMMessage(DOMMessage, ServiceWorkerId),
     /// <https://w3c.github.io/ServiceWorker/#algorithms>
     HandleAlgorithm(ServiceWorkerAlgorithm),
-    FinishInstall(ServiceWorkerId),
+    /// local patch: a page is gone.
+    ClientGone(PipelineId),
+    /// local patch: whether a page is there, or only kept for when the person goes back to it.
+    ClientIsOpen(PipelineId, bool),
     SetNetworkOnlineState(bool),
     /// Exit the service worker manager
     Exit,
@@ -371,23 +335,37 @@ pub enum JobResultValue {
     Unregister(bool),
 }
 
+/// <https://w3c.github.io/ServiceWorker/#dfn-service-worker>
+#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
+pub struct ServiceWorkerInfo {
+    pub id: ServiceWorkerId,
+    pub script_url: ServoUrl,
+    pub state: ServiceWorkerState,
+}
+
+/// <https://w3c.github.io/ServiceWorker/#dfn-update-via-cache>
+#[derive(Clone, Copy, Debug, Default, Deserialize, MallocSizeOf, PartialEq, Serialize)]
+pub enum UpdateViaCache {
+    #[default]
+    Imports,
+    All,
+    None,
+}
+
 /// <https://w3c.github.io/ServiceWorker/#dfn-service-worker-registration>
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 pub struct ServiceWorkerRegistrationInfo {
     /// The Id of the registration.
     pub id: ServiceWorkerRegistrationId,
     /// <https://w3c.github.io/ServiceWorker/#dfn-installing-worker>
-    pub installing_worker: Option<ServiceWorkerId>,
+    pub installing_worker: Option<ServiceWorkerInfo>,
     /// <https://w3c.github.io/ServiceWorker/#dfn-waiting-worker>
-    pub waiting_worker: Option<ServiceWorkerId>,
+    pub waiting_worker: Option<ServiceWorkerInfo>,
     /// <https://w3c.github.io/ServiceWorker/#dfn-active-worker>
-    pub active_worker: Option<ServiceWorkerId>,
-    /// <https://w3c.github.io/ServiceWorker/#service-worker-registration-storage-key>
-    pub storage_key: ImmutableOrigin,
+    pub active_worker: Option<ServiceWorkerInfo>,
     /// <https://w3c.github.io/ServiceWorker/#dfn-scope-url>
     pub scope_url: ServoUrl,
-    /// <https://w3c.github.io/ServiceWorker/#dfn-job-script-url>
-    pub script_url: ServoUrl,
+    pub update_via_cache: UpdateViaCache,
 }
 
 /// <https://w3c.github.io/ServiceWorker/#algorithms>
@@ -397,12 +375,70 @@ pub enum ServiceWorkerAlgorithm {
     StartRegister(Job),
     /// <https://w3c.github.io/ServiceWorker/#unregister>
     Unregister(Job),
+    /// <https://w3c.github.io/ServiceWorker/#service-worker-registration-update>
+    Update(Job),
     /// <https://w3c.github.io/ServiceWorker/#match-service-worker-registration>
     MatchServiceWorkerRegistration {
         storage_key: ImmutableOrigin,
         client_url: ServoUrl,
         result_handler: GenericCallback<ServiceWorkerAlgorithmResult>,
     },
+    /// <https://w3c.github.io/ServiceWorker/#navigator-service-worker-getRegistrations>
+    GetRegistrations {
+        storage_key: ImmutableOrigin,
+        result_handler: GenericCallback<ServiceWorkerAlgorithmResult>,
+    },
+    /// local patch: a page used its `navigator.serviceWorker` for the first time. From now on
+    /// it is told what happens to the registrations, and it waits for who controls it.
+    Attach {
+        storage_key: ImmutableOrigin,
+        client: PipelineId,
+        client_url: ServoUrl,
+        is_top_level: bool,
+        result_handler: GenericCallback<ServiceWorkerAlgorithmResult>,
+        controller: GenericSender<Option<ServiceWorkerRegistrationInfo>>,
+    },
+    /// <https://w3c.github.io/ServiceWorker/#navigator-service-worker-ready>
+    Ready {
+        storage_key: ImmutableOrigin,
+        client: PipelineId,
+    },
+}
+
+impl ServiceWorkerAlgorithm {
+    /// Answers a page that can have no service workers.
+    pub fn refuse(self) {
+        let (result_handler, result) = match self {
+            Self::StartRegister(job) | Self::Unregister(job) | Self::Update(job) => (
+                job.client,
+                ServiceWorkerAlgorithmResult::Job(JobResult::RejectPromise(
+                    JobError::SecurityError,
+                )),
+            ),
+            Self::MatchServiceWorkerRegistration { result_handler, .. } => (
+                result_handler,
+                ServiceWorkerAlgorithmResult::MatchServiceWorkerRegistration(None),
+            ),
+            Self::GetRegistrations { result_handler, .. } => (
+                result_handler,
+                ServiceWorkerAlgorithmResult::Registrations(vec![]),
+            ),
+            Self::Attach { .. } | Self::Ready { .. } => return,
+        };
+        let _ = result_handler.send(result);
+    }
+
+    pub fn storage_key(&self) -> &ImmutableOrigin {
+        match self {
+            Self::StartRegister(job) | Self::Unregister(job) | Self::Update(job) => {
+                &job.storage_key
+            },
+            Self::MatchServiceWorkerRegistration { storage_key, .. } |
+            Self::GetRegistrations { storage_key, .. } |
+            Self::Attach { storage_key, .. } |
+            Self::Ready { storage_key, .. } => storage_key,
+        }
+    }
 }
 
 /// <https://w3c.github.io/ServiceWorker/#algorithms>
@@ -416,13 +452,31 @@ pub enum ServiceWorkerAlgorithmResult {
     /// <https://w3c.github.io/ServiceWorker/#match-service-worker-registration>
     MatchServiceWorkerRegistration(Option<ServiceWorkerRegistrationInfo>),
 
+    /// <https://w3c.github.io/ServiceWorker/#navigator-service-worker-getRegistrations>
+    Registrations(Vec<ServiceWorkerRegistrationInfo>),
+
+    /// <https://w3c.github.io/ServiceWorker/#navigator-service-worker-ready>
+    Ready(ServiceWorkerRegistrationInfo),
+
+    /// <https://w3c.github.io/ServiceWorker/#update-registration-state>
+    RegistrationChanged {
+        registration: ServiceWorkerRegistrationInfo,
+        /// Whether a new worker is being installed.
+        update_found: bool,
+    },
+
+    /// <https://w3c.github.io/ServiceWorker/#update-worker-state>
+    WorkerChanged(ServiceWorkerId, ServiceWorkerState),
+
+    /// <https://w3c.github.io/ServiceWorker/#notify-controller-change-algorithm>
+    ControllerChanged(Option<ServiceWorkerRegistrationInfo>),
+
     /// <https://w3c.github.io/ServiceWorker/#dom-client-postmessage-message-options>
     /// Note: this is not algorithm; re-using algo channel for convenience.
     MessageFromWorker {
         message: StructuredSerializedData,
-        source: ServiceWorkerId,
+        source: ServiceWorkerInfo,
         scope_url: ServoUrl,
-        script_url: ServoUrl,
         origin: ImmutableOrigin,
     },
 }
@@ -440,8 +494,7 @@ pub struct Job {
     pub client: GenericCallback<ServiceWorkerAlgorithmResult>,
     /// <https://w3c.github.io/ServiceWorker/#job-referrer>
     pub referrer: ServoUrl,
-    /// Various data needed to process job.
-    pub scope_things: Option<ScopeThings>,
+    pub update_via_cache: UpdateViaCache,
     /// <https://w3c.github.io/ServiceWorker/#job-storage-key>
     pub storage_key: ImmutableOrigin,
 }
@@ -454,7 +507,7 @@ impl Job {
         script_url: ServoUrl,
         client: GenericCallback<ServiceWorkerAlgorithmResult>,
         referrer: ServoUrl,
-        scope_things: Option<ScopeThings>,
+        update_via_cache: UpdateViaCache,
         storage_key: ImmutableOrigin,
     ) -> Job {
         Job {
@@ -463,7 +516,7 @@ impl Job {
             script_url,
             client,
             referrer,
-            scope_things,
+            update_via_cache,
             storage_key,
         }
     }
@@ -492,6 +545,9 @@ impl PartialEq for Job {
 pub trait ServiceWorkerManagerFactory {
     /// Create a `ServiceWorkerManager`.
     fn create(sw_senders: SWManagerSenders, origin: ImmutableOrigin);
+
+    /// local patch: the origins that have service workers on the disk.
+    fn kept_origins() -> Vec<ImmutableOrigin>;
 }
 
 /// Specifies the information required to load an auxiliary browsing context.
@@ -668,7 +724,6 @@ pub enum ConstellationInterest {
 /// Messages from the script to the constellation.
 #[derive(Deserialize, IntoStaticStr, Serialize)]
 pub enum ScriptToConstellationMessage {
-    ServiceWorkerStateUpdateDone(ServiceWorkerId, PipelineId),
     ServiceWorkerAlgorithm(ServiceWorkerAlgorithm),
     /// Request to complete the transfer of a set of ports to a router.
     CompleteMessagePortTransfer(MessagePortRouterId, Vec<MessagePortId>),
@@ -849,7 +904,7 @@ pub enum ScriptToConstellationMessage {
     PipelineExited,
     /// Send messages from postMessage calls from serviceworker
     /// to constellation for storing in service worker manager
-    ForwardDOMMessage(DOMMessage, ServoUrl),
+    ForwardDOMMessage(DOMMessage, ServoUrl, ServiceWorkerId),
     /// Notifies the constellation about media session events
     /// (i.e. when there is metadata for the active media session, playback state changes...).
     MediaSessionEvent(PipelineId, MediaSessionEvent),

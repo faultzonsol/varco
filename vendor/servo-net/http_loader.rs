@@ -103,6 +103,7 @@ use crate::http_cache::{
     invalidate_cached_resources, refresh,
 };
 use crate::resource_thread::{AuthCache, AuthCacheEntry};
+use crate::service_workers::{self, ServiceWorkers};
 use crate::websocket_loader::start_websocket;
 
 #[cfg(feature = "devtools")]
@@ -135,6 +136,8 @@ pub struct HttpState {
     pub client: RwLock<ServoClient>,
     pub override_manager: CertificateErrorOverrideManager,
     pub embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
+    /// local patch
+    pub service_workers: ServiceWorkers,
 }
 
 impl HttpState {
@@ -1064,51 +1067,17 @@ pub(crate) async fn http_fetch(
 
     // Step 3. If request’s service-workers mode is "all", then
     if request.service_workers_mode == ServiceWorkersMode::All {
-        // Note: Most of these steps can't be implemented and don't make sense to
-        // implement until we have and implementation of "handle fetch" that is called
-        // below.
-        //
-        // Step 3.1. Let requestForServiceWorker be a clone of request.
-        // Step 3.2. If requestForServiceWorker’s body is non-null, then:
-        // Step 3.2.1. Let transformStream be a new TransformStream.
-        // Step 3.2.2. Let transformAlgorithm given chunk be these steps:
-        // Step 3.2.2.1. If fetchParams is canceled, then abort these steps.
-        // Step 3.2.2.2. If chunk is not a Uint8Array object, then terminate fetchParams’s
-        // controller.
-        // Step 3.2.2.3. Otherwise, enqueue chunk in transformStream. The user agent may
-        // split the chunk into implementation-defined practical sizes and enqueue each of
-        // them. The user agent also may concatenate the chunks into an
-        // implementation-defined practical size and enqueue it.
-        // Step 3.2.3. Set up transformStream with transformAlgorithm set to transformAlgorithm.
-        // Step 3.2.4. Set requestForServiceWorker’s body’s stream to the result of
-        // requestForServiceWorker’s body’s stream piped through transformStream.
-        // Step 3.3. Let serviceWorkerStartTime be the coarsened shared current time given
-        // fetchParams’s cross-origin isolated capability.
-        // Step 3.4. Let fetchResponse be the result of invoking handle fetch for
-        // requestForServiceWorker, with fetchParams’s controller and fetchParams’s
-        // cross-origin isolated capability. [HTML] [SW]
-        // Step 3.5. If fetchResponse is a response:
-        // Step 3.5.1. Set response to fetchResponse.
-        // Step 3.5.2. Set fetchParams’s timing info’s final service worker start time
-        // to serviceWorkerStartTime.
-        // Step 3.5.3. Set fetchParams’s timing info’s service worker timing info to
-        // response’s service worker timing info.
-        // Step 3.5.4. If request’s body is non-null, then cancel request’s body with undefined.
-        // Step 3.5.5. Set internalResponse to response, if response is not a filtered
-        // response; otherwise to response’s internal response.
-        // Step 3.5.6. Run the WebDriver BiDi response started steps with request and
-        // response.
-        // Step 3.5.7. If one of the following is true
-        //  - response’s type is "error"
-        //  - request’s mode is "same-origin" and response’s type is "cors"
-        //  - request’s mode is not "no-cors" and response’s type is "opaque"
-        //  - request’s redirect mode is not "manual" and response’s type is "opaqueredirect"
-        //  - request’s redirect mode is not "follow" and response’s URL list has more than one item
-        // then return a network error.
-        // Step 3.6. Otherwise, if fetchResponse is a service worker timing info, then
-        // set fetchParams’s timing info’s service worker timing info to
-        // fetchResponse.
+        // local patch: the rest of the step is in service_workers.rs.
+        response = service_workers::ask(fetch_params, done_chan, context).await;
+        if let Some(response) = &mut response {
+            if response.is_network_error() {
+                return response.clone();
+            }
+            response.return_internal = false;
+        }
     }
+
+    let request = &mut fetch_params.request;
 
     // Step 4. If response is null, then:
     if response.is_none() {
@@ -1224,7 +1193,11 @@ pub(crate) async fn http_fetch(
             RedirectMode::Manual => {
                 // Step 6.3."manual".1. If request’s mode is "navigate", then set fetchParams’s controller’s
                 // next manual redirect steps to run HTTP-redirect fetch given fetchParams and response.
-                if request.mode == RequestMode::Navigate {
+                // (local patch: not when it is a service worker that asks, for a page that is
+                // being opened. The page follows the redirect, when it is given it.)
+                if request.mode == RequestMode::Navigate &&
+                    request.service_workers_mode == ServiceWorkersMode::All
+                {
                     // TODO: We don't implement Fetch controller. Instead, we update the location url
                     // of the response here and don't call `http_redirect_fetch`. That's get called later.
                     // Once we have a fetch controller here, we should update the code as specced.

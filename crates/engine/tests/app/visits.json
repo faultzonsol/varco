@@ -1,0 +1,48 @@
+[
+  {
+    "what": "a site registers its worker",
+    "open": "",
+    "script": "const none = [container.controller, await container.getRegistration() ?? 'none', (await container.getRegistrations()).length, late]; const refused = []; for (const [script, options] of [['sw.js', { scope: '/' }], ['missing.js'], ['data.txt'], ['sw.js?%2f', { scope: '/app/%2f' }], ['data:text/javascript,1']]) await container.register(script, options).catch(error => refused.push(error.name)); const changed = new Promise(done => container.oncontrollerchange = done); const registration = await container.register('sw.js', { updateViaCache: 'none' }); const worker = registration.installing, states = [worker.state]; worker.onstatechange = () => states.push(worker.state); const first = [registration.scope.replace(location.origin, ''), registration.updateViaCache, registration.waiting, registration.active, worker.scriptURL.replace(location.origin, '')]; await changed; const ready = await container.ready; await until(() => worker.state === 'activated'); return [none, refused, first, states, ready === registration, container.controller === worker, registration.active === worker, registration.installing, await container.getRegistration('data.txt') === registration, await container.getRegistration('/') ?? 'none', (await container.getRegistrations()).length, await container.register('sw.js', { updateViaCache: 'none' }) === registration, await caches.keys(), await ask(worker)];",
+    "firefox": [[null, "none", 0, "server"], ["SecurityError", "TypeError", "SecurityError", "TypeError", "TypeError"], ["/app/", "none", null, null, "/app/sw.js"], ["installing", "installed", "activating", "activated"], true, true, true, null, true, "none", 1, true, ["version 1"], ["version 1", ["install installing", "activate activating"], "hello", 2, "window", "top-level", [true], null, "activated", "/app/", true, true]]
+  },
+  {
+    "what": "the worker answers",
+    "open": null,
+    "script": "const other = location.origin.replace('127.0.0.1', 'localhost') + '/app/network'; const frame = document.createElement('iframe'); frame.src = 'framed'; return [await text('made'), await text('made', { method: 'POST', body: 'a body' }), await text('streamed'), await text('broken'), await text('nothing'), await text('network'), await text('data.txt'), await text('hop'), await text('missing'), await text(other), await text(other, { mode: 'no-cors' }), await new Promise(done => { const script = document.createElement('script'); script.src = 'late.js?again'; script.onload = () => done(late); document.head.append(script); }), await new Promise(done => { frame.onload = () => done([frame.contentDocument.body.textContent, !!frame.contentWindow.navigator.serviceWorker.controller]); document.body.append(frame); })];",
+    "firefox": [[201, "basic", "yes", false, "/app/made", "GET cors "], [201, "basic", "yes", false, "/app/made", "POST cors a body"], [200, "basic", null, false, "/app/streamed", "one two three"], "TypeError", "TypeError", [200, "basic", null, false, "/app/network", "from the server"], [200, "basic", null, false, "/app/data.txt", "data"], [200, "basic", null, true, "/app/data.txt", "data"], [404, "basic", null, false, "/app/missing", "not here"], "TypeError", [0, "opaque", null, false, "", ""], "worker", ["A frame", true]]
+  },
+  {
+    "what": "the second visit goes through the worker",
+    "open": "?second",
+    "script": "const { controller } = container; return [document.title, late, controller.state, controller === (await container.ready).active, await ask(controller)];",
+    "firefox": ["App", "worker", "activated", true, ["version 1", ["install installing", "activate activating"], "hello", 2, "window", "top-level", [true], ["document", "", true], "activated", "/app/", true, true]]
+  },
+  {
+    "what": "the page opens without the network",
+    "open": "?silent",
+    "silent": true,
+    "script": "return [document.title, late, container.controller.state, await text('network'), await text('data.txt'), await text('made'), await ask(container.controller)];",
+    "firefox": ["App", "worker", "activated", "TypeError", [200, "basic", null, false, "/app/data.txt", "data"], [201, "basic", "yes", false, "/app/made", "GET cors "], ["version 1", ["install installing", "activate activating"], "hello", 2, "window", "top-level", [true], ["document", "", true], "activated", "/app/", true, true]]
+  },
+  {
+    "what": "a new version takes its place",
+    "open": null,
+    "version": 2,
+    "script": "const registration = await container.ready, old = registration.active, states = []; old.onstatechange = () => states.push('old ' + old.state); registration.onupdatefound = () => { const worker = registration.installing; states.push('found ' + worker.state); worker.onstatechange = () => states.push('new ' + worker.state); }; const changed = new Promise(done => container.oncontrollerchange = done); const same = await registration.update() === registration; await changed; await until(() => registration.active.state === 'activated'); return [same, states.filter(state => state.startsWith('new') || state.startsWith('found')), old.state, container.controller === registration.active, await caches.keys(), await ask(container.controller)];",
+    "firefox": [true, ["found installing", "new installed", "new activating", "new activated"], "redundant", true, ["version 2"], ["version 2", ["install installing", "activate activating"], "hello", 2, "window", "top-level", [true], null, "activated", "/app/", true, true]]
+  },
+  {
+    "what": "the site lets go of its worker",
+    "open": null,
+    "version": 2,
+    "script": "const registration = await container.ready; return [await registration.unregister(), !!container.controller, await container.getRegistration() ?? 'none', (await text('made'))[0]];",
+    "firefox": [true, true, "none", 201]
+  },
+  {
+    "what": "and its page comes from the network again",
+    "open": "?last",
+    "version": 2,
+    "script": "return [document.title, late, container.controller, (await container.getRegistrations()).length, await text('made')];",
+    "firefox": ["App", "server", null, 0, [404, "basic", null, false, "/app/made", "not here"]]
+  }
+]

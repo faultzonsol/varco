@@ -210,7 +210,7 @@ What each one changes:
 - `document.fonts` says which fonts came, and has `check()` (dom/css/fontfaceset.rs).
 - `document.open()` leaves the clock of animations alone (dom/document/document.rs).
 - A document that a script makes, with DOMParser or createHTMLDocument(), and a `<body>` that comes after the load are not told to the app as a page that loads (dom/document/document.rs, and `set_load_status` in servo's webview.rs): the tab seemed to load forever.
-- The Cache API, kept in memory (dom/serviceworker/cache.rs, cachestorage.rs).
+- Service workers and the Cache API, both kept on the disk with the site's other data (dom/serviceworker/, dom/fetch/; service_workers.rs in servo-net, which asks a page's worker before the network; constellation.rs). Upstream's workers never got a request. A manager for each origin starts its workers and stops the idle ones. A private page has none. Not there: workers that are modules, navigation preload, push, notifications from a worker, and `openWindow()`, `focus()` and `navigate()`.
 - A canvas drawn before it is in the page (htmlcanvaselement.rs).
 - Shared workers end with the engine (dom/workers/sharedworker.rs, engine/handle.rs).
 - Mouse events have UI Events' layerX and layerY, and offsetX/offsetY are in the element's own space when it is scaled or rotated (dom/event/mouseevent.rs).

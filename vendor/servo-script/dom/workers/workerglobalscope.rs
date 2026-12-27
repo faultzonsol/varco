@@ -4,6 +4,7 @@
 
 #![cfg_attr(crown, allow(crown::jscontext_first_arg))]
 
+use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell, RefMut};
 use std::collections::HashSet;
 use std::default::Default;
@@ -91,6 +92,8 @@ use crate::dom::reporting::reportingendpoint::{ReportingEndpoint, SendReportsToE
 use crate::dom::reporting::reportingobserver::ReportingObserver;
 use crate::dom::scheduler::Scheduler;
 use crate::dom::serviceworker::cachestorage::CacheStorage;
+use crate::dom::serviceworker::scripts::ImportedScript;
+use crate::dom::serviceworkerglobalscope::ServiceWorkerGlobalScope;
 use crate::dom::sharedworkerglobalscope::SharedWorkerGlobalScope;
 use crate::dom::trustedtypes::trustedscripturl::TrustedScriptURL;
 use crate::dom::trustedtypes::trustedtypepolicyfactory::TrustedTypePolicyFactory;
@@ -608,6 +611,10 @@ impl WorkerGlobalScope {
         self.policy_container.borrow()
     }
 
+    pub(crate) fn set_policy_container(&self, policy_container: PolicyContainer) {
+        *self.policy_container.borrow_mut() = Arc::new(policy_container);
+    }
+
     pub(crate) fn set_csp_list(&self, csp_list: Option<CspList>) {
         Arc::make_mut(&mut *self.policy_container.borrow_mut()).set_csp_list(csp_list);
     }
@@ -865,8 +872,22 @@ impl WorkerGlobalScopeMethods<crate::DomTypeHolder> for WorkerGlobalScope {
             urls.push(url);
         }
 
+        // local patch: a service worker keeps what it imports, and once it is installed it
+        // imports nothing else.
+        let service_worker = self.downcast::<ServiceWorkerGlobalScope>();
         for url in urls {
             let global_scope = self.upcast::<GlobalScope>();
+            let asked_for = url.url();
+            let kept = match service_worker {
+                Some(worker) => worker
+                    .imported_script(&asked_for)
+                    .map_err(|_| Error::Network(None))?,
+                None => None,
+            };
+            if let Some(kept) = kept {
+                self.run_imported_script(cx, kept.source.into(), asked_for, kept.muted_errors)?;
+                continue;
+            }
             let request =
                 RequestBuilder::new(global_scope.webview_id(), url, global_scope.get_referrer())
                     .destination(Destination::Script)
@@ -911,39 +932,16 @@ impl WorkerGlobalScopeMethods<crate::DomTypeHolder> for WorkerGlobalScope {
 
             // Step 9. Let mutedErrors be true if response was CORS-cross-origin, and false otherwise.
             // Note: done inside load_whole_resource
-
-            // Step 10. Let script be the result of creating a classic script
-            // given sourceText, settingsObject, response's URL, the default script fetch options, and mutedErrors.
-            let mut script_options = ScriptOptions::External;
-            script_options.set(ScriptOptions::MutedErrors, muted_errors);
-            let script = self.globalscope.create_a_classic_script(
-                cx,
-                source,
-                url,
-                script_options,
-                ScriptFetchOptions::default_classic_script(),
-                Some(IntroductionType::WORKER),
-                1,
-            );
-
-            // Run the classic script script, with rethrow errors set to true.
-            let result = self.globalscope.run_a_classic_script(
-                cx,
-                script,
-                RethrowErrors::Yes,
-                None, // return_value
-            );
-
-            if let Err(error) = result {
-                if self.is_closing() {
-                    // Don't return JSFailed as we might not have
-                    // any pending exceptions.
-                    error!("evaluate_script failed (terminated)");
-                } else {
-                    error!("evaluate_script failed");
-                    return Err(error);
-                }
+            if let Some(worker) = service_worker {
+                worker.keep_imported_script(
+                    asked_for,
+                    ImportedScript {
+                        source: source.clone().into_owned(),
+                        muted_errors,
+                    },
+                );
             }
+            self.run_imported_script(cx, source, url, muted_errors)?;
         }
 
         Ok(())
@@ -1191,6 +1189,49 @@ impl WorkerGlobalScopeMethods<crate::DomTypeHolder> for WorkerGlobalScope {
 }
 
 impl WorkerGlobalScope {
+    /// The last steps of
+    /// <https://html.spec.whatwg.org/multipage/#fetch-a-classic-worker-imported-script>
+    fn run_imported_script(
+        &self,
+        cx: &mut JSContext,
+        source: Cow<'_, str>,
+        url: ServoUrl,
+        muted_errors: bool,
+    ) -> ErrorResult {
+        // Step 10. Let script be the result of creating a classic script
+        // given sourceText, settingsObject, response's URL, the default script fetch options, and mutedErrors.
+        let mut script_options = ScriptOptions::External;
+        script_options.set(ScriptOptions::MutedErrors, muted_errors);
+        let script = self.globalscope.create_a_classic_script(
+            cx,
+            source,
+            url,
+            script_options,
+            ScriptFetchOptions::default_classic_script(),
+            Some(IntroductionType::WORKER),
+            1,
+        );
+
+        // Run the classic script script, with rethrow errors set to true.
+        let result = self.globalscope.run_a_classic_script(
+            cx,
+            script,
+            RethrowErrors::Yes,
+            None, // return_value
+        );
+        if let Err(error) = result {
+            if self.is_closing() {
+                // Don't return JSFailed as we might not have
+                // any pending exceptions.
+                error!("evaluate_script failed (terminated)");
+            } else {
+                error!("evaluate_script failed");
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn new_script_pair(&self) -> (ScriptEventLoopSender, ScriptEventLoopReceiver) {
         let dedicated = self.downcast::<DedicatedWorkerGlobalScope>();
         if let Some(dedicated) = dedicated {

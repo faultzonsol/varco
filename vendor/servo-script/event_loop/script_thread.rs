@@ -1860,43 +1860,8 @@ impl ScriptThread {
         value
     }
 
-    /// <https://w3c.github.io/ServiceWorker/#update-state-algorithm>
-    fn handle_update_service_worker_state(
-        &self,
-        pipeline_id: PipelineId,
-        state: ServiceWorkerState,
-        worker_id: ServiceWorkerId,
-    ) {
-        let Some(global) = self.documents.borrow().find_global(pipeline_id) else {
-            log::warn!(
-                "Received update sw worker state for unknown pipeline: {:?}",
-                pipeline_id
-            );
-            return;
-        };
-
-        let trusted_global = Trusted::new(&*global);
-
-        // Step 4: For each settingsObject of settingsObjects queue a task on settingsObject’s responsible event loop
-        // in the DOM manipulation task source to run the following steps.
-        let task = task!(update_sw_state: move |cx| {
-            trusted_global.root().update_service_worker_state(cx, state, worker_id);
-        });
-        global
-            .task_manager()
-            .dom_manipulation_task_source()
-            .queue(task);
-    }
-
     fn handle_msg_from_constellation(&self, cx: &mut JSContext, msg: ScriptThreadMessage) {
         match msg {
-            ScriptThreadMessage::UpdateServiceWorkerState {
-                pipeline_id,
-                state,
-                worker_id,
-            } => {
-                self.handle_update_service_worker_state(pipeline_id, state, worker_id);
-            },
             ScriptThreadMessage::StopDelayingLoadEventsMode(pipeline_id) => {
                 self.handle_stop_delaying_load_events_mode(pipeline_id)
             },

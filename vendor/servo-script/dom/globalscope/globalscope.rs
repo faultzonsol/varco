@@ -66,7 +66,8 @@ use servo_config::pref;
 use servo_constellation_traits::{
     BlobData, BlobImpl, BroadcastChannelMsg, ConstellationInterest, FileBlob, MessagePortImpl,
     PortMessageTask, ScriptToConstellationChan, ScriptToConstellationMessage,
-    ScriptToConstellationSender, ServiceWorkerState,
+    ScriptToConstellationSender, ServiceWorkerInfo, ServiceWorkerRegistrationInfo,
+    ServiceWorkerState,
 };
 use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
 use storage_traits::StorageThreads;
@@ -535,117 +536,83 @@ impl GlobalScope {
     }
 
     /// <https://w3c.github.io/ServiceWorker/#get-the-service-worker-registration-object>
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn get_serviceworker_registration(
         &self,
         cx: &mut JSContext,
-        script_url: &ServoUrl,
-        scope: &ServoUrl,
-        registration_id: ServiceWorkerRegistrationId,
-        installing_worker: Option<ServiceWorkerId>,
-        _waiting_worker: Option<ServiceWorkerId>,
-        _active_worker: Option<ServiceWorkerId>,
+        info: &ServiceWorkerRegistrationInfo,
     ) -> DomRoot<ServiceWorkerRegistration> {
-        // Step 1
-        {
-            let registrations = self.registration_map.borrow_mut();
-
-            if let Some(registration) = registrations.get(&registration_id) {
-                // Step 3
-                return DomRoot::from_ref(&**registration);
-            }
-        }
-
-        // Step 2.1 -> 2.5
-        let new_registration =
-            ServiceWorkerRegistration::new(cx, self, scope.clone(), registration_id);
-
-        // Step 2.6
-        if let Some(worker_id) = installing_worker {
-            let worker = self.get_serviceworker(cx, script_url, scope, worker_id);
-            new_registration.set_installing(&worker);
-        }
-
-        // TODO: 2.7 (waiting worker)
-
-        // TODO: 2.8 (active worker)
-
-        // Step 2.9
-        self.registration_map
-            .borrow_mut()
-            .insert(registration_id, Dom::from_ref(&*new_registration));
-
-        // Step 3
-        new_registration
+        let known = self
+            .registration_map
+            .borrow()
+            .get(&info.id)
+            .map(|registration| DomRoot::from_ref(&**registration));
+        let registration = known.unwrap_or_else(|| {
+            let registration =
+                ServiceWorkerRegistration::new(cx, self, info.scope_url.clone());
+            self.registration_map
+                .borrow_mut()
+                .insert(info.id, Dom::from_ref(&*registration));
+            registration
+        });
+        registration.update_from(cx, info);
+        registration
     }
 
-    fn send_service_worker_state_update_done(&self, worker_id: ServiceWorkerId) {
-        let res = self.script_to_constellation_chan().send(
-            ScriptToConstellationMessage::ServiceWorkerStateUpdateDone(
-                worker_id,
-                self.pipeline_id(),
-            ),
-        );
-        if res.is_err() {
-            error!("Sending ServiceWorkerStateUpdateDone failed");
-        }
-    }
-
-    /// <https://w3c.github.io/ServiceWorker/#update-state-algorithm>
-    pub(crate) fn update_service_worker_state(
+    /// <https://w3c.github.io/ServiceWorker/#update-registration-state>, for a registration that
+    /// the page has an object of.
+    pub(crate) fn service_worker_registration_changed(
         &self,
-        cx: &mut js::context::JSContext,
-        state: ServiceWorkerState,
-        worker_id: ServiceWorkerId,
+        cx: &mut JSContext,
+        info: &ServiceWorkerRegistrationInfo,
+        update_found: bool,
     ) {
-        // Step 4.1: Let objectMap be settingsObject’s service worker object map.
-        let object_map = self.worker_map.borrow();
-
-        // Step 4.3: Let workerObj be objectMap[worker].
-        let Some(worker) = object_map.get(&worker_id) else {
-            // Step 4.2: If objectMap[worker] does not exist, then abort these steps.
-            self.send_service_worker_state_update_done(worker_id);
+        if !self.registration_map.borrow().contains_key(&info.id) {
             return;
-        };
+        }
+        let registration = self.get_serviceworker_registration(cx, info);
+        if update_found {
+            registration
+                .upcast::<EventTarget>()
+                .fire_event(cx, atom!("updatefound"));
+        }
+    }
 
-        // Step 4.4: Set workerObj’s state to state.
-        worker.set_state(state);
-
-        // Step 4.5: Fire an event named statechange at workerObj.
-        worker.upcast().fire_event(cx, atom!("statechange"));
-
-        self.send_service_worker_state_update_done(worker_id);
+    /// <https://w3c.github.io/ServiceWorker/#update-worker-state>
+    pub(crate) fn service_worker_changed(
+        &self,
+        cx: &mut JSContext,
+        id: ServiceWorkerId,
+        state: ServiceWorkerState,
+    ) {
+        let worker = self
+            .worker_map
+            .borrow()
+            .get(&id)
+            .map(|worker| DomRoot::from_ref(&**worker));
+        if let Some(worker) = worker {
+            worker.set_state(cx, &state);
+        }
     }
 
     /// <https://w3c.github.io/ServiceWorker/#get-the-service-worker-object>
     pub(crate) fn get_serviceworker(
         &self,
         cx: &mut JSContext,
-        script_url: &ServoUrl,
+        info: &ServiceWorkerInfo,
         scope: &ServoUrl,
-        worker_id: ServiceWorkerId,
     ) -> DomRoot<ServiceWorker> {
-        // Step 1
-        {
-            let workers = self.worker_map.borrow_mut();
-
-            if let Some(worker) = workers.get(&worker_id) {
-                // Step 3
-                return DomRoot::from_ref(&**worker);
-            }
-        }
-
-        // Step 2.1
-        // TODO: step 2.2, worker state.
-        let new_worker = ServiceWorker::new(cx, self, script_url.clone(), scope.clone(), worker_id);
-
-        // Step 2.3
-        self.worker_map
-            .borrow_mut()
-            .insert(worker_id, Dom::from_ref(&*new_worker));
-
-        // Step 3
-        new_worker
+        let known = self
+            .worker_map
+            .borrow()
+            .get(&info.id)
+            .map(|worker| DomRoot::from_ref(&**worker));
+        known.unwrap_or_else(|| {
+            let worker = ServiceWorker::new(cx, self, info, scope.clone());
+            self.worker_map
+                .borrow_mut()
+                .insert(info.id, Dom::from_ref(&*worker));
+            worker
+        })
     }
 
     /// Complete the transfer of a message-port.

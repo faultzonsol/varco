@@ -107,6 +107,33 @@ impl Request {
         request
     }
 
+    /// local patch: a request that a service worker is asked about.
+    pub(crate) fn for_service_worker(
+        cx: &mut JSContext,
+        global: &GlobalScope,
+        mut net_request: NetTraitsRequest,
+        body: Option<Vec<u8>>,
+    ) -> DomRoot<Request> {
+        net_request.pipeline_id = Some(global.pipeline_id());
+        let headers = net_request.headers.clone();
+        let request = Request::from_net_request(cx, global, None, net_request, None);
+        request.Headers(cx).set_headers(headers);
+        request.Headers(cx).set_guard(Guard::Immutable);
+        request
+            .signal
+            .set(Some(&AbortSignal::create_dependent_abort_signal(
+                cx,
+                vec![],
+                global,
+            )));
+        if let Some(body) = body.and_then(|body| body.extract(cx, global, false).ok()) {
+            let (net_body, stream) = body.into_net_request_body(cx);
+            request.body_stream.set(Some(&*stream));
+            request.request.borrow_mut().body = Some(net_body);
+        }
+        request
+    }
+
     /// <https://fetch.spec.whatwg.org/#dom-request>
     pub(crate) fn constructor(
         cx: &mut js::context::JSContext,

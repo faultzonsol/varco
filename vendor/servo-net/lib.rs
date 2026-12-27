@@ -24,6 +24,7 @@ pub mod protocols;
 mod reasons;
 pub mod request_interceptor;
 pub mod resource_thread;
+mod service_workers;
 pub mod subresource_integrity;
 #[cfg(feature = "test-util")]
 pub mod test_util;

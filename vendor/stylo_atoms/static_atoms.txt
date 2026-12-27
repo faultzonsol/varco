@@ -103,6 +103,7 @@ img
 inline-size
 input
 inputsourceschange
+install
 invalid
 inverted-colors
 keydown
@@ -216,6 +217,7 @@ uncapturederror
 unhandledrejection
 unload
 update
+updatefound
 url
 use
 video

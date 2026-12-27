@@ -2,14 +2,15 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-#![cfg_attr(crown, allow(crown::jscontext_first_arg))]
+//! The global of a service worker. local patch: it runs the scripts that the manager gives it,
+//! and tells it when each event is over.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender, after};
+use crossbeam_channel::{Receiver, Sender};
 #[cfg(feature = "devtools")]
 use devtools_traits::DevtoolScriptControlMsg;
 use dom_struct::dom_struct;
@@ -19,51 +20,49 @@ use js::jsapi::JS_AddInterruptCallback;
 use js::jsval::UndefinedValue;
 use js::realm::CurrentRealm;
 use net_traits::CustomResponseMediator;
-use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::request::{
-    CredentialsMode, Destination, InsecureRequestsPolicy, ParserMetadata, Referrer, RequestBuilder,
-};
+use net_traits::request::InsecureRequestsPolicy;
+use parking_lot::Mutex;
 use rand::random;
+use script_bindings::cell::DomRefCell;
 use script_bindings::interfaces::HasOrigin;
-use servo_base::generic_channel::{GenericReceiver, GenericSend, GenericSender, RoutedReceiver};
 use servo_base::id::{PipelineId, ServiceWorkerId};
-use servo_config::pref;
 use servo_constellation_traits::{
-    ScopeThings, ServiceWorkerMsg, WorkerGlobalScopeInit, WorkerScriptLoadOrigin,
+    DOMMessage, ServiceWorkerInfo, ServiceWorkerRegistrationInfo, ServiceWorkerState,
+    WorkerGlobalScopeInit,
 };
 use servo_url::{MutableOrigin, ServoUrl};
 use style::thread_state::{self, ThreadState};
+use uuid::Uuid;
 
+use super::scripts::{ImportedScript, Scripts};
+use super::serviceworker_manager::{ClientInfo, ToManager};
 use crate::dom::abstractworker::WorkerScriptMsg;
 use crate::dom::abstractworkerglobalscope::{WorkerEventLoopMethods, run_worker_event_loop};
-use crate::dom::bindings::codegen::Bindings::ClientBinding::FrameType;
 use crate::dom::bindings::codegen::Bindings::ServiceWorkerGlobalScopeBinding;
 use crate::dom::bindings::codegen::Bindings::ServiceWorkerGlobalScopeBinding::ServiceWorkerGlobalScopeMethods;
 use crate::dom::bindings::codegen::Bindings::WorkerBinding::WorkerType;
 use crate::dom::bindings::codegen::UnionTypes::ClientOrServiceWorkerOrMessagePort;
 use crate::dom::bindings::inheritance::Castable;
-use crate::dom::bindings::root::DomRoot;
+use crate::dom::bindings::root::{DomRoot, MutNullableDom};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::bindings::structuredclone;
 use crate::dom::bindings::trace::CustomTraceable;
 use crate::dom::bindings::utils::define_all_exposed_interfaces;
 use crate::dom::client::Client;
-use crate::dom::csp::Violation;
-#[cfg(feature = "devtools")]
-use crate::dom::debugger::debuggerglobalscope::DebuggerGlobalScope;
+use crate::dom::clients::Clients;
 use crate::dom::dedicatedworkerglobalscope::AutoWorkerReset;
-use crate::dom::event::Event;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::extendableevent::ExtendableEvent;
 use crate::dom::extendablemessageevent::ExtendableMessageEvent;
+use crate::dom::fetchevent::FetchEvent;
 use crate::dom::globalscope::GlobalScope;
+use crate::dom::promise::{Promise, RootedPromise};
+use crate::dom::serviceworker::ServiceWorker;
+use crate::dom::serviceworkerregistration::ServiceWorkerRegistration;
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::identityhub::IdentityHub;
 use crate::dom::worker::TrustedWorkerAddress;
-use crate::dom::workerglobalscope::{
-    WorkerDebuggerGlobalScope, WorkerDevtoolsControlMsg, WorkerGlobalScope,
-};
-use crate::fetch::fetch::{CspViolationsProcessor, load_whole_resource};
+use crate::dom::workerglobalscope::WorkerGlobalScope;
 use crate::messaging::{CommonScriptMsg, ScriptEventLoopSender};
 use crate::realms::enter_auto_realm;
 use crate::runtime::script_runtime::{IntroductionType, Runtime, ThreadSafeJSContext};
@@ -71,13 +70,26 @@ use crate::scripting::fetching_options::ScriptFetchOptions;
 use crate::scripting::script_execution::{RethrowErrors, ScriptOptions};
 use crate::tasks::task_queue::{QueuedTask, QueuedTaskConversion, TaskQueue};
 
+/// An event of a worker, as the manager waits for its end.
+#[derive(Clone, Copy, Debug, MallocSizeOf, PartialEq)]
+pub(crate) enum ServiceWorkerEvent {
+    Install,
+    Activate,
+    Other,
+}
+
 /// Messages used to control service worker event loop
 #[derive(MallocSizeOf)]
 pub(crate) enum ServiceWorkerScriptMsg {
     /// Message common to all workers
     CommonWorker(WorkerScriptMsg),
-    /// Message to request a custom response by the service worker
-    Response(CustomResponseMediator),
+    /// `Install` or `Activate`.
+    Event(ServiceWorkerEvent),
+    /// A page's `postMessage()`, and the page.
+    Message(#[ignore_malloc_size_of = "Short-lived"] Box<(DOMMessage, Option<ClientInfo>)>),
+    /// A request that the worker may answer, and the page it is of.
+    Request(#[ignore_malloc_size_of = "Short-lived"] Box<(CustomResponseMediator, Option<Uuid>)>),
+    RegistrationChanged(#[ignore_malloc_size_of = "Short-lived"] Box<ServiceWorkerRegistrationInfo>),
     /// Wake-up call from the task queue.
     WakeUp,
     /// Message to set online state on service worker
@@ -135,7 +147,7 @@ impl QueuedTaskConversion for ServiceWorkerScriptMsg {
     }
 }
 
-/// Messages sent from the owning registration.
+/// Messages sent from the manager.
 pub(crate) enum ServiceWorkerControlMsg {
     /// Shutdown.
     Exit,
@@ -149,10 +161,20 @@ pub(crate) enum MixedMessage {
     Timer,
 }
 
-struct ServiceWorkerCspProcessor {}
-
-impl CspViolationsProcessor for ServiceWorkerCspProcessor {
-    fn process_csp_violations(&self, _cx: &mut JSContext, _violations: Vec<Violation>) {}
+/// What a worker is started with.
+pub(crate) struct ServiceWorkerStart {
+    pub(crate) init: WorkerGlobalScopeInit,
+    pub(crate) script_url: ServoUrl,
+    pub(crate) scripts: Arc<Mutex<Scripts>>,
+    pub(crate) registration: ServiceWorkerRegistrationInfo,
+    pub(crate) worker: ServiceWorkerInfo,
+    pub(crate) own_sender: Sender<ServiceWorkerScriptMsg>,
+    pub(crate) receiver: Receiver<ServiceWorkerScriptMsg>,
+    pub(crate) manager: Sender<ToManager>,
+    pub(crate) control_receiver: Receiver<ServiceWorkerControlMsg>,
+    pub(crate) context_sender: Sender<ThreadSafeJSContext>,
+    pub(crate) closing: Arc<AtomicBool>,
+    pub(crate) font_context: Arc<FontContext>,
 }
 
 #[dom_struct]
@@ -164,26 +186,28 @@ pub(crate) struct ServiceWorkerGlobalScope {
 
     own_sender: Sender<ServiceWorkerScriptMsg>,
 
-    /// A port on which a single "time-out" message can be received,
-    /// indicating the sw should stop running,
-    /// while still draining the task-queue
-    // and running all enqueued, and not cancelled, tasks.
     #[no_trace]
-    time_out_port: Receiver<Instant>,
-
-    #[no_trace]
-    swmanager_sender: GenericSender<ServiceWorkerMsg>,
-
-    #[no_trace]
-    scope_url: ServoUrl,
+    #[ignore_malloc_size_of = "Channels are hard"]
+    manager: Sender<ToManager>,
 
     /// A receiver of control messages,
     /// currently only used to signal shutdown.
     #[no_trace]
     control_receiver: Receiver<ServiceWorkerControlMsg>,
 
+    /// <https://w3c.github.io/ServiceWorker/#dfn-script-resource-map>
     #[no_trace]
-    worker_id: ServiceWorkerId,
+    #[ignore_malloc_size_of = "Belongs to the manager"]
+    scripts: Arc<Mutex<Scripts>>,
+
+    #[no_trace]
+    worker: DomRefCell<ServiceWorkerInfo>,
+
+    /// As the manager last told of it.
+    #[no_trace]
+    registration: DomRefCell<ServiceWorkerRegistrationInfo>,
+
+    clients: MutNullableDom<Clients>,
 }
 
 impl WorkerEventLoopMethods for ServiceWorkerGlobalScope {
@@ -229,121 +253,45 @@ impl WorkerEventLoopMethods for ServiceWorkerGlobalScope {
 }
 
 impl ServiceWorkerGlobalScope {
-    #[allow(clippy::too_many_arguments)]
-    fn new_inherited(
-        init: WorkerGlobalScopeInit,
-        worker_url: ServoUrl,
-        from_devtools_receiver: Option<RoutedReceiver<WorkerDevtoolsControlMsg>>,
+    fn new(
+        start: ServiceWorkerStart,
         runtime: Runtime,
-        own_sender: Sender<ServiceWorkerScriptMsg>,
-        receiver: Receiver<ServiceWorkerScriptMsg>,
-        time_out_port: Receiver<Instant>,
-        swmanager_sender: GenericSender<ServiceWorkerMsg>,
-        scope_url: ServoUrl,
-        control_receiver: Receiver<ServiceWorkerControlMsg>,
-        closing: Arc<AtomicBool>,
-        font_context: Arc<FontContext>,
-        worker_id: ServiceWorkerId,
-    ) -> ServiceWorkerGlobalScope {
-        ServiceWorkerGlobalScope {
-            workerglobalscope: WorkerGlobalScope::new_inherited(
-                init,
-                DOMString::new(),
-                WorkerType::Classic, // FIXME(cybai): Should be provided from `Run Service Worker`
-                worker_url,
-                runtime,
-                from_devtools_receiver,
-                closing,
-                #[cfg(feature = "webgpu")]
-                Arc::new(IdentityHub::default()),
-                // FIXME: investigate what environment this value comes from for service workers.
-                InsecureRequestsPolicy::DoNotUpgrade,
-                font_context,
-                Some(ScriptEventLoopSender::ServiceWorker(own_sender.clone())),
-            ),
-            task_queue: TaskQueue::new(receiver),
-            own_sender,
-            time_out_port,
-            swmanager_sender,
-            scope_url,
-            control_receiver,
-            worker_id,
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
-        init: WorkerGlobalScopeInit,
-        worker_url: ServoUrl,
-        from_devtools_receiver: Option<RoutedReceiver<WorkerDevtoolsControlMsg>>,
-        runtime: Runtime,
-        own_sender: Sender<ServiceWorkerScriptMsg>,
-        receiver: Receiver<ServiceWorkerScriptMsg>,
-        time_out_port: Receiver<Instant>,
-        swmanager_sender: GenericSender<ServiceWorkerMsg>,
-        scope_url: ServoUrl,
-        control_receiver: Receiver<ServiceWorkerControlMsg>,
-        closing: Arc<AtomicBool>,
-        font_context: Arc<FontContext>,
-        debugger_global: Option<&WorkerDebuggerGlobalScope>,
-        worker_id: ServiceWorkerId,
         cx: &mut JSContext,
     ) -> DomRoot<ServiceWorkerGlobalScope> {
-        let scope = Box::new(ServiceWorkerGlobalScope::new_inherited(
-            init,
-            worker_url,
-            from_devtools_receiver,
-            runtime,
-            own_sender,
-            receiver,
-            time_out_port,
-            swmanager_sender,
-            scope_url,
-            control_receiver,
-            closing,
-            font_context,
-            worker_id,
-        ));
-        let scope = ServiceWorkerGlobalScopeBinding::Wrap::<crate::DomTypeHolder>(
-            cx,
-            &scope.origin(),
-            scope,
-        );
-        #[cfg(feature = "devtools")]
-        scope
-            .upcast::<WorkerGlobalScope>()
-            .init_debugger_global(debugger_global, cx);
-
-        scope
+        let scope = Box::new(ServiceWorkerGlobalScope {
+            workerglobalscope: WorkerGlobalScope::new_inherited(
+                start.init,
+                DOMString::new(),
+                WorkerType::Classic,
+                start.script_url,
+                runtime,
+                None,
+                start.closing,
+                #[cfg(feature = "webgpu")]
+                Arc::new(IdentityHub::default()),
+                InsecureRequestsPolicy::DoNotUpgrade,
+                start.font_context,
+                Some(ScriptEventLoopSender::ServiceWorker(
+                    start.own_sender.clone(),
+                )),
+            ),
+            task_queue: TaskQueue::new(start.receiver),
+            own_sender: start.own_sender,
+            manager: start.manager,
+            control_receiver: start.control_receiver,
+            scripts: start.scripts,
+            worker: DomRefCell::new(start.worker),
+            registration: DomRefCell::new(start.registration),
+            clients: Default::default(),
+        });
+        ServiceWorkerGlobalScopeBinding::Wrap::<crate::DomTypeHolder>(cx, &scope.origin(), scope)
     }
 
     /// <https://w3c.github.io/ServiceWorker/#run-service-worker-algorithm>
     #[expect(unsafe_code)]
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn run_serviceworker_scope(
-        scope_things: ScopeThings,
-        own_sender: Sender<ServiceWorkerScriptMsg>,
-        receiver: Receiver<ServiceWorkerScriptMsg>,
-        devtools_receiver: Option<GenericReceiver<WorkerDevtoolsControlMsg>>,
-        swmanager_sender: GenericSender<ServiceWorkerMsg>,
-        scope_url: ServoUrl,
-        control_receiver: Receiver<ServiceWorkerControlMsg>,
-        context_sender: Sender<ThreadSafeJSContext>,
-        closing: Arc<AtomicBool>,
-        font_context: Arc<FontContext>,
-        worker_id: ServiceWorkerId,
-    ) -> JoinHandle<()> {
-        let ScopeThings {
-            script_url,
-            init,
-            worker_load_origin,
-            ..
-        } = scope_things;
-
-        let serialized_worker_url = script_url.to_string();
-        let origin = scope_url.origin();
+    pub(crate) fn run_serviceworker_scope(start: ServiceWorkerStart) -> JoinHandle<()> {
         thread::Builder::new()
-            .name(format!("SW:{}", script_url.debug_compact()))
+            .name(format!("SW:{}", start.script_url.debug_compact()))
             .spawn(move || {
                 thread_state::initialize(ThreadState::SCRIPT | ThreadState::IN_WORKER);
                 let runtime = Runtime::new(None);
@@ -353,160 +301,28 @@ impl ServiceWorkerGlobalScope {
                 let mut cx = unsafe { runtime.cx() };
                 let cx = &mut cx;
                 let context_for_interrupt = runtime.thread_safe_js_context();
-                let _ = context_sender.send(context_for_interrupt);
+                let _ = start.context_sender.send(context_for_interrupt);
 
-                let WorkerScriptLoadOrigin {
-                    referrer_url,
-                    referrer_policy,
-                    pipeline_id,
-                } = worker_load_origin;
-
-                #[cfg(feature = "devtools")]
-                let debugger_global = DebuggerGlobalScope::new_if_needed(
-                    cx,
-                    pipeline_id,
-                    &init.to_devtools_sender,
-                    &init.from_devtools_sender,
-                    &init.mem_profiler_chan,
-                    &init.time_profiler_chan,
-                    &init.script_to_constellation_chan,
-                    &init.script_to_embedder_chan,
-                    &init.resource_threads,
-                    &init.storage_threads,
-                    #[cfg(feature = "webgpu")]
-                    &Arc::new(IdentityHub::default()),
-                );
-
-                // Service workers are time limited
-                // https://w3c.github.io/ServiceWorker/#service-worker-lifetime
-                let sw_lifetime_timeout = pref!(dom_serviceworker_timeout_seconds) as u64;
-                let time_out_port = after(Duration::new(sw_lifetime_timeout, 0));
-
-                #[cfg(feature = "devtools")]
-                let devtools_mpsc_port =
-                    devtools_receiver.map(|receiver| receiver.route_preserving_errors());
-                #[cfg(not(feature = "devtools"))]
-                let devtools_mpsc_port = None;
-                #[cfg(feature = "devtools")]
-                let debugger_global_for_scope = debugger_global.as_deref();
-                #[cfg(not(feature = "devtools"))]
-                let debugger_global_for_scope: Option<&WorkerDebuggerGlobalScope> = None;
-
-                let resource_threads_sender = init.resource_threads.sender();
-                #[cfg(feature = "devtools")]
-                let devtools_enabled = init.to_devtools_sender.is_some();
-                let service_worker_global_scope = ServiceWorkerGlobalScope::new(
-                    init,
-                    script_url.clone(),
-                    devtools_mpsc_port,
-                    runtime,
-                    own_sender,
-                    receiver,
-                    time_out_port,
-                    swmanager_sender,
-                    scope_url,
-                    control_receiver,
-                    closing,
-                    font_context,
-                    debugger_global_for_scope,
-                    worker_id,
-                    cx,
-                );
-
-                let worker_global_scope = service_worker_global_scope.upcast::<WorkerGlobalScope>();
-                let global_scope = service_worker_global_scope.upcast::<GlobalScope>();
-
-                #[cfg(feature = "devtools")]
-                if devtools_enabled && let Some(debugger_global) = &debugger_global {
-                    debugger_global.fire_add_debuggee(
-                        cx,
-                        global_scope,
-                        pipeline_id,
-                        Some(worker_global_scope.worker_id()),
-                    );
-                }
-
-                let referrer = referrer_url
-                    .map(Referrer::ReferrerUrl)
-                    .unwrap_or_else(|| global_scope.get_referrer());
-
-                let request = RequestBuilder::new(
-                    None,
-                    UrlWithBlobClaim::for_url(script_url)
-                        .expect("blob URLs are rejected during registration"),
-                    referrer,
-                )
-                .destination(Destination::ServiceWorker)
-                .credentials_mode(CredentialsMode::Include)
-                .parser_metadata(ParserMetadata::NotParserInserted)
-                .use_url_credentials(true)
-                .pipeline_id(Some(pipeline_id))
-                .referrer_policy(referrer_policy)
-                // TODO: Use policy container from ScopeThings
-                .policy_container(global_scope.policy_container())
-                .origin(origin);
-
-                let (url, source) = match load_whole_resource(
-                    request,
-                    &resource_threads_sender,
-                    service_worker_global_scope.upcast(),
-                    &ServiceWorkerCspProcessor {},
-                    cx,
-                ) {
-                    Err(_) => {
-                        error!("error loading script {}", serialized_worker_url);
-                        worker_global_scope.clear_js_runtime();
-                        return;
-                    },
-                    Ok((metadata, bytes, _)) => (metadata.final_url, bytes),
-                };
+                let url = start.script_url.clone();
+                let service_worker = ServiceWorkerGlobalScope::new(start, runtime, cx);
+                let worker_global_scope = service_worker.upcast::<WorkerGlobalScope>();
+                let global_scope = service_worker.upcast::<GlobalScope>();
 
                 unsafe {
                     // Handle interrupt requests
                     JS_AddInterruptCallback(cx.raw_cx(), Some(interrupt_callback));
                 }
-
-                {
-                    // TODO: use AutoWorkerReset as in dedicated worker?
-                    let mut realm = enter_auto_realm(cx, worker_global_scope);
-                    let mut realm = realm.current_realm();
-                    define_all_exposed_interfaces(&mut realm, global_scope);
-
-                    let script = global_scope.create_a_classic_script(
-                        &mut realm,
-                        String::from_utf8_lossy(&source),
-                        url,
-                        ScriptOptions::External,
-                        ScriptFetchOptions::default_classic_script(),
-                        Some(IntroductionType::WORKER),
-                        1,
-                    );
-                    _ = global_scope.run_a_classic_script(
-                        &mut realm,
-                        script,
-                        RethrowErrors::No,
-                        None, // return_value
-                    );
-                    service_worker_global_scope.dispatch_activate(&mut realm);
-                }
+                service_worker.run_script(cx, url);
 
                 let reporter_name = format!("service-worker-reporter-{}", random::<u64>());
                 global_scope.mem_profiler_chan().run_with_memory_reporting(
                     || {
-                        // Step 18, Run the responsible event loop specified
-                        // by inside settings until it is destroyed.
-                        // The worker processing model remains on this step
-                        // until the event loop is destroyed,
-                        // which happens after the closing flag is set to true,
-                        // or until the worker has run beyond its allocated time.
-                        while !worker_global_scope.is_closing() &&
-                            !service_worker_global_scope.has_timed_out()
-                        {
-                            run_worker_event_loop(&*service_worker_global_scope, None, cx);
+                        while !worker_global_scope.is_closing() {
+                            run_worker_event_loop(&*service_worker, None, cx);
                         }
                     },
                     reporter_name,
-                    service_worker_global_scope.event_loop_sender(),
+                    service_worker.event_loop_sender(),
                     CommonScriptMsg::CollectReports,
                 );
 
@@ -514,6 +330,87 @@ impl ServiceWorkerGlobalScope {
                 worker_global_scope.clear_js_runtime();
             })
             .expect("Thread spawning failed")
+    }
+
+    fn run_script(&self, cx: &mut JSContext, url: ServoUrl) {
+        let worker = self.upcast::<WorkerGlobalScope>();
+        let global = self.upcast::<GlobalScope>();
+        let (source, policy_container) = {
+            let scripts = self.scripts.lock();
+            (scripts.source.clone(), scripts.policy_container())
+        };
+        worker.set_policy_container(policy_container);
+
+        let mut realm = enter_auto_realm(cx, worker);
+        let cx = &mut realm.current_realm();
+        define_all_exposed_interfaces(cx, global);
+        let script = global.create_a_classic_script(
+            cx,
+            Cow::Owned(source),
+            url,
+            ScriptOptions::External,
+            ScriptFetchOptions::default_classic_script(),
+            Some(IntroductionType::WORKER),
+            1,
+        );
+        let ok = global
+            .run_a_classic_script(cx, script, RethrowErrors::No, None)
+            .is_ok();
+        self.tell_manager(ToManager::Ran {
+            worker: self.worker_id(),
+            ok,
+            handles_fetch: self
+                .upcast::<EventTarget>()
+                .has_listeners_for(&atom!("fetch")),
+        });
+    }
+
+    pub(crate) fn worker_id(&self) -> ServiceWorkerId {
+        self.worker.borrow().id
+    }
+
+    pub(crate) fn is_installing(&self) -> bool {
+        matches!(
+            self.worker.borrow().state,
+            ServiceWorkerState::Parsed | ServiceWorkerState::Installing
+        )
+    }
+
+    pub(crate) fn tell_manager(&self, message: ToManager) {
+        let _ = self.manager.send(message);
+    }
+
+    /// Asks the manager, which never waits for a worker.
+    pub(crate) fn ask_manager<T>(
+        &self,
+        question: impl FnOnce(ServiceWorkerId, Sender<T>) -> ToManager,
+    ) -> Option<T> {
+        let (sender, receiver) = crossbeam_channel::bounded(1);
+        self.tell_manager(question(self.worker_id(), sender));
+        receiver.recv().ok()
+    }
+
+    pub(crate) fn event_is_over(&self, event: ServiceWorkerEvent, ok: bool) {
+        self.tell_manager(ToManager::EventDone {
+            worker: self.worker_id(),
+            event,
+            ok,
+        });
+    }
+
+    /// A script that `importScripts()` asks for: `None` is for the network to fetch, which only
+    /// a worker that is not installed yet may use.
+    pub(crate) fn imported_script(&self, url: &ServoUrl) -> Result<Option<ImportedScript>, ()> {
+        let scripts = self.scripts.lock();
+        match scripts.imported.get(url) {
+            Some(script) => Ok(Some(script.clone())),
+            None if scripts.is_complete => Err(()),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn keep_imported_script(&self, url: ServoUrl, script: ImportedScript) {
+        self.scripts.lock().imported.insert(url, script);
     }
 
     fn handle_mixed_message(&self, msg: MixedMessage, cx: &mut JSContext) -> bool {
@@ -533,72 +430,97 @@ impl ServiceWorkerGlobalScope {
         true
     }
 
-    fn has_timed_out(&self) -> bool {
-        // TODO: https://w3c.github.io/ServiceWorker/#service-worker-lifetime
-        false
-    }
-
     fn handle_script_event(&self, msg: ServiceWorkerScriptMsg, cx: &mut JSContext) {
-        use self::ServiceWorkerScriptMsg::*;
-
         match msg {
-            CommonWorker(WorkerScriptMsg::DOMMessage(msg)) => {
-                let scope = self.upcast::<WorkerGlobalScope>();
-                let target = self.upcast();
-
-                let mut realm = enter_auto_realm(cx, scope);
-                let cx = &mut realm.current_realm();
-
-                rooted!(&in(cx) let mut message = UndefinedValue());
-                let client = Client::new(
-                    cx,
-                    scope.upcast(),
-                    self.swmanager_sender.clone(),
-                    self.scope_url.clone(),
-                    FrameType::None,
-                    self.worker_id,
-                );
-                if let Ok(ports) =
-                    structuredclone::read(cx, scope.upcast(), *msg.data, message.handle_mut())
-                {
-                    ExtendableMessageEvent::dispatch_jsval(
-                        cx,
-                        target,
-                        scope.upcast(),
-                        message.handle(),
-                        Some(&ClientOrServiceWorkerOrMessagePort::Client(client)),
-                        ports,
-                    );
-                } else {
-                    ExtendableMessageEvent::dispatch_error(cx, target, scope.upcast());
-                }
-            },
-            CommonWorker(WorkerScriptMsg::Common(msg)) => {
+            ServiceWorkerScriptMsg::CommonWorker(WorkerScriptMsg::DOMMessage(_)) => {},
+            ServiceWorkerScriptMsg::CommonWorker(WorkerScriptMsg::Common(msg)) => {
                 self.upcast::<WorkerGlobalScope>().process_event(msg, cx);
             },
-            Response(mediator) => {
-                // TODO XXXcreativcoder This will eventually use a FetchEvent interface to fire event
-                // when we have the Request and Response dom api's implemented
-                // https://w3c.github.io/ServiceWorker/#fetchevent-interface
-                self.upcast::<EventTarget>().fire_event(cx, atom!("fetch"));
-                let _ = mediator.response_chan.send(None);
+            ServiceWorkerScriptMsg::Event(kind) => {
+                let name = match kind {
+                    ServiceWorkerEvent::Install => atom!("install"),
+                    _ => atom!("activate"),
+                };
+                let mut realm = enter_auto_realm(cx, self);
+                let cx = &mut realm.current_realm();
+                let event = ExtendableEvent::new(cx, self, name, false, false);
+                event.fire(cx, self, kind);
             },
-            WakeUp => {},
-            SetNetworkOnlineState(online) => {
+            ServiceWorkerScriptMsg::Message(message) => {
+                let (message, source) = *message;
+                self.handle_message(cx, message, source);
+            },
+            ServiceWorkerScriptMsg::Request(request) => {
+                let (mediator, client) = *request;
+                let mut realm = enter_auto_realm(cx, self);
+                let cx = &mut realm.current_realm();
+                FetchEvent::ask(cx, self, mediator, client);
+            },
+            ServiceWorkerScriptMsg::RegistrationChanged(info) => {
+                let own = [
+                    &info.installing_worker,
+                    &info.waiting_worker,
+                    &info.active_worker,
+                ]
+                .into_iter()
+                .flatten()
+                .find(|worker| worker.id == self.worker_id());
+                self.worker.borrow_mut().state = own
+                    .map(|worker| worker.state.clone())
+                    .unwrap_or(ServiceWorkerState::Redundant);
+                let worker = self.worker.borrow().clone();
+                *self.registration.borrow_mut() = (*info).clone();
+                let mut realm = enter_auto_realm(cx, self);
+                let cx = &mut realm.current_realm();
+                let global = self.upcast::<GlobalScope>();
+                global.service_worker_registration_changed(cx, &info, false);
+                global.service_worker_changed(cx, worker.id, worker.state);
+                for worker in [
+                    info.installing_worker,
+                    info.waiting_worker,
+                    info.active_worker,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    global.service_worker_changed(cx, worker.id, worker.state);
+                }
+            },
+            ServiceWorkerScriptMsg::WakeUp => {},
+            ServiceWorkerScriptMsg::SetNetworkOnlineState(online) => {
                 self.upcast::<WorkerGlobalScope>()
                     .set_network_online_state(online);
             },
         }
     }
 
-    pub(crate) fn event_loop_sender(&self) -> ScriptEventLoopSender {
-        ScriptEventLoopSender::ServiceWorker(self.own_sender.clone())
+    /// <https://w3c.github.io/ServiceWorker/#service-worker-postmessage-options>
+    fn handle_message(
+        &self,
+        cx: &mut JSContext,
+        message: DOMMessage,
+        source: Option<ClientInfo>,
+    ) {
+        let global = self.upcast::<GlobalScope>();
+        let mut realm = enter_auto_realm(cx, self);
+        let cx = &mut realm.current_realm();
+        rooted!(&in(cx) let mut data = UndefinedValue());
+        let source = source.map(|client| {
+            ClientOrServiceWorkerOrMessagePort::Client(Client::of(cx, self, client))
+        });
+        let ports = structuredclone::read(cx, global, message.data, data.handle_mut()).ok();
+        ExtendableMessageEvent::fire_at(
+            cx,
+            self,
+            data.handle(),
+            DOMString::from(message.origin.ascii_serialization().into_owned()),
+            source.as_ref(),
+            ports,
+        );
     }
 
-    fn dispatch_activate(&self, cx: &mut CurrentRealm) {
-        let event = ExtendableEvent::new(cx, self, atom!("activate"), false, false);
-        let event = (*event).upcast::<Event>();
-        event.dispatch(cx, self.upcast(), false);
+    pub(crate) fn event_loop_sender(&self) -> ScriptEventLoopSender {
+        ScriptEventLoopSender::ServiceWorker(self.own_sender.clone())
     }
 }
 
@@ -618,6 +540,41 @@ unsafe extern "C" fn interrupt_callback(cx: *mut RawJSContext) -> bool {
 }
 
 impl ServiceWorkerGlobalScopeMethods<crate::DomTypeHolder> for ServiceWorkerGlobalScope {
+    /// <https://w3c.github.io/ServiceWorker/#dom-serviceworkerglobalscope-clients>
+    fn Clients(&self, cx: &mut JSContext) -> DomRoot<Clients> {
+        self.clients.or_init(|| Clients::new(cx, self))
+    }
+
+    /// <https://w3c.github.io/ServiceWorker/#dom-serviceworkerglobalscope-registration>
+    fn Registration(&self, cx: &mut JSContext) -> DomRoot<ServiceWorkerRegistration> {
+        let info = self.registration.borrow().clone();
+        self.upcast::<GlobalScope>()
+            .get_serviceworker_registration(cx, &info)
+    }
+
+    /// <https://w3c.github.io/ServiceWorker/#dom-serviceworkerglobalscope-serviceworker>
+    fn ServiceWorker(&self, cx: &mut JSContext) -> DomRoot<ServiceWorker> {
+        let info = self.worker.borrow().clone();
+        let scope = self.registration.borrow().scope_url.clone();
+        self.upcast::<GlobalScope>()
+            .get_serviceworker(cx, &info, &scope)
+    }
+
+    /// <https://w3c.github.io/ServiceWorker/#dom-serviceworkerglobalscope-skipwaiting>
+    fn SkipWaiting(&self, cx: &mut JSContext) -> RootedPromise {
+        self.tell_manager(ToManager::SkipWaiting(self.worker_id()));
+        Promise::new_resolved(cx, self.upcast(), ())
+    }
+
+    // https://w3c.github.io/ServiceWorker/#dom-serviceworkerglobalscope-oninstall
+    event_handler!(install, GetOninstall, SetOninstall);
+
+    // https://w3c.github.io/ServiceWorker/#dom-serviceworkerglobalscope-onactivate
+    event_handler!(activate, GetOnactivate, SetOnactivate);
+
+    // https://w3c.github.io/ServiceWorker/#dom-serviceworkerglobalscope-onfetch
+    event_handler!(fetch, GetOnfetch, SetOnfetch);
+
     // https://w3c.github.io/ServiceWorker/#dom-serviceworkerglobalscope-onmessage
     event_handler!(message, GetOnmessage, SetOnmessage);
 

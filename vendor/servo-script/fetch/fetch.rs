@@ -53,6 +53,7 @@ use crate::dom::bindings::refcounted::Trusted;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::trace::NoTrace;
 use crate::dom::csp::{GlobalCspReporting, Violation};
+use crate::dom::fetch::internal_response::InternalResponse;
 use crate::dom::fetchlaterresult::FetchLaterResult;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::headers::Guard;
@@ -676,7 +677,7 @@ impl FetchCallState {
                     fill_headers_with_metadata(cx, &self.response, m.into());
                     self.response.set_type(cx, DOMResponseType::Default);
                 },
-                FetchMetadata::Filtered { filtered, .. } => match filtered {
+                FetchMetadata::Filtered { filtered, unsafe_ } => match filtered {
                     FilteredMetadata::Basic(m) => {
                         fill_headers_with_metadata(cx, &self.response, m);
                         self.response.set_type(cx, DOMResponseType::Basic);
@@ -687,10 +688,12 @@ impl FetchCallState {
                     },
                     FilteredMetadata::Opaque => {
                         self.response.set_type(cx, DOMResponseType::Opaque);
+                        self.response.set_internal(InternalResponse::new(unsafe_));
                     },
                     FilteredMetadata::OpaqueRedirect(url) => {
                         self.response.set_type(cx, DOMResponseType::Opaqueredirect);
                         self.response.set_final_url(url);
+                        self.response.set_internal(InternalResponse::new(unsafe_));
                     },
                 },
             },
@@ -711,6 +714,9 @@ impl FetchCallState {
     ) {
         let mut realm = enter_auto_realm(cx, &*self.response);
         let cx = &mut realm.current_realm();
+        if let (Err(_), Some(internal)) = (response, self.response.internal()) {
+            internal.end(cx, false);
+        }
         if let Err(NetworkError::DecompressionError) = response {
             self.response
                 .error_stream(cx, Error::Type(c"Network error occurred".to_owned()));

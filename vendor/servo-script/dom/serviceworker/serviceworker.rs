@@ -12,7 +12,8 @@ use script_bindings::cell::DomRefCell;
 use script_bindings::reflector::reflect_dom_object;
 use servo_base::id::ServiceWorkerId;
 use servo_constellation_traits::{
-    DOMMessage, ScriptToConstellationMessage, ServiceWorkerState as ConstellationServiceWorkerState,
+    DOMMessage, ScriptToConstellationMessage, ServiceWorkerInfo,
+    ServiceWorkerState as ConstellationServiceWorkerState,
 };
 use servo_url::ServoUrl;
 
@@ -45,35 +46,39 @@ pub(crate) struct ServiceWorker {
     worker_id: ServiceWorkerId,
 }
 
+fn state_of(state: &ConstellationServiceWorkerState) -> ServiceWorkerState {
+    match state {
+        // (No page is told of a worker before it is being installed.)
+        ConstellationServiceWorkerState::Parsed | ConstellationServiceWorkerState::Installing => {
+            ServiceWorkerState::Installing
+        },
+        ConstellationServiceWorkerState::Installed => ServiceWorkerState::Installed,
+        ConstellationServiceWorkerState::Activating => ServiceWorkerState::Activating,
+        ConstellationServiceWorkerState::Activated => ServiceWorkerState::Activated,
+        ConstellationServiceWorkerState::Redundant => ServiceWorkerState::Redundant,
+    }
+}
+
 impl ServiceWorker {
-    fn new_inherited(
-        script_url: &str,
-        scope_url: ServoUrl,
-        worker_id: ServiceWorkerId,
-    ) -> ServiceWorker {
+    fn new_inherited(info: &ServiceWorkerInfo, scope_url: ServoUrl) -> ServiceWorker {
         ServiceWorker {
             eventtarget: EventTarget::new_inherited(),
-            script_url: DomRefCell::new(String::from(script_url)),
-            state: Cell::new(ServiceWorkerState::Installing),
+            script_url: DomRefCell::new(info.script_url.as_str().to_owned()),
+            state: Cell::new(state_of(&info.state)),
             scope_url,
-            worker_id,
+            worker_id: info.id,
         }
     }
 
     pub(crate) fn new(
         cx: &mut js::context::JSContext,
         global: &GlobalScope,
-        script_url: ServoUrl,
+        info: &ServiceWorkerInfo,
         scope_url: ServoUrl,
-        worker_id: ServiceWorkerId,
     ) -> DomRoot<ServiceWorker> {
         reflect_dom_object(
             cx,
-            Box::new(ServiceWorker::new_inherited(
-                script_url.as_str(),
-                scope_url,
-                worker_id,
-            )),
+            Box::new(ServiceWorker::new_inherited(info, scope_url)),
             global,
         )
     }
@@ -87,26 +92,12 @@ impl ServiceWorker {
         ServoUrl::parse(&self.script_url.borrow().clone()).unwrap()
     }
 
-    pub(crate) fn set_state(&self, state: ConstellationServiceWorkerState) {
-        match state {
-            ConstellationServiceWorkerState::Parsed => {
-                debug_assert!(false, "An update is never for the parsed state.")
-            },
-            ConstellationServiceWorkerState::Installing => {
-                self.state.set(ServiceWorkerState::Installing);
-            },
-            ConstellationServiceWorkerState::Installed => {
-                self.state.set(ServiceWorkerState::Installed);
-            },
-            ConstellationServiceWorkerState::Activating => {
-                self.state.set(ServiceWorkerState::Activating);
-            },
-            ConstellationServiceWorkerState::Activated => {
-                self.state.set(ServiceWorkerState::Activated);
-            },
-            ConstellationServiceWorkerState::Redundant => {
-                self.state.set(ServiceWorkerState::Redundant);
-            },
+    /// <https://w3c.github.io/ServiceWorker/#update-worker-state>
+    pub(crate) fn set_state(&self, cx: &mut JSContext, state: &ConstellationServiceWorkerState) {
+        let state = state_of(state);
+        if self.state.replace(state) != state {
+            self.upcast::<EventTarget>()
+                .fire_event(cx, atom!("statechange"));
         }
     }
 
@@ -131,7 +122,11 @@ impl ServiceWorker {
             data,
         };
         let _ = self.global().script_to_constellation_chan().send(
-            ScriptToConstellationMessage::ForwardDOMMessage(msg_vec, self.scope_url.clone()),
+            ScriptToConstellationMessage::ForwardDOMMessage(
+                msg_vec,
+                self.scope_url.clone(),
+                self.worker_id,
+            ),
         );
         Ok(())
     }

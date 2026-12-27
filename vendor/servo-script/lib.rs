@@ -33,6 +33,7 @@ pub use automation::{
     send_input_of, set_automated, set_page_on_screen, take_failure, take_unshown, want_download,
 };
 pub use dom::serviceworker::cache::forget_caches;
+pub use dom::serviceworker::serviceworker_manager::forget_service_workers;
 mod notifications;
 pub use notifications::{
     NotificationNews, NotificationRequest, ShownNotification, notification_news,

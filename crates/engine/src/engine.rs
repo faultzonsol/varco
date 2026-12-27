@@ -1652,8 +1652,10 @@ fn preferences(named: Option<String>) -> servo::Preferences {
     // Vertical text: servo-layout and servo-fonts in vendor/ have what
     // Servo lacks of it.
     p.layout_css_writing_mode_enabled = true;
-    // Asked and shown by the app. Service workers stay off, and push with them.
+    // Asked and shown by the app.
     p.dom_notification_enabled = true;
+    // Kept on the disk with the site's other data. Push stays off.
+    p.dom_serviceworker_enabled = true;
     // The visual viewport and cookieStore work. Geolocation stays off: nothing in
     // the app answers it.
     p.dom_visual_viewport_enabled = true;

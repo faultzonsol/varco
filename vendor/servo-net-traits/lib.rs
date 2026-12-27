@@ -49,7 +49,7 @@ use crate::filemanager_thread::FileManagerThreadMsg;
 use crate::http_status::HttpStatus;
 use crate::mime_classifier::{ApacheBugFlag, MimeClassifier};
 use crate::request::{Request, RequestBuilder};
-use crate::response::{Response, ResponseInit};
+use crate::response::{Response, ResponseInit, ResponseType};
 
 pub mod blob_url_store;
 pub mod fetch;
@@ -88,39 +88,50 @@ pub enum LoadContext {
     CacheManifest,
 }
 
-#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
-pub struct CustomResponse {
+/// local patch: what comes back when the network asks a service worker about a request. An
+/// answer is a `Head`, then its body in pieces.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum CustomResponse {
+    /// The request goes to the network, as if there were no worker.
+    NotHandled,
+    /// A worker listens to `fetch`: the answer to a question asked before the body is read.
+    WouldHandle,
+    /// The worker answered with an error, or with something that is not a response.
+    Error,
+    Head(Box<CustomResponseHead>),
+    Chunk(Vec<u8>),
+    End,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CustomResponseHead {
+    /// What the worker may know of the response. The rest is the response itself, which the
+    /// worker does not see when it is an opaque one.
+    pub response_type: ResponseType,
+    /// Of a response that comes from a request, and not from the worker's code.
+    pub url: Option<ServoUrl>,
+    pub redirected: bool,
+    pub status: HttpStatus,
     #[serde(
         deserialize_with = "::hyper_serde::deserialize",
         serialize_with = "::hyper_serde::serialize"
     )]
     pub headers: HeaderMap,
-    #[serde(
-        deserialize_with = "::hyper_serde::deserialize",
-        serialize_with = "::hyper_serde::serialize"
-    )]
-    pub raw_status: (StatusCode, String),
-    pub body: Vec<u8>,
 }
 
-impl CustomResponse {
-    pub fn new(
-        headers: HeaderMap,
-        raw_status: (StatusCode, String),
-        body: Vec<u8>,
-    ) -> CustomResponse {
-        CustomResponse {
-            headers,
-            raw_status,
-            body,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
+/// local patch: a request that the network asks a service worker about.
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct CustomResponseMediator {
-    pub response_chan: GenericCallback<Option<CustomResponse>>,
-    pub load_url: ServoUrl,
+    pub response_chan: GenericCallback<CustomResponse>,
+    /// Without its body, which is next to it.
+    pub request: Box<RequestBuilder>,
+    pub body: Option<Vec<u8>>,
+    /// Whether the request opens a page.
+    pub is_navigation: bool,
+    /// The page that asks, or the one that is being opened.
+    pub client: PipelineId,
+    /// Whether the network wants to know only if a worker listens to `fetch`.
+    pub only_whether: bool,
 }
 
 /// [Policies](https://w3c.github.io/webappsec-referrer-policy/#referrer-policy-states)
@@ -877,6 +888,8 @@ pub enum CoreResourceMsg {
     ClearCache(Option<GenericSender<()>>),
     /// Send the service worker network mediator for an origin to CoreResourceThread
     NetworkMediator(GenericSender<CustomResponseMediator>, ImmutableOrigin),
+    /// local patch: the origins whose service workers are on the disk, and how to start them.
+    KeptServiceWorkers(Vec<ImmutableOrigin>, GenericCallback<ImmutableOrigin>),
     /// Message forwarded to file manager's handler
     ToFileManager(FileManagerThreadMsg),
     TotalSizeOfInFlightKeepAliveRecords(PipelineId, GenericSender<u64>),

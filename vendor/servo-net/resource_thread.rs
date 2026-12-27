@@ -24,7 +24,7 @@ use net_traits::request::{Destination, PreloadEntry, PreloadId, RequestBuilder, 
 use net_traits::response::{Response, ResponseInit};
 use net_traits::{
     AsyncRuntime, CookieData, CookieSource, CoreResourceMsg, CoreResourceThread,
-    CustomResponseMediator, DiscardFetch, FetchChannels, FetchTaskTarget, NetworkError,
+    DiscardFetch, FetchChannels, FetchTaskTarget, NetworkError,
     ResourceFetchTiming, ResourceThreads, ResourceTimingType, WebSocketDomAction,
     WebSocketNetworkEvent,
 };
@@ -42,9 +42,8 @@ use rustls_pki_types::pem::PemObject;
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{
     self, CallbackSetter, GenericReceiver, GenericReceiverSet, GenericSelectionResult,
-    GenericSender,
 };
-use servo_url::{ImmutableOrigin, ServoUrl};
+use servo_url::ServoUrl;
 use tokio::sync::Mutex as TokioMutex;
 
 use crate::async_runtime::{init_async_runtime, spawn_task};
@@ -245,6 +244,7 @@ fn create_http_states(
         ))),
         override_manager,
         embedder_proxy: embedder_proxy.clone(),
+        service_workers: Default::default(),
     };
 
     let hsts_list = Arc::new(RwLock::new(HstsList::default()));
@@ -265,6 +265,7 @@ fn create_http_states(
         ))),
         override_manager,
         embedder_proxy,
+        service_workers: Default::default(),
     };
 
     (Arc::new(http_state), Arc::new(private_http_state))
@@ -676,9 +677,10 @@ impl ResourceChannelManager {
                     .remove_listener(cookie_store_id);
             },
             CoreResourceMsg::NetworkMediator(mediator_chan, origin) => {
-                self.resource_manager
-                    .sw_managers
-                    .insert(origin, mediator_chan);
+                http_state.service_workers.add(origin, mediator_chan);
+            },
+            CoreResourceMsg::KeptServiceWorkers(origins, start) => {
+                http_state.service_workers.keep(origins, start);
             },
             CoreResourceMsg::ListCookies(sender) => {
                 let mut cookie_jar = http_state.cookie_jar.write();
@@ -781,7 +783,6 @@ type DevtoolsMessage = ();
 
 pub struct CoreResourceManager {
     devtools_sender: Option<crossbeam_channel::Sender<DevtoolsMessage>>,
-    sw_managers: HashMap<ImmutableOrigin, GenericSender<CustomResponseMediator>>,
     filemanager: FileManager,
     request_interceptor: RequestInterceptor,
     ca_certificates: CACertificates<'static>,
@@ -802,7 +803,6 @@ impl CoreResourceManager {
     ) -> CoreResourceManager {
         CoreResourceManager {
             devtools_sender,
-            sw_managers: Default::default(),
             filemanager: FileManager::new(embedder_proxy.clone(), blob_token_communicator),
             request_interceptor: RequestInterceptor::new(embedder_proxy),
             ca_certificates,
