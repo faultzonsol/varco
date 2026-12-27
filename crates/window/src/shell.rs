@@ -15,6 +15,8 @@ use varco_view::api::{AskId, Command, DownloadState, PermissionKind, TabId};
 use varco_view::{PageEvent, PageView};
 
 use crate::actions::*;
+use crate::default::Made;
+use crate::import::Source;
 use crate::store::{Appearance, Download, ONCE_IN, Saved, Session, free_name, store};
 use crate::suggest::{Suggestion, complete, suggest};
 use crate::theme::{self, Palette};
@@ -220,6 +222,10 @@ impl Shell {
                     let front = Some((cx.weak_entity(), window.window_handle()));
                     store(cx).update(cx, |store, _| store.front = front);
                 }
+                // The person may come back from the system's settings.
+                if window.is_window_active() && matches!(this.tab().place, Place::Own(Own::Settings)) {
+                    Self::look_around(cx);
+                }
             }),
             cx.observe_window_bounds(window, |this, window, cx| {
                 // Once it has its size, not at every step of the way.
@@ -342,6 +348,9 @@ impl Shell {
                 look.set_value("", window, cx);
             });
             self.clearing = None;
+            if own == Own::Settings {
+                Self::look_around(cx);
+            }
         }
         let heard = page.as_ref().map(|page| cx.subscribe_in(page, window, Self::on_page));
         store(cx).update(cx, |store, _| store.load_icons([url.clone()]));
@@ -424,7 +433,54 @@ impl Shell {
         cx.notify();
     }
 
-    fn notify(&mut self, text: String, cx: &mut Context<Self>) {
+    /// What the settings show of the system and of other programs.
+    fn look_around(cx: &mut Context<Self>) {
+        crate::default::check(cx);
+        store(cx).update(cx, |store, cx| store.find_others(cx));
+    }
+
+    pub fn import(&mut self, from: Source, cx: &mut Context<Self>) {
+        let shell = cx.weak_entity();
+        let tell = move |words, cx: &mut App| {
+            let _ = shell.update(cx, |shell, cx| {
+                shell.popped = Instant::now();
+                shell.notify(words, cx);
+            });
+        };
+        store(cx).update(cx, |store, cx| store.import(from, tell, cx));
+    }
+
+    pub fn make_default(&mut self, cx: &mut Context<Self>) {
+        let made = cx.background_executor().spawn(async { crate::default::make() });
+        cx.spawn(async move |this, cx| {
+            let made = made.await;
+            let _ = this.update(cx, |this, cx| {
+                match made {
+                    Made::Done => {}
+                    Made::Choose(place) => cx.open_url(place),
+                    Made::Failed(why) => this.notify(why, cx),
+                }
+                crate::default::check(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The page of the newer version there is.
+    pub fn open_newer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let newer = store(cx).update(cx, |store, cx| {
+            let newer = store.looked.newer()?.to_owned();
+            store.looked.seen.clone_from(&newer);
+            store.save_looked();
+            cx.notify();
+            Some(newer)
+        });
+        if let Some(newer) = newer {
+            self.open_tab(&crate::update::page(&newer), 0, false, window, cx);
+        }
+    }
+
+    pub fn notify(&mut self, text: String, cx: &mut Context<Self>) {
         let over = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(6)).await;
             let _ = this.update(cx, |this, cx| {

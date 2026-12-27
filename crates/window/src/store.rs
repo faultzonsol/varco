@@ -1,7 +1,7 @@
 //! What the browser keeps between runs, in files of its own on this computer: settings,
 //! bookmarks, history, sites' icons and answers, the tabs open. Nothing of it is sent anywhere.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,8 @@ use varco_view::DownloadProgress;
 use varco_view::api::{AskId, DownloadState, PermissionKind, TabId};
 
 use crate::shell::Shell;
-use crate::{address, brand, notes};
+use crate::update::{Looked, Looking};
+use crate::{address, brand, import, notes};
 
 /// How often what a page makes the browser do is done: written on the disk, or taken for a click.
 pub const ONCE_IN: Duration = Duration::from_secs(1);
@@ -40,6 +41,10 @@ pub struct Settings {
     pub downloads: Option<PathBuf>,
     /// Ask where to keep each file.
     pub ask_where: bool,
+    /// Look for newer versions; `None` until the person has said.
+    pub updates: Option<bool>,
+    /// What other browsers have was offered: at the first start, never again.
+    pub import_offered: bool,
 }
 
 impl Default for Settings {
@@ -51,6 +56,8 @@ impl Default for Settings {
             bookmarks_bar: false,
             downloads: None,
             ask_where: false,
+            updates: None,
+            import_offered: false,
         }
     }
 }
@@ -183,6 +190,16 @@ pub struct Store {
     /// The window used last, not a private one.
     pub front: Option<(WeakEntity<Shell>, AnyWindowHandle)>,
     icons: HashMap<String, Arc<RenderImage>>,
+    pub looked: Looked,
+    pub looking: Looking,
+    /// Whether links of other programs open here, once it is known.
+    pub is_default: Option<bool>,
+    /// The other browsers found, and the one being read.
+    pub others: Vec<import::Source>,
+    /// What they have is offered now; out of those not read yet.
+    pub offer_import: bool,
+    pub imported: Vec<String>,
+    pub importing: Option<String>,
 }
 
 struct TheStore(Entity<Store>);
@@ -218,6 +235,13 @@ impl Store {
                 eprintln!("{} could not be made private: {why}", dir.display());
             }
         }
+        let store = Store::load(dir);
+        store.choices.set(&store.permissions);
+        let store = cx.new(|_| store);
+        cx.set_global(TheStore(store));
+    }
+
+    fn load(dir: PathBuf) -> Self {
         let mut store = Store {
             settings: read(&dir.join("settings.json")),
             bookmarks: read(&dir.join("bookmarks.json")),
@@ -233,15 +257,20 @@ impl Store {
             icons_kept: HashMap::new(),
             front: None,
             icons: HashMap::new(),
+            looked: read(&dir.join("updates.json")),
+            looking: Looking::No,
+            is_default: None,
+            others: Vec::new(),
+            offer_import: false,
+            imported: Vec::new(),
+            importing: None,
             dir,
         };
         // A line that a crash cut short is left out.
         let history = fs::read_to_string(store.dir.join("history.jsonl")).unwrap_or_default();
         store.history = history.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
         store.index();
-        store.choices.set(&store.permissions);
-        let store = cx.new(|_| store);
-        cx.set_global(TheStore(store));
+        store
     }
 
     fn write(&self, name: &str, what: &impl Serialize) {
@@ -258,6 +287,81 @@ impl Store {
 
     pub fn save_settings(&self) {
         self.write("settings.json", &self.settings);
+    }
+
+    pub fn save_looked(&self) {
+        self.write("updates.json", &self.looked);
+    }
+
+    /// Which other browsers there are, looked up again.
+    pub fn find_others(&self, cx: &mut Context<Self>) {
+        let found = cx.background_executor().spawn(async { import::sources() });
+        cx.spawn(async move |this, cx| {
+            let found = found.await;
+            let _ = this.update(cx, |this, cx| {
+                if !found.is_empty() && !this.settings.import_offered {
+                    this.offer_import = true;
+                    this.settings.import_offered = true;
+                    this.save_settings();
+                }
+                if this.others != found {
+                    this.others = found;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Bookmarks and history of another browser, beside those there are; what came of it is told
+    /// to the person by `tell`.
+    pub fn import(&mut self, from: import::Source, tell: impl FnOnce(String, &mut App) + 'static, cx: &mut Context<Self>) {
+        if self.importing.is_some() {
+            return;
+        }
+        self.importing = Some(from.name.clone());
+        cx.notify();
+        let (name, dir) = (from.name.clone(), self.dir.clone());
+        let read = cx.background_executor().spawn(async move { import::read(&from, &dir) });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.importing = None;
+                let words = match read {
+                    Ok(found) => {
+                        this.imported.push(name.clone());
+                        this.offer_import &= this.others.iter().any(|other| !this.imported.contains(&other.name));
+                        let locked = found.locked;
+                        let (bookmarks, visits) = this.take_in(found);
+                        let words = added(bookmarks, visits, &name);
+                        if locked { format!("{words} It keeps its bookmarks encrypted, so they could not be read.") } else { words }
+                    }
+                    Err(why) => format!("{name} could not be read: {why}"),
+                };
+                tell(words, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// How many bookmarks and visits were not there yet.
+    fn take_in(&mut self, found: import::Found) -> (usize, usize) {
+        let mut kept: HashSet<String> = self.bookmarks.iter().map(|b| b.url.clone()).collect();
+        let before = (self.bookmarks.len(), self.history.len());
+        self.bookmarks.extend(found.bookmarks.into_iter().filter(|b| kept.insert(b.url.clone())).map(|mut b| {
+            if b.title.is_empty() {
+                b.title = address::short(&b.url);
+            }
+            b
+        }));
+        self.write("bookmarks.json", &self.bookmarks);
+        let been: HashSet<(String, i64)> = self.history.iter().map(|v| (v.url.clone(), v.at)).collect();
+        self.history.extend(found.visits.into_iter().filter(|v| !been.contains(&(v.url.clone(), v.at))));
+        self.history.sort_by_key(|visit| visit.at);
+        self.write_history();
+        self.index();
+        (self.bookmarks.len() - before.0, self.history.len() - before.1)
     }
 
     /// The windows of the last time.
@@ -344,9 +448,14 @@ impl Store {
     pub fn forget(&mut self, gone: impl Fn(&Visit) -> bool) {
         self.history.retain(|visit| !gone(visit));
         self.index();
+        self.write_history();
+    }
+
+    fn write_history(&self) {
         let lines: Vec<String> = self.history.iter().filter_map(|visit| serde_json::to_string(visit).ok()).collect();
         let text = if lines.is_empty() { String::new() } else { lines.join("\n") + "\n" };
-        if let Err(why) = fs::write(self.dir.join("history.jsonl"), text) {
+        let (path, new) = (self.dir.join("history.jsonl"), self.dir.join("history.new"));
+        if let Err(why) = fs::write(&new, text).and_then(|()| fs::rename(&new, &path)) {
             eprintln!("history could not be saved: {why}");
         }
     }
@@ -469,6 +578,25 @@ impl Store {
     }
 }
 
+/// What another browser had that Varco did not.
+fn added(bookmarks: usize, visits: usize, name: &str) -> String {
+    let count = |n: usize, one: &str, many: &str| format!("{} {}", grouped(n), if n == 1 { one } else { many });
+    let (bookmarks_are, visits_are) = (count(bookmarks, "bookmark", "bookmarks"), count(visits, "visited page", "visited pages"));
+    match (bookmarks, visits) {
+        (0, 0) => format!("Nothing new in {name}."),
+        (0, _) => format!("Added {visits_are} from {name}."),
+        (_, 0) => format!("Added {bookmarks_are} from {name}."),
+        _ => format!("Added {bookmarks_are} and {visits_are} from {name}."),
+    }
+}
+
+/// 50,000 for 50000.
+fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let cut = |(i, digit): (usize, char)| (i > 0 && (digits.len() - i).is_multiple_of(3)).then_some(',').into_iter().chain([digit]);
+    digits.chars().enumerate().flat_map(cut).collect()
+}
+
 /// A name in `dir` that nothing has: `a.pdf`, then `a (1).pdf`.
 pub fn free_name(dir: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> PathBuf {
     // Never a path: a server's name for a file stays in the folder.
@@ -484,7 +612,7 @@ pub fn free_name(dir: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> PathB
     path
 }
 
-fn home() -> PathBuf {
+pub fn home() -> PathBuf {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_default()
 }
 
@@ -550,26 +678,23 @@ mod tests {
     }
 
     #[test]
+    fn what_came_is_told_without_noughts() {
+        assert_eq!(added(1, 50_000, "Firefox"), "Added 1 bookmark and 50,000 visited pages from Firefox.");
+        assert_eq!(added(0, 1, "Chrome"), "Added 1 visited page from Chrome.");
+        assert_eq!(added(2, 0, "Chrome"), "Added 2 bookmarks from Chrome.");
+        assert_eq!(added(0, 0, "Edge"), "Nothing new in Edge.");
+    }
+
+    #[test]
+    fn a_long_number_is_grouped() {
+        assert_eq!([0, 999, 1000, 50_000, 1_234_567].map(grouped), ["0", "999", "1,000", "50,000", "1,234,567"]);
+    }
+
+    #[test]
     fn a_page_is_known_by_its_visits_and_its_bookmark() {
         let dir = std::env::temp_dir().join(format!("varco-store-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let mut store = Store {
-            dir: dir.clone(),
-            settings: Settings::default(),
-            bookmarks: Vec::new(),
-            history: Vec::new(),
-            known: HashMap::new(),
-            downloads: Vec::new(),
-            permissions: BTreeMap::new(),
-            choices: notes::Choices::default(),
-            zooms: BTreeMap::new(),
-            windows: Windows::default(),
-            quitting: false,
-            windows_due: false,
-            icons_kept: HashMap::new(),
-            front: None,
-            icons: HashMap::new(),
-        };
+        let mut store = Store::load(dir.clone());
         store.visited("https://a.org/", "A");
         store.visited("https://a.org/", "");
         store.visited("https://b.org/", "B");
@@ -579,6 +704,17 @@ mod tests {
         store.forget(|visit| visit.url.contains("a.org"));
         assert_eq!(store.known["https://a.org/"].visits, 0);
         assert_eq!(fs::read_to_string(dir.join("history.jsonl")).unwrap().lines().count(), 1);
+
+        // Out of another browser, twice: what is there already is not there twice.
+        for (n, new) in [(1, (1, 2)), (2, (0, 0))] {
+            let visit = |url: &str, at| Visit { url: url.into(), title: String::new(), at };
+            let bookmark = |url: &str| Bookmark { url: url.into(), title: String::new() };
+            let found = import::Found { bookmarks: vec![bookmark("https://a.org/"), bookmark("https://c.org/")], visits: vec![visit("https://c.org/", 5), visit("https://a.org/", 9)], ..Default::default() };
+            assert_eq!(store.take_in(found), new, "time {n}");
+        }
+        let store = Store::load(dir.clone());
+        assert_eq!(store.history.iter().map(|v| v.url.as_str()).collect::<Vec<_>>(), ["https://c.org/", "https://a.org/", "https://b.org/"]);
+        assert_eq!(store.bookmarks.iter().map(|b| b.title.as_str()).collect::<Vec<_>>(), ["A", "c.org"]);
         fs::remove_dir_all(dir).unwrap();
     }
 }

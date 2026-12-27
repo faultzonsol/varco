@@ -24,7 +24,8 @@ Please keep your usual browser for your bank and your main accounts, and see [wh
   `SHA256SUMS` first: `certutil -hashfile varco-…-windows-x86_64.zip SHA256`.
 - **Linux** does not warn. To check the files: `sha256sum -c --ignore-missing SHA256SUMS`.
 - **There is no version for the Mac yet.** Servo does not run in our window there so far.
-- It does not update itself. Choose **Watch → Custom → Releases** on this page to hear of new versions.
+- It does not update itself. The first empty tab asks whether to look for new versions; if you say yes, Varco tells you
+  when there is one, and a click opens its page.
 
 ## What works, and what does not
 
@@ -36,8 +37,9 @@ Please keep your usual browser for your bank and your main accounts, and see [wh
 [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).</sub>
 
 **Works:** tabs, several windows, private windows, history, bookmarks, downloads, find in page, zoom, a dark theme, sites'
-notifications, and tabs that come back after a restart. We used it on Wikipedia, GitHub, MDN, docs.rs, the Guardian,
-OpenStreetMap, and YouTube, with sound and full screen.
+notifications, tabs that come back after a restart, and bookmarks and history brought from Firefox, Chrome, Edge, or
+Chromium. It can be the browser that opens the links of other programs. We used it on Wikipedia, GitHub, MDN, docs.rs,
+the Guardian, OpenStreetMap, and YouTube, with sound and full screen.
 
 **Does not work yet:**
 
@@ -70,15 +72,25 @@ Varco has no telemetry, no account, and no server of its own. It opens connectio
 - **Your search engine**, when you press Enter on words that are not an address. DuckDuckGo to begin with; you can change
   it in the settings. What you type is not sent while you type: suggestions come from your own history and bookmarks.
 - **Your system's DNS**, to find the sites' addresses.
+- **GitHub, once a day, only if you say yes**, to know which version of Varco is the latest: the request says "Varco",
+  with no cookies and nothing about you. GitHub sees your internet address, as any site does. The same happens when you
+  press **Look now** in the settings.
 - **On Windows, the authority that issued a site's certificate**: the system may ask it whether the certificate is still
   valid, and keeps the answer in a cache of its own.
 
 Cookies from other sites inside a page are not blocked yet.
 
+When you bring bookmarks and history from another browser, Varco copies that browser's files into a folder of its own,
+reads the copies, and deletes them. It takes all the bookmarks and the last 50,000 visits. It does not read passwords or
+cookies, and nothing of it leaves your computer.
+
 History, bookmarks, and cookies stay on your computer, unencrypted, in `~/.local/share/varco` or `%LOCALAPPDATA%\Varco`.
 Delete that folder and what is left is the files you downloaded; as with any program that draws with the graphics card,
 the cache of its driver (`~/.cache/mesa_shader_cache_db`, for example); and on Windows, once a site has shown a
-notification, the name "Varco" in the registry (`HKCU\Software\Classes\AppUserModelId\varco`). While Varco is open,
+notification, the name "Varco" in the registry (`HKCU\Software\Classes\AppUserModelId\varco`). If you press the button
+that makes Varco your default browser, it also writes `~/.local/share/applications/varco.desktop` when no package did
+(Linux), or `HKCU\Software\Clients\StartMenuInternet\Varco`, `HKCU\Software\Classes\VarcoURL`, and a line in
+`HKCU\Software\RegisteredApplications` (Windows). While Varco is open,
 the videos of a page and what sites keep in a private window may be in your system's temporary folder. They are deleted
 when you close them, but a crash can leave them there.
 
