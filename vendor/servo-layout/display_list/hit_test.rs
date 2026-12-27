@@ -181,6 +181,20 @@ impl PaintTraversalHandler for HitTest<'_> {
     /// `true` if we pushed a reference frame clip and `false` otherwise.
     type StackingContextState = bool;
 
+    /// local patch: upstream looks at all of the page for each movement of the mouse, and for
+    /// each frame of an animation.
+    fn passes_over(&mut self, state: &TraversalState, fragment: &Fragment) -> bool {
+        self.location_in_spatial_node(state.spatial_id)
+            .is_some_and(|(point, _)| {
+                !fragment
+                    .reach()
+                    .translate(state.origin.to_vector())
+                    .to_webrender()
+                    .inflate(1., 1.)
+                    .contains(point)
+            })
+    }
+
     fn visit_stacking_context(
         &mut self,
         stacking_context: &StackingContext,

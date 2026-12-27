@@ -244,6 +244,8 @@ pub(crate) struct BoxFragment {
     /// This is handled when calling [`Self::scrollable_overflow_for_parent`].
     scrollable_overflow: SyncPhysicalRectAu,
     scrollable_overflow_is_up_to_date: AtomicBool,
+    /// local patch: see [`Self::reach`]. Up to date when the scrollable overflow is.
+    reach: SyncPhysicalRectAu,
 
     pub background_mode: BackgroundMode,
 
@@ -305,6 +307,7 @@ impl BoxFragment {
             baselines: Baselines::default(),
             scrollable_overflow: Default::default(),
             scrollable_overflow_is_up_to_date: AtomicBool::new(false),
+            reach: Default::default(),
             background_mode: BackgroundMode::Normal,
             rare_data,
             block_level_layout_info: None,
@@ -353,6 +356,7 @@ impl BoxFragment {
                     },
                     scrollable_overflow: Default::default(),
                     scrollable_overflow_is_up_to_date: AtomicBool::new(false),
+                    reach: Default::default(),
                     background_mode: self.background_mode.clone(),
                     rare_data: BoxFragmentRareData::new(specific_layout_info),
                     block_level_layout_info: self.block_level_layout_info.clone(),
@@ -915,11 +919,32 @@ impl<'a> BoxFragmentWithStyle<'a> {
         } else {
             let rect = self.calculate_scrollable_overflow();
             self.scrollable_overflow.set(rect);
+            self.reach.set(self.calculate_reach());
             self.scrollable_overflow_is_up_to_date
                 .store(true, Ordering::Release);
             rect
         }
     }
+
+    /// local patch: a rectangle with the border box of this fragment and those of all that is in
+    /// it, relative to its containing block. The scrollable overflow leaves out what is above
+    /// and to the left of a box.
+    pub(crate) fn reach(&self) -> PhysicalRect<Au> {
+        self.scrollable_overflow();
+        self.reach.get()
+    }
+
+    fn calculate_reach(&self) -> PhysicalRect<Au> {
+        let border_rect = self.border_rect();
+        if self.style().establishes_scroll_container(self.base.flags) {
+            return border_rect;
+        }
+        let content_origin = self.base.rect().origin.to_vector();
+        self.children.iter().fold(border_rect, |reach, child| {
+            reach.union(&child.reach().translate(content_origin))
+        })
+    }
+
     /// This is an implementation of:
     /// - <https://drafts.csswg.org/css-overflow-3/#scrollable>.
     /// - <https://drafts.csswg.org/cssom-view/#scrolling-area>

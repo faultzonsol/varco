@@ -120,6 +120,7 @@ What each one changes:
 - A button with an `overflow` of its own stays on the line of its text (fragment_tree/).
 - So does a `<select>`, and without its `appearance` it is as high as the page wants.
 - A date field, a number's arrows and a textarea are as Firefox's (stylesheets/servo.css), and a box with `resize` has its handle (display_list/mod.rs).
+- What is under the mouse is looked for only in what reaches that point (display_list/hit_test.rs, `reach()` in fragment_tree/): it went over all of the page for each movement of the mouse, and for each frame of an animation.
 
 ## taffy 0.16.1
 

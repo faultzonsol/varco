@@ -270,6 +270,17 @@ impl Fragment {
         }
     }
 
+    /// local patch: a rectangle with this fragment and all that is in it, relative to its
+    /// containing block.
+    pub(crate) fn reach(&self) -> PhysicalRect<Au> {
+        match self {
+            Fragment::LayoutRoot(layout_root) => layout_root.inner().reach(),
+            Fragment::Box(fragment) | Fragment::Float(fragment) => fragment.with_style().reach(),
+            Fragment::Positioning(fragment) => fragment.reach(),
+            _ => self.scrollable_overflow_for_parent(),
+        }
+    }
+
     fn set_rect(&self, rect: PhysicalRect<Au>) {
         if let Some(base) = self.base() {
             base.set_rect(rect);

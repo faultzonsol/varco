@@ -127,7 +127,7 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
         // > tree order, paint a block’s decorations given the descendant and canvas.
         let inner_state = state.push_box_fragment(root);
         for child in root.children.iter() {
-            saw_inline_level_or_replaced |=
+            saw_inline_level_or_replaced |= self.handler.passes_over(&inner_state, child) ||
                 self.traverse_block_level_descendants_decorations(&inner_state, child);
         }
 
@@ -265,8 +265,12 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
 
                 let state_for_children = state.push_box_fragment(box_fragment);
                 for child in box_fragment.children.iter() {
-                    saw_inline_level_or_replaced |= self
-                        .traverse_block_level_descendants_decorations(&state_for_children, child);
+                    saw_inline_level_or_replaced |=
+                        self.handler.passes_over(&state_for_children, child) ||
+                            self.traverse_block_level_descendants_decorations(
+                                &state_for_children,
+                                child,
+                            );
                 }
 
                 // Collapsed table borders are painted after block-level descendants. This isn't
@@ -292,7 +296,7 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                 if !positioning_fragment.children.is_empty() {
                     let state = state.push_positioning_fragment(positioning_fragment);
                     for child in positioning_fragment.children.iter() {
-                        saw_inline_level_or_replaced |=
+                        saw_inline_level_or_replaced |= self.handler.passes_over(&state, child) ||
                             self.traverse_block_level_descendants_decorations(&state, child);
                     }
                 }
@@ -330,6 +334,9 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
 
         let inner_state = state.push_box_fragment(fragment);
         for child in fragment.children.iter() {
+            if self.handler.passes_over(&inner_state, child) {
+                continue;
+            }
             self.traverse_line_boxes_and_replaced(
                 &inner_state,
                 child,
@@ -411,6 +418,9 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                 if !positioning_fragment.children.is_empty() {
                     let state = state.push_positioning_fragment(positioning_fragment);
                     for child in &positioning_fragment.children {
+                        if self.handler.passes_over(&state, child) {
+                            continue;
+                        }
                         self.traverse_line_boxes_and_replaced(
                             &state, child, false, /* at at_root_of_stacking_context */
                         );
@@ -575,6 +585,12 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
 
 pub(crate) trait PaintTraversalHandler {
     type StackingContextState;
+
+    /// local patch: whether there is nothing for the handler in this fragment, nor in what is in
+    /// it. What it has in stacking contexts of its own is visited all the same.
+    fn passes_over(&mut self, _state: &TraversalState, _fragment: &Fragment) -> bool {
+        false
+    }
 
     fn visit_stacking_context(
         &mut self,

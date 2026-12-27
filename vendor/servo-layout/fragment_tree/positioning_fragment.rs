@@ -35,6 +35,8 @@ pub(crate) struct PositioningFragment {
     /// The scrollable overflow of this anonymous fragment's children.
     scrollable_overflow: SyncPhysicalRectAu,
     scrollable_overflow_is_up_to_date: AtomicBool,
+    /// local patch: see [`Self::reach`]. Up to date when the scrollable overflow is.
+    reach: SyncPhysicalRectAu,
 
     /// The cumulative content rect of this [`PositioningFragment`]'s parent in
     /// coordinates relative to the initial containing block, but not taking into account
@@ -172,6 +174,7 @@ impl PositioningFragment {
             children,
             scrollable_overflow: Default::default(),
             scrollable_overflow_is_up_to_date: AtomicBool::new(false),
+            reach: Default::default(),
             cumulative_parent_content_rect: Default::default(),
             is_line_box,
             ellipsis: None,
@@ -205,6 +208,7 @@ impl PositioningFragment {
         } else {
             let rect = self.calculate_scrollable_overflow();
             self.scrollable_overflow.set(rect);
+            self.reach.set(self.calculate_reach());
             self.scrollable_overflow_is_up_to_date
                 .store(true, Ordering::Release);
             rect
@@ -217,6 +221,22 @@ impl PositioningFragment {
     pub(crate) fn clear_scrollable_overflow(&self) {
         self.scrollable_overflow_is_up_to_date
             .store(false, Ordering::Release);
+    }
+
+    /// local patch: a rectangle with all that is in this fragment, relative to its containing
+    /// block, as `BoxFragment::reach`.
+    pub(crate) fn reach(&self) -> PhysicalRect<Au> {
+        self.scrollable_overflow_for_parent();
+        self.reach.get()
+    }
+
+    fn calculate_reach(&self) -> PhysicalRect<Au> {
+        let origin = self.base.rect().origin.to_vector();
+        self.children
+            .iter()
+            .fold(PhysicalRect::zero(), |reach, child| {
+                reach.union(&child.reach().translate(origin))
+            })
     }
 
     fn calculate_scrollable_overflow(&self) -> PhysicalRect<Au> {
