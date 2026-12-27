@@ -61,7 +61,7 @@ What each one changes:
 - Text is painted half an em beyond the font's declared ascent and descent, so letters taller than that are not cut (display_list/mod.rs), and `text-overflow: ellipsis` ends a line too long with "…" (flow/inline/mod.rs, display_list, positioning_fragment.rs; stylo has the property on).
 - Where the CSS changes how an inline SVG is painted, its copy is made again (traversal.rs, and dom/svg/svgsvgelement.rs in servo-script).
 - The background of an inline box broken over lines is laid out in the whole of it, not again on every line (display_list/background.rs, `InlineSlice`): the icon after a link was painted over its words.
-- Against the standards: `-webkit-line-clamp` (flow/inline/mod.rs, `line_ellipsis`).
+- Against the standards: `-webkit-line-clamp` (flow/inline/mod.rs, `line_ellipsis`). A last line that fits, with nothing after it, has no "…" (positioning_fragment.rs, `is_needed`).
 - `text-wrap: balance` (flow/inline/mod.rs, `balanced_inline_size`).
 - A `<br>` with a `display` of its own is a line break (dom_traversal.rs).
 - `overflow-wrap` and `word-break: break-word` (flow/inline/mod.rs).
@@ -89,7 +89,7 @@ What each one changes:
 - A canvas is laid over the page and not painted inside it, so that its frames don't paint again what is around it (display_list/mod.rs).
 - What moves because something before it got shorter takes along what it adds to its scroller (layout_box_base.rs, traversal.rs).
 - A gradient with an old prefix (`-webkit-linear-gradient(top, …)`) starts where it says instead of ending there (display_list/gradient.rs). Where a layer starts, and a point in a box's own space (query.rs), for the mouse events.
-- Columns with `flex: 1` share the width that their own borders and paddings leave, as in Firefox and Chromium (flexbox/layout.rs). An `<svg>` hides what comes out of it (servo.css): round corners cut its drawing, and in a tight flex row it shrinks.
+- Columns with `flex: 1` share the width that their own borders and paddings leave, as in Firefox and Chromium (flexbox/layout.rs). An `<svg>` hides what comes out of it (servo.css): round corners cut its drawing, and in a tight flex row it shrinks. One with a `viewBox` and a width in percent is 300px wide where its place is as wide as what it holds, not zero (formatting_contexts.rs).
 - A flex container's baseline is its first item's, or that item's bottom edge when it has no text, as an icon in a button (flexbox/layout.rs).
 - Buttons, fields, checkboxes and sliders are as big and in the colors of Firefox's, on a dark page too; one whose border and background the page leaves alone has a thin round border (stylesheets/servo.css, display_list/mod.rs).
 - The columns of a grid fill it when its `min-width: fit-content` is more than its `max-width` (taffy/). A link around a card is as big as the card for the scripts that ask, and `offsetWidth` counts all the lines (query.rs).

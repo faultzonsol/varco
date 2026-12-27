@@ -1557,13 +1557,13 @@ impl InlineFormattingContextLayout<'_> {
             FragmentChildren::Logical(fragments),
             true, /* is_line_box */
         );
+        // Half a pixel: a block as wide as its text can be some app units short.
+        let overflows = line_end > logical_line_rect.size.inline + Au::from_f32_px(0.5);
         if !line_is_block_level &&
-            // Half a pixel: a block as wide as its text can be some app units short.
-            (line_end > logical_line_rect.size.inline + Au::from_f32_px(0.5) ||
-                !matches!(clamp_position, LineClampPosition::Before)) &&
+            (overflows || !matches!(clamp_position, LineClampPosition::Before)) &&
             let Some(line) = Arc::get_mut(&mut line)
         {
-            line.ellipsis = self.line_ellipsis(baseline_offset, clamp_position);
+            line.ellipsis = self.line_ellipsis(baseline_offset, clamp_position, overflows);
         }
         let fragment = Fragment::Positioning(line);
         self.fragments
@@ -1574,14 +1574,18 @@ impl InlineFormattingContextLayout<'_> {
     /// asks for one and hides what comes out of it. Left-to-right lines only.
     /// <https://drafts.csswg.org/css-overflow-4/#text-overflow>
     /// And for the lines that `line-clamp` ends or hides.
-    fn line_ellipsis(&self, baseline: Au, clamp: LineClampPosition) -> Option<LineEllipsis> {
+    fn line_ellipsis(
+        &self,
+        baseline: Au,
+        clamp: LineClampPosition,
+        overflows: bool,
+    ) -> Option<LineEllipsis> {
         let root = &self.root_nesting_level;
         let style = &root.style;
-        let is_too_long = || {
+        let too_long = overflows &&
             style.get_text().text_overflow.second == TextOverflowSide::Ellipsis &&
-                style.get_box().overflow_x != ComputedOverflow::Visible
-        };
-        if (matches!(clamp, LineClampPosition::Before) && !is_too_long()) ||
+                style.get_box().overflow_x != ComputedOverflow::Visible;
+        if (matches!(clamp, LineClampPosition::Before) && !too_long) ||
             !style.writing_mode.is_horizontal() ||
             !style.writing_mode.is_bidi_ltr() ||
             self.ifc.has_right_to_left_content
@@ -1604,6 +1608,7 @@ impl InlineFormattingContextLayout<'_> {
             },
             baseline: baseline + root.baseline_offset,
             clamp,
+            too_long,
         })
     }
 

@@ -32,7 +32,7 @@ use crate::positioned::{LayoutRootLayoutInputs, PositioningContext};
 use crate::replaced::ReplacedContents;
 use crate::sizing::{
     self, ComputeInlineContentSizes, ContentSizes, InlineContentSizesResult, LazySize,
-    SizeConstraint,
+    Size, SizeConstraint,
 };
 use crate::style_ext::{AspectRatio, Clamp, ComputedValuesExt, Display, DisplayInside, LayoutStyle};
 use crate::table::Table;
@@ -476,6 +476,23 @@ impl IndependentFormattingContext {
         }
     }
 
+    /// local patch: an `<svg>` with a ratio and no size of its own is as wide as an object
+    /// is by default when its `width` is a percentage of what depends on it. With `auto` it
+    /// has no width at all then.
+    /// <https://drafts.csswg.org/css-images-3/#default-object-size>
+    fn inline_size_without_a_natural_one(&self) -> Option<Au> {
+        let IndependentFormattingContextContents::Replaced(contents, _) = &self.contents else {
+            return None;
+        };
+        let writing_mode = self.style().writing_mode;
+        match self.style().box_size(writing_mode).inline {
+            Size::Numeric(width) if width.has_percentage() => {
+                Some(contents.fallback_inline_size(writing_mode))
+            },
+            _ => None,
+        }
+    }
+
     pub(crate) fn outer_inline_content_sizes(
         &self,
         layout_context: &LayoutContext,
@@ -500,7 +517,10 @@ impl IndependentFormattingContext {
                 self.inline_content_sizes(layout_context, constraint_space, containing_block)
             },
             |preferred_aspect_ratio| {
-                self.tentative_block_content_size(preferred_aspect_ratio, None)
+                self.tentative_block_content_size(
+                    preferred_aspect_ratio,
+                    self.inline_size_without_a_natural_one(),
+                )
             },
         )
     }

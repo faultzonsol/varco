@@ -67,6 +67,16 @@ pub(crate) struct LineEllipsis {
     pub baseline: Au,
     /// local patch: what `line-clamp` does with this line.
     pub clamp: LineClampPosition,
+    /// The line is longer than the block, which asks for the "…" then.
+    pub too_long: bool,
+}
+
+impl LineEllipsis {
+    /// Whether something of the line gives way to the "…". The last line that `line-clamp`
+    /// allows, with nothing after it, is a line as any other.
+    pub fn is_needed(&self) -> bool {
+        self.too_long || self.clamp.is_last() || matches!(self.clamp, LineClampPosition::After)
+    }
 }
 
 /// local patch: where a line is with respect to the limit of `line-clamp`.

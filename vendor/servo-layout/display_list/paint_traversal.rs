@@ -378,7 +378,11 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                 let line_box_rect =
                     PhysicalRect::new(state.origin, positioning_fragment.base.rect().size);
                 // local patch: `text-overflow: ellipsis`.
-                if let Some(ellipsis) = &positioning_fragment.ellipsis {
+                let ellipsis = positioning_fragment
+                    .ellipsis
+                    .as_ref()
+                    .filter(|ellipsis| ellipsis.is_needed());
+                if let Some(ellipsis) = ellipsis {
                     let width: Au = ellipsis.glyphs.iter().map(|(_, advance)| *advance).sum();
                     state.line_cut = Some(Rc::new(LineCut {
                         limit: line_box_rect.max_x() - width,
@@ -390,7 +394,7 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                     self.traverse_fragment_in_a_line_box(&state, child, line_box_rect);
                 }
                 if let (Some(ellipsis), Some(line_cut)) =
-                    (&positioning_fragment.ellipsis, &state.line_cut) &&
+                    (ellipsis, &state.line_cut) &&
                     (line_cut.cut.get() || ellipsis.clamp.is_last()) &&
                     !matches!(ellipsis.clamp, LineClampPosition::After)
                 {
