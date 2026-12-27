@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 use std::cell::Cell;
+use std::time::{Duration, Instant};
 
 use app_units::Au;
 use embedder_traits::MouseButton;
@@ -44,6 +45,9 @@ const ARROWS_STYLE: &str = "height: 100%; background: ButtonBorder; \
 const REPEAT_AFTER: i64 = 250;
 const REPEAT_EVERY: i64 = if cfg!(target_os = "macos") { 25 } else { 50 };
 
+/// A repeat that comes later than this after its time waits for what else there is to hear.
+const LATE: Duration = Duration::from_millis(30);
+
 #[derive(Default, JSTraceable, MallocSizeOf, PartialEq)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 pub(crate) struct NumberInputType {
@@ -54,6 +58,9 @@ pub(crate) struct NumberInputType {
     held: Cell<Option<bool>>,
     /// How many times an arrow was pressed: a repeat that waits is of one of them.
     presses: Cell<u32>,
+    /// When the repeat that waits is to come.
+    #[ignore_malloc_size_of = "a time"]
+    due: Cell<Option<Instant>>,
     /// The value when it was pressed: `change` comes when it is let go, if the value is another.
     value_when_pressed: DomRefCell<String>,
 }
@@ -77,6 +84,8 @@ impl NumberInputType {
 
     fn repeat_in(&self, input: &HTMLInputElement, milliseconds: i64) {
         let press = self.presses.get();
+        self.due
+            .set(Some(Instant::now() + Duration::from_millis(milliseconds as u64)));
         let held = Trusted::new(input);
         input.owner_global().run_steps_after_a_timeout(
             DOMString::from("number arrows"),
@@ -97,6 +106,12 @@ impl NumberInputType {
         };
         if !input.is_mutable() {
             return self.let_go(input);
+        }
+        // The page was busy, and the pointer may have let go meanwhile: that it hears first.
+        if self.due.take().is_some_and(|due| due.elapsed() > LATE) {
+            self.repeat_in(input, 1);
+            self.due.set(None);
+            return ValueChangeEvents::empty();
         }
         self.repeat_in(input, REPEAT_EVERY);
         input.step_by_user(cx, is_up) - ValueChangeEvents::Change

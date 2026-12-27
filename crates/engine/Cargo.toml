@@ -12,10 +12,6 @@ serde_json.workspace = true
 tracing.workspace = true
 # The sound of videos (src/decode.rs), to the speakers.
 cpal = "0.18"
-
-# Servo needs a GL context from a hidden winit window, and winit runs only on
-# the main thread on macOS (the app's): Servo is on Linux and Windows only.
-[target.'cfg(not(target_os = "macos"))'.dependencies]
 # subtlecrypto: crypto.subtle, which every browser has.
 # And Servo's defaults but for a FreeType of its own (`bundled_freetype`): the system's, which an app's
 # toolkit uses too.
@@ -34,7 +30,6 @@ servo = { path = "../../vendor/servo", default-features = false, features = [
 servo-script = { path = "../../vendor/servo-script" }
 # And what becomes a download.
 servo-net = { path = "../../vendor/servo-net" }
-winit = "0.30"
 dpi = "0.1"
 euclid = "0.22"
 url = "2"
@@ -54,16 +49,14 @@ tempfile.workspace = true
 # Stylo's own prefs: CSS masking has no Servo preference.
 stylo_static_prefs = "0.25"
 
-# macOS: the system's WebKit, its views laid over the app's window (src/mac.rs).
+# The hidden window Servo's GL context is made with. macOS needs none.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+winit = "0.30"
+
+# macOS: the main monitor's size, and what the system's libraries leave to be freed (src/mac.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
-raw-window-handle = "0.6"
-wry = { version = "0.58", default-features = false, features = ["os-webview"] }
-# The sites' notification choices for the pages to come (src/notify.js): wry adds scripts
-# only when a view is made. The versions wry has.
 objc2 = "0.6"
-serde.workspace = true
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
-objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKUserContentController", "WKUserScript"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGDirectDisplay"] }
 
 # Servo sets the process's global allocator (servo_allocator), and its memory
 # reports measure blocks with that allocator's own calls. On Linux it is
