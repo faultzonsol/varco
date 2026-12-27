@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The packages people download, out of a release build.
 #
-#   packaging/package.sh linux|windows <folder of packaging/ffmpeg.sh> <where the packages go>
+#   packaging/package.sh linux|windows <folder of packaging/ffmpeg.sh, and for Linux video.sh> <where the packages go>
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -32,16 +32,27 @@ fi
 
 dir=$work/varco-$version
 mkdir "$dir"
-install -m 755 target/release/varco "$ffmpeg/ffmpeg" "$dir/"
+install -m 755 target/release/varco "$ffmpeg/ffmpeg" "$ffmpeg/varco-video" "$dir/"
 install -m 644 packaging/varco.desktop "$dir/"
 install -m 644 crates/window/assets/icon.svg "$dir/varco.svg"
 licenses x86_64-unknown-linux-gnu "$dir/licenses"
+cat > "$dir/licenses/VARCO-VIDEO.txt" <<EOF
+varco-video decodes videos on the graphics card. It is a program of its own, under Varco's license (LICENSE.txt), with
+FFmpeg 9.1 linked into it, which is under the LGPL 2.1 or later (FFMPEG-LICENSE.txt).
+
+To make it again, with a changed FFmpeg too:
+
+- FFmpeg's sources, as they were used: ffmpeg-9.1.tar.xz, beside the packages in
+  https://github.com/faultzonsol/varco/releases/tag/v$version
+- its own, crates/gpu/video, and the script that builds both, packaging/video.sh:
+  https://github.com/faultzonsol/varco/tree/v$version
+EOF
 tar --owner=0 --group=0 -C "$work" -czf "$out/varco-$version-linux-x86_64.tar.gz" "varco-$version"
 
 deb=$work/deb
 mkdir -p "$deb/DEBIAN" "$deb/usr/bin" "$deb/usr/lib/varco" "$deb/usr/share/applications" "$deb/usr/share/doc/varco" \
   "$deb/usr/share/icons/hicolor/scalable/apps" "$deb/usr/share/icons/hicolor/256x256/apps"
-cp "$dir/varco" "$dir/ffmpeg" "$deb/usr/lib/varco/"
+cp "$dir/varco" "$dir/ffmpeg" "$dir/varco-video" "$deb/usr/lib/varco/"
 ln -s ../lib/varco/varco "$deb/usr/bin/varco"
 cp packaging/varco.desktop "$deb/usr/share/applications/"
 cp crates/window/assets/icon.svg "$deb/usr/share/icons/hicolor/scalable/apps/varco.svg"
@@ -51,7 +62,7 @@ cp LICENSE "$deb/usr/share/doc/varco/copyright"
 # What it is linked with, by the packages that have it here; the graphics libraries are opened by name.
 mkdir "$work/debian"
 printf 'Source: varco\n\nPackage: varco\nArchitecture: amd64\n' > "$work/debian/control"
-needs=$(cd "$work" && dpkg-shlibdeps -O --ignore-missing-info deb/usr/lib/varco/varco deb/usr/lib/varco/ffmpeg | sed -n 's/^shlibs:Depends=//p')
+needs=$(cd "$work" && dpkg-shlibdeps -O --ignore-missing-info deb/usr/lib/varco/{varco,ffmpeg,varco-video} | sed -n 's/^shlibs:Depends=//p')
 cat > "$deb/DEBIAN/control" <<EOF
 Package: varco
 Version: $version

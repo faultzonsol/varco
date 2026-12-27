@@ -126,7 +126,10 @@ macOS wants Xcode's command line tools; the engine there is WebKit, which lays i
 instead of giving pictures (`Browser::place`): the browser, the page tests and, for now, `varco-view` are not for it.
 
 Servo is large: a first build takes up to 6 GB of memory and 4 GB of disk. Have 8 GB of memory. Videos and sounds in pages
-play through FFmpeg: the browser looks for `ffmpeg` beside itself, then in the `PATH`. `cargo run --release -p varco-engine --example probe -- https://servo.org` tries the engine by
+play through FFmpeg: the browser looks for `ffmpeg` beside itself, then in the `PATH`. On Linux the graphics card decodes
+the videos if `varco-video` is beside that `ffmpeg`: `packaging/ffmpeg.sh linux made && packaging/video.sh made` makes
+both in `made`, to copy beside the browser (`target/release`); what they need is at the top of each.
+`cargo run --release -p varco-engine --example probe -- https://servo.org` tries the engine by
 itself, without a window.
 
 ## Use it in your app

@@ -23,8 +23,11 @@ main accounts.
   to stop that.
 - Rust rules out many memory errors, but not all of the engine is Rust: JavaScript runs in SpiderMonkey, Firefox's
   engine, which is C++.
-- Videos and sounds are decoded by FFmpeg in a process of its own. That process has no sandbox either. Ours is built
-  with only the formats the web uses and without network access.
+- Videos and sounds are decoded in processes of their own. On Linux the pictures of most videos are decoded by
+  `varco-video`, on the graphics card, and that one is closed in: before it reads the first byte of a video it gives up
+  files, network and other programs, and keeps the video, the card and its way back to the browser. FFmpeg does the
+  sounds, and all of it where `varco-video` cannot: that process has no sandbox. Ours is built with only the formats
+  the web uses and without network access.
 - There is no list of dangerous sites (no "Safe Browsing"), and downloads are not scanned.
 - There are no automatic updates: watch this repository's releases.
 - The packages are not signed. Each release has a `SHA256SUMS` file to check them against.
