@@ -93,7 +93,15 @@ use crate::dom::svg::svgcircleelement::SVGCircleElement;
 use crate::dom::svg::svgdefselement::SVGDefsElement;
 use crate::dom::svg::svgelement::SVGElement;
 use crate::dom::svg::svgelements::{
-    SVGClipPathElement, SVGMaskElement, SVGMarkerElement, SVGTextPathElement, SVGTitleElement, SVGDescElement, SVGMetadataElement, SVGSwitchElement, SVGFilterElement, SVGFEBlendElement, SVGFEColorMatrixElement, SVGFEComponentTransferElement, SVGFECompositeElement, SVGFEConvolveMatrixElement, SVGFEDiffuseLightingElement, SVGFEDisplacementMapElement, SVGFEDropShadowElement, SVGFEFloodElement, SVGFEGaussianBlurElement, SVGFEImageElement, SVGFEMergeElement, SVGFEMorphologyElement, SVGFEOffsetElement, SVGFESpecularLightingElement, SVGFETileElement, SVGFETurbulenceElement, SVGFEMergeNodeElement, SVGFEDistantLightElement, SVGFEPointLightElement, SVGFESpotLightElement, SVGFEFuncRElement, SVGFEFuncGElement, SVGFEFuncBElement, SVGFEFuncAElement,
+    SVGClipPathElement, SVGDescElement, SVGFEBlendElement, SVGFEColorMatrixElement,
+    SVGFEComponentTransferElement, SVGFECompositeElement, SVGFEConvolveMatrixElement,
+    SVGFEDiffuseLightingElement, SVGFEDisplacementMapElement, SVGFEDistantLightElement,
+    SVGFEDropShadowElement, SVGFEFloodElement, SVGFEFuncAElement, SVGFEFuncBElement,
+    SVGFEFuncGElement, SVGFEFuncRElement, SVGFEGaussianBlurElement, SVGFEImageElement,
+    SVGFEMergeElement, SVGFEMergeNodeElement, SVGFEMorphologyElement, SVGFEOffsetElement,
+    SVGFEPointLightElement, SVGFESpecularLightingElement, SVGFESpotLightElement, SVGFETileElement,
+    SVGFETurbulenceElement, SVGFilterElement, SVGMarkerElement, SVGMaskElement, SVGMetadataElement,
+    SVGSwitchElement, SVGTextPathElement, SVGTitleElement,
 };
 use crate::dom::svg::svgellipseelement::SVGEllipseElement;
 use crate::dom::svg::svggelement::SVGGElement;

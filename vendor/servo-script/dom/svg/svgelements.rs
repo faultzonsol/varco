@@ -364,7 +364,7 @@ impl SVGFEDropShadowElementMethods<crate::DomTypeHolder> for SVGFEDropShadowElem
 
     /// <https://drafts.csswg.org/filter-effects-1/#dom-svgfedropshadowelement-setstddeviation>
     fn SetStdDeviation(&self, cx: &mut JSContext, x: Finite<f32>, y: Finite<f32>) {
-        self.upcast::<Element>().set_attribute(
+        self.upcast::<Element>().set_attribute_text(
             cx,
             &LocalName::from("stdDeviation"),
             format!("{} {}", *x, *y).into(),
@@ -397,7 +397,7 @@ impl SVGFEGaussianBlurElementMethods<crate::DomTypeHolder> for SVGFEGaussianBlur
 
     /// <https://drafts.csswg.org/filter-effects-1/#dom-svgfegaussianblurelement-setstddeviation>
     fn SetStdDeviation(&self, cx: &mut JSContext, x: Finite<f32>, y: Finite<f32>) {
-        self.upcast::<Element>().set_attribute(
+        self.upcast::<Element>().set_attribute_text(
             cx,
             &LocalName::from("stdDeviation"),
             format!("{} {}", *x, *y).into(),

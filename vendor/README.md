@@ -229,6 +229,7 @@ What each one changes:
 - A SharedWorker ends when the last page that has it goes away, and private pages have their own (dom/workers/sharedworker.rs).
 - The SVG DOM (dom/svg/svgdata.rs, svgelements.rs): lengths, angles, numbers, transforms and their lists, `className.baseVal`, `href.baseVal`, `viewBox.baseVal`, and an interface for each element that is drawn, with the filters'. Every value reads and writes its attribute; nothing is animated by SMIL, so `animVal` is `baseVal`.
 - What HTML reflects and Servo did not: the older attributes of tables, lists, images, frames and links; `decoding`, `loading`, `fetchPriority`, `x` and `y` of an image; `enterKeyHint`, `spellcheck`, `autocapitalize` and `autocorrect`; `link.sizes`, `output.htmlFor`, `document.linkColor` (dom/html/, `reflect_attributes!` in dom/macros.rs).
+- A `<link>` for an icon or a prefetch that has no `href` when its `sizes` or `crossorigin` change no longer stops the page (dom/html/document_metadata/htmllinkelement.rs).
 - `scheduler.postTask()` and `scheduler.yield()`, with TaskController and TaskSignal (dom/scheduler/).
 - Going back in a page's own history takes it where it was scrolled to, and `history.scrollRestoration` says if it should (dom/window/history.rs).
 - `locationbar` and the other bars, `external`, `originAgentCluster`; the ARIA attributes of ElementInternals; `PopStateEvent.hasUAVisualTransition`; `PermissionStatus.name`; `WebSocket.extensions`; `CSSImportRule.href`.

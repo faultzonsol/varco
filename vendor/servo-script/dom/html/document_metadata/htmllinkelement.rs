@@ -363,14 +363,22 @@ impl VirtualMethods for HTMLLinkElement {
                 }
             },
             local_name!("sizes") if self.relations.get().contains(LinkRelations::ICON) => {
-                self.handle_favicon_url(&attr.value());
+                // local patch, here and for `crossorigin`: the address is in `href`. Upstream took
+                // this attribute for it, and without a `href` the page's thread stopped.
+                let href = self
+                    .upcast::<Element>()
+                    .get_string_attribute(&local_name!("href"));
+                self.handle_favicon_url(&href.str());
             },
             local_name!("crossorigin") => {
                 // https://html.spec.whatwg.org/multipage/#link-type-prefetch
                 // When the crossorigin attribute of the link element of an external resource link
                 // that is already browsing-context connected is set, changed, or removed.
                 if self.relations.get().contains(LinkRelations::PREFETCH) {
-                    self.fetch_and_process_prefetch_link(&attr.value());
+                    let href = self
+                        .upcast::<Element>()
+                        .get_string_attribute(&local_name!("href"));
+                    self.fetch_and_process_prefetch_link(&href.str());
                 }
 
                 // https://html.spec.whatwg.org/multipage/#link-type-stylesheet

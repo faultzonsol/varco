@@ -913,9 +913,14 @@ impl Engine {
                 // to another origin is refused its own window for an instant.
                 let end = Instant::now() + Duration::from_secs(5);
                 let answer = loop {
-                    let answer = match self.try_eval(tab, &format!("JSON.stringify({script})")) {
-                        Ok(answer) => serde_json::from_str(&answer).unwrap_or_default(),
-                        Err(error) => Value::String(error),
+                    // One whose thread stopped does not hide what the others answer.
+                    let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        self.try_eval(tab, &format!("JSON.stringify({script})"))
+                    }));
+                    let answer = match asked {
+                        Ok(Ok(answer)) => serde_json::from_str(&answer).unwrap_or_default(),
+                        Ok(Err(error)) => Value::String(error),
+                        Err(_) => break Value::String("no answer".into()),
                     };
                     if answer == page["firefox"] || Instant::now() > end {
                         break answer;
