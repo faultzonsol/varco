@@ -5168,6 +5168,7 @@ version = "0.23.2"
 dependencies = [
  "crossbeam-channel",
  "libc",
+ "log",
  "mio",
  "postcard",
  "rand 0.10.3",
@@ -12889,6 +12890,7 @@ dependencies = [
  "servo-net",
  "servo-net-traits",
  "servo-script",
+ "servo-script-traits",
  "servo-url",
  "stylo_static_prefs",
  "tempfile",

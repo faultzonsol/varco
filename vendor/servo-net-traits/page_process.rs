@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use log::warn;
 use servo_base::generic_channel;
+use servo_base::id::WebViewId;
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
 
 use crate::blob_url_store::UrlWithBlobClaim;
@@ -29,6 +30,7 @@ pub struct PageProcess {
     /// Its pages are nobody's: they are in a sandbox without their origin.
     is_nobodys: bool,
     sites: Mutex<HashSet<Host>>,
+    webviews: Mutex<HashSet<WebViewId>>,
     has_files: bool,
 }
 
@@ -42,6 +44,7 @@ impl PageProcess {
             is_private,
             is_nobodys,
             sites: Default::default(),
+            webviews: Default::default(),
             has_files: url.scheme() == "file" && !is_nobodys,
         };
         process.visits(url);
@@ -56,6 +59,7 @@ impl PageProcess {
             is_private: false,
             is_nobodys: false,
             sites: Default::default(),
+            webviews: Default::default(),
             has_files: true,
         })
     }
@@ -71,6 +75,18 @@ impl PageProcess {
             let mut sites = self.sites.lock().unwrap_or_else(PoisonError::into_inner);
             sites.insert(site);
         }
+    }
+
+    /// The app gives it a page, or a frame, of `webview`. Whether it is the first one.
+    pub fn enters(&self, webview: WebViewId) -> bool {
+        let mut webviews = self.webviews.lock().unwrap_or_else(PoisonError::into_inner);
+        webviews.insert(webview)
+    }
+
+    /// Whether it has, or had, a page or a frame of `webview`.
+    pub fn is_in(&self, webview: WebViewId) -> bool {
+        let webviews = self.webviews.lock().unwrap_or_else(PoisonError::into_inner);
+        self.is_app || webviews.contains(&webview)
     }
 
     /// Whether it may have pages of `origin`.

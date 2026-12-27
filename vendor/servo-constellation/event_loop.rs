@@ -25,7 +25,7 @@ use net_traits::page_process::{PageProcess, threads_for};
 use script_traits::{InitialScriptState, ScriptThreadMessage};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{GenericReceiver, GenericSender, SendError};
-use servo_base::id::ScriptEventLoopId;
+use servo_base::id::{ScriptEventLoopId, WebViewId};
 #[cfg(feature = "multiprocess")]
 use servo_config::opts;
 use servo_constellation_traits::{LoadData, ServiceWorkerManagerFactory};
@@ -44,6 +44,9 @@ pub struct EventLoop {
     /// on the other side of the process boundary. When running in the same process, the
     /// BackgroundHangMonitor is shared among all [`EventLoop`]s so this will be `None`.
     background_hang_monitor_sender: Option<GenericSender<BackgroundHangMonitorControlMsg>>,
+    /// local patch: the process it is in, when that is one of its own.
+    #[cfg(feature = "multiprocess")]
+    process: Option<Arc<PageProcess>>,
     dont_send_or_sync: PhantomData<Rc<()>>,
 }
 
@@ -61,6 +64,7 @@ impl EventLoop {
     pub(crate) fn spawn<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory>(
         constellation: &mut Constellation<STF, SWF>,
         is_private: bool,
+        webview_id: WebViewId,
         load_data: &LoadData,
     ) -> Result<Rc<Self>, SendError> {
         let (script_chan, script_port) =
@@ -118,6 +122,7 @@ impl EventLoop {
                 .creation_sandboxing_flag_set
                 .contains(SandboxingFlagSet::SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG);
             let process = PageProcess::new(&load_data.url, is_private, is_nobodys);
+            process.enters(webview_id);
             Self::spawn_in_process(constellation, initial_script_state, process)?
         } else {
             Self::spawn_in_thread(constellation, initial_script_state)
@@ -152,6 +157,8 @@ impl EventLoop {
             script_chan,
             id,
             background_hang_monitor_sender: None,
+            #[cfg(feature = "multiprocess")]
+            process: None,
             dont_send_or_sync: PhantomData,
         }
     }
@@ -176,25 +183,36 @@ impl EventLoop {
             bhm_to_constellation_sender: constellation.background_hang_monitor_sender.clone(),
             broken_image_icon_data: constellation.broken_image_icon_data.clone(),
         });
-        let content = UnprivilegedContent::new(pages, process);
-        let process = crate::sandboxing::spawn(content).map_err(|error| {
+        let content = UnprivilegedContent::new(pages, process.clone());
+        let started = crate::sandboxing::spawn(content).map_err(|error| {
             error!("A content process did not start: {error}");
             SendError::Disconnected
         })?;
         constellation
             .process_manager
-            .add(process, process_manager::Runs::Pages(id));
+            .add(started, process_manager::Runs::Pages(id));
 
         Ok(Self {
             script_chan,
             id,
             background_hang_monitor_sender: Some(background_hand_monitor_sender),
+            process: Some(process),
             dont_send_or_sync: PhantomData,
         })
     }
 
     pub(crate) fn id(&self) -> ScriptEventLoopId {
         self.id
+    }
+
+    /// local patch: it is about to have a page of `webview`.
+    pub(crate) fn enters(&self, webview: WebViewId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(process) = &self.process {
+            script_traits::apart::enters(process, webview);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = webview;
     }
 
     /// Send a message to the event loop.

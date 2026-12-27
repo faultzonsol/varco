@@ -28,6 +28,7 @@ knows which site the process is for.
 
 - Shared memory that is a file, only to be read (ipc.rs `from_file`, platform/unix).
 - On Windows handles go from one process to another through the app's (platform/windows/broker.rs): upstream each process opened the other, which a closed one must not be able to. The size of shared memory is what it is, not what its sender says, and a set of receivers can end while a read of one of them has just ended (platform/windows/mod.rs).
+- What a closed process sends is not to be trusted: what is no message, or names a channel that did not come with it, is let go of and the next one is waited for, where upstream panics or ends all the routes (ipc.rs, router.rs, platform/unix). On Linux memory is only taken from who can't make it shorter afterwards.
 - Without its tests, benchmarks and programs.
 
 ## webrender 0.70.1

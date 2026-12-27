@@ -28,7 +28,7 @@ main accounts.
   - It could act as another site. It can ask for a page of a site where you are signed in and read it, and read what
     other sites keep in their local storage and databases. It does not get the cookies that are kept from scripts, or
     your files.
-  - It could make the whole browser crash.
+  - It could make the whole browser crash, or wait.
   - What draws the page on the screen, plays its videos and draws its WebGL is in the browser's process. A second bug,
     there, would be a way out of the first process.
 - Rust rules out many memory errors, but not all of the engine is Rust: JavaScript runs in SpiderMonkey, Firefox's

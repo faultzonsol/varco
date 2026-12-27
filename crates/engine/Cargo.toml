@@ -69,6 +69,7 @@ servo-allocator = { version = "0.9", features = ["use-jemalloc"] }
 [dev-dependencies]
 # The network, as a process of pages has it (src/apart.rs).
 servo-net-traits = { path = "../../vendor/servo-net-traits" }
+servo-script-traits = { path = "../../vendor/servo-script-traits" }
 servo-url = { path = "../../vendor/servo-url" }
 # The probe example saves a frame as PNG.
 image = { version = "0.25", default-features = false, features = ["png"] }

@@ -25,7 +25,7 @@ use std::ops::Deref;
 use std::time::Duration;
 
 thread_local! {
-    static OS_IPC_CHANNELS_FOR_DESERIALIZATION: RefCell<Vec<OsOpaqueIpcChannel>> =
+    static OS_IPC_CHANNELS_FOR_DESERIALIZATION: RefCell<Vec<Option<OsOpaqueIpcChannel>>> =
         const { RefCell::new(Vec::new()) };
 
     static OS_IPC_SHARED_MEMORY_REGIONS_FOR_DESERIALIZATION:
@@ -212,11 +212,16 @@ where
     T: for<'de> Deserialize<'de> + Serialize,
 {
     /// Blocking receive.
+    ///
+    /// local patch: what is no `T` is let go of, and the next one is waited for. Upstream it was an
+    /// error, which ends the thread of most who wait here, for all who send to it.
     pub fn recv(&self) -> Result<T, IpcError> {
-        self.os_receiver
-            .recv()?
-            .to()
-            .map_err(IpcError::SerializationError)
+        loop {
+            match self.os_receiver.recv()?.to() {
+                Ok(message) => return Ok(message),
+                Err(error) => log::warn!("What came on a channel is not for it: {error}"),
+            }
+        }
     }
 
     /// Non-blocking receive.
@@ -782,7 +787,8 @@ impl IpcMessage {
             OS_IPC_SHARED_MEMORY_REGIONS_FOR_DESERIALIZATION.with(
                 |os_ipc_shared_memory_regions_for_deserialization| {
                     // Setup the thread local memory for deserialization to take it.
-                    *os_ipc_channels_for_deserialization.borrow_mut() = self.os_ipc_channels;
+                    *os_ipc_channels_for_deserialization.borrow_mut() =
+                        self.os_ipc_channels.into_iter().map(Some).collect();
                     *os_ipc_shared_memory_regions_for_deserialization.borrow_mut() = self
                         .os_ipc_shared_memory_regions
                         .into_iter()
@@ -1046,11 +1052,15 @@ where
     D: Deserializer<'de>,
 {
     let index: usize = Deserialize::deserialize(deserializer)?;
-    OS_IPC_CHANNELS_FOR_DESERIALIZATION.with(|os_ipc_channels_for_deserialization| {
-        // FIXME(pcwalton): This could panic if the data was corrupt and the index was out of
-        // bounds. We should return an `Err` result instead.
-        Ok(os_ipc_channels_for_deserialization.borrow_mut()[index].to_sender())
-    })
+    take_channel(index).map(|mut channel| channel.to_sender())
+}
+
+/// local patch: an error for a channel that did not come, or that is taken already. Upstream both
+/// were a panic, for the sender to cause.
+fn take_channel<E: serde_core::de::Error>(index: usize) -> Result<OsOpaqueIpcChannel, E> {
+    OS_IPC_CHANNELS_FOR_DESERIALIZATION
+        .with(|channels| channels.borrow_mut().get_mut(index).and_then(Option::take))
+        .ok_or_else(|| E::custom(format!("there is no channel {index} for it")))
 }
 
 fn serialize_os_ipc_receiver<S>(
@@ -1074,10 +1084,5 @@ where
     D: Deserializer<'de>,
 {
     let index: usize = Deserialize::deserialize(deserializer)?;
-
-    OS_IPC_CHANNELS_FOR_DESERIALIZATION.with(|os_ipc_channels_for_deserialization| {
-        // FIXME(pcwalton): This could panic if the data was corrupt and the index was out
-        // of bounds. We should return an `Err` result instead.
-        Ok(os_ipc_channels_for_deserialization.borrow_mut()[index].to_receiver())
-    })
+    take_channel(index).map(|mut channel| channel.to_receiver())
 }

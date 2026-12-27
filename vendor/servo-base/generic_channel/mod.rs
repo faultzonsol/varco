@@ -478,6 +478,31 @@ where
         }
     }
 
+    /// local patch: `hear` is called with each message in its turn among those of the other
+    /// routes, and dropped when nobody can send any more.
+    pub fn route_to(self, mut hear: impl FnMut(T) + Send + 'static)
+    where
+        T: Send + 'static,
+    {
+        match self.0 {
+            GenericReceiverVariants::Ipc(receiver) => ROUTER.add_typed_route(
+                receiver,
+                Box::new(move |message| {
+                    if let Ok(message) = message {
+                        hear(message);
+                    }
+                }),
+            ),
+            GenericReceiverVariants::Crossbeam(receiver) => {
+                std::thread::spawn(move || {
+                    while let Ok(Ok(message)) = receiver.recv() {
+                        hear(message);
+                    }
+                });
+            },
+        }
+    }
+
     /// Route to a crossbeam receiver, preserving any errors.
     ///
     /// For `Crossbeam` receivers this is a no-op, while for `Ipc` receivers

@@ -44,7 +44,7 @@ use windows::{
         System::{
             Memory::{
                 CreateFileMappingA, MapViewOfFile, UnmapViewOfFile, VirtualQuery,
-                FILE_MAP_ALL_ACCESS, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE, SEC_COMMIT,
+                FILE_MAP_ALL_ACCESS, MEM_COMMIT, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE, SEC_COMMIT,
             },
             Pipes::{
                 ConnectNamedPipe, CreateNamedPipeA, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
@@ -1891,7 +1891,8 @@ impl OsIpcSharedMemory {
             // local patch: the length is what the process that sent it says.
             let mut there = MEMORY_BASIC_INFORMATION::default();
             VirtualQuery(Some(address.Value), &mut there, mem::size_of_val(&there));
-            if there.RegionSize < length {
+            // Or it has kept a place for it, with no memory there.
+            if there.RegionSize < length || there.State != MEM_COMMIT {
                 let _ = UnmapViewOfFile(address);
                 return Err(ERROR_INVALID_DATA.into());
             }
@@ -1953,17 +1954,6 @@ pub enum OsIpcChannel {
 #[derive(Debug)]
 pub struct OsOpaqueIpcChannel {
     handle: WinHandle,
-}
-
-impl Drop for OsOpaqueIpcChannel {
-    fn drop(&mut self) {
-        // Make sure we don't leak!
-        //
-        // The `OsOpaqueIpcChannel` objects should always be used,
-        // i.e. converted with `to_sender()` or `to_receiver()` --
-        // so the value should already be unset before the object gets dropped.
-        debug_assert!(!self.handle.is_valid());
-    }
 }
 
 impl OsOpaqueIpcChannel {

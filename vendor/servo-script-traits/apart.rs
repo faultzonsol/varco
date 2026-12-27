@@ -25,6 +25,26 @@ use net_traits::page_process::PageProcess;
 
 use crate::kept::{Ask, LockAnswer};
 
+impl ToPages {
+    /// The webview it is about: who has no page there need not know.
+    fn webview(&self) -> Option<WebViewId> {
+        match self {
+            ToPages::Automated(webview, _) |
+            ToPages::OnScreen(webview, _) |
+            ToPages::Wanted(webview, _) |
+            ToPages::DatePicked(webview, _) |
+            ToPages::ColorPassed(webview, _) |
+            ToPages::Closed(webview) => Some(*webview),
+            ToPages::NotificationChoices(_) |
+            ToPages::QuestionDone(_) |
+            ToPages::News(..) |
+            ToPages::CardDecodes(_) |
+            ToPages::LockAnswer(..) |
+            ToPages::ForgetServiceWorkers => None,
+        }
+    }
+}
+
 /// What the app tells the pages.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub enum ToPages {
@@ -162,7 +182,7 @@ pub enum NotificationNews {
 
 /// The app's end of a page process, kept here.
 struct Process {
-    number: u64,
+    is: Arc<PageProcess>,
     to: GenericSender<ToPages>,
 }
 
@@ -226,22 +246,39 @@ fn keep(news: &ToPages) {
     }
 }
 
-/// The app tells all the pages.
+/// The app tells the pages: all of them, or those of the webview it is about.
 pub fn tell_pages(news: ToPages) {
     // Held until all have it: one that begins now has it in what is known, and once.
     let mut processes = lock(&PROCESSES);
     keep(&news);
-    processes.retain(|process| process.to.send(news.clone()).is_ok());
+    processes.retain(|process| {
+        let is_for_it = news.webview().is_none_or(|webview| process.is.is_in(webview));
+        !is_for_it || process.to.send(news.clone()).is_ok()
+    });
     drop(processes);
     if let Some(hear) = PAGES.get() {
         hear(news);
     }
 }
 
+/// `process` is about to have a page of `webview`, and hears first what the app said of it.
+pub fn enters(process: &PageProcess, webview: WebViewId) {
+    // Held: what the app says from now on it hears as it is said.
+    let processes = lock(&PROCESSES);
+    if !process.enters(webview) {
+        return;
+    }
+    if let Some(process) = processes.iter().find(|one| one.is.number() == process.number()) {
+        for news in lock(&KNOWN).values().filter(|news| news.webview() == Some(webview)) {
+            let _ = process.to.send(news.clone());
+        }
+    }
+}
+
 /// The app tells the page process that has this number, as [`hear_pages`] heard it.
 pub fn tell_process(number: u64, news: ToPages) {
     let processes = lock(&PROCESSES);
-    if let Some(process) = processes.iter().find(|process| process.number == number) {
+    if let Some(process) = processes.iter().find(|process| process.is.number() == number) {
         let _ = process.to.send(news);
         return;
     }
@@ -279,7 +316,7 @@ pub fn begin(process: Arc<PageProcess>) -> PageEnd {
     .expect("a channel from a page process");
     let (asks, asked) = generic_channel::channel().expect("a channel for what pages ask");
     if let Some(make) = ANSWERS.get() {
-        let mut answers = make(process);
+        let mut answers = make(process.clone());
         // Of its own: what one process asks for takes its time from no other.
         std::thread::Builder::new()
             .name(format!("Answers{number}"))
@@ -291,9 +328,11 @@ pub fn begin(process: Arc<PageProcess>) -> PageEnd {
             .expect("a thread to answer pages");
     }
     let mut processes = lock(&PROCESSES);
-    processes.push(Process { number, to });
+    let is_for_it = |news: &&ToPages| news.webview().is_none_or(|webview| process.is_in(webview));
+    let known = lock(&KNOWN).values().filter(is_for_it).cloned().collect();
+    processes.push(Process { is: process, to });
     PageEnd {
-        known: lock(&KNOWN).values().cloned().collect(),
+        known,
         from_app,
         to_app,
         asks,
@@ -301,17 +340,34 @@ pub fn begin(process: Arc<PageProcess>) -> PageEnd {
 }
 
 /// Whether pages of the process can have said it, by whom it names.
-fn is_its_own(process: &PageProcess, said: &ToApp) -> bool {
-    let origin = match said {
-        ToApp::Arrived(_, origin, _) |
-        ToApp::Notification(NotificationRequest::Ask { origin, .. }) |
-        ToApp::Notification(NotificationRequest::Show(ShownNotification { origin, .. })) => origin,
-        _ => return true,
+pub fn is_its_own(process: &PageProcess, said: &ToApp) -> bool {
+    use NotificationRequest::*;
+    let (webview, address) = match said {
+        // It is only sound and pictures, for who has its other end.
+        ToApp::Player(_) => return true,
+        ToApp::Arrived(webview, origin, _) => (webview, Some(origin)),
+        ToApp::Unshown(webview, Unshown { url, .. }) => (webview, Some(url)),
+        // A certificate that the person lets pass is let pass for the address.
+        ToApp::Failed(webview, Failure { url, certificate, .. }) => {
+            (webview, certificate.is_some().then_some(url))
+        },
+        ToApp::Notification(Ask { webview, origin, .. }) |
+        ToApp::Notification(Show(ShownNotification { webview, origin, .. })) => {
+            (webview, Some(origin))
+        },
+        ToApp::Notification(Withdraw { webview, .. } | Close { webview, .. }) => (webview, None),
     };
-    // What is no address is nobody's.
-    ServoUrl::parse(origin).map_or(true, |url| {
-        !url.origin().is_tuple() || process.has(&url.origin())
-    })
+    if !process.is_in(*webview) {
+        return false;
+    }
+    let Some(Ok(url)) = address.map(|address| ServoUrl::parse(address)) else {
+        // What is no address is nobody's.
+        return true;
+    };
+    if url.scheme() == "file" {
+        return process.has_files();
+    }
+    !url.origin().is_tuple() || process.has(&url.origin())
 }
 
 /// The page process has its end, before its first page.
@@ -320,16 +376,20 @@ pub fn join(end: PageEnd) {
     let _ = ASKS.set(Mutex::new(end.asks));
     let hear = *PAGES.get().expect("pages that hear");
     end.known.into_iter().for_each(hear);
-    std::thread::Builder::new()
-        .name("FromApp".into())
-        .spawn(move || {
-            while let Ok(news) = end.from_app.recv() {
-                hear(news);
-            }
-            // The app is over, however it ended: nobody is left to say so to the pages.
+    /// The app is over, however it ended: nobody is left to say so to the pages.
+    struct End;
+    impl Drop for End {
+        fn drop(&mut self) {
             varco_closed::end();
-        })
-        .expect("a thread to hear the app");
+        }
+    }
+    let app = End;
+    // In its turn with what Servo's own channels bring: a link that the app clicks finds what the
+    // app wants of it.
+    end.from_app.route_to(move |news| {
+        let _app = &app;
+        hear(news);
+    });
 }
 
 /// How the pages of this process hear the app.

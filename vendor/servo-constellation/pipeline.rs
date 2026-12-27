@@ -100,6 +100,7 @@ impl Pipeline {
         constellation: &Constellation<STF, SWF>,
         webview_hidden: bool,
     ) -> Result<Self, SendError> {
+        event_loop.enters(new_pipeline_info.webview_state.id);
         if let Err(error) = event_loop.send(ScriptThreadMessage::SpawnPipeline(
             new_pipeline_info.clone(),
         )) {
@@ -131,6 +132,7 @@ impl Pipeline {
         webview_hidden: bool,
         load_data: LoadData,
     ) -> Self {
+        event_loop.enters(webview_id);
         let pipeline = Self {
             id,
             browsing_context_id,

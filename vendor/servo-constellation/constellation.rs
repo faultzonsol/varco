@@ -981,7 +981,7 @@ where
             return Ok(event_loop);
         }
 
-        let event_loop = EventLoop::spawn(self, is_private, load_data)?;
+        let event_loop = EventLoop::spawn(self, is_private, webview_id, load_data)?;
         if let Some(registered_domain_name) = registered_domain_name {
             self.set_event_loop(&event_loop, registered_domain_name, &webview_id);
         }

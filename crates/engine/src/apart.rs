@@ -51,7 +51,9 @@ mod tests {
     use net_traits::response::ResponseInit;
     use net_traits::request::{Origin, Referrer, RequestBuilder, RequestMode};
     use net_traits::{CookieSource, CoreResourceMsg, FetchChannels, ResourceThreads, blob_url_store::UrlWithBlobClaim};
+    use script_traits::apart::{Failure, NotificationRequest, ToApp, Unshown, is_its_own};
     use servo_base::generic_channel::{GenericCallback, GenericReceiver, channel};
+    use servo_base::id::{TEST_BROWSING_CONTEXT_ID, TEST_PAINTER_ID, WebViewId};
     use servo_url::ServoUrl;
 
     fn url(url: &str) -> ServoUrl {
@@ -135,5 +137,35 @@ mod tests {
         // A page in a sandbox is nobody's.
         let nobodys = network(own, true);
         assert!(!asked(&nobodys, own, own, RequestMode::CorsMode).1);
+    }
+
+    #[test]
+    fn a_process_of_pages_speaks_only_for_its_tabs() {
+        let own = WebViewId::mock_for_testing(TEST_BROWSING_CONTEXT_ID);
+        servo_base::id::PipelineNamespace::install(servo_base::id::PipelineNamespaceId(7));
+        let other = WebViewId::new(TEST_PAINTER_ID);
+        let page = PageProcess::new(&url("https://a.example.com/"), false, false);
+        page.enters(own);
+
+        let (here, there) = ("https://example.com/x.pdf".to_string(), "https://example.org/x.pdf".to_string());
+        let unshown = |tab, url: &String| ToApp::Unshown(tab, Unshown { url: url.clone(), mime: "application/pdf".into() });
+        assert!(is_its_own(&page, &unshown(own, &here)));
+        assert!(!is_its_own(&page, &unshown(other, &here)));
+        assert!(!is_its_own(&page, &unshown(own, &there)));
+        assert!(!is_its_own(&page, &unshown(own, &"file:///etc/passwd".to_string())));
+
+        let failed = |tab, url: &String, certificate| {
+            ToApp::Failed(tab, Failure { url: url.clone(), reason: String::new(), certificate })
+        };
+        assert!(is_its_own(&page, &failed(own, &there, None)));
+        assert!(!is_its_own(&page, &failed(other, &here, None)));
+        assert!(is_its_own(&page, &failed(own, &here, Some(vec![]))));
+        assert!(!is_its_own(&page, &failed(own, &there, Some(vec![1]))));
+
+        assert!(is_its_own(&page, &ToApp::Arrived(own, "https://a.example.com".into(), true)));
+        assert!(!is_its_own(&page, &ToApp::Arrived(other, "https://a.example.com".into(), true)));
+        assert!(!is_its_own(&page, &ToApp::Arrived(own, "https://example.org".into(), true)));
+        let withdraw = |webview| ToApp::Notification(NotificationRequest::Withdraw { webview, id: 1 });
+        assert!(is_its_own(&page, &withdraw(own)) && !is_its_own(&page, &withdraw(other)));
     }
 }

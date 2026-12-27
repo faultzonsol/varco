@@ -72,6 +72,7 @@ mod linux {
     use std::process::{Command, Stdio};
 
     use ipc_channel::ipc::{self, IpcOneShotServer, IpcReceiver, IpcSender, IpcSharedMemory};
+    use ipc_channel::router::ROUTER;
 
     use super::{Results, as_expected, what_a_page_needs};
 
@@ -93,6 +94,7 @@ mod linux {
         let left = File::open(dir.join("diary")).unwrap();
         unsafe { libc::fcntl(left.as_raw_fd(), libc::F_SETFD, 0) };
 
+        not_messages();
         let mut failed = false;
         for how in ["open", "closed"] {
             let (server, token) = IpcOneShotServer::<(IpcSender<ToPage>, IpcReceiver<Results>)>::new().unwrap();
@@ -112,8 +114,8 @@ mod linux {
             assert!(page.wait().unwrap().success());
 
             failed |= !as_expected(how, &results);
+            assert_eq!(std::fs::read(dir.join("diary")).unwrap(), b"dear diary", "it wrote in a file it was given");
             if how == "closed" {
-                assert_eq!(std::fs::read(dir.join("diary")).unwrap(), b"dear diary");
                 assert!(hears.recv(&mut [0; 8]).is_err(), "it wrote to a socket of the file system");
             }
             let _ = hears.recv(&mut [0; 8]);
@@ -122,6 +124,76 @@ mod linux {
         let _ = (other.kill(), other.wait());
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!failed);
+    }
+
+    /// What a page may send on a channel instead of a message is let go of, and the next one comes: to
+    /// one that waits for it, and to the thread that hears all the others.
+    fn not_messages() {
+        type Message = (String, Option<IpcSender<u8>>, Option<IpcSharedMemory>);
+        let (to, waits) = ipc::channel::<Message>().unwrap();
+        let (to_routed, routed) = ipc::channel::<Message>().unwrap();
+        let (tell, hears) = std::sync::mpsc::channel();
+        ROUTER.add_typed_route(routed, Box::new(move |message| tell.send(message.unwrap().0).unwrap()));
+
+        let memory = |flags| unsafe {
+            let memory = File::from_raw_fd(libc::memfd_create(c"page".as_ptr(), flags));
+            memory.set_len(4096).unwrap();
+            memory
+        };
+        let no_memory = unsafe { File::from_raw_fd(libc::eventfd(0, 0)) };
+        let shrinks = memory(0);
+        let (end, other) = UnixStream::pair().unwrap();
+        // Its size, the size of the whole, and what is in it: "" and a channel, or memory, by number.
+        let whole = |all: usize, what: &[u8]| [&(16 + what.len()).to_ne_bytes(), &all.to_ne_bytes(), what].concat();
+        let wrong: Vec<(Vec<u8>, Option<i32>)> = vec![
+            (vec![], None),
+            (vec![1; 5], None),
+            (vec![0xff; 40], None),
+            (whole(3, &[0, 0, 0])[..18].to_vec(), None),
+            (whole(1 << 20, &[0, 0, 0]), None),
+            (whole(1, &[0, 0, 0]), Some(end.as_raw_fd())),
+            (whole(usize::MAX, &[0, 0, 0]), Some(end.as_raw_fd())),
+            (whole(1 << 20, &[0, 0, 0]), Some(end.as_raw_fd())),
+            (whole(4, &[0, 1, 7, 0]), None),
+            (whole(4, &[0, 1, 7, 0]), Some(end.as_raw_fd())),
+            (whole(3, &[0, 0, 0]), Some(no_memory.as_raw_fd())),
+            (whole(3, &[0, 0, 0]), Some(shrinks.as_raw_fd())),
+            (whole(1, &[0xff]), None),
+        ];
+        // The rest of that one was never to come.
+        drop(other);
+        for to in [&to, &to_routed] {
+            // The number of its socket, which only its description says.
+            let socket: String = format!("{to:?}").chars().skip_while(|c| !c.is_ascii_digit()).take_while(char::is_ascii_digit).collect();
+            for (bytes, file) in &wrong {
+                send_raw(socket.parse().unwrap(), bytes, *file);
+            }
+            let memory = IpcSharedMemory::from_bytes(b"memory");
+            to.send(("a message".into(), None, Some(memory))).unwrap();
+        }
+        let (text, _, memory) = waits.recv().unwrap();
+        assert_eq!((text.as_str(), &*memory.unwrap()), ("a message", &b"memory"[..]));
+        assert_eq!(hears.recv().unwrap(), "a message");
+    }
+
+    fn send_raw(socket: i32, bytes: &[u8], file: Option<i32>) {
+        unsafe {
+            let mut part = libc::iovec { iov_base: bytes.as_ptr().cast_mut().cast(), iov_len: bytes.len() };
+            let mut files = [0u64; 8];
+            let mut message: libc::msghdr = std::mem::zeroed();
+            message.msg_iov = &mut part;
+            message.msg_iovlen = 1;
+            if let Some(file) = file {
+                message.msg_control = files.as_mut_ptr().cast();
+                message.msg_controllen = libc::CMSG_SPACE(4) as _;
+                let header = libc::CMSG_FIRSTHDR(&message);
+                (*header).cmsg_level = libc::SOL_SOCKET;
+                (*header).cmsg_type = libc::SCM_RIGHTS;
+                (*header).cmsg_len = libc::CMSG_LEN(4) as _;
+                libc::CMSG_DATA(header).cast::<i32>().write(file);
+            }
+            assert_eq!(libc::sendmsg(socket, &message, 0), bytes.len() as isize, "{}", io::Error::last_os_error());
+        }
     }
 
     pub fn page(closed: bool, token: &str, world: &str) {
@@ -182,10 +254,13 @@ mod linux {
         });
         tried("cannot write a file", File::options().append(true).open(&file).is_ok());
         tried("cannot make a file", File::create(format!("{dir}/new")).is_ok());
-        tried("never write in a file the app gave", unsafe {
+        // What it writes in a file that the app gave stays with it.
+        unsafe {
             let there = diary.as_ptr() as usize & !4095;
-            libc::mprotect(there as *mut _, 4096, libc::PROT_READ | libc::PROT_WRITE) == 0
-        });
+            if libc::mprotect(there as *mut _, 4096, libc::PROT_READ | libc::PROT_WRITE) == 0 {
+                diary.as_ptr().cast_mut().write(b'D');
+            }
+        }
         tried("cannot know if a file is there", std::fs::metadata(&file).is_ok());
         tried("cannot list a folder", std::fs::read_dir(dir).is_ok());
         tried("cannot open by handle or number", unsafe {
@@ -218,6 +293,13 @@ mod linux {
                 let size = std::mem::size_of_val(&to) as _;
                 libc::sendto(pair[0], c"hi".as_ptr().cast(), 2, 0, (&raw const to).cast(), size) == 2
             }
+        });
+        tried("cannot close a channel for the others who have it", unsafe {
+            let (a, _b) = UnixStream::pair().unwrap();
+            libc::shutdown(a.as_raw_fd(), libc::SHUT_RDWR) == 0
+        });
+        tried("cannot share memory of the kind that may not be there", unsafe {
+            libc::memfd_create(c"page".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_HUGETLB) >= 0
         });
         tried("cannot signal another program", unsafe { libc::kill(other, 0) == 0 });
         tried("cannot signal a thread of another", unsafe { libc::syscall(libc::SYS_tgkill, other, other, 0) == 0 });

@@ -94,9 +94,11 @@ impl RouterProxy {
         T: Serialize + for<'de> Deserialize<'de> + 'static,
     {
         // Before passing the message on to the callback, turn it into the appropriate type
-        let modified_callback = move |msg: IpcMessage| {
-            let typed_message = msg.to::<T>();
-            callback(typed_message)
+        let modified_callback = move |msg: IpcMessage| match msg.to::<T>() {
+            // local patch: what is no `T` is let go of. Many a callback unwraps what it is given,
+            // on the thread of all of them.
+            Err(error) => log::warn!("What came on a channel is not for it: {error}"),
+            typed_message => callback(typed_message),
         };
 
         self.add_route(
@@ -115,9 +117,11 @@ impl RouterProxy {
         T: Serialize + for<'de> Deserialize<'de> + 'static,
     {
         // Before passing the message on to the callback, turn it into the appropriate type
-        let modified_callback = move |msg: IpcMessage| {
-            let typed_message = msg.to::<T>();
-            callback(typed_message)
+        let modified_callback = move |msg: IpcMessage| match msg.to::<T>() {
+            // local patch: what is no `T` is let go of. Many a callback unwraps what it is given,
+            // on the thread of all of them.
+            Err(error) => log::warn!("What came on a channel is not for it: {error}"),
+            typed_message => callback(typed_message),
         };
 
         self.add_route(

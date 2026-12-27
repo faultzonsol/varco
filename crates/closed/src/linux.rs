@@ -19,8 +19,9 @@ const ALLOWED: &[c_long] = &[
     SYS_read, SYS_readv, SYS_pread64, SYS_write, SYS_writev, SYS_lseek, SYS_close, SYS_dup, SYS_dup3,
     // fstat alone says how large an open file is (glibc's own since 2.39, the oldest one this runs
     // with): newfstatat and statx follow a name whatever their flags are, AT_EMPTY_PATH too.
-    SYS_fstat, SYS_ftruncate, SYS_memfd_create, SYS_pipe2, SYS_eventfd2,
-    SYS_sendmsg, SYS_sendto, SYS_recvmsg, SYS_recvfrom, SYS_shutdown, SYS_getsockopt, SYS_setsockopt,
+    SYS_fstat, SYS_ftruncate, SYS_pipe2, SYS_eventfd2,
+    // (Not shutdown: the other end of a channel is everybody's.)
+    SYS_sendmsg, SYS_sendto, SYS_recvmsg, SYS_recvfrom, SYS_getsockopt, SYS_setsockopt,
     SYS_ppoll, SYS_epoll_create1, SYS_epoll_ctl, SYS_epoll_pwait,
     #[cfg(target_arch = "x86_64")]
     SYS_poll,
@@ -48,7 +49,16 @@ pub fn close() -> io::Result<()> {
     rules.on(SYS_fcntl, |rules| {
         rules.load_arg(1);
         rules.allow_if(BPF_JEQ, F_DUPFD_CLOEXEC as u32);
+        // That memory it shares stays as long as it is, which the app asks for.
+        rules.allow_if(BPF_JEQ, F_ADD_SEALS as u32);
+        rules.allow_if(BPF_JEQ, F_GET_SEALS as u32);
         rules.allow_unless(BPF_JGT, F_SETFL as u32);
+    });
+    // Memory to share, but not of the kind that may not be there when it is read.
+    rules.on(SYS_memfd_create, |rules| {
+        rules.load_arg(1);
+        rules.and(!(MFD_CLOEXEC | MFD_ALLOW_SEALING));
+        rules.allow_if(BPF_JEQ, 0);
     });
     // A pair of sockets that know each other, and no other socket. One that takes datagrams would
     // send them to any address in the file system, the journal's and the desktop's too.
