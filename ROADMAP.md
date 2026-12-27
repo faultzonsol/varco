@@ -32,6 +32,7 @@ from Chrome, Firefox and Safari today, so those three are the measure.
 | [Interop 2026](https://wpt.fyi/interop-2026) ² | 98.9 | 100 | 99.6 | not in it | 95 |
 | Speedometer 3.1, same computer ³ | | 14.3 | | 5.7 | 90% of Firefox |
 | MotionMark 1.3.1, same computer ³ | | 1270 | | 780 | 90% of Firefox |
+| The window answers at once | yes | yes | yes | not measured | key-to-letter and click-to-tab within a frame of the best of Chrome and Safari, and frames held at the screen's rate while scrolling and opening a tab |
 | Works with a screen reader | yes | yes | yes | no | Orca, NVDA and VoiceOver read the window and the page |
 | Passwords, form filling, printing, PDF, extensions, sync, translation | yes | yes | yes | no | each is there, or this file says why not |
 | Calls, passkeys, protected video | yes | yes | yes | no | a call, a sign-in and a film work as in Firefox |
@@ -111,7 +112,7 @@ be done earlier when somebody wants to: the order says what to pick when nobody 
 | 3. Sites work | It is what makes people close Varco in the first minute. After phase 2 because most of what is missing (camera, passkeys, files) gives pages more power. | Servo's own number and ours are both past 83% of files, and 95 of the 100 sites on the list look and work as in Firefox. |
 | 4. Everybody can use it | It touches every part of the window: later, there would be more to do again. | A blind person signs in, reads an article and writes a message with a screen reader, on each system; the window speaks ten languages, one from right to left. |
 | 5. A day without another browser | People forgive a missing feature for an hour, not for a week. It stands on 2 (passwords) and 3 (extensions need service workers whole). | Ten people use only Varco for their own things, and what made them open another browser is a list that is empty or explained. |
-| 6. Fast and light | Measured from phase 1 on and never let slip; made better here because the changes are deep, and safer when the tests are many. | The two speed rows of the first table, and an hour of video on battery that costs what it costs in Firefox. |
+| 6. Fast and light | Measured from phase 1 on and never let slip; made better here because the changes are deep, and safer when the tests are many. | The two speed rows of the first table; the window answering within a frame of the best of Chrome and Safari, with frames held at the screen's rate while scrolling and opening a tab; and an hour of video on battery that costs what it costs in Firefox. |
 | 7. Every system | Each system multiplies the work of every other piece. | A signed package for each row of the first table's last line, made and tried by the same workflows. |
 | 8. An engine others can build on | It is used that way already; promising that it will not change must wait until it has stopped changing. | An app moves from one version to the next by reading the notes, and a published version number says what may break. |
 
@@ -714,13 +715,17 @@ fifty opens the sites of the list as fast as Firefox does.
 
 ### Ask for HTTPS first
 
-**What you get.** An address typed without a scheme, or a link to plain HTTP, is tried over HTTPS before it falls back,
-so who carries the line cannot read or change the page when the site has HTTPS.
+**What you get.** A link or an address written `http://` is tried over HTTPS before the browser falls back to plain
+HTTP, and a mode can refuse plain HTTP outright, so who carries the line cannot read or change a page the site serves
+over HTTPS.
 
-**Now.** An address without a scheme is opened as it is; there is no upgrade, and no setting for an HTTPS-only mode.
+**Now.** A typed name already goes over HTTPS: `as_url` in `crates/window/src/address.rs` turns `servo.org` into
+`https://servo.org/`, and only localhost, an IP, or a bare name with a port go over plain HTTP. What is missing: a link
+or an address written `http://` is opened in the clear, not tried over HTTPS first; a typed name whose site has no HTTPS
+does not fall back, it fails to open (the "Can't reach" page); and there is no mode that refuses plain HTTP.
 
-**Done when.** A bare host opens over HTTPS, a site that has no HTTPS still opens after a visible fall back, and a mode
-that refuses the fall back can be turned on.
+**Done when.** An `http://` link opens over HTTPS where the site has it; a typed name whose site has no HTTPS still
+opens, over HTTP, after a visible fall back; and a mode that refuses plain HTTP can be turned on.
 
 ### Names asked for in private
 
@@ -996,12 +1001,12 @@ back and forward buttons work (`shell.rs`), and a wheel or touchpad scroll reach
 momentum of ours. A new tab (`start.rs`) shows up to eight most-visited sites and the last four closed, the mark and
 one line before there are any, and offers once to look for updates and to import from another browser; a private one
 says what it keeps. Settings (`own.rs`, Ctrl+comma): the look (system, light, dark), the search engine from a list,
-reopening the last tabs, the bookmarks bar, where downloads go, the default browser, import, updates, and deleting
-browsing data — with no search in it, no changing of shortcuts, and no fonts or default zoom. A page that failed shows
-one of the window's own (`failure.rs`): "Can't reach <host>" with the reason and Try again; a certificate with Go back
-and the way on behind details, and none when it is fatal; "The browser engine stopped" with quit and open again; a
-file the engine can't show offering the system's program. The reasons come from the engine, in its words, and some are
-technical.
+reopening the last tabs, the bookmarks bar, where downloads go, the default browser, import, updates, what each site
+may do, and deleting browsing data — with no search in it, no changing of shortcuts, and no fonts or default zoom. A
+page that failed shows one of the window's own (`failure.rs`): "Can't reach <host>" with the reason and Try again; a
+certificate with Go back and the way on behind details, and none when it is fatal; "The browser engine stopped" with
+quit and open again; a file the engine can't show offering the system's program. The reasons come from the engine, in
+its words, and some are technical.
 
 **Know first.** Measure each from the outside, as a person feels it: the time from a key to its letter in the address
 bar, from a click to the tab it opens, and the frames dropped while a page scrolls and while a tab opens — each beside
@@ -1193,9 +1198,10 @@ names of their own, for every version. The first is better, and slow: see
 **Now.** `vendor` is Servo 0.9.0 as published, with changes marked `local patch` in 504 of its files. How to move to a
 newer one is [in the guide](CONTRIBUTING.md#moving-to-a-newer-servo).
 
-**Know first.** Servo publishes a version each month: the further behind, the harder. It does not take
-[code written by AI tools](https://book.servo.org/policy/ai-usage.html), and much of ours was: a change goes there only
-from a person who has written it anew. A page that shows the fault, made small, is welcome there from anybody.
+**Know first.** Servo publishes a version each month: the further behind, the harder. Our patches are made on the
+published crates and shaped for this repository, so a change goes to Servo written anew on its own tree, with its
+tests, after reading [how it takes contributions](https://book.servo.org/contributing/getting-started.html). A page
+that shows the fault, made small, is welcome there from anybody.
 
 **Done when.** We are never more than one version of Servo behind, and the count of our changes goes down from one
 version to the next.

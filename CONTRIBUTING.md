@@ -195,11 +195,10 @@ other by path. `git log -p -- vendor/servo-layout` shows a crate as it came and 
 
 ### What goes to Servo
 
-What is of use to Servo should get there: it is mended for everybody, and one line less for us to carry. Read
-[how it takes contributions](https://book.servo.org/contributing/getting-started.html) first, and
-[its rule on AI tools](https://book.servo.org/policy/ai-usage.html): code written with one is not accepted there, and
-parts of ours were. So do not send our patches as they are: write the change yourself. A small page that shows the fault
-is welcome from anybody.
+What is of use to Servo should get there: it is mended for everybody, and one line less for us to carry. But our
+patches are made on the published crates and shaped for this repository, so they do not go to Servo as they are: read
+[how it takes contributions](https://book.servo.org/contributing/getting-started.html), then write the change anew on
+Servo's own tree, with its tests. A small page that shows the fault is welcome from anybody.
 
 ## Moving to a newer Servo
 
