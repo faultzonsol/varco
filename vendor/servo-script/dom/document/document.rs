@@ -5548,6 +5548,11 @@ impl Document {
         self.add_rendering_update_reason(RenderingUpdateReason::SleepersAreDue);
     }
 
+    /// local patch
+    pub(crate) fn has_pending_animated_image_update(&self) -> bool {
+        self.has_pending_animated_image_update.get()
+    }
+
     pub(crate) fn set_has_pending_animated_image_update(&self) {
         self.has_pending_animated_image_update.set(true);
     }

@@ -17,7 +17,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError, sync_channel};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -39,7 +39,9 @@ use servo_media::webrtc::{WebRtcController, WebRtcSignaller};
 use servo_media::{Backend, ClientContextId, MediaInstance, MediaInstanceError, ServoMedia, SupportsMediaType};
 use servo_media_dummy::DummyBackend;
 
-use crate::decode::{self, FPS, Info, Pixels, Session};
+#[cfg(target_os = "linux")]
+use crate::card;
+use crate::decode::{self, FPS, Frame, Info, Pixels, Session};
 use crate::sound::Volume;
 
 /// The widest picture decoded.
@@ -76,6 +78,10 @@ pub(crate) fn listen(tell: impl Fn(WebViewId) + Send + 'static) {
 /// first backend it is given. Without `ffmpeg` pages are told the same of what
 /// is played: the app hears that one needs it.
 pub(crate) fn install(ffmpeg: Option<PathBuf>) {
+    #[cfg(target_os = "linux")]
+    if let Some(ffmpeg) = &ffmpeg {
+        varco_gpu::gl::decode_with(ffmpeg.with_file_name("varco-video"));
+    }
     ServoMedia::init_with_backend(move || Box::new(Ffmpeg(ffmpeg.clone())));
     // `init_with_backend` sets it on a thread of its own: this waits for it.
     let _ = ServoMedia::get();
@@ -242,6 +248,10 @@ impl FfmpegPlayer {
             info: None,
             tried: 0,
             session: None,
+            #[cfg(target_os = "linux")]
+            on_card: None,
+            #[cfg(target_os = "linux")]
+            not_card: false,
             playing: false,
             position: 0.0,
             measured: false,
@@ -446,19 +456,49 @@ impl Pictures {
     }
 }
 
-/// A decoded picture, BGRA.
-pub(crate) struct Picture(pub(crate) Arc<Vec<u8>>);
+/// A decoded picture.
+pub(crate) enum Picture {
+    /// BGRA.
+    Memory(Arc<Vec<u8>>),
+    /// Where the graphics card left it.
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
+    Card(Arc<varco_gpu::Frame>),
+}
+
+impl Picture {
+    /// The card's are as large as the video.
+    fn size(&self) -> Option<(u32, u32)> {
+        match self {
+            Picture::Memory(_) => None,
+            Picture::Card(frame) => Some(frame.size()),
+        }
+    }
+}
 
 impl MallocSizeOf for Picture {
     fn size_of(&self, _: &mut MallocSizeOfOps) -> usize {
-        self.0.capacity()
+        match self {
+            Picture::Memory(bgra) => bgra.capacity(),
+            Picture::Card(_) => 0,
+        }
     }
 }
 
 impl Buffer for Picture {
     fn to_vec(&self) -> Option<VideoFrameData> {
-        Some(VideoFrameData::Raw(self.0.clone()))
+        Some(match self {
+            Picture::Memory(bgra) => VideoFrameData::Raw(bgra.clone()),
+            Picture::Card(frame) => VideoFrameData::Card(frame.clone()),
+        })
     }
+}
+
+#[cfg(target_os = "linux")]
+struct OnCard {
+    /// Set when it gives up.
+    failed: Arc<AtomicBool>,
+    /// The page has had one of its pictures.
+    shown: bool,
 }
 
 /// The player's thread: it ends, and the file goes, with the player.
@@ -474,7 +514,13 @@ struct Worker {
     tried: u64,
     /// The whole file was there when its length was read.
     measured: bool,
-    session: Option<Session<Arc<Vec<u8>>>>,
+    session: Option<Session<Picture>>,
+    /// The graphics card makes the pictures of the session.
+    #[cfg(target_os = "linux")]
+    on_card: Option<OnCard>,
+    /// It did not manage this video: FFmpeg does.
+    #[cfg(target_os = "linux")]
+    not_card: bool,
     playing: bool,
     position: f64,
     /// What was there when FFmpeg last began to read.
@@ -500,11 +546,18 @@ impl Drop for Worker {
 }
 
 impl Worker {
+    /// Until the next picture is due, or something else is to be looked at. At 60 pictures a
+    /// second a few milliseconds of delay put two of them in the same turn of the screen.
+    fn until_next(&self) -> Duration {
+        let next = self.session.as_ref().and_then(|session| session.next.as_ref());
+        Duration::from_secs_f64(next.map_or(1.0, |next| next.at - self.now()).clamp(0.001, 0.008))
+    }
+
     fn run(mut self, inbox: Receiver<Ask>) {
         let mut told = Instant::now();
         loop {
             let ask = if self.session.is_some() {
-                match inbox.recv_timeout(Duration::from_millis(8)) {
+                match inbox.recv_timeout(self.until_next()) {
                     Ok(ask) => Some(ask),
                     Err(RecvTimeoutError::Timeout) => None,
                     Err(RecvTimeoutError::Disconnected) => return,
@@ -670,20 +723,7 @@ impl Worker {
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = sync_channel(if self.playing { 6 } else { 1 });
         if info.width > 0 && self.video.is_some() {
-            let size = info.decoded(WIDEST);
-            let pixels = if info.alpha {
-                Pixels::Transparent(info.alpha_decoder)
-            } else {
-                Pixels::Planes { hd: info.is_hd(), no_matrix: info.no_matrix, no_range: info.no_range }
-            };
-            let pictures = self.pictures.clone();
-            let make = move |bytes: &mut Vec<u8>| match pixels {
-                Pixels::Bgra | Pixels::Transparent(_) => pictures.copy(bytes),
-                Pixels::Planes { hd, .. } => pictures.bgra(bytes, size, hd).ok(),
-            };
-            if let Err(why) =
-                decode::spawn_video_with(&self.ffmpeg, &LIMITS, &source, self.position, size, pixels, stop.clone(), tx, make)
-            {
+            if let Err(why) = self.pictures_from(self.position, &info, stop.clone(), tx) {
                 self.tell(PlayerEvent::Error(why));
                 return;
             }
@@ -708,6 +748,70 @@ impl Worker {
             played,
             ended: false,
         });
+    }
+
+    /// The pictures from `from` on: the graphics card's, or FFmpeg's.
+    fn pictures_from(
+        &mut self,
+        from: f64,
+        info: &Info,
+        stop: Arc<AtomicBool>,
+        tx: SyncSender<Frame<Picture>>,
+    ) -> Result<(), String> {
+        let source = self.path.to_string_lossy();
+        #[cfg(target_os = "linux")]
+        {
+            self.on_card = None;
+            if !info.alpha
+                && !self.not_card
+                && let Some((codec, bits)) = info.coded
+                && let Some(decoder) = card::decoder(codec, bits, (info.width, info.height))
+            {
+                let failed = Arc::new(AtomicBool::new(false));
+                match card::spawn(decoder, &source, from, stop.clone(), failed.clone(), tx.clone(), Picture::Card) {
+                    Ok(()) => {
+                        self.on_card = Some(OnCard { failed, shown: false });
+                        return Ok(());
+                    }
+                    Err(why) => tracing::warn!(target: "browser", "video on the card: {why}"),
+                }
+            }
+        }
+        let size = info.decoded(WIDEST);
+        let pixels = if info.alpha {
+            Pixels::Transparent(info.alpha_decoder)
+        } else {
+            Pixels::Planes { hd: info.is_hd(), no_matrix: info.no_matrix, no_range: info.no_range }
+        };
+        let pictures = self.pictures.clone();
+        let make = move |bytes: &mut Vec<u8>| {
+            match pixels {
+                Pixels::Bgra | Pixels::Transparent(_) => pictures.copy(bytes),
+                Pixels::Planes { hd, .. } => pictures.bgra(bytes, size, hd).ok(),
+            }
+            .map(Picture::Memory)
+        };
+        decode::spawn_video_with(&self.ffmpeg, &LIMITS, &source, from, size, pixels, stop, tx, make)
+    }
+
+    /// The card gave up: FFmpeg goes on from here, under the same sound and clock. Before the
+    /// first picture, everything starts again: the video must not begin without its beginning.
+    #[cfg(target_os = "linux")]
+    fn leave_card(&mut self, info: &Info, shown: bool) {
+        self.not_card = true;
+        let from = self.now();
+        let stop = self.session.as_ref().map(|session| session.stop.clone());
+        let (true, Some(stop)) = (shown, stop) else {
+            return self.start();
+        };
+        let (tx, rx) = sync_channel(if self.playing { 6 } else { 1 });
+        if let Err(why) = self.pictures_from(from, info, stop, tx) {
+            self.session = None;
+            self.tell(PlayerEvent::Error(why));
+        } else if let Some(session) = &mut self.session {
+            session.frames = rx;
+            session.ended = false;
+        }
     }
 
     /// Give the page the picture that is due, and see whether it is over.
@@ -739,8 +843,18 @@ impl Worker {
                 break;
             }
         }
+        #[cfg(target_os = "linux")]
+        if session.ended
+            && session.next.is_none()
+            && due.is_none()
+            && let Some(card) = self.on_card.take_if(|card| card.failed.load(Ordering::Relaxed))
+        {
+            return self.leave_card(&info, card.shown);
+        }
         let silent = session.played.as_ref().is_none_or(|s| s.drained.load(Ordering::Relaxed));
         let over = session.ended && session.next.is_none() && silent;
+        #[cfg(target_os = "linux")]
+        let over = over && self.on_card.as_ref().is_none_or(|card| !card.failed.load(Ordering::Relaxed));
         // The last picture stays up for its own time.
         let last = session.from.max(now);
         // A page that is behind is not given this one, but the next: neither the
@@ -750,11 +864,15 @@ impl Worker {
             session.next = session.next.take().or(late);
         }
         if let Some(frame) = due {
-            let (width, height) = info.decoded(WIDEST);
-            let picture = Arc::new(Picture(frame.image));
+            let (width, height) = frame.image.size().unwrap_or_else(|| info.decoded(WIDEST));
+            let picture = Arc::new(frame.image);
             if let (Some(video), Some(frame)) = (&self.video, VideoFrame::new(width as i32, height as i32, picture)) {
                 lock(video).render(frame);
                 self.tell(PlayerEvent::VideoFrameUpdated);
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(card) = &mut self.on_card {
+                card.shown = true;
             }
             if !self.playing {
                 self.session = None;

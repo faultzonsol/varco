@@ -7,6 +7,9 @@
 //! or puts other frames where some were, the feeder ends that FFmpeg and
 //! starts another from that time on: a [`Run`]. The reader reads one after
 //! the other, so the pictures and the sound go on without a break.
+//!
+//! On Linux the graphics card decodes the pictures when it can ([`crate::card`]). When it
+//! gives up, the reader says after which picture, and the feeder starts FFmpeg from there.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -23,6 +26,8 @@ use media_source::{Codec, Config, Micros, SECOND, Source, micros, mkv, seconds};
 use servo_media::player::{PlaybackState, PlayerEvent};
 use servo_media::player::video::VideoFrame;
 
+#[cfg(target_os = "linux")]
+use crate::card;
 use crate::decode;
 use crate::media::{Ask, Events, Picture as Image, Pictures, Renderer, Shared, lock};
 use crate::sound::Volume;
@@ -41,21 +46,43 @@ const POSITION_EVERY: Duration = Duration::from_millis(40);
 /// Paused this long, the decoders go; playing again starts them anew.
 const PAUSED_LONG: Duration = Duration::from_secs(20);
 
-/// One FFmpeg, decoding a track from `from` on.
-struct Run {
+/// One decoder at work on a track from `from` on, and what comes out of it.
+struct Run<O> {
     pid: u32,
-    out: ChildStdout,
-    err: ChildStderr,
+    out: O,
     from: Micros,
     size: (u32, u32),
     hd: bool,
 }
 
-/// The FFmpegs of a track, to stop them from outside.
+/// FFmpeg's output, and what it says.
+type Pipes = (ChildStdout, ChildStderr);
+
+/// Where the pictures come from.
+enum Decoded {
+    Memory(Pipes),
+    #[cfg(target_os = "linux")]
+    Card { pictures: varco_gpu::decoder::Pictures, jumped: bool },
+}
+
+/// How a decoder on the card ended.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(target_os = "linux"), expect(dead_code))]
+enum End {
+    Over,
+    /// After the picture of this time, or before any.
+    GaveUp(Option<Micros>),
+}
+
+/// The decoders of a track, to stop them from outside.
 #[derive(Default)]
 struct Children {
     stop: AtomicBool,
     running: Mutex<Vec<Child>>,
+    /// The decoder has work: the feeder waits for it to take what it gives, or gave it all.
+    giving: AtomicBool,
+    /// The card's decoder that ended last.
+    ended: Mutex<Option<(u32, End)>>,
 }
 
 impl Children {
@@ -74,15 +101,32 @@ impl Children {
         true
     }
 
+    fn take(&self, pid: u32) -> Option<Child> {
+        let mut running = lock(&self.running);
+        running.iter().position(|c| c.id() == pid).map(|at| running.swap_remove(at))
+    }
+
     /// Its output is at its end.
     fn over(&self, pid: u32) {
-        let child = {
-            let mut running = lock(&self.running);
-            running.iter().position(|c| c.id() == pid).map(|at| running.swap_remove(at))
-        };
-        if let Some(mut child) = child {
+        if let Some(mut child) = self.take(pid) {
             let _ = child.wait();
         }
+    }
+
+    /// How the card's decoder ended, once the reader has all of its pictures.
+    fn end(&self, pid: u32) -> Option<End> {
+        lock(&self.ended).and_then(|(whose, end)| (whose == pid).then_some(end))
+    }
+
+    /// The same, waiting for it. `None`: stopped.
+    fn wait_end(&self, pid: u32) -> Option<End> {
+        while !self.stopped() {
+            if let Some(end) = self.end(pid) {
+                return Some(end);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        None
     }
 }
 
@@ -100,7 +144,7 @@ impl Drop for Decoding {
 }
 
 fn picture_size(config: &Config) -> (u32, u32) {
-    decode::Info { duration: 0.0, width: config.width, height: config.height, alpha: false, alpha_decoder: None, no_matrix: false, no_range: false, audio: false }.decoded(WIDEST)
+    decode::Info { duration: 0.0, width: config.width, height: config.height, alpha: false, alpha_decoder: None, no_matrix: false, no_range: false, audio: false, coded: None }.decoded(WIDEST)
 }
 
 fn command(ffmpeg: &Path) -> Command {
@@ -169,14 +213,14 @@ fn shown_at(source: &Source, track: TrackRef, at: Micros) -> Micros {
     best.or(first).unwrap_or(at)
 }
 
-/// Gives FFmpeg the track's frames from `at` on, as they are there.
-fn feed(
+/// Gives a decoder the track's frames from `at` on, as they are there.
+fn feed<O>(
     source: &Source,
     track: TrackRef,
     mut at: Micros,
     children: &Children,
-    runs: Sender<Run>,
-    make: impl Fn(&Config, Micros) -> (Command, (u32, u32)),
+    runs: Sender<Run<O>>,
+    make: impl Fn(&Config, Micros) -> Result<Started<O>, String>,
 ) -> Result<(), String> {
     let mut failed = 0;
     'run: loop {
@@ -197,23 +241,37 @@ fn feed(
             continue;
         };
         let config = first.config.clone();
-        let (mut cmd, size) = make(&config, at);
-        let mut child = cmd.spawn().map_err(|e| format!("FFmpeg did not start: {e}"))?;
-        let (Some(mut input), Some(out), Some(err)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            return Err("FFmpeg gave no output".into());
+        let Started { mut child, out, size, on_card } = make(&config, at)?;
+        let Some(mut input) = child.stdin.take() else {
+            return Err("The decoder takes no input".into());
         };
-        let run = Run { pid: child.id(), out, err, from: at, size, hd: config.is_hd() };
+        let (pid, from) = (child.id(), at);
+        let run = Run { pid, out, from, size, hd: config.is_hd() };
         if !children.add(child) || runs.send(run).is_err() {
             return Ok(());
         }
+        // Where FFmpeg goes on, when the card gave up.
+        let left = |last: Option<Micros>| last.unwrap_or(from);
         let mut bytes = mkv::header(&config);
         mkv::frame(&first, at, &mut bytes);
         let mut fed = 0;
         loop {
-            if input.write_all(&bytes).is_err() {
+            children.giving.store(true, Ordering::Relaxed);
+            let given = input.write_all(&bytes);
+            children.giving.store(false, Ordering::Relaxed);
+            if given.is_err() {
                 if children.stopped() {
                     return Ok(());
+                }
+                if on_card {
+                    match children.wait_end(pid) {
+                        Some(End::GaveUp(last)) => {
+                            at = left(last);
+                            continue 'run;
+                        }
+                        Some(End::Over) => {}
+                        None => return Ok(()),
+                    }
                 }
                 // It gave up on what it was given: on after that.
                 failed = if fed > 30 { 0 } else { failed + 1 };
@@ -245,8 +303,23 @@ fn feed(
                         continue 'run;
                     }
                     Next::Nothing => {
-                        if source.is_closed() || source.is_over(track, cursor.end) {
+                        let over = source.is_closed() || source.is_over(track, cursor.end);
+                        if !on_card {
+                            if over {
+                                return Ok(());
+                            }
+                        } else if over {
+                            // Its input ends, and it may still give up on what it has.
+                            drop(input);
+                            children.giving.store(true, Ordering::Relaxed);
+                            if let Some(End::GaveUp(last)) = children.wait_end(pid) {
+                                at = left(last);
+                                continue 'run;
+                            }
                             return Ok(());
+                        } else if let Some(End::GaveUp(last)) = children.end(pid) {
+                            at = left(last);
+                            continue 'run;
                         }
                         source.wait(version, Duration::from_millis(100));
                     }
@@ -256,10 +329,34 @@ fn feed(
     }
 }
 
+/// A decoder that was started, and how large its pictures are.
+struct Started<O> {
+    child: Child,
+    out: O,
+    size: (u32, u32),
+    on_card: bool,
+}
+
+fn started(mut cmd: Command, size: (u32, u32)) -> Result<Started<Pipes>, String> {
+    let mut child = cmd.spawn().map_err(|e| format!("FFmpeg did not start: {e}"))?;
+    let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
+        return Err("FFmpeg gave no output".into());
+    };
+    Ok(Started { child, out: (out, err), size, on_card: false })
+}
+
+/// The card's decoder for a track's pictures.
+#[cfg(target_os = "linux")]
+fn started_on_card((program, node): (&Path, &Path), config: &Config, first: Micros) -> std::io::Result<Started<Decoded>> {
+    use varco_gpu::decoder::{Decoder, Input};
+    let (child, pictures) = Decoder::start(program, node, seconds(mkv::LEAD + first), Input::Pipe("matroska"))?.split();
+    Ok(Started { child, out: Decoded::Card { pictures, jumped: first > 0 }, size: (config.width, config.height), on_card: true })
+}
+
 struct Picture {
     at: f64,
     size: (u32, u32),
-    image: Arc<Vec<u8>>,
+    image: Image,
 }
 
 /// `T3600033333 1/1000000` → seconds.
@@ -270,11 +367,77 @@ fn stamp(line: &str) -> Option<f64> {
     (den > 0.0).then_some(pts * num / den)
 }
 
-fn read_pictures(runs: Receiver<Run>, children: &Children, pictures: &Pictures, tx: SyncSender<Picture>) {
+/// Reads one of the card's decoders to its end. `None`: nobody wants its pictures any more.
+#[cfg(target_os = "linux")]
+fn read_card(
+    pid: u32,
+    out: &varco_gpu::decoder::Pictures,
+    jumped: bool,
+    shift: f64,
+    children: &Children,
+    tx: &SyncSender<Picture>,
+) -> Option<End> {
+    let (mut last, mut since) = (None, Instant::now());
+    let why = loop {
+        if children.stopped() {
+            return None;
+        }
+        match out.next() {
+            Ok(Some(_)) if varco_gpu::known::gave_up() => break Some("it was given up".to_string()),
+            Ok(Some(picture)) => {
+                let (at, size) = (picture.at() + shift, picture.size());
+                tx.send(Picture { at, size, image: Image::Card(Arc::new(picture)) }).ok()?;
+                (last, since) = (Some(micros(at)), Instant::now());
+            }
+            Ok(None) => break None,
+            Err(why) if why.kind() == std::io::ErrorKind::WouldBlock => {
+                // It may only wait for the page to have more of the video, or to be done with some.
+                if !children.giving.load(Ordering::Relaxed) || out.all_out() {
+                    since = Instant::now();
+                } else if since.elapsed() > card::hung_after(jumped && last.is_none()) {
+                    varco_gpu::known::give_up("it hangs");
+                    break Some("it hangs".to_string());
+                }
+            }
+            Err(why) => break Some(why.to_string()),
+        }
+    };
+    // Then it was killed, and did not give up.
+    if children.stopped() {
+        return None;
+    }
+    let words = children.take(pid).map(|mut child| card::last_words(&mut child)).unwrap_or_default();
+    let Some(why) = why else {
+        return Some(End::Over);
+    };
+    tracing::info!(target: "browser", "media not on the card: {why}, {words}");
+    Some(End::GaveUp(last))
+}
+
+fn read_pictures(
+    runs: Receiver<Run<Decoded>>,
+    children: &Children,
+    pictures: &Pictures,
+    #[cfg_attr(not(target_os = "linux"), expect(unused_variables))] not_card: &AtomicBool,
+    tx: SyncSender<Picture>,
+) {
     for run in runs {
-        let mut lines = BufReader::new(run.err).lines();
-        let mut out = run.out;
         let shift = seconds(run.from - mkv::LEAD);
+        let (mut out, err) = match run.out {
+            Decoded::Memory(pipes) => pipes,
+            #[cfg(target_os = "linux")]
+            Decoded::Card { pictures, jumped } => {
+                let Some(end) = read_card(run.pid, &pictures, jumped, shift, children, &tx) else {
+                    return;
+                };
+                if matches!(end, End::GaveUp(_)) {
+                    not_card.store(true, Ordering::Relaxed);
+                }
+                *lock(&children.ended) = Some((run.pid, end));
+                continue;
+            }
+        };
+        let mut lines = BufReader::new(err).lines();
         let mut planes = vec![0; decode::Pixels::Planes { hd: run.hd, no_matrix: false, no_range: false }.len(run.size)];
         'pictures: loop {
             let at = loop {
@@ -296,7 +459,7 @@ fn read_pictures(runs: Receiver<Run>, children: &Children, pictures: &Pictures, 
                     break;
                 }
             };
-            if tx.send(Picture { at: at + shift, size: run.size, image }).is_err() {
+            if tx.send(Picture { at: at + shift, size: run.size, image: Image::Memory(image) }).is_err() {
                 return;
             }
         }
@@ -369,13 +532,12 @@ impl Ring {
     }
 }
 
-fn read_sound(runs: Receiver<Run>, children: &Children, ring: &Mutex<Ring>, format: Format, rate: f64) {
+fn read_sound(runs: Receiver<Run<Pipes>>, children: &Children, ring: &Mutex<Ring>, format: Format, rate: f64) {
     let channels = format.channels.max(1) as usize;
     let most = (SOUND_AHEAD * format.rate as f64) as usize * channels;
     let mut chunk = [0u8; 16 * 1024];
     for run in runs {
-        let mut out = run.out;
-        let mut err = run.err;
+        let (mut out, mut err) = run.out;
         std::thread::spawn(move || {
             let mut text = String::new();
             let _ = err.read_to_string(&mut text);
@@ -567,6 +729,8 @@ struct Player {
     events: Events,
     renderer: Renderer,
     memory: Pictures,
+    /// The card did not manage this video: FFmpeg does.
+    not_card: Arc<AtomicBool>,
     /// What went wrong on the feeders' threads.
     errors: (Sender<String>, Receiver<String>),
     state: State,
@@ -599,6 +763,7 @@ pub(crate) fn run(
         events,
         renderer,
         memory: Pictures::default(),
+        not_card: Arc::default(),
         errors: channel(),
         state: State::Waiting,
         playing: false,
@@ -614,12 +779,12 @@ pub(crate) fn run(
     };
     loop {
         let wait = match player.state {
-            State::Starting(_) => 4,
-            State::Started if player.playing => 4,
-            State::Waiting | State::Over(_) => 30,
-            State::Started | State::Resting => 500,
+            State::Starting(_) => Duration::from_millis(4),
+            State::Started if player.playing => player.until_next(),
+            State::Waiting | State::Over(_) => Duration::from_millis(30),
+            State::Started | State::Resting => Duration::from_millis(500),
         };
-        match inbox.recv_timeout(Duration::from_millis(wait)) {
+        match inbox.recv_timeout(wait) {
             Ok(ask) => player.asked(ask),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
@@ -629,6 +794,13 @@ pub(crate) fn run(
 }
 
 impl Player {
+    /// Until the next picture is due, or something else is to be looked at.
+    fn until_next(&self) -> Duration {
+        let next = self.video.as_ref().and_then(|video| video.next.as_ref());
+        let left = next.map_or(1.0, |next| (next.at - TO_SCREEN * self.rate - self.now()) / self.rate.max(0.1));
+        Duration::from_secs_f64(left.clamp(0.001, 0.004))
+    }
+
     fn tell(&self, event: PlayerEvent) {
         let _ = self.events.send(event);
     }
@@ -735,10 +907,23 @@ impl Player {
             let (tx, pictures) = sync_channel(AHEAD);
             let at = micros(self.position);
             let (ffmpeg, source, memory) = (self.ffmpeg.clone(), self.source.clone(), self.memory.clone());
+            let (not_card, gave_up) = (self.not_card.clone(), self.not_card.clone());
             self.spawn(track, at, children.clone(), move |config, from| {
-                let first = shown_at(&source, track, from);
-                (video_command(&ffmpeg, config, first - from), picture_size(config))
-            }, move |runs, children| read_pictures(runs, children, &memory, tx));
+                let first = shown_at(&source, track, from) - from;
+                #[cfg(target_os = "linux")]
+                if !not_card.load(Ordering::Relaxed)
+                    && let Some(decoder) = card::decoder(config.codec.name(), config.bits(), (config.width, config.height))
+                {
+                    match started_on_card(decoder, config, first) {
+                        Ok(started) => return Ok(started),
+                        Err(why) => tracing::warn!(target: "browser", "media on the card: {why}"),
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = &not_card;
+                let Started { child, out, size, on_card } = started(video_command(&ffmpeg, config, first), picture_size(config))?;
+                Ok(Started { child, out: Decoded::Memory(out), size, on_card })
+            }, move |runs, children| read_pictures(runs, children, &memory, &gave_up, tx));
             self.video = Some(Video { _decoding: Decoding(children), pictures, next: None, over: false });
         }
         self.start_audio();
@@ -766,19 +951,19 @@ impl Player {
             track,
             at,
             children.clone(),
-            move |_, _| (audio_command(&ffmpeg, format, rate), (0, 0)),
+            move |_, _| started(audio_command(&ffmpeg, format, rate), (0, 0)),
             move |runs, children| read_sound(runs, children, &into, format, rate),
         );
         self.audio = Some(Audio { _decoding: Decoding(children), ring });
     }
 
-    fn spawn(
+    fn spawn<O: Send + 'static>(
         &self,
         track: TrackRef,
         at: Micros,
         children: Arc<Children>,
-        make: impl Fn(&Config, Micros) -> (Command, (u32, u32)) + Send + 'static,
-        read: impl FnOnce(Receiver<Run>, &Children) + Send + 'static,
+        make: impl Fn(&Config, Micros) -> Result<Started<O>, String> + Send + 'static,
+        read: impl FnOnce(Receiver<Run<O>>, &Children) + Send + 'static,
     ) {
         let (tx, runs) = channel();
         let (source, errors, own) = (self.source.clone(), self.errors.0.clone(), children.clone());
@@ -792,7 +977,7 @@ impl Player {
 
     fn show(&self, picture: Picture) {
         let (width, height) = picture.size;
-        let image = Arc::new(Image(picture.image));
+        let image = Arc::new(picture.image);
         if let (Some(video), Some(frame)) = (&self.renderer, VideoFrame::new(width as i32, height as i32, image)) {
             lock(video).render(frame);
             self.tell(PlayerEvent::VideoFrameUpdated);

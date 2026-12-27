@@ -44,6 +44,8 @@ servo-media = { path = "../../vendor/servo-media" }
 servo-media-dummy = { path = "../../vendor/servo-media-dummy" }
 servo-malloc-size-of = { path = "../../vendor/servo-malloc-size-of" }
 media-source.workspace = true
+# Videos decoded on the graphics card (src/card.rs).
+varco-gpu.workspace = true
 # FFmpeg's pictures to the page's (src/mse.rs); the version Servo's tree has.
 yuv = "0.8"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }

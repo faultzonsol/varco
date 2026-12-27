@@ -1367,6 +1367,14 @@ impl ScriptThread {
             // so it isn't a problem to slow down rAF callback calls. In addition, this allows
             // renderer-based ticks to arrive first.
             Duration::from_millis(30)
+        } else if self
+            .documents
+            .borrow()
+            .iter()
+            .any(|(_, document)| document.has_pending_animated_image_update())
+        {
+            // local patch: a video of 60 pictures a second shows them all.
+            Duration::from_millis(16)
         } else {
             // 20 milliseconds (50 FPS) is used here in order to allow any renderer-based
             // animation ticks to arrive first.

@@ -111,6 +111,21 @@ impl Codec {
     pub fn is_video(self) -> bool {
         matches!(self, Codec::H264 | Codec::Vp8 | Codec::Vp9 | Codec::Av1)
     }
+
+    /// FFmpeg's.
+    pub fn name(self) -> &'static str {
+        match self {
+            Codec::H264 => "h264",
+            Codec::Vp8 => "vp8",
+            Codec::Vp9 => "vp9",
+            Codec::Av1 => "av1",
+            Codec::Aac => "aac",
+            Codec::Mp3 => "mp3",
+            Codec::Opus => "opus",
+            Codec::Vorbis => "vorbis",
+            Codec::Flac => "flac",
+        }
+    }
 }
 
 /// How a track's frames are to be decoded. A new one (another quality) needs
@@ -127,6 +142,13 @@ pub struct Config {
 }
 
 impl Config {
+    /// Of a picture's colours, when the header says it: 8 in most.
+    pub fn bits(&self) -> u32 {
+        // av1C: the third byte's `high_bitdepth`.
+        let high = self.codec == Codec::Av1 && self.private.get(2).is_some_and(|b| b & 0x40 != 0);
+        if high { 10 } else { 8 }
+    }
+
     /// Big enough that colours which do not say their matrix are taken for
     /// BT.709's, as every browser does, and not for BT.601's.
     pub fn is_hd(&self) -> bool {

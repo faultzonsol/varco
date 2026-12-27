@@ -11,7 +11,7 @@ use paint_api::{CrossProcessPaintApi, ImageUpdate, SerializableImageData};
 use pixels::RasterImage;
 use servo_base::generic_channel::{GenericCallback, GenericSharedMemory};
 use servo_base::id::WebViewId;
-use servo_media::player::video::{VideoFrame, VideoFrameRenderer};
+use servo_media::player::video::{Shown, VideoFrame, VideoFrameRenderer};
 use webrender_api::{
     ExternalImageData, ExternalImageId, ExternalImageType, ImageBufferKind, ImageDescriptor,
     ImageDescriptorFlags, ImageFormat, ImageKey,
@@ -82,6 +82,9 @@ pub(crate) struct MediaFrameRenderer {
     current_frame_holder: Option<FrameHolder>,
     /// <https://html.spec.whatwg.org/multipage/#poster-frame>
     poster_frame: Option<MediaFrame>,
+    /// local patch: where the pictures that are on the graphics card are shown.
+    #[ignore_malloc_size_of = "Small"]
+    shown: Option<Shown>,
 }
 
 impl MediaFrameRenderer {
@@ -101,7 +104,25 @@ impl MediaFrameRenderer {
             very_old_frame: None,
             current_frame_holder: None,
             poster_frame: None,
+            shown: None,
         }
+    }
+
+    /// local patch: a picture on the graphics card goes to WebRender by its number,
+    /// and stays where it is.
+    fn card_image_data(&mut self, frame: &VideoFrame) -> Option<SerializableImageData> {
+        let card = frame.card()?;
+        if self.shown.is_none() {
+            self.shown = Shown::new();
+        }
+        let shown = self.shown.as_ref()?;
+        shown.show(card.clone());
+        Some(SerializableImageData::External(ExternalImageData {
+            id: ExternalImageId(shown.id()),
+            channel_index: 0,
+            image_type: ExternalImageType::TextureHandle(ImageBufferKind::Texture2D),
+            normalized_uvs: false,
+        }))
     }
 
     pub(crate) fn current_frame(&self) -> Option<MediaFrame> {
@@ -182,6 +203,7 @@ impl MediaFrameRenderer {
         }
 
         self.current_frame_holder = None;
+        self.shown = None;
 
         let mut updates = smallvec::smallvec![];
 
@@ -240,8 +262,13 @@ impl VideoFrameRenderer for MediaFrameRenderer {
             frame.get_width(),
             frame.get_height(),
             ImageFormat::BGRA8,
-            ImageDescriptorFlags::empty(),
+            if frame.card().is_some() {
+                ImageDescriptorFlags::IS_OPAQUE
+            } else {
+                ImageDescriptorFlags::empty()
+            },
         );
+        let card_image_data = self.card_image_data(&frame);
 
         match &mut self.current_frame {
             Some(current_frame)
@@ -252,9 +279,11 @@ impl VideoFrameRenderer for MediaFrameRenderer {
                     updates.push(ImageUpdate::UpdateImage(
                         current_frame.image_key,
                         descriptor,
-                        SerializableImageData::Raw(GenericSharedMemory::from_arc_vec(
-                            frame.get_data(),
-                        )),
+                        card_image_data.unwrap_or_else(|| {
+                            SerializableImageData::Raw(GenericSharedMemory::from_arc_vec(
+                                frame.get_data(),
+                            ))
+                        }),
                         None,
                     ));
                 }
@@ -301,6 +330,7 @@ impl VideoFrameRenderer for MediaFrameRenderer {
                             normalized_uvs: false,
                         })
                     })
+                    .or(card_image_data)
                     .unwrap_or_else(|| {
                         SerializableImageData::Raw(GenericSharedMemory::from_arc_vec(
                             frame.get_data(),
@@ -349,6 +379,7 @@ impl VideoFrameRenderer for MediaFrameRenderer {
                             normalized_uvs: false,
                         })
                     })
+                    .or(card_image_data)
                     .unwrap_or_else(|| {
                         SerializableImageData::Raw(GenericSharedMemory::from_arc_vec(
                             frame.get_data(),

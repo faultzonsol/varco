@@ -56,6 +56,7 @@ What each one changes:
 ## servo-media-player 0.9.0
 
 - With a player's set_media_source() (lib.rs): the frames a page's MediaSource holds (crates/media-source).
+- A picture may be on the graphics card (video.rs, crates/gpu).
 
 ## servo-layout 0.9.0
 
@@ -143,6 +144,7 @@ What each one changes:
 - Only what changed is painted, over the last picture, and the app reads only that (painter.rs, rendering_context.rs).
 - Boxes, lines and images begin and end on the pixels of the screen, not on whole CSS pixels, also at 125% or 150% (painter.rs): a thin line was not drawn in some places and too thick in others.
 - A hidden page gives back its graphics memory, 100 to 300 MB, when the app asks: `free_hidden_memory()` (painter.rs, paint.rs; webview.rs in servo).
+- On Linux a video's picture that is on the graphics card is drawn from there (card_images.rs, painter.rs).
 
 ## servo-paint-api 0.9.0
 
@@ -244,6 +246,7 @@ What each one changes:
 - `locationbar` and the other bars, `external`, `originAgentCluster`; the ARIA attributes of ElementInternals; `PopStateEvent.hasUAVisualTransition`; `PermissionStatus.name`; `WebSocket.extensions`; `CSSImportRule.href`.
 - `createConicGradient()`, `letterSpacing`, `wordSpacing`, `fontKerning`, `fontStretch`, `textRendering` and `isContextLost()` of a canvas (dom/canvas/2d/).
 - An animation that nobody sees, out of view or in a hidden page, asks for no frames (dom/document/animation_manager.rs). Its events come when they should, scripts read the value of the moment, and in view again it is where it would have been. One that changes places is looked at five times a second, since it may come into view by itself. A GIF out of view waits too.
+- A video's picture may be on the graphics card, and is brought back only for who reads it (dom/html/embedded_content/media_elements/media_frame_renderer.rs); a video's pictures are shown up to 60 a second, not 50 (event_loop/script_thread.rs).
 
 ## servo-script-bindings 0.9.0
 

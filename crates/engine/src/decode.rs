@@ -43,6 +43,8 @@ pub struct Info {
     pub no_matrix: bool,
     pub no_range: bool,
     pub audio: bool,
+    /// What the graphics card could decode, if it knows it: the codec, and its bits.
+    pub coded: Option<(&'static str, u32)>,
 }
 
 impl Info {
@@ -60,9 +62,22 @@ impl Info {
     }
 }
 
+/// `…: Video: h264 (High) (avc1 / 0x31637661), yuv420p(tv, bt709), 1920x1080…`; `None` for
+/// colours at full size (4:2:2, 4:4:4), which cards mostly do not decode.
+fn coded(line: &str) -> Option<(&'static str, u32)> {
+    let about = line.split_once(": Video: ")?.1;
+    let codec = ["h264", "hevc", "vp8", "vp9", "av1"].into_iter().find(|name| about.split([' ', ',']).next() == Some(*name))?;
+    let format = about.split([' ', ',', '(']).find(|word| word.starts_with("yuv"))?;
+    match format {
+        "yuv420p" | "yuvj420p" => Some((codec, 8)),
+        "yuv420p10le" => Some((codec, 10)),
+        _ => None,
+    }
+}
+
 /// Reads `ffmpeg -i`'s description of the input.
 pub fn parse_info(text: &str) -> Option<Info> {
-    let mut info = Info { duration: 0.0, width: 0, height: 0, alpha: false, alpha_decoder: None, no_matrix: false, no_range: false, audio: false };
+    let mut info = Info { duration: 0.0, width: 0, height: 0, alpha: false, alpha_decoder: None, no_matrix: false, no_range: false, audio: false, coded: None };
     let mut webm = None;
     for line in text.lines() {
         let line = line.trim();
@@ -88,6 +103,7 @@ pub fn parse_info(text: &str) -> Option<Info> {
             let says = |names: &[&str]| names.iter().any(|name| line.contains(name));
             info.no_matrix = !says(&["bt709", "bt470", "smpte170m", "smpte240m", "bt2020", "fcc"]);
             info.no_range = says(&["yuv4"]) && !says(&["(tv", "(pc"]);
+            info.coded = coded(line);
             webm = [(": Video: vp8", "libvpx"), (": Video: vp9", "libvpx-vp9")]
                 .iter()
                 .find_map(|(codec, decoder)| line.contains(codec).then_some(*decoder));
@@ -96,6 +112,9 @@ pub fn parse_info(text: &str) -> Option<Info> {
         } else if line.split_once(':').is_some_and(|(key, value)| key.trim().eq_ignore_ascii_case("alpha_mode") && value.trim() == "1") {
             info.alpha |= webm.is_some();
             info.alpha_decoder = info.alpha_decoder.or(webm);
+        } else if line.starts_with("Display Matrix:") || line.starts_with("displaymatrix:") {
+            // Turned as the file asks, as a phone's: FFmpeg does it, the card does not.
+            info.coded = None;
         } else if line.starts_with("Stream #") && line.contains(": Audio: ") {
             info.audio = true;
         }
@@ -429,4 +448,20 @@ pub(crate) fn spawn_audio_with(
         }
     });
     Ok(Sound { played, per_second: rate as f64, drained })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rotated_video_is_not_for_the_card() {
+        let about = "  Duration: 00:00:04.00, start: 0.000000, bitrate: 826 kb/s\n  Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(progressive), 640x360 [SAR 1:1 DAR 16:9], 25 fps (default)\n";
+        assert_eq!(parse_info(about).unwrap().coded, Some(("h264", 8)));
+        // A phone held upright: only FFmpeg turns its pictures.
+        for turned in ["Display Matrix", "displaymatrix"] {
+            let about = format!("{about}    Side data:\n      {turned}: rotation of -90.00 degrees\n");
+            assert_eq!(parse_info(&about).unwrap().coded, None);
+        }
+    }
 }

@@ -106,6 +106,7 @@ when you close them, but a crash can leave them there.
 | `crates/example` | `varco-example`: the smallest GPUI app with a page in it. |
 | `crates/api` | `varco-api`: those commands, events and pictures, without the engine. |
 | `crates/media-source` | `media-source`: what a page's `MediaSource` holds, for the engine's player. |
+| `crates/gpu` | `varco-gpu`: videos that stay on the graphics card (Linux), and `varco-video`, the program in C that decodes them there. |
 | `packaging` | How the downloads are made, with our own small build of FFmpeg for videos and sounds. |
 | `vendor` | Servo's crates with our changes: [what each one changes](vendor/README.md). |
 

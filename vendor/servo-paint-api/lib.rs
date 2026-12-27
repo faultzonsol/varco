@@ -677,14 +677,11 @@ impl ExternalImageHandler for WebRenderExternalImageHandlers {
                 }
             },
             WebRenderImageHandlerType::Media => {
+                // local patch: its first row is the first; there may be none any more.
                 let (source, size) = self.media_handler.as_mut().unwrap().lock(key.0);
-                let texture_id = match source {
-                    ExternalImageSource::NativeTexture(b) => b,
-                    _ => panic!("Wrong type"),
-                };
                 ExternalImage {
-                    uv: TexelRect::new(0.0, size.height as f32, size.width as f32, 0.0),
-                    source: ExternalImageSource::NativeTexture(texture_id),
+                    uv: TexelRect::new(0.0, 0.0, size.width as f32, size.height as f32),
+                    source,
                 }
             },
             WebRenderImageHandlerType::WebGpu => {

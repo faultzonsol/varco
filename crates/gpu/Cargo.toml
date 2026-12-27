@@ -1,0 +1,19 @@
+[package]
+name = "varco-gpu"
+description = "Pictures that stay on the graphics card: a page's videos, from their decoder to WebRender (Linux)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tracing.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+glow = "0.17"
+libc = "0.2"
+libloading = "0.8"
+
+# The program of tests/closed.rs.
+[dev-dependencies]
+tempfile.workspace = true

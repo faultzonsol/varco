@@ -190,6 +190,16 @@ impl Painter {
 
         WindowGLContext::initialize_image_handler(&mut external_image_handlers);
 
+        // local patch: videos decoded on the graphics card.
+        #[cfg(target_os = "linux")]
+        {
+            varco_gpu::gl::look_at_current();
+            external_image_handlers.set_handler(
+                Box::new(crate::card_images::CardImages::new(rendering_context.glow_gl_api())),
+                WebRenderImageHandlerType::Media,
+            );
+        }
+
         let embedder_to_constellation_sender = paint.embedder_to_constellation_sender.clone();
         let timer_refresh_driver = LazyCell::default();
         let refresh_driver = Rc::new(BaseRefreshDriver::new(

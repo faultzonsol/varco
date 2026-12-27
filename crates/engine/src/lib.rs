@@ -16,6 +16,8 @@
 //! What the two say to each other, [`Command`], [`Event`] and [`Frame`], is
 //! the crate `varco-api`, which this one gives out whole.
 
+#[cfg(target_os = "linux")]
+mod card;
 pub mod decode;
 #[cfg(not(target_os = "macos"))]
 mod engine;
@@ -47,6 +49,8 @@ impl Browser {
     /// Start Servo, keeping cookies and site storage in `profile` when
     /// given, and playing the pages' videos and sounds with the `ffmpeg`
     /// program when given ([`Event::NoPlayer`] tells of a page that wants it).
+    /// On Linux `varco-video` in the same folder, when `ffmpeg` is a full path,
+    /// decodes videos on the graphics card.
     /// `on_incoming` runs on the engine's thread for every event and
     /// frame, and once with [`Incoming::Exited`] if the engine stops on its
     /// own. Once per process: a second start is an error. On macOS call it,

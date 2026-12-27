@@ -6,12 +6,16 @@ use std::sync::Arc;
 
 use malloc_size_of::MallocSizeOf;
 use malloc_size_of_derive::MallocSizeOf;
+/// local patch: a video's place on the page, for pictures on the graphics card.
+pub use varco_gpu::Shown;
 
 #[derive(Clone, MallocSizeOf)]
 pub enum VideoFrameData {
     Raw(#[conditional_malloc_size_of] Arc<Vec<u8>>),
     Texture(u32),
     OESTexture(u32),
+    /// local patch: on the graphics card, as its decoder left it.
+    Card(#[ignore_malloc_size_of = "On the graphics card"] Arc<varco_gpu::Frame>),
 }
 
 pub trait Buffer: Send + Sync + MallocSizeOf {
@@ -49,6 +53,10 @@ impl VideoFrame {
     pub fn get_data(&self) -> Arc<Vec<u8>> {
         match self.data {
             VideoFrameData::Raw(ref data) => data.clone(),
+            // Black, should the card not give it back.
+            VideoFrameData::Card(ref frame) => frame.bgra().unwrap_or_else(|| {
+                Arc::new([0, 0, 0, 255].repeat((self.width * self.height) as usize))
+            }),
             _ => unreachable!("invalid raw data request for texture frame"),
         }
     }
@@ -57,6 +65,14 @@ impl VideoFrame {
         match self.data {
             VideoFrameData::Texture(data) | VideoFrameData::OESTexture(data) => data,
             _ => unreachable!("invalid texture id request for raw data frame"),
+        }
+    }
+
+    /// local patch.
+    pub fn card(&self) -> Option<&Arc<varco_gpu::Frame>> {
+        match self.data {
+            VideoFrameData::Card(ref frame) => Some(frame),
+            _ => None,
         }
     }
 

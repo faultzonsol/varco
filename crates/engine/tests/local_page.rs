@@ -1,12 +1,12 @@
 //! The engine on pages of our own: where a click inside an iframe lands, and `navigator.webdriver` in the
 //! tabs an agent drives, the audio compressor and the screen's orientation, when and where on the screen a
 //! click is and what the console runs of a page, a page left before its frames came, tabs that open while
-//! another starts workers, videos that ended, sandboxes, dead keys, input methods and dragged elements, and
-//! small_pages.json: a page for each thing our patches add to layout and drawing, with what Firefox answers
-//! on it (measures by a script, and the color of some pixels). Those that need an origin ("http": true) come
-//! from a small server, "mouse" (where it is pressed, where it is let go and, if it is held, for how many
-//! milliseconds), "wheel" (where, and how far) and "keys" come before its script runs, and "dark" is for who
-//! prefers it.
+//! another starts workers, videos that ended and whose pictures come in order or are not for the graphics
+//! card, sandboxes, dead keys, input methods and dragged elements, and small_pages.json: a page for each
+//! thing our patches add to layout and drawing, with what Firefox answers on it (measures by a script, and
+//! the color of some pixels). Those that need an origin ("http": true) come from a small server, "mouse"
+//! (where it is pressed, where it is let go and, if it is held, for how many milliseconds), "wheel" (where,
+//! and how far) and "keys" come before its script runs, and "dark" is for who prefers it.
 //!
 //! It needs a display and GL, so it is asked for by name:
 //! `xvfb-run -a cargo test -p varco-engine --test local_page -- --ignored`
@@ -96,6 +96,48 @@ window.seen = [];
 for (const t of ['input', 'change'])
   addEventListener(t, e => seen.push([e.target.id, t, ...e.target.files ? [...e.target.files].map(f => f.name) : [e.target.value]].join(' ')), true);
 </script>"##;
+
+/// A video whose pictures say their number, in bars: those a page sees come in order.
+const IN_ORDER: &str = r#"<!doctype html><video muted autoplay src="order.mp4"></video><canvas width="320" height="240"></canvas>
+<script>
+const video = document.querySelector('video'), seen = [];
+const to = document.querySelector('canvas').getContext('2d', { willReadFrequently: true });
+const look = () => {
+  to.drawImage(video, 0, 0);
+  const row = to.getImageData(0, 120, 320, 1).data;
+  let number = 0;
+  for (let bar = 0; bar < 8; bar++) number += row[(bar * 40 + 20) * 4] > 128 ? 1 << bar : 0;
+  if (number !== seen.at(-1)) seen.push(number);
+  if (!video.ended) return requestAnimationFrame(look);
+  window.answer = JSON.stringify([seen.length > 20, seen.at(-1), seen.filter((n, i) => n < seen[i - 1])]);
+};
+video.addEventListener('playing', look, { once: true });
+</script>"#;
+
+/// A short video as a file and in pieces: what a page sees of each once it is over.
+const PLAIN: &str = r#"<!doctype html><video muted></video><video muted></video><canvas width="320" height="240"></canvas>
+<script>
+const to = document.querySelector('canvas').getContext('2d', { willReadFrequently: true });
+const [file, pieces] = document.querySelectorAll('video');
+const seen = video => new Promise(async yes => {
+  video.onerror = () => yes('error');
+  video.onended = () => {
+    to.clearRect(0, 0, 320, 240);
+    to.drawImage(video, 0, 0);
+    yes(to.getImageData(0, 0, 320, 240).data.some((n, i) => i % 4 < 3 && n > 128));
+  };
+  await video.play();
+});
+file.src = 'plain.mp4';
+const source = new MediaSource();
+source.onsourceopen = async () => {
+  const buffer = source.addSourceBuffer('video/mp4; codecs="avc1.42000d"');
+  buffer.onupdateend = () => source.endOfStream();
+  buffer.appendBuffer(await (await fetch('pieces.mp4')).arrayBuffer());
+};
+pieces.src = URL.createObjectURL(source);
+Promise.all([seen(file), seen(pieces)]).then(all => { window.answer = JSON.stringify(all); });
+</script>"#;
 
 /// Videos that play to their end and then again.
 const ENDED: &str = r#"<!doctype html><video id="a" muted></video><video id="b" muted></video><video id="c" muted></video><video id="d" muted autoplay></video>
@@ -979,6 +1021,69 @@ impl Engine {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    /// A video's pictures come in order: a decoder on the graphics card may write the next one
+    /// over one that is still to be shown. `varco-video`, when it is beside the FFmpeg at
+    /// hand and this machine has a card for it.
+    fn pictures_in_order(&self, tab: TabId, dir: &std::path::Path) {
+        let bars = (0..8)
+            .map(|bar| format!("drawbox=x={}:w=40:h=240:color=white:t=fill:enable='mod(floor(n/{}),2)'", bar * 40, 1 << bar))
+            .collect::<Vec<_>>();
+        let made = std::process::Command::new(ffmpeg())
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=black:size=320x240:rate=30:duration=5", "-vf", &bars.join(",")])
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(dir.join("order.mp4"))
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            eprintln!("no ffmpeg here that makes H.264: the order of pictures is not tested");
+            return;
+        }
+        std::fs::write(dir.join("order.html"), IN_ORDER).unwrap();
+        self.open(tab, &format!("{}/order.html", serve(dir.to_owned())));
+        assert_eq!(self.answer(tab), json!([true, 149, []]));
+        self.browser.send(Command::Close { tab });
+    }
+
+    /// H.264 of the plain Baseline kind, which cards do not take. After its first error the
+    /// decoder leaves out the rest without another word, and a video that short is over by then:
+    /// FFmpeg shows it.
+    fn plain_baseline(&self, tab: TabId, dir: &std::path::Path) {
+        for (name, how) in [("plain.mp4", "+faststart"), ("pieces.mp4", "+frag_keyframe+empty_moov+default_base_moof")] {
+            let made = std::process::Command::new(ffmpeg())
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=0.8", "-c:v", "libx264"])
+                .args(["-profile:v", "baseline", "-level", "1.3", "-pix_fmt", "yuv420p", "-movflags", how])
+                .arg(dir.join(name))
+                .status();
+            if !made.is_ok_and(|status| status.success()) {
+                eprintln!("no ffmpeg here that makes H.264: plain Baseline is not tested");
+                return;
+            }
+            // x264 says that it keeps to the part which every decoder knows: here it does not.
+            let mut file = std::fs::read(dir.join(name)).unwrap();
+            for from in [&b"\x67\x42\xc0"[..], b"avcC\x01\x42\xc0"] {
+                let at = file.windows(from.len()).position(|bytes| bytes == from).unwrap();
+                file[at + from.len() - 1] = 0;
+            }
+            std::fs::write(dir.join(name), file).unwrap();
+        }
+        std::fs::write(dir.join("plain.html"), PLAIN).unwrap();
+        self.open(tab, &format!("{}/plain.html", serve(dir.to_owned())));
+        assert_eq!(self.answer(tab), json!([true, true]));
+        self.browser.send(Command::Close { tab });
+    }
+
+    /// What a page leaves in `window.answer`, once its videos are done.
+    fn answer(&self, tab: TabId) -> Value {
+        let end = Instant::now() + Duration::from_secs(90);
+        loop {
+            let answer = self.eval(tab, "String(window.answer)");
+            if answer != "undefined" {
+                return serde_json::from_str(&answer).unwrap();
+            }
+            assert!(Instant::now() < end, "the videos never finished");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
     /// Videos play again after their end: files, one that loops, and a media
     /// source, as in Firefox. The clips are made by the FFmpeg at hand.
     fn ended_videos(&self, tab: TabId, dir: &std::path::Path) {
@@ -995,15 +1100,7 @@ impl Engine {
         }
         std::fs::write(dir.join("ended.html"), ENDED).unwrap();
         self.open(tab, &format!("{}/ended.html", serve(dir.to_owned())));
-        let end = Instant::now() + Duration::from_secs(90);
-        let answer = loop {
-            let answer = self.eval(tab, "String(window.answer)");
-            if answer != "undefined" {
-                break serde_json::from_str::<Value>(&answer).unwrap();
-            }
-            assert!(Instant::now() < end, "the videos never finished");
-            std::thread::sleep(Duration::from_millis(200));
-        };
+        let answer = self.answer(tab);
         let ended = json!([true, true, true, 2, true]);
         let back = json!([false, true, true, 0.2]);
         assert_eq!(
@@ -2319,6 +2416,8 @@ fn clicks_in_an_iframe_and_webdriver() {
     part("hidden_for_a_while", &|| engine.hidden_for_a_while(70, dir.path()));
     part("silent_site", &|| engine.silent_site(80));
     part("left_half_way", &|| engine.left_half_way(6));
+    part("pictures_in_order", &|| engine.pictures_in_order(15, dir.path()));
+    part("plain_baseline", &|| engine.plain_baseline(16, dir.path()));
     part("ended_videos", &|| engine.ended_videos(5, dir.path()));
     part("fields_the_app_fills", &|| engine.fields_the_app_fills(8, dir.path()));
     part("thin_lines", &|| engine.thin_lines(90, dir.path()));
