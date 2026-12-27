@@ -85,14 +85,18 @@ impl StorageThreads {
         self.client_storage_thread.clone().into()
     }
 
+    /// local patch: lets go of the files of every database: on Windows an open one can't be deleted.
+    pub fn close_databases(&self) {
+        let (sender, receiver) = generic_channel::channel().unwrap();
+        let _ = self.idb_thread.send(IndexedDBThreadMsg::CloseAll(sender));
+        let _ = receiver.recv();
+    }
+
     /// local patch: deletes all that every site keeps here (cookies are elsewhere).
     pub fn delete_all(&self) {
-        let (sender, receiver) = generic_channel::channel().unwrap();
         // The databases are let go first: their files are the client storage's.
-        let _ = self
-            .idb_thread
-            .send(IndexedDBThreadMsg::CloseAll(sender.clone()));
-        let _ = receiver.recv();
+        self.close_databases();
+        let (sender, receiver) = generic_channel::channel().unwrap();
         let _ = self
             .client_storage_thread
             .send(ClientStorageThreadMessage::DeleteAll(sender.clone()));

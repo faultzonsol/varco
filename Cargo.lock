@@ -13336,6 +13336,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "varco-api",
+ "windows-sys 0.61.2",
  "winit",
  "wry",
  "yuv",

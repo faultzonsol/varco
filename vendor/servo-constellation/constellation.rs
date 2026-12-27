@@ -2904,6 +2904,8 @@ where
 
         // local patch: also when a private page was open until the end.
         self.private_storage_threads.delete_all();
+        // And the others' may be in a temporary folder, which goes with the client storage.
+        self.public_storage_threads.close_databases();
 
         // Channels to receive signals when threads are done exiting.
         let (core_ipc_sender, core_ipc_receiver) =

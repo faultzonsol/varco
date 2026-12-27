@@ -2079,6 +2079,13 @@ fn clicks_in_an_iframe_and_webdriver() {
     part("fields_the_app_fills", &|| engine.fields_the_app_fills(8, dir.path()));
     part("small_pages", &|| engine.small_pages(dir.path()));
     assert!(failed.is_empty(), "failed: {failed:?}");
+    // None of its windows is one that a program would close for the app's.
+    #[cfg(windows)]
+    {
+        let ask = format!("(Get-Process -Id {}).MainWindowHandle", std::process::id());
+        let window = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &ask]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&window.stdout).trim(), "0");
+    }
     // It stops by itself, all of it: an app that ended before would crash on its way out.
     let begun = Instant::now();
     drop(engine);

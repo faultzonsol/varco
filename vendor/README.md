@@ -254,7 +254,7 @@ What each one changes:
 - Where a page that is still to come leaves its place to the next address, to a step in the history, to Reload and to Stop, also when it is the first of its WebView or a step in the history itself (constellation.rs, "local patch"): upstream ignored them all, and a site that never answers held the tab. A page's own next navigation replaces only one of its own. The page on screen is not let go of while a far step in the history is on its way.
 - That takes the messages of a page's BroadcastChannels by the origin the page has: upstream took the one of the address it was asked at, so none went out of a page reached by a redirect from another origin, nor of `about:blank` and `about:srcdoc` (constellation.rs).
 
-- A private WebView's pages, and those it opens, keep what they store with the private threads that upstream already had but never used; so do they after a crash. Nor do they hear of the others' pages of the same site, or the others of them: BroadcastChannels and changes to the storage (constellation.rs, broadcastchannel.rs). What they kept is deleted also when one is open until the end.
+- A private WebView's pages, and those it opens, keep what they store with the private threads that upstream already had but never used; so do they after a crash. Nor do they hear of the others' pages of the same site, or the others of them: BroadcastChannels and changes to the storage (constellation.rs, broadcastchannel.rs). What they kept is deleted also when one is open until the end. Every database is let go of before the folder it is in: on Windows an open one stays.
 
 ## servo-storage 0.9.0
 

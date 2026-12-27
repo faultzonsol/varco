@@ -71,3 +71,11 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 tempfile.workspace = true
 # And prints the engine's log when RUST_LOG is set.
 tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# To hide winit's own window (src/engine.rs).
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

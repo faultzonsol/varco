@@ -183,6 +183,8 @@ fn run(
             return None;
         }
     };
+    #[cfg(windows)]
+    hide_message_window();
     let proxy = event_loop.create_proxy();
     if ready.send(Ok(proxy.clone())).is_err() {
         return None;
@@ -200,6 +202,30 @@ fn run(
         App::Failed(why) => Some(why),
         _ => None,
     }
+}
+
+/// winit gets its messages through a window that nobody sees but that Windows calls visible: a
+/// program that asks this one to close could pick it, and the engine would hear nothing any more,
+/// not even that the app ends.
+#[cfg(windows)]
+fn hide_message_window() {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumThreadWindows, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SetWindowPos,
+    };
+    use windows_sys::core::BOOL;
+
+    unsafe extern "system" fn hide(window: HWND, _: LPARAM) -> BOOL {
+        let only_hide =
+            SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
+        // SAFETY: a window of this thread, that Windows has just given.
+        unsafe { SetWindowPos(window, std::ptr::null_mut(), 0, 0, 0, 0, only_hide) };
+        1
+    }
+    // SAFETY: `hide` lives as long as the program. This thread has only winit's windows.
+    unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(hide), 0) };
 }
 
 fn panic_text(panic: &Box<dyn std::any::Any + Send>) -> String {
