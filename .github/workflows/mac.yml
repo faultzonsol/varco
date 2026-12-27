@@ -55,6 +55,25 @@ jobs:
         run: cargo test --locked -p varco-engine --test local_page -- --ignored 2>&1 | tee log
       - name: an app with a page in it, and the browser
         run: cargo build --locked -p varco-example -p varco-window 2>&1 | tee log
+      - name: pictures of both
+        run: |
+          mkdir pictures
+          page=https://en.wikipedia.org/wiki/Web_browser
+          for name in varco-example varco; do
+            "target/debug/$name" "$page" > "pictures/$name.txt" 2>&1 &
+            app=$!
+            for n in 1 2; do
+              sleep 30
+              screencapture -x "pictures/$name-$n.png"
+            done
+            kill $app || { cat "pictures/$name.txt"; exit 1; }
+            wait $app || true
+          done 2>&1 | tee log
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pictures-mac
+          path: pictures
       - name: what went wrong
         if: failure()
         run: |
