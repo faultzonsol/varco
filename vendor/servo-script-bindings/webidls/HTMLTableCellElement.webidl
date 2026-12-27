@@ -14,8 +14,8 @@ interface HTMLTableCellElement : HTMLElement {
   [CEReactions] attribute DOMString headers;
   readonly attribute long cellIndex;
 
-  // [CEReactions]
-  //          attribute DOMString scope; // only conforming for th elements
+  [CEReactions]
+           attribute DOMString scope; // only conforming for th elements
   [CEReactions] attribute DOMString abbr;
 
   // also has obsolete members

@@ -78,6 +78,20 @@ impl HTMLTableCellElementMethods<crate::DomTypeHolder> for HTMLTableCellElement 
         String VAlign SetVAlign "valign";
     );
 
+    /// local patch: <https://html.spec.whatwg.org/multipage/#dom-th-scope>
+    fn Scope(&self) -> DOMString {
+        let value = self
+            .upcast::<Element>()
+            .get_string_attribute(&local_name!("scope"))
+            .str()
+            .to_ascii_lowercase();
+        let known = ["row", "col", "rowgroup", "colgroup"];
+        DOMString::from_static(known.into_iter().find(|scope| *scope == value).unwrap_or(""))
+    }
+
+    // https://html.spec.whatwg.org/multipage/#dom-th-scope
+    make_setter!(SetScope, "scope");
+
     // https://html.spec.whatwg.org/multipage/#dom-tdth-colspan
     make_uint_getter!(ColSpan, "colspan", DEFAULT_COLSPAN);
 

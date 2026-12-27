@@ -35,6 +35,7 @@ use crate::dom::lockmanager::LockManager;
 use crate::dom::readablestream::PipeTo;
 use crate::dom::request::Request;
 use crate::dom::scheduler::Scheduler;
+use crate::dom::scheduler::tasksignal::TaskSignal;
 use crate::fetch::fetch::DeferredFetchRecordId;
 use crate::realms::enter_auto_realm;
 
@@ -88,11 +89,41 @@ pub(crate) struct AbortSignal {
 
     /// <https://dom.spec.whatwg.org/#abortsignal-source-signals>
     #[no_trace]
-    source_signals: DomRefCell<IndexSet<WeakRef<AbortSignal>>>,
+    source_signals: DomRefCell<IndexSet<WeakSignal>>,
 
     /// <https://dom.spec.whatwg.org/#abortsignal-dependent-signals>
     #[no_trace]
-    dependent_signals: DomRefCell<IndexSet<WeakRef<AbortSignal>>>,
+    dependent_signals: DomRefCell<IndexSet<WeakSignal>>,
+}
+
+/// local patch: a weak reference is of what the object is, and a signal may be a `TaskSignal`.
+#[derive(Eq, Hash, MallocSizeOf, PartialEq)]
+enum WeakSignal {
+    Abort(WeakRef<AbortSignal>),
+    Task(WeakRef<TaskSignal>),
+}
+
+impl WeakSignal {
+    fn new(signal: &AbortSignal) -> WeakSignal {
+        match signal.downcast::<TaskSignal>() {
+            Some(signal) => WeakSignal::Task(WeakRef::new(signal)),
+            None => WeakSignal::Abort(WeakRef::new(signal)),
+        }
+    }
+
+    fn root(&self) -> Option<DomRoot<AbortSignal>> {
+        match self {
+            WeakSignal::Abort(signal) => signal.root(),
+            WeakSignal::Task(signal) => signal.root().map(DomRoot::upcast),
+        }
+    }
+
+    fn is_alive(&self) -> bool {
+        match self {
+            WeakSignal::Abort(signal) => signal.is_alive(),
+            WeakSignal::Task(signal) => signal.is_alive(),
+        }
+    }
 }
 
 impl AbortSignal {
@@ -286,12 +317,12 @@ impl AbortSignal {
                 result_signal
                     .source_signals
                     .safe_borrow_mut(cx.no_gc())
-                    .insert(WeakRef::new(signal));
+                    .insert(WeakSignal::new(signal));
                 // Step 4.1.2. Append resultSignal to signal’s dependent signals.
                 signal
                     .dependent_signals
                     .safe_borrow_mut(cx.no_gc())
-                    .insert(WeakRef::new(result_signal));
+                    .insert(WeakSignal::new(result_signal));
             } else {
                 // Step 4.2. Otherwise, for each sourceSignal of signal’s source signals:
                 for source_signal_weak in signal.source_signals.borrow().iter() {
@@ -302,12 +333,12 @@ impl AbortSignal {
                         result_signal
                             .source_signals
                             .safe_borrow_mut(cx.no_gc())
-                            .insert(WeakRef::new(&*source_signal));
+                            .insert(WeakSignal::new(&*source_signal));
                         // Step 4.2.3. Append resultSignal to sourceSignal’s dependent signals.
                         source_signal
                             .dependent_signals
                             .safe_borrow_mut(cx.no_gc())
-                            .insert(WeakRef::new(result_signal));
+                            .insert(WeakSignal::new(result_signal));
                     }
                 }
             }
