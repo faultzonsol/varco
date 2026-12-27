@@ -935,7 +935,15 @@ impl Engine {
                     std::thread::sleep(Duration::from_millis(50));
                 };
                 if answer != page["firefox"] {
-                    wrong.push(format!("{name}: {answer}, in Firefox {}", page["firefox"]));
+                    // Of two lists only what differs, or the end is cut.
+                    let differ = match (answer.as_array(), page["firefox"].as_array()) {
+                        (Some(ours), Some(theirs)) if ours.len() == theirs.len() => {
+                            let pairs = ours.iter().zip(theirs).enumerate().filter(|(_, (ours, theirs))| ours != theirs);
+                            pairs.map(|(at, (ours, theirs))| format!("[{at}] {ours}, in Firefox {theirs}")).collect::<Vec<_>>().join("; ")
+                        }
+                        _ => format!("{answer}, in Firefox {}", page["firefox"]),
+                    };
+                    wrong.push(format!("{name}: {differ}"));
                 }
             }
             if !page["pixels"].is_null() &&
