@@ -1,20 +1,25 @@
 //! A process in an AppContainer, the sandbox of the apps of the Store. It is one of its own for each
 //! process, that nothing on the computer knows: what it may open is what is there for every such
-//! app, the system's programs and fonts, and not one file of the person's. It has no capability, so
-//! no network, not even to this computer. It is alone in a job: it starts no program, and ends when
-//! the app does.
+//! app, the system's programs and fonts, and not one file of the person's: only the libraries that
+//! came with the app, beside its program. It has no capability, so no network, not even to this
+//! computer. It is alone in a job: it starts no program, and ends when the app does.
 
 use std::ffi::{OsStr, OsString, c_void};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::Path;
+use std::ptr::null_mut;
 use std::sync::Mutex;
 
 use uuid::Uuid;
-use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation};
+use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, HLOCAL, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation};
+use windows::Win32::Security::Authorization::*;
 use windows::Win32::Security::Isolation::DeriveAppContainerSidFromAppContainerName;
-use windows::Win32::Security::{FreeSid, PSID, SECURITY_CAPABILITIES};
+use windows::Win32::Security::{
+    ACCESS_ALLOWED_ACE, ACL, CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid, FreeSid, GetAce, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_CAPABILITIES, SECURITY_MAX_SID_SIZE, WinBuiltinAnyPackageSid,
+};
 use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::Threading::*;
@@ -24,6 +29,8 @@ use windows::core::{BOOL, PCWSTR, PWSTR};
 // PROCESS_CREATION_MITIGATION_POLICY_…, which are macros in winbase.h.
 const EXTENSION_POINT_DISABLE_ALWAYS_ON: u64 = 1 << 32;
 const IMAGE_LOAD_NO_REMOTE_ALWAYS_ON: u64 = 1 << 52;
+/// FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
+const READ_AND_RUN: u32 = 0x1200a9;
 
 /// A closed process that was started. It ends when this is dropped.
 pub struct Process {
@@ -42,6 +49,7 @@ impl Process {
         environment: impl IntoIterator<Item = (OsString, OsString)>,
         handles: &[RawHandle],
     ) -> io::Result<Self> {
+        share_libraries(program);
         let job = job()?;
         let container = Container::new()?;
         let token = container.token()?;
@@ -131,6 +139,69 @@ impl Process {
             GetExitCodeProcess(process, &mut code)?;
         }
         Ok(code)
+    }
+}
+
+/// Windows opens the program for the process, but the process itself looks for the libraries that came with it: Microsoft's
+/// C++ runtime, say, on a computer that has none. In a folder of the person's an AppContainer reads nothing, and the process
+/// would end before its first line. So these libraries are made readable to every AppContainer, as whatever is in Program
+/// Files is. One that is not the person's to change stays as it is.
+fn share_libraries(program: &Path) {
+    let mut sid = [0u32; SECURITY_MAX_SID_SIZE as usize / 4];
+    let mut size = size_of_val(&sid) as u32;
+    let every = PSID(sid.as_mut_ptr().cast());
+    let known = unsafe { CreateWellKnownSid(WinBuiltinAnyPackageSid, None, Some(every), &mut size) };
+    let (Ok(()), Some(Ok(folder))) = (known, program.parent().map(std::fs::read_dir)) else { return };
+    for file in folder.flatten() {
+        let file = file.path();
+        if file.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("dll")) {
+            let _ = share(&file, every);
+        }
+    }
+}
+
+/// Lets `who` read this file and run what is in it, beside whoever could already.
+fn share(file: &Path, who: PSID) -> io::Result<()> {
+    let name = wide(file.as_os_str())?;
+    let name = PCWSTR(name.as_ptr());
+    let (mut rights, mut more, mut descriptor) = (null_mut(), null_mut(), PSECURITY_DESCRIPTOR::default());
+    // SAFETY: `rights` is in `descriptor`, and both it and `more` are there until they are freed below.
+    unsafe {
+        GetNamedSecurityInfoW(name, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, None, None, Some(&mut rights), None, &mut descriptor).ok()?;
+        let result = if may_read(rights, who) {
+            Ok(())
+        } else {
+            let one = EXPLICIT_ACCESS_W {
+                grfAccessPermissions: READ_AND_RUN,
+                grfAccessMode: GRANT_ACCESS,
+                Trustee: TRUSTEE_W { TrusteeForm: TRUSTEE_IS_SID, ptstrName: PWSTR(who.0.cast()), ..Default::default() },
+                ..Default::default()
+            };
+            SetEntriesInAclW(Some(&[one]), Some(rights), &mut more)
+                .ok()
+                .and_then(|()| SetNamedSecurityInfoW(name, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, None, None, Some(more), None).ok())
+        };
+        LocalFree(Some(HLOCAL(more.cast())));
+        LocalFree(Some(HLOCAL(descriptor.0)));
+        Ok(result?)
+    }
+}
+
+/// Whether one line of these rights lets `who` read and run. Without any rights set down, a file is everybody's.
+unsafe fn may_read(rights: *const ACL, who: PSID) -> bool {
+    // ACCESS_ALLOWED_ACE_TYPE
+    const ALLOWS: u8 = 0;
+    unsafe {
+        rights.is_null()
+            || (0..(*rights).AceCount.into()).any(|which| {
+                let mut line = null_mut();
+                GetAce(rights, which, &mut line).is_ok() && {
+                    let line = line.cast::<ACCESS_ALLOWED_ACE>();
+                    (*line).Header.AceType == ALLOWS
+                        && (*line).Mask & READ_AND_RUN == READ_AND_RUN
+                        && EqualSid(PSID((&raw mut (*line).SidStart).cast()), who).is_ok()
+                }
+            })
     }
 }
 

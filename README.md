@@ -184,6 +184,10 @@ program, started again: with `page_process()` as the first line of its `main`, i
 is started for that. `Browser::start` is an error without it. A program that can't have that line, such as a test, says
 with `page_program` which one does ([an example](crates/engine/examples/page_process.rs)).
 
+On Windows your app needs Microsoft's C++ runtime, which a new Windows does not have: put `msvcp140.dll`,
+`vcruntime140.dll` and `vcruntime140_1.dll` beside its program, as [`packaging/package.sh`](packaging/package.sh) does for
+the browser. The engine lets the pages' processes read the libraries that are there.
+
 No `[patch]` is needed. With one, on Linux, `varco-view` shows a page that moves straight from the graphics card, as
 the browser does: [`vendor/README.md`](vendor/README.md), at the end. Two things to know: Servo sets the program's
 global allocator, so an app can't set another, and on Linux the engine uses the system's FreeType.

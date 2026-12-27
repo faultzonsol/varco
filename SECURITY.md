@@ -19,10 +19,10 @@ Varco is young. It is fine for trying out and for reading the web; we do not rec
 main accounts.
 
 - **Pages run in closed processes, on Linux and Windows.** Each site of a tab has a process of its own. A bug in the
-  engine that lets a page run code gives it that process, which can open no file, reach no network, start no program, and
-  touch no other process: for all it needs it asks the browser. On Linux that is a filter on the calls to the kernel
-  (seccomp), on Windows an AppContainer that no other process shares. [A test](crates/closed/tests/closed.rs) takes the
-  place of such a page and tries to get out. **On macOS pages still run in the browser's own process.**
+  engine that lets a page run code gives it that process, which can open none of your files, reach no network, start no
+  program, and touch no other process: for all it needs it asks the browser. On Linux that is a filter on the calls to
+  the kernel (seccomp), on Windows an AppContainer that no other process shares. [A test](crates/closed/tests/closed.rs)
+  takes the place of such a page and tries to get out. **On macOS pages still run in the browser's own process.**
 - **That does not close everything.** Such a page can still say to the browser what it likes, and the browser believes
   more of it than it should:
   - It could act as another site. It can ask for a page of a site where you are signed in and read it, and read what

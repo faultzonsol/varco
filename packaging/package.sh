@@ -26,6 +26,14 @@ if [ "$system" = windows ]; then
   mkdir "$dir"
   cp target/release/varco.exe "$ffmpeg/ffmpeg.exe" "$dir/"
   licenses x86_64-pc-windows-msvc "$dir/licenses"
+  # What varco.exe is linked with and a new Windows does not have. Visual Studio keeps it to be given along with a program.
+  runtime=$(printf '%s\n' "/c/Program Files/Microsoft Visual Studio"/*/*/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT | sort -V | tail -1)
+  cp "$runtime"/{msvcp140,vcruntime140,vcruntime140_1}.dll "$dir/"
+  cat > "$dir/licenses/MICROSOFT-RUNTIME.txt" <<EOF
+msvcp140.dll, vcruntime140.dll and vcruntime140_1.dll are Microsoft's C++ runtime, as Visual Studio has it. They are
+Microsoft's, under its own license, which lets a program made with Visual Studio's tools bring them along:
+https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files
+EOF
   (cd "$work" && 7z a -tzip -mx=9 "$out/varco-$version-windows-x86_64.zip" "varco-$version" >/dev/null)
   exit
 fi

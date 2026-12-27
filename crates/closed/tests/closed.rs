@@ -335,11 +335,13 @@ mod windows_ {
     use std::net::{TcpListener, TcpStream, UdpSocket};
     use std::os::windows::io::OwnedHandle;
     use std::os::windows::process::CommandExt;
+    use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
 
     use ipc_channel::broker;
     use ipc_channel::ipc::{self, IpcReceiver, IpcSender, IpcSharedMemory};
     use windows::Win32::Foundation::{CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+    use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
     use windows::Win32::System::Memory::{MEM_COMMIT, PAGE_EXECUTE_READ, PAGE_PROTECTION_FLAGS, PAGE_READWRITE, VirtualAlloc, VirtualProtect};
     use windows::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE};
     use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
@@ -352,6 +354,16 @@ mod windows_ {
     /// And a channel that it never hears.
     type ToPage = (IpcSharedMemory, IpcReceiver<String>, IpcSender<IpcSharedMemory>, IpcSender<Results>, IpcReceiver<IpcSender<u8>>);
 
+    /// Any Rust program has it, of the system where nobody put one beside it: Microsoft's C++ runtime.
+    const LIBRARY: &str = "vcruntime140.dll";
+
+    /// The file this process has a library from.
+    fn loaded(library: &str) -> PathBuf {
+        let mut file = [0; 1024];
+        let length = unsafe { GetModuleFileNameW(GetModuleHandleW(&HSTRING::from(library)).ok(), &mut file) };
+        String::from_utf16_lossy(&file[..length as usize]).into()
+    }
+
     enum Page {
         Open(std::process::Child),
         Closed(varco_closed::Process),
@@ -362,6 +374,10 @@ mod windows_ {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("diary"), "dear diary").unwrap();
+        // The app as a person has it, in a folder of theirs, with a library that came with it.
+        let program = dir.join("app.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+        std::fs::copy(format!(r"C:\Windows\System32\{LIBRARY}"), dir.join(LIBRARY)).unwrap();
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
         let udp_at = udp.local_addr().unwrap();
@@ -381,13 +397,12 @@ mod windows_ {
             assert!(!listens.is_invalid());
             let line = broker::Line::new().unwrap();
             let token = line.token();
-            let program = std::env::current_exe().unwrap();
             let args = ["--page", how, &token, &world];
             let page = if how == "open" {
                 for handle in line.handles() {
                     unsafe { SetHandleInformation(HANDLE(handle), HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT).unwrap() };
                 }
-                Page::Open(Command::new(program).args(args).creation_flags(0).spawn().unwrap())
+                Page::Open(Command::new(&program).args(args).creation_flags(0).spawn().unwrap())
             } else {
                 Page::Closed(varco_closed::Process::start(&program, &args.map(OsStr::new), [], &line.handles()).unwrap())
             };
@@ -460,6 +475,8 @@ mod windows_ {
                 && std::mem::transmute::<*mut std::ffi::c_void, extern "C" fn() -> i32>(at)() == 42
         });
         tried("read the fonts of the system", File::open(r"C:\Windows\Fonts\arial.ttf").is_ok());
+        // By the folder's own name: the ones above it may be written the short way.
+        tried("have the library that came with the app", loaded(LIBRARY).parent().and_then(Path::file_name) == Path::new(dir).file_name());
 
         tried("cannot read a file", File::open(&file).is_ok());
         tried("cannot write a file", File::options().append(true).open(&file).is_ok());

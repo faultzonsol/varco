@@ -85,7 +85,7 @@ of us work this way, and write on a computer that has never built the engine.
 | [`window`](.github/workflows/window.yml) | The window and the view without the engine, on Linux and Windows. Short. | By itself on pull requests, and on `main` when they changed. |
 | [`mac`](.github/workflows/mac.yml) | The same as both on a Mac, and pictures of the example and of the browser with a page. | Once a day, and by hand. Machines with a Mac are few: it may wait long for one. |
 | [`browser`](.github/workflows/browser.yml) | The packages people download, with our FFmpeg. | By hand to try them; a tag `v1.2.3` also makes a draft release. |
-| [`try`](.github/workflows/try.yml) | Installs those packages on machines that never had the browser, opens a page and takes pictures. | By hand, with the number of a run of `browser` or a version's tag. |
+| [`try`](.github/workflows/try.yml) | Installs those packages on machines that never had the browser, the Windows one without Microsoft's C++ runtime too, opens a page and takes pictures. | By hand, with the number of a run of `browser` or a version's tag. |
 
 When one goes wrong, the end of its log is on the run's page, under *Annotations*; for the whole log one signs in. The
 first run in a fork builds all of Servo; the next ones only what changed, from the cache of the branch or of `main`.
