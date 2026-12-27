@@ -32,7 +32,7 @@ from Chrome, Firefox and Safari today, so those three are the measure.
 | [Interop 2026](https://wpt.fyi/interop-2026) ² | 98.9 | 100 | 99.6 | not in it | 95 |
 | Speedometer 3.1, same computer ³ | | 14.3 | | 5.7 | 90% of Firefox |
 | MotionMark 1.3.1, same computer ³ | | 1270 | | 780 | 90% of Firefox |
-| The window answers at once | yes | yes | yes | not measured | key-to-letter and click-to-tab within a frame of the best of Chrome and Safari, and frames held at the screen's rate while scrolling and opening a tab |
+| The window answers at once ³ | | | | not measured | key-to-letter and click-to-tab within a frame of the best of Chrome and Safari, and frames held at the screen's rate while scrolling and opening a tab |
 | Works with a screen reader | yes | yes | yes | no | Orca, NVDA and VoiceOver read the window and the page |
 | Passwords, form filling, printing, PDF, extensions, sync, translation | yes | yes | yes | no | each is there, or this file says why not |
 | Calls, passkeys, protected video | yes | yes | yes | no | a call, a sign-in and a film work as in Firefox |
