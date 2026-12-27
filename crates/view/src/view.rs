@@ -115,6 +115,8 @@ pub struct PageView {
     pub(crate) can_forward: bool,
     opened: bool,
     pub(crate) shown: bool,
+    /// The window is minimized, or otherwise nobody sees anything of it.
+    window_hidden: bool,
     sandbox: u32,
     private: bool,
     dark: Option<bool>,
@@ -188,6 +190,7 @@ impl PageView {
                 }
             }),
             cx.on_focus(&focus, window, |this, _, cx| this.send(Command::Focus { tab: this.tab, focused: true }, cx)),
+            cx.observe_window_visibility(window, |this, seen, _, cx| this.set_window_hidden(!seen.is_visible(), cx)),
             cx.on_blur(&focus, window, |this, _, cx| this.send(Command::Focus { tab: this.tab, focused: false }, cx)),
             cx.on_release_in(window, |this, window, _| {
                 for image in this.frame.iter().flat_map(|page| page.pieces()).map(|(_, image)| image.clone()).chain(this.retired.drain(..)) {
@@ -226,6 +229,7 @@ impl PageView {
             can_forward: false,
             opened: false,
             shown: true,
+            window_hidden: false,
             sandbox: 0,
             private: false,
             dark: None,
@@ -381,7 +385,19 @@ impl PageView {
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.shown != shown {
             self.shown = shown;
-            self.send(Command::Show { tab: self.tab, shown }, cx);
+            // In a window nobody sees, the engine has it at rest already.
+            if !self.window_hidden {
+                self.send(Command::Show { tab: self.tab, shown }, cx);
+            }
+        }
+    }
+
+    fn set_window_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        if self.window_hidden != hidden {
+            self.window_hidden = hidden;
+            if self.shown {
+                self.send(Command::Show { tab: self.tab, shown: !hidden }, cx);
+            }
         }
     }
 

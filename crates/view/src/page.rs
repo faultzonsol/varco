@@ -47,7 +47,9 @@ impl Page {
             self.tiles.clear();
         }
         for tile in frame.tiles {
-            let white = tile.bgra.iter().all(|b| *b == 255);
+            // A block at a time: the compiler makes it many bytes per step, and
+            // an animation brings pieces sixty times a second.
+            let white = tile.bgra.chunks(4096).all(|block| block.iter().fold(255, |all, b| all & b) == 255);
             let Some(buffer) = image::RgbaImage::from_raw(tile.width, tile.height, tile.bgra) else {
                 continue;
             };
