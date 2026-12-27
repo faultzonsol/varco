@@ -23,7 +23,7 @@ Please keep your usual browser for your bank and your main accounts, and see [wh
   costs money. If you trust this page, choose **More info**, then **Run anyway**. You can check the file against
   `SHA256SUMS` first: `certutil -hashfile varco-…-windows-x86_64.zip SHA256`.
 - **Linux** does not warn. To check the files: `sha256sum -c --ignore-missing SHA256SUMS`.
-- **There is no version for the Mac yet.** Servo does not run in our window there so far.
+- **There is no version for the Mac yet.**
 - It does not update itself. The first empty tab asks whether to look for new versions; if you say yes, Varco tells you
   when there is one, and a click opens its page.
 
@@ -97,7 +97,7 @@ when you close them, but a crash can leave them there.
 ## If you run a website
 
 - **How to recognize it.** Look for `Varco/` in the user agent. Every request says `Mozilla/5.0 (X11; Linux x86_64;
-  rv:153.0) Servo/0.9.0 Firefox/153.0 Varco/0.2.1`, with the system in the parentheses: Servo's own name whole, then
+  rv:153.0) Servo/0.9.0 Firefox/153.0 Varco/0.3.0`, with the system in the parentheses: Servo's own name whole, then
   ours. The word Firefox is there because some sites give an old page to a name they do not know, and Servo puts it
   there too. Nothing else it sends is made to look like another browser's, and nothing in it answers or gets around a
   check meant to tell people from programs.
