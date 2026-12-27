@@ -1,6 +1,6 @@
 [package]
 name = "varco-gpu"
-description = "Pictures that stay on the graphics card: a page's videos, from their decoder to WebRender (Linux)"
+description = "Pictures that stay on the graphics card: a page's videos, from their decoder to WebRender, and a page that moves, to the app's window (Linux)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,6 +10,7 @@ publish.workspace = true
 tracing.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+varco-api.workspace = true
 glow = "0.17"
 libc = "0.2"
 libloading = "0.8"

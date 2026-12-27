@@ -16,6 +16,8 @@ pub mod known;
 #[cfg(target_os = "linux")]
 mod reader;
 mod shown;
+#[cfg(target_os = "linux")]
+pub mod target;
 
 #[cfg(target_os = "linux")]
 pub use decoder::Frame;

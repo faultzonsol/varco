@@ -127,6 +127,18 @@ pub enum Command {
     FrameShown {
         tab: TabId,
     },
+    /// The app is about to look at the page's pixels ([`Frame::moving`] has none of them): a
+    /// frame comes that is all in tiles.
+    Look {
+        tab: TabId,
+    },
+    /// The answer to [`Event::Moves`]: textures of the window's the engine may draw the page
+    /// into, in the order [`Moving::picture`] counts them. None, when the window lost them.
+    #[cfg(target_os = "linux")]
+    Pictures {
+        tab: TabId,
+        pictures: Vec<WindowPicture>,
+    },
     /// The answer to [`Event::Select`]: the chosen option's id, or `None`
     /// when the menu was dismissed.
     SelectDone {
@@ -310,6 +322,7 @@ impl Command {
             | Command::Compose { tab, .. }
             | Command::Edit { tab, .. }
             | Command::FrameShown { tab, .. }
+            | Command::Look { tab }
             | Command::SelectDone { tab, .. }
             | Command::DateDone { tab, .. }
             | Command::Color { tab, .. }
@@ -334,6 +347,8 @@ impl Command {
             | Command::NotifyAsked { tab, .. }
             | Command::NotifyNews { tab, .. }
             | Command::Eval { tab, .. } => *tab,
+            #[cfg(target_os = "linux")]
+            Command::Pictures { tab, .. } => *tab,
         })
     }
 }
@@ -408,6 +423,13 @@ pub enum EditAction {
 pub enum Event {
     /// The engine is up: commands sent so far are being served.
     Ready,
+    /// The page moves, a page of this size: with [`Command::Pictures`] it would come without
+    /// passing through memory. Linux only.
+    Moves {
+        tab: TabId,
+        width: u32,
+        height: u32,
+    },
     Url {
         tab: TabId,
         url: String,
@@ -713,6 +735,46 @@ pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub tiles: Vec<Tile>,
+    /// The page moves: this part of it is over the tiles until a frame comes without.
+    pub moving: Option<Moving>,
+}
+
+/// How many pictures the window makes for a page that moves: one is on screen, one was a moment
+/// ago, one is drawn into.
+pub const PICTURES: usize = 3;
+
+/// A picture the window made with Vulkan, for the engine to draw the page into with OpenGL
+/// ([`Command::Pictures`]): `RGBA8`, tiled as the driver likes, of a memory all its own.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone)]
+pub struct WindowPicture {
+    /// The memory, as Vulkan gives it out (`OPAQUE_FD`), and how much there is.
+    pub file: std::sync::Arc<std::os::fd::OwnedFd>,
+    pub bytes: u64,
+    pub width: u32,
+    pub height: u32,
+    /// The names Vulkan gives the card and its driver (`deviceUUID`, `driverUUID`): the engine may
+    /// draw with another.
+    pub device: [u8; 16],
+    pub driver: [u8; 16],
+}
+
+#[cfg(target_os = "linux")]
+impl PartialEq for WindowPicture {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.file, &other.file)
+    }
+}
+
+/// A part of the page as it is in one of the window's own pictures ([`Command::Pictures`]),
+/// which are as large as the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moving {
+    pub picture: usize,
+    pub left: u32,
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
 }
 
 /// A piece of the page, at most [`TILE`] wide and high: BGRA, rows top to bottom. `x` and

@@ -157,7 +157,7 @@ fn tab_of(event: &Event) -> Option<TabId> {
         | Audible { tab, .. } | Download { tab, .. } | Dialog { tab, .. }
         | Menu { tab, .. } | SignIn { tab, .. } | Certificate { tab, .. } | Permission { tab, .. } | NoPlayer { tab }
         | Evaluated { tab, .. } | NotifyAsk { tab, .. } | NotifyAskGone { tab, .. } | Notify { tab, .. }
-        | NotifyClose { tab, .. } => Some(*tab),
+        | NotifyClose { tab, .. } | Moves { tab, .. } => Some(*tab),
         // All by name: one that is forgotten never reaches its page.
         Ready { .. } | DownloadProgress { .. } => None,
     }

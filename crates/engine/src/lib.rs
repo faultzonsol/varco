@@ -25,6 +25,8 @@ mod engine;
 pub mod mac;
 #[cfg(not(target_os = "macos"))]
 mod media;
+#[cfg(target_os = "linux")]
+mod moving;
 #[cfg(not(target_os = "macos"))]
 mod mse;
 #[cfg(not(target_os = "macos"))]

@@ -320,10 +320,10 @@ impl ApplicationHandler<Wake> for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if let App::Running(engine) = self {
             engine.pump();
-            event_loop.set_control_flow(match engine.free_hidden() {
-                Some(next) => ControlFlow::WaitUntil(next),
-                None => ControlFlow::Wait,
-            });
+            let next = engine.free_hidden();
+            #[cfg(target_os = "linux")]
+            let next = next.into_iter().chain(engine.still_at()).min();
+            event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
         }
     }
 
@@ -356,6 +356,8 @@ struct Tab {
     webview: WebView,
     ctx: Rc<OffscreenRenderingContext>,
     state: Rc<TabState>,
+    #[cfg(target_os = "linux")]
+    moving: RefCell<crate::moving::Moving>,
 }
 
 /// What a page asks of the person, until the app answers.
@@ -417,6 +419,13 @@ struct TabState {
     size: Cell<(i32, i32)>,
     /// The app's window on the screen ([`Command::Place`]).
     window: Cell<Option<(i32, i32, i32, i32)>>,
+}
+
+impl TabState {
+    /// Nothing of it is drawn now: its last frame is not on screen yet, or nobody looks at it.
+    fn rests(&self) -> bool {
+        self.in_flight.get() || self.hidden.get()
+    }
 }
 
 impl Tab {
@@ -887,6 +896,19 @@ impl Engine {
                     t.state.in_flight.set(false);
                 }
             }
+            #[cfg_attr(not(target_os = "linux"), expect(unused_variables))]
+            Command::Look { tab } => {
+                #[cfg(target_os = "linux")]
+                if let Some(t) = self.tabs.get(&tab) {
+                    t.moving.borrow_mut().look();
+                }
+            }
+            #[cfg(target_os = "linux")]
+            Command::Pictures { tab, pictures } => {
+                if let Some(t) = self.tabs.get(&tab) {
+                    t.moving.borrow_mut().take(self.gl.glow_gl_api(), &pictures);
+                }
+            }
             Command::SelectDone { tab, chosen } => {
                 if let Some(t) = self.tabs.get(&tab)
                     && let Some(mut select) = t.state.select.borrow_mut().take()
@@ -1324,6 +1346,8 @@ impl Engine {
                 webview,
                 ctx,
                 state,
+                #[cfg(target_os = "linux")]
+                moving: RefCell::default(),
             },
         );
         diagnostic(Step::TabOpened, tab);
@@ -1348,12 +1372,26 @@ impl Engine {
         next
     }
 
+    /// When a page that moved will have been still for long enough.
+    #[cfg(target_os = "linux")]
+    fn still_at(&self) -> Option<Instant> {
+        self.tabs.values().filter(|tab| !tab.state.rests()).filter_map(|tab| tab.moving.borrow().still_at()).min()
+    }
+
     /// Let Servo work, then send every tab's new frame the app is ready for.
     fn pump(&mut self) {
         self.servo.spin_event_loop();
         for tab in self.tabs.values() {
             let state = &tab.state;
-            if !state.dirty.get() || state.in_flight.get() || state.hidden.get() {
+            if state.rests() {
+                continue;
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(moved) = tab.moving.borrow_mut().stilled() {
+                tab.ctx.painted(&[moved]);
+                state.dirty.set(true);
+            }
+            if !state.dirty.get() {
                 continue;
             }
             if state.first_readback.replace(false) {
@@ -1361,12 +1399,20 @@ impl Engine {
             }
             tab.webview.paint();
             let size = tab.ctx.size();
-            let Some(tiles) = read_page(&tab.ctx, &mut self.pixels) else {
-                continue;
+            let mut changed = blocks(&tab.ctx.take_changed(), size.width, size.height);
+            let moving = self.draw_moving(tab, &mut changed);
+            let tiles = match moving {
+                Some(_) => Vec::new(),
+                None => {
+                    let Some(tiles) = read_page(&tab.ctx, &changed, &mut self.pixels) else {
+                        continue;
+                    };
+                    tiles
+                }
             };
             state.dirty.set(false);
             // Painted again, and nothing looks different.
-            if tiles.is_empty() {
+            if tiles.is_empty() && moving.is_none() {
                 continue;
             }
             state.in_flight.set(true);
@@ -1375,16 +1421,56 @@ impl Engine {
                 width: size.width,
                 height: size.height,
                 tiles,
+                moving,
             }));
         }
     }
 }
 
-/// What changed of the page since the last call, in tiles. `buffer`: where the graphics card
+impl Engine {
+    /// The page into one of the window's pictures, when it is one that moves ([`moving`]).
+    ///
+    /// [`moving`]: crate::moving
+    #[cfg(target_os = "linux")]
+    fn draw_moving(&self, tab: &Tab, changed: &mut Vec<DeviceIntRect>) -> Option<crate::Moving> {
+        use crate::moving::Way;
+        if changed.is_empty() {
+            return None;
+        }
+        let size = tab.ctx.size();
+        let mut moving = tab.moving.borrow_mut();
+        match moving.way(changed, (size.width, size.height)) {
+            Way::Tiles => {}
+            Way::Ask => {
+                (self.out)(Incoming::Event(Event::Moves { tab: tab.state.id, width: size.width, height: size.height }));
+            }
+            Way::Pictures => {
+                tab.ctx.prepare_for_rendering();
+                let drawn = moving.draw(changed);
+                if drawn.is_some() {
+                    return drawn;
+                }
+            }
+        }
+        // What had moved is not in the tiles yet.
+        if let Some(moved) = moving.stop() {
+            changed.push(moved);
+            *changed = blocks(changed, size.width, size.height);
+        }
+        None
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn draw_moving(&self, _: &Tab, _: &mut Vec<DeviceIntRect>) -> Option<crate::Moving> {
+        None
+    }
+}
+
+/// What changed of the page, in tiles. `buffer`: where the graphics card
 /// puts the pixels, and its size; the tiles are cut straight out of it. Servo's own reading
 /// gives RGBA, always the whole page, and went over it three times more: a playing video was
 /// a third of a core in here alone.
-fn read_page(ctx: &OffscreenRenderingContext, buffer: &mut (u32, usize)) -> Option<Vec<Tile>> {
+fn read_page(ctx: &OffscreenRenderingContext, changed: &[DeviceIntRect], buffer: &mut (u32, usize)) -> Option<Vec<Tile>> {
     const BGRA: u32 = 0x80E1;
     const RGBA: u32 = 0x1908;
     const UNSIGNED_BYTE: u32 = 0x1401;
@@ -1400,7 +1486,7 @@ fn read_page(ctx: &OffscreenRenderingContext, buffer: &mut (u32, usize)) -> Opti
     gl.bind_buffer(PIXEL_PACK_BUFFER, buffer.0);
     let _ = gl.get_error();
     let mut tiles = Some(Vec::new());
-    for block in blocks(&ctx.take_changed(), size.width, size.height) {
+    for block in changed {
         let (width, height) = (block.width() as usize, block.height() as usize);
         let bytes = width * height * 4;
         if buffer.1 < bytes {

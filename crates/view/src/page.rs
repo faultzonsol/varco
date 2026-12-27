@@ -123,7 +123,7 @@ mod tests {
     /// A small page, one tile.
     fn page(width: u32, height: u32, bgra: Vec<u8>) -> Page {
         let mut page = Page::default();
-        page.update(Frame { tab: 1, width, height, tiles: vec![Tile { x: 0, y: 0, width, height, bgra }] });
+        page.update(Frame { tab: 1, width, height, tiles: vec![Tile { x: 0, y: 0, width, height, bgra }], moving: None });
         page
     }
 
@@ -134,15 +134,15 @@ mod tests {
         };
         let mut page = Page::default();
         let whole = vec![tile(0, 0, 256, 256, [255; 4]), tile(256, 0, 44, 256, [255; 4])];
-        page.update(Frame { tab: 1, width: 300, height: 256, tiles: whole });
+        page.update(Frame { tab: 1, width: 300, height: 256, tiles: whole, moving: None });
         assert!(page.all_white());
         let before = page.clone();
-        page.update(Frame { tab: 1, width: 300, height: 256, tiles: vec![tile(256, 0, 44, 256, [1, 2, 3, 255])] });
+        page.update(Frame { tab: 1, width: 300, height: 256, tiles: vec![tile(256, 0, 44, 256, [1, 2, 3, 255])], moving: None });
         assert!(!page.all_white());
         assert_eq!(before.gone(&page).len(), 1);
         // A new size: nothing of the old one stays.
         let before = page.clone();
-        page.update(Frame { tab: 1, width: 10, height: 10, tiles: vec![tile(0, 0, 10, 10, [0, 0, 0, 255])] });
+        page.update(Frame { tab: 1, width: 10, height: 10, tiles: vec![tile(0, 0, 10, 10, [0, 0, 0, 255])], moving: None });
         assert_eq!((before.gone(&page).len(), page.pieces().count()), (2, 1));
     }
 

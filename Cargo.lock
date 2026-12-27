@@ -13369,6 +13369,7 @@ dependencies = [
  "libloading",
  "tempfile",
  "tracing",
+ "varco-api",
 ]
 
 [[package]]

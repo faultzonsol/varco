@@ -742,6 +742,8 @@ impl PageView {
             }
             Event::Found { current, total, .. } => cx.emit(PageEvent::Found { current, total }),
             Event::NoPlayer { .. } => cx.emit(PageEvent::NoPlayer),
+            // This view makes no pictures for a page that moves: it goes on coming in tiles.
+            Event::Moves { .. } => {}
             Event::NotifyAsk { id, origin, .. } => cx.emit(PageEvent::NotifyAsk { id, origin }),
             Event::NotifyAskGone { id, .. } => cx.emit(PageEvent::NotifyAskGone(id)),
             Event::Notify { note, .. } => cx.emit(PageEvent::Notify(note)),

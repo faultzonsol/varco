@@ -207,6 +207,6 @@ impl Standin {
                 tiles.push(Tile { x, y, width: w, height: h, bgra });
             }
         }
-        (self.out)(Incoming::Frame(Frame { tab, width, height, tiles }));
+        (self.out)(Incoming::Frame(Frame { tab, width, height, tiles, moving: None }));
     }
 }
