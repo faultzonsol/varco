@@ -867,6 +867,8 @@ pub enum ScriptToConstellationMessage {
     TitleChanged(PipelineId, String),
     /// Notify the constellation that the size of some `<iframe>`s has changed.
     IFrameSizes(Vec<IFrameSizeMsg>),
+    /// local patch: an `<iframe>` went out of the view of its page (true) or came into it.
+    IFrameUnseen(BrowsingContextId, bool),
     /// Request results from the memory reporter.
     ReportMemory(GenericCallback<MemoryReportResult>),
     /// Return the result of the evaluated JavaScript with the given [`JavaScriptEvaluationId`].

@@ -107,6 +107,7 @@ use style::stylesheets::{Origin as StyleOrigin, UrlExtraData};
 use style_traits::CSSPixel;
 use stylo_atoms::Atom;
 use time::Duration as TimeDuration;
+use timers::{TimerEventRequest, TimerId};
 use webrender_api::ExternalScrollId;
 use webrender_api::units::{DeviceIntSize, DevicePixel, LayoutPixel, LayoutPoint};
 
@@ -488,6 +489,17 @@ pub(crate) struct Window {
     /// and timers will be slowed down. [`Window`]s become throttled when their [`Document`] is
     /// no longer active or when the `WebView` that contains them is hidden.
     throttled: Cell<bool>,
+
+    /// local patch: whether this is a frame out of the view of the page around it. Nothing is
+    /// drawn for it but one frame a second. Its timers keep their pace.
+    unseen: Cell<bool>,
+
+    /// local patch: whether the frame of this second is to be drawn.
+    is_unseen_frame_due: Cell<bool>,
+
+    /// local patch: the timer for the next one.
+    #[no_trace]
+    unseen_frame_timer_id: Cell<Option<TimerId>>,
 
     /// A shared marker for the validity of any cached layout values. A value of true
     /// indicates that any such values remain valid; any new layout that invalidates
@@ -4073,7 +4085,59 @@ impl Window {
             self.as_global_scope().speed_up_timers();
             // local patch
             self.Document().visibility_of_animations_changed();
+            self.schedule_unseen_frame();
         }
+    }
+
+    /// local patch: a frame goes out of view, or comes back.
+    pub(crate) fn set_unseen(&self, unseen: bool) {
+        if self.unseen.replace(unseen) == unseen {
+            return;
+        }
+        self.is_unseen_frame_due.set(false);
+        if !unseen {
+            self.Document().visibility_of_animations_changed();
+        }
+        self.schedule_unseen_frame();
+    }
+
+    /// local patch
+    pub(crate) fn unseen(&self) -> bool {
+        self.unseen.get()
+    }
+
+    /// local patch: whether animations and animation frame callbacks do not run now.
+    pub(crate) fn rests(&self) -> bool {
+        self.throttled.get() || (self.unseen.get() && !self.is_unseen_frame_due.get())
+    }
+
+    /// local patch
+    pub(crate) fn unseen_frame_is_done(&self) {
+        if self.is_unseen_frame_due.replace(false) {
+            self.schedule_unseen_frame();
+        }
+    }
+
+    /// local patch: a script that waits for a frame out of view gets one a second.
+    fn schedule_unseen_frame(&self) {
+        let script_thread = self.script_thread();
+        if let Some(timer_id) = self.unseen_frame_timer_id.take() {
+            script_thread.cancel_timer(timer_id);
+        }
+        if !self.unseen.get() || self.throttled.get() {
+            return;
+        }
+        let trusted_window = Trusted::new(self);
+        let timer_id = script_thread.schedule_timer(TimerEventRequest {
+            callback: Box::new(move || {
+                let window = trusted_window.root();
+                window.unseen_frame_timer_id.set(None);
+                window.is_unseen_frame_due.set(true);
+                window.Document().visibility_of_animations_changed();
+            }),
+            duration: Duration::from_secs(1),
+        });
+        self.unseen_frame_timer_id.set(Some(timer_id));
     }
 
     pub(crate) fn throttled(&self) -> bool {
@@ -4557,6 +4621,9 @@ impl Window {
             user_scripts,
             player_context,
             throttled: Cell::new(false),
+            unseen: Cell::new(false),
+            is_unseen_frame_due: Cell::new(false),
+            unseen_frame_timer_id: Cell::new(None),
             layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
             current_event: MutNullableDom::new(None),
             trusted_types: Default::default(),

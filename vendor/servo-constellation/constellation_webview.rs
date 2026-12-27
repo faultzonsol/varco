@@ -80,6 +80,9 @@ pub(crate) struct ConstellationWebView {
     /// yet known to the constellation.
     pending_viewport_details: HashMap<BrowsingContextId, ViewportDetails>,
 
+    /// local patch: the frames their page said are out of its view. Some may not be known yet.
+    pub(crate) unseen_frames: FxHashSet<BrowsingContextId>,
+
     /// The [`UserContentManagerId`] for all pipelines in this `WebView`. This is `Some`
     /// if the embedder has set a `UserContentManager` using the WebViewBuilder API and
     /// it is `None` otherwise.
@@ -135,6 +138,7 @@ impl ConstellationWebView {
             session_history_traversal_request_queue: Default::default(),
             ongoing_history_traversal_request: None,
             pending_viewport_details: Default::default(),
+            unseen_frames: Default::default(),
             theme: Theme::Light,
             hidden: false,
             has_system_focus: true,
@@ -281,6 +285,7 @@ impl ConstellationWebView {
 
     pub(crate) fn close_browsing_context(&mut self, browsing_context_id: BrowsingContextId) {
         self.take_pending_viewport_details(&browsing_context_id);
+        self.unseen_frames.remove(&browsing_context_id);
         self.session_history
             .remove_entries_for_browsing_context(browsing_context_id);
     }

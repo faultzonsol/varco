@@ -249,6 +249,7 @@ What each one changes:
 - `createConicGradient()`, `letterSpacing`, `wordSpacing`, `fontKerning`, `fontStretch`, `textRendering` and `isContextLost()` of a canvas (dom/canvas/2d/).
 - An animation that nobody sees, out of view or in a hidden page, asks for no frames (dom/document/animation_manager.rs). Its events come when they should, scripts read the value of the moment, and in view again it is where it would have been. One that changes places is looked at five times a second, since it may come into view by itself. A GIF out of view waits too.
 - A video's picture may be on the graphics card, and is brought back only for who reads it (dom/html/embedded_content/media_elements/media_frame_renderer.rs); navigator.mediaCapabilities says what the card decodes (dom/media/mediacapabilities.rs); a video's pictures are shown up to 60 a second, not 50 (event_loop/script_thread.rs).
+- A frame out of the view of its page draws once a second, as in Firefox: its animations and requestAnimationFrame; timers and `visibilityState` do not change (dom/document/iframe_collection.rs, dom/window/window.rs; servo-constellation passes it to the frames inside).
 
 ## servo-script-bindings 0.9.0
 
