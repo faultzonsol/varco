@@ -524,11 +524,13 @@ impl TextFragment {
         &self,
         point_in_fragment: Point2D<Au, CSSPixel>,
     ) -> bool {
-        let rect = &self.base.rect();
-        if self.style().writing_mode.is_vertical() {
-            return rect.min_x() <= point_in_fragment.x && rect.max_x() >= point_in_fragment.x;
-        }
-        rect.min_y() <= point_in_fragment.y && rect.max_y() >= point_in_fragment.y
+        // local patch: the point is relative to the fragment already.
+        let size = self.base.rect().size;
+        let (at, end) = match self.style().writing_mode.is_vertical() {
+            true => (point_in_fragment.x, size.width),
+            false => (point_in_fragment.y, size.height),
+        };
+        Au::zero() <= at && at <= end
     }
 
     /// local patch: a point of a line that goes down the page, and the height of that

@@ -122,6 +122,7 @@ What each one changes:
 - So does a `<select>`, and without its `appearance` it is as high as the page wants.
 - A date field, a number's arrows and a textarea are as Firefox's (stylesheets/servo.css), and a box with `resize` has its handle (display_list/mod.rs).
 - Whether something of an element may be seen, through all that scrolls and clips it: `query_is_near_view()` (query.rs).
+- Where a click puts the caret, and Up and Down take it: over or under a small text beside a tall one the point is on that line (display_list/hit_test.rs, `collect`).
 - What is under the mouse is looked for only in what reaches that point (display_list/hit_test.rs, `reach()` in fragment_tree/): it went over all of the page for each movement of the mouse, and for each frame of an animation.
 
 ## taffy 0.16.1

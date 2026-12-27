@@ -13,6 +13,7 @@ use rustc_hash::FxHashMap;
 use servo_base::id::ScrollTreeNodeId;
 use servo_base::text::{Utf32CodeUnits, Utf32CodeUnitsOrNodeOffset};
 use servo_geometry::FastLayoutTransform;
+use style::Zero;
 use style::computed_values::backface_visibility::T as BackfaceVisibility;
 use style::computed_values::pointer_events::T as PointerEvents;
 use style::computed_values::visibility::T as Visibility;
@@ -483,10 +484,25 @@ impl ClosestFragmentSearch {
         self.closest?.dom_position()
     }
 
-    fn maybe_update(&mut self, fragment: &Fragment, point_in_fragment: Point2D<Au, CSSPixel>) {
+    fn maybe_update(
+        &mut self,
+        fragment: &Fragment,
+        mut point_in_fragment: Point2D<Au, CSSPixel>,
+        on_its_line: bool,
+    ) {
         let Fragment::Text(text_fragment) = fragment else {
             return;
         };
+
+        // local patch: only where along the line the point is counts.
+        if on_its_line {
+            let size = text_fragment.base.rect().size;
+            if text_fragment.style().writing_mode.is_vertical() {
+                point_in_fragment.x = point_in_fragment.x.clamp(Au::zero(), size.width);
+            } else {
+                point_in_fragment.y = point_in_fragment.y.clamp(Au::zero(), size.height);
+            }
+        }
 
         let (distance, point_in_vertical_bounds) = {
             (
@@ -516,7 +532,32 @@ impl ClosestFragmentSearch {
         fragment: &Fragment,
         point_in_fragment: Point2D<Au, CSSPixel>,
     ) {
-        self.maybe_update(fragment, point_in_fragment);
+        self.collect(fragment, point_in_fragment, false);
+    }
+
+    /// local patch: over or under a small text the point is still on its line,
+    /// and not nearer to a tall one beside it.
+    fn collect(
+        &mut self,
+        fragment: &Fragment,
+        point_in_fragment: Point2D<Au, CSSPixel>,
+        on_its_line: bool,
+    ) {
+        self.maybe_update(fragment, point_in_fragment, on_its_line);
+        let on_its_line = match fragment {
+            Fragment::Positioning(line) if line.is_line_box() => {
+                let size = line.base.rect().size;
+                let (at, end) = match line.style.borrow().writing_mode.is_vertical() {
+                    true => (point_in_fragment.x, size.width),
+                    false => (point_in_fragment.y, size.height),
+                };
+                Au::zero() <= at && at < end
+            },
+            Fragment::Box(inner) | Fragment::Float(inner) => {
+                on_its_line && inner.with_style().is_inline_box()
+            },
+            _ => on_its_line,
+        };
         if let Some(children) = fragment.children() {
             for child in children.iter() {
                 let offset = child
@@ -524,7 +565,7 @@ impl ClosestFragmentSearch {
                     .map(|base| base.rect().origin)
                     .unwrap_or_default();
                 let point = point_in_fragment - offset.to_vector();
-                self.collect_relevant_children(child, point);
+                self.collect(child, point, on_its_line);
             }
         }
     }
