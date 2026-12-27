@@ -33,6 +33,11 @@ pub use automation::{
     send_input_of, set_automated, set_page_on_screen, take_failure, take_unshown, want_download,
 };
 pub use dom::serviceworker::cache::forget_caches;
+mod notifications;
+pub use notifications::{
+    NotificationNews, NotificationRequest, ShownNotification, notification_news,
+    notification_question_done, on_notification_request, set_notification_choices,
+};
 mod date_picker;
 pub use date_picker::{color_passed, date_picked};
 mod css;

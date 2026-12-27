@@ -29,6 +29,7 @@ mod mse;
 mod sound;
 pub mod steps;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub use varco_api::*;
@@ -89,6 +90,16 @@ impl Browser {
     /// app hears [`Incoming::Exited`] for that).
     pub fn send(&self, command: Command) {
         self.inner.send(command);
+    }
+
+    /// The person's answers to the sites that asked to show notifications, by origin
+    /// (`https://site.example`): what the pages read as `Notification.permission`. In private
+    /// tabs it is always denied.
+    pub fn set_notify_choices(&self, choices: HashMap<String, bool>) {
+        #[cfg(not(target_os = "macos"))]
+        script::set_notification_choices(choices);
+        #[cfg(target_os = "macos")]
+        self.inner.set_notify_choices(choices);
     }
 
     /// Lay the tab's page over `place` in `window` (macOS: the page is a

@@ -56,6 +56,12 @@ stylo_static_prefs = "0.25"
 [target.'cfg(target_os = "macos")'.dependencies]
 raw-window-handle = "0.6"
 wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+# The sites' notification choices for the pages to come (src/notify.js): wry adds scripts
+# only when a view is made. The versions wry has.
+objc2 = "0.6"
+serde.workspace = true
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKUserContentController", "WKUserScript"] }
 
 # Servo sets the process's global allocator (servo_allocator), and its memory
 # reports measure blocks with that allocator's own calls. On Linux it is

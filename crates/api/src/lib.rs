@@ -257,6 +257,18 @@ pub enum Command {
         tab: TabId,
         proceed: bool,
     },
+    /// The question [`Event::NotifyAsk`] has its answer, already in the choices the browser was
+    /// given (`Browser::set_notify_choices`), or was put away without one.
+    NotifyAsked {
+        tab: TabId,
+        id: u64,
+    },
+    /// What became of a page's notification ([`Event::Notify`]).
+    NotifyNews {
+        tab: TabId,
+        id: u64,
+        news: NotifyNews,
+    },
     /// Delete what every site has stored, but for private tabs: cookies (and the names and
     /// passwords given to servers), storage (local and session storage, IndexedDB, caches) and
     /// the network's cache. Pages already open keep what they have read until they load again.
@@ -319,9 +331,40 @@ impl Command {
             | Command::SignInDone { tab, .. }
             | Command::PermissionDone { tab, .. }
             | Command::CertificateDone { tab, .. }
+            | Command::NotifyAsked { tab, .. }
+            | Command::NotifyNews { tab, .. }
             | Command::Eval { tab, .. } => *tab,
         })
     }
+}
+
+/// What the page hears of its notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotifyNews {
+    Clicked,
+    /// Gone from the screen: the person put it away, or another took its place.
+    Closed,
+    /// Never shown.
+    Failed,
+}
+
+/// A page's notification.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SiteNote {
+    pub id: u64,
+    /// Whose it is: `https://site.example`.
+    pub origin: String,
+    pub title: String,
+    pub body: String,
+    /// Another of the same origin and tag gives its place to this one; "" for none.
+    pub tag: String,
+    /// Said aloud even when it takes another's place.
+    pub renotify: bool,
+    pub silent: bool,
+    /// It stays until the person has seen it.
+    pub sticky: bool,
+    /// Width, height and RGBA.
+    pub icon: Option<(u32, u32, Vec<u8>)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -445,6 +488,30 @@ pub enum Event {
         x: i32,
         y: i32,
         height: i32,
+    },
+    /// The page of `origin` asks the person whether it may show notifications, after a click or
+    /// a key of theirs in it: the app answers with [`Command::NotifyAsked`], at once if it
+    /// shows none. Only sites without a choice ask, never a frame of another site nor a
+    /// private tab.
+    NotifyAsk {
+        tab: TabId,
+        id: u64,
+        origin: String,
+    },
+    /// The page that asked is gone.
+    NotifyAskGone {
+        tab: TabId,
+        id: u64,
+    },
+    /// A page shows a notification.
+    Notify {
+        tab: TabId,
+        note: SiteNote,
+    },
+    /// The page took its notification back.
+    NotifyClose {
+        tab: TabId,
+        id: u64,
     },
     /// A colour field was clicked: the app shows a panel to choose from, under the field, and
     /// answers with [`Command::Color`]. `value` is red, green and blue.

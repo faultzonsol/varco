@@ -10,8 +10,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 use varco_api::{
-    keys, AskId, Command, EditAction, Event, Frame, LoadState, MouseAction, MouseButton as WebButton, PermissionKind,
-    TabId,
+    keys, AskId, Command, EditAction, Event, Frame, LoadState, MouseAction, MouseButton as WebButton, NotifyNews,
+    PermissionKind, TabId,
 };
 
 use crate::calendar::{self, Calendar};
@@ -707,6 +707,9 @@ impl PageView {
             }
             Event::Found { current, total, .. } => cx.emit(PageEvent::Found { current, total }),
             Event::NoPlayer { .. } => cx.emit(PageEvent::NoPlayer),
+            // Sites' notifications are not shown yet: the page hears so, and does not wait.
+            Event::NotifyAsk { tab, id, .. } => self.send(Command::NotifyAsked { tab, id }, cx),
+            Event::Notify { tab, note } => self.send(Command::NotifyNews { tab, id: note.id, news: NotifyNews::Failed }, cx),
             Event::Fullscreen { on, .. } => cx.emit(PageEvent::Fullscreen(on)),
             Event::Download { id, url, name, mime, size, .. } => {
                 self.stay();

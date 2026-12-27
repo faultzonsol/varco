@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use varco_engine::{
-    Browser, Command, DialogKind, DownloadState, EditAction, Event, Frame, Incoming, LoadState, Modifiers, MouseAction, MouseButton, PermissionKind, Picture, TabId,
+    Browser, Command, DialogKind, DownloadState, EditAction, Event, Frame, Incoming, LoadState, Modifiers, MouseAction, MouseButton, NotifyNews, PermissionKind, Picture, TabId,
 };
 use serde_json::{Value, json};
 
@@ -664,6 +664,144 @@ impl Engine {
             self.browser.send(Command::Mouse { tab, action, button: MouseButton::Left, x, y, at: None });
             let wait = if action == MouseAction::Down { milliseconds } else { 30 };
             std::thread::sleep(Duration::from_millis(wait));
+        }
+    }
+
+    /// A page asks to show notifications only after a click in it, never for a frame of another
+    /// site, and hears what becomes of the ones it shows.
+    fn notifies(&self, tab: TabId, dir: &std::path::Path) {
+        let here = serve(dir.to_owned());
+        let there = here.replace("127.0.0.1", "localhost");
+        let frame = "<script>parent.postMessage('frame ' + Notification.permission, '*'); \
+                     onclick = () => Notification.requestPermission().then(s => parent.postMessage('frame asked ' + s, '*'))</script>";
+        std::fs::write(dir.join("notify-frame.html"), format!("<body style='background:#eee;height:100px'>{frame}")).unwrap();
+        std::fs::write(
+            dir.join("notify.html"),
+            format!(
+                "<body style='margin:0'><button id=b style='width:200px;height:100px'>x</button>\
+                 <iframe src='{here}/notify-frame.html' style='position:absolute;top:200px;left:0;width:200px;height:100px;border:0'></iframe>\
+                 <script>var log = []; onmessage = e => log.push(e.data);
+                 b.onclick = () => Notification.requestPermission(s => log.push('called ' + s)).then(s => log.push('asked ' + s));
+                 function make(title, o) {{
+                   window.n = new Notification(title, o);
+                   for (const type of ['show', 'click', 'close', 'error']) n.addEventListener(type, e => log.push(title + ' ' + type + (type == 'click' ? ' ' + navigator.userActivation.isActive : '')));
+                 }}</script>"
+            ),
+        )
+        .unwrap();
+        let page = format!("{there}/notify.html");
+        // What the page heard since the last time, once it is all there.
+        let heard = |wanted: &[&str]| {
+            let mut log = String::new();
+            for _ in 0..100 {
+                log = self.eval(tab, "JSON.stringify(log)");
+                if log == json!(wanted).to_string() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert_eq!(log, json!(wanted).to_string());
+            self.eval(tab, "log.length = 0; ''");
+        };
+        let choices = |all: &[(&str, bool)]| {
+            self.browser.set_notify_choices(all.iter().map(|(site, allowed)| (site.to_string(), *allowed)).collect());
+        };
+        let asks = || {
+            self.until("question", |event| match event {
+                Event::NotifyAsk { tab: from, id, origin } => {
+                    assert_eq!((*from, origin.as_str()), (tab, there.as_str()));
+                    Some(*id)
+                }
+                _ => None,
+            })
+        };
+        let shows = || {
+            self.until("notification", |event| match event {
+                Event::Notify { note, .. } => Some(note.clone()),
+                _ => None,
+            })
+        };
+        let closes = |id: u64| {
+            self.until("end of a notification", |event| matches!(event, Event::NotifyClose { id: closed, .. } if *closed == id).then_some(()));
+        };
+        let click = |x: f32, y: f32| self.drag(tab, (x, y), (x, y));
+
+        self.open(tab, &page);
+        heard(&["frame denied"]);
+        // Nobody clicked: no question. No push, and nothing that looks like it.
+        self.eval(
+            tab,
+            "log.push([Notification.permission, typeof PushManager, 'serviceWorker' in navigator].join());
+             navigator.permissions.query({ name: 'notifications' }).then(s => log.push(s.state))
+               .then(() => navigator.permissions.query({ name: 'push' })).then(s => log.push(s.state))
+               .then(() => Notification.requestPermission()).then(s => log.push(s))
+               .then(() => { make('none'); n.close(); }); ''",
+        );
+        heard(&["default,undefined,false", "prompt", "denied", "default", "none error"]);
+        // A click in the frame of another site: no question either (the next one is the page's).
+        click(100.0, 250.0);
+        heard(&["frame asked denied"]);
+
+        // Put away without an answer, then allowed, with two asking.
+        click(100.0, 50.0);
+        self.browser.send(Command::NotifyAsked { tab, id: asks() });
+        heard(&["called default", "asked default"]);
+        click(100.0, 50.0);
+        let first = asks();
+        click(100.0, 50.0);
+        let second = asks();
+        choices(&[(&there, true), (&here, true)]);
+        for id in [first, second] {
+            self.browser.send(Command::NotifyAsked { tab, id });
+        }
+        heard(&["called granted", "asked granted", "called granted", "asked granted"]);
+        self.eval(tab, "log.push(Notification.permission); document.querySelector('iframe').src += '?'; ''");
+        heard(&["granted", "frame denied"]);
+
+        // (A moment later: what is asked while a script answers is not heard here.)
+        let soon = |script: &str| self.eval(tab, &format!("setTimeout(() => {{ {script} }}, 300); ''"));
+
+        // Shown with its icon, clicked, put away; past that nothing more is heard.
+        soon(
+            "const c = document.createElement('canvas'); c.width = 400; c.height = 200; const g = c.getContext('2d'); \
+             g.fillStyle = '#f00'; g.fillRect(0, 0, 400, 200); \
+             make('A', { body: 'b', tag: 't', icon: c.toDataURL(), silent: true, requireInteraction: true });",
+        );
+        let note = shows();
+        assert_eq!((note.origin.as_str(), note.title.as_str(), note.body.as_str(), note.tag.as_str()), (there.as_str(), "A", "b", "t"));
+        assert!(note.silent && note.sticky && !note.renotify);
+        let (width, height, rgba) = note.icon.expect("an icon");
+        assert_eq!((width, height, rgba.len(), &rgba[..4]), (192, 96, 192 * 96 * 4, &[255, 0, 0, 255][..]));
+        for news in [NotifyNews::Clicked, NotifyNews::Closed, NotifyNews::Closed] {
+            self.browser.send(Command::NotifyNews { tab, id: note.id, news });
+        }
+        heard(&["A show", "A click true", "A close"]);
+        soon("n.close(); make('B', { icon: '/none.png' });");
+        let note = shows();
+        assert_eq!((note.title.as_str(), &note.icon), ("B", &None));
+        soon("n.close(); n.close();");
+        closes(note.id);
+        heard(&["B show", "B close"]);
+
+        // A page that goes leaves its notification, which nobody hears any more, and takes its
+        // question away.
+        soon("make('C');");
+        let left = shows().id;
+        self.open(tab + 2, &page);
+        self.browser.send(Command::Close { tab });
+        self.browser.send(Command::NotifyNews { tab, id: left, news: NotifyNews::Clicked });
+        choices(&[]);
+        self.open(tab + 1, &page);
+        let tab = tab + 1;
+        self.drag(tab, (100.0, 50.0), (100.0, 50.0));
+        let id = self.until("question", |event| match event {
+            Event::NotifyAsk { id, .. } => Some(*id),
+            _ => None,
+        });
+        self.browser.send(Command::Navigate { tab, url: format!("{there}/notify-frame.html") });
+        self.until("question withdrawn", |event| matches!(event, Event::NotifyAskGone { id: gone, .. } if *gone == id).then_some(()));
+        for tab in [tab, tab + 1] {
+            self.browser.send(Command::Close { tab });
         }
     }
 
@@ -2128,6 +2266,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     part("private_tabs", &|| engine.private_tabs(20, dir.path()));
     part("sandboxes", &|| engine.sandboxes(8, dir.path()));
     part("composes", &|| engine.composes(10, dir.path()));
+    part("notifies", &|| engine.notifies(14, dir.path()));
     part("arrows", &|| engine.arrows(12, dir.path()));
     part("drags", &|| engine.drags(11, dir.path()));
     part("beside_workers", &|| engine.beside_workers(dir.path()));

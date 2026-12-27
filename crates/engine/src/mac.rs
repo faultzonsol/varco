@@ -14,9 +14,9 @@ use std::rc::Rc;
 
 use raw_window_handle::HasWindowHandle;
 use wry::dpi::{LogicalPosition, LogicalSize};
-use wry::{NewWindowResponse, PageLoadEvent, Rect, WebView, WebViewBuilder};
+use wry::{NewWindowResponse, PageLoadEvent, Rect, WebView, WebViewBuilder, WebViewExtMacOS};
 
-use crate::{Command, EditAction, Event, Incoming, LoadState, MouseAction, TabId};
+use crate::{Command, EditAction, Event, Incoming, LoadState, MouseAction, NotifyNews, SiteNote, TabId};
 
 type Out = Rc<dyn Fn(Incoming)>;
 
@@ -39,6 +39,8 @@ pub(crate) struct Handle {
     tabs: RefCell<HashMap<TabId, Tab>>,
     out: Out,
     user_agent: String,
+    /// What tells a page the sites' choices ([`sites_script`]).
+    sites: RefCell<String>,
 }
 
 impl Handle {
@@ -47,6 +49,7 @@ impl Handle {
         Handle {
             tabs: RefCell::default(),
             out: Rc::new(on_incoming),
+            sites: RefCell::new(sites_script(&HashMap::new())),
             // WebKit's own, and our name: by itself it ends at the engine's.
             user_agent: user_agent.unwrap_or_else(|| {
                 concat!(
@@ -58,6 +61,18 @@ impl Handle {
         }
     }
 
+    /// The open pages know at once, the next ones from their start. Private tabs have none.
+    pub(crate) fn set_notify_choices(&self, choices: HashMap<String, bool>) {
+        let script = sites_script(&choices);
+        for view in self.tabs.borrow().values().filter(|t| !t.private).filter_map(|t| t.view.as_ref()) {
+            before_pages(view, &script);
+            if let Err(e) = view.evaluate_script(&script) {
+                tracing::warn!(target: "browser", "webkit: {e}");
+            }
+        }
+        *self.sites.borrow_mut() = script;
+    }
+
     /// Show the tab at `place` in `window`.
     pub(crate) fn place(&self, tab: TabId, window: &impl HasWindowHandle, place: Place) -> io::Result<()> {
         let mut tabs = self.tabs.borrow_mut();
@@ -65,7 +80,7 @@ impl Handle {
             return Ok(());
         };
         if t.view.is_none() {
-            t.view = Some(build(tab, t, window, place, &self.user_agent, &self.out).map_err(io::Error::other)?);
+            t.view = Some(build(tab, t, window, place, &self.user_agent, &self.sites.borrow(), &self.out).map_err(io::Error::other)?);
             t.place = Some(place);
             t.shown = true;
             return Ok(());
@@ -182,6 +197,15 @@ impl Handle {
                 EditAction::Undo => "document.execCommand('undo')",
                 EditAction::Redo => "document.execCommand('redo')",
             }),
+            Command::NotifyAsked { id, .. } => view.evaluate_script(&format!("window.__siteNotifications.asked({id})")),
+            Command::NotifyNews { id, news, .. } => {
+                let news = match news {
+                    NotifyNews::Clicked => "click",
+                    NotifyNews::Closed => "close",
+                    NotifyNews::Failed => "error",
+                };
+                view.evaluate_script(&format!("window.__siteNotifications.news({id}, '{news}')"))
+            }
             Command::Eval { id, script, .. } => {
                 let out = self.out.clone();
                 // wry hands the callback to WebKit as Send; it runs here, on
@@ -250,8 +274,101 @@ fn rect((x, y, w, h): Place) -> Rect {
     }
 }
 
-fn build(tab: TabId, t: &Tab, window: &impl HasWindowHandle, place: Place, user_agent: &str, out: &Out) -> wry::Result<WebView> {
-    let (title, load, popup) = (out.clone(), out.clone(), out.clone());
+/// A private tab's: no site may, nor ask.
+const NO_SITES: &str = "window.__siteNotifications && window.__siteNotifications.sites(null)";
+
+fn sites_script(choices: &HashMap<String, bool>) -> String {
+    let choices = serde_json::to_string(choices).unwrap_or_else(|_| "{}".into());
+    format!("window.__siteNotifications && window.__siteNotifications.sites({choices})")
+}
+
+/// `script` runs at the start of every page to come, after the ones already there.
+fn before_pages(view: &WebView, script: &str) {
+    use objc2::{MainThreadMarker, MainThreadOnly};
+    use objc2_foundation::NSString;
+    use objc2_web_kit::{WKUserScript, WKUserScriptInjectionTime};
+
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    // SAFETY: on the main thread, with a live view's controller.
+    unsafe {
+        let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+            WKUserScript::alloc(main),
+            &NSString::from_str(script),
+            WKUserScriptInjectionTime::AtDocumentStart,
+            true,
+        );
+        view.manager().addUserScript(&script);
+    }
+}
+
+/// `https://site.example` of an address there.
+fn origin_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let host = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?;
+    (!host.is_empty()).then(|| format!("{scheme}://{host}"))
+}
+
+/// What a page asks about notifications (notify.js), as the app hears it.
+fn notify_event(tab: TabId, origin: String, message: &str) -> Option<Event> {
+    #[derive(serde::Deserialize)]
+    struct Message {
+        notify: Notify,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    enum Notify {
+        Ask(u64),
+        Gone(u64),
+        Close(u64),
+        Show(Show),
+    }
+    #[derive(serde::Deserialize)]
+    struct Show {
+        id: u64,
+        title: String,
+        body: String,
+        tag: String,
+        renotify: bool,
+        silent: bool,
+        sticky: bool,
+        icon: Option<(u32, u32, Vec<u8>)>,
+    }
+    Some(match serde_json::from_str::<Message>(message).ok()?.notify {
+        Notify::Ask(id) => Event::NotifyAsk { tab, id, origin },
+        Notify::Gone(id) => Event::NotifyAskGone { tab, id },
+        Notify::Close(id) => Event::NotifyClose { tab, id },
+        Notify::Show(show) => Event::Notify {
+            tab,
+            note: SiteNote {
+                id: show.id,
+                origin,
+                title: show.title,
+                body: show.body,
+                tag: show.tag,
+                renotify: show.renotify,
+                silent: show.silent,
+                sticky: show.sticky,
+                icon: show.icon,
+            },
+        },
+    })
+}
+
+fn build(
+    tab: TabId,
+    t: &Tab,
+    window: &impl HasWindowHandle,
+    place: Place,
+    user_agent: &str,
+    sites: &str,
+    out: &Out,
+) -> wry::Result<WebView> {
+    let (title, load, popup, notify) = (out.clone(), out.clone(), out.clone(), out.clone());
+    // The site of the page itself: a frame of another has no say.
+    let page = Rc::new(RefCell::new(origin_of(&t.url)));
+    let shown = page.clone();
     WebViewBuilder::new()
         .with_url(&t.url)
         .with_incognito(t.private)
@@ -260,6 +377,16 @@ fn build(tab: TabId, t: &Tab, window: &impl HasWindowHandle, place: Place, user_
         .with_back_forward_navigation_gestures(true)
         .with_accept_first_mouse(true)
         .with_devtools(true)
+        .with_initialization_script(include_str!("notify.js"))
+        .with_initialization_script(if t.private { NO_SITES } else { sites })
+        .with_ipc_handler(move |request| {
+            let from = origin_of(&request.uri().to_string());
+            if let Some(origin) = from.filter(|from| shown.borrow().as_ref() == Some(from))
+                && let Some(event) = notify_event(tab, origin, request.body())
+            {
+                notify(Incoming::Event(event));
+            }
+        })
         .with_document_title_changed_handler(move |text| {
             title(Incoming::Event(Event::Title { tab, title: Some(text) }));
         })
@@ -268,6 +395,7 @@ fn build(tab: TabId, t: &Tab, window: &impl HasWindowHandle, place: Place, user_
                 PageLoadEvent::Started => LoadState::Started,
                 PageLoadEvent::Finished => LoadState::Complete,
             };
+            *page.borrow_mut() = origin_of(&url);
             load(Incoming::Event(Event::Url { tab, url }));
             load(Incoming::Event(Event::Load { tab, state }));
         })

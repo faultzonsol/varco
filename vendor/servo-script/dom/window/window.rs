@@ -611,6 +611,8 @@ impl Window {
         self.as_global_scope()
             .task_manager()
             .cancel_all_tasks_and_ignore_future_tasks();
+        // local patch
+        crate::notifications::page_gone(self.as_global_scope().pipeline_id());
     }
 
     #[expect(unsafe_code)]
@@ -3841,6 +3843,8 @@ impl Window {
     pub(crate) fn suspend(&self, cx: &mut JSContext) {
         // Suspend timer events.
         self.as_global_scope().suspend();
+        // local patch
+        crate::notifications::page_left(self.as_global_scope().pipeline_id());
 
         // Set the window proxy to be a cross-origin window.
         if self.window_proxy().currently_active() == Some(self.global().pipeline_id()) {

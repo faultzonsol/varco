@@ -316,6 +316,15 @@ pub(crate) fn descriptor_permission_state(
         return PermissionState::Denied;
     }
 
+    // local patch: the app keeps the person's answers; there is no push here.
+    match feature {
+        PermissionName::Notifications => {
+            return crate::notifications::permission_state(&global_scope);
+        },
+        PermissionName::Push => return PermissionState::Denied,
+        _ => {},
+    }
+
     // Step 5. Let key be the result of generating a permission key for descriptor with settings.
     // Step 6. Let entry be the result of getting a permission store entry with descriptor and key.
     // Step 7. If entry is not null, return a PermissionState enum value from entry's state.
@@ -342,7 +351,8 @@ pub(crate) fn request_permission_to_use(
     global_scope: &GlobalScope,
 ) -> PermissionState {
     let state = descriptor_permission_state(name, Some(global_scope));
-    if state != PermissionState::Prompt {
+    // local patch: only `Notification.requestPermission()` asks about them.
+    if state != PermissionState::Prompt || name == PermissionName::Notifications {
         return state;
     }
 

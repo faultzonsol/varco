@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use net::downloads;
 use net::resource_thread::certificate_overrides;
+use script::{NotificationNews, NotificationRequest};
 
 use crate::steps::{Step, tell as diagnostic};
 use euclid::{Point2D, Scale, Size2D};
@@ -42,7 +43,7 @@ use winit::window::{Window, WindowId};
 use crate::sound;
 use crate::{
     AskId, Command, DialogKind, DownloadState, EditAction, Event, Frame, Incoming, LoadState,
-    MouseAction, MouseButton, PermissionKind, SelectOption, TILE, TabId, Tile,
+    MouseAction, MouseButton, NotifyNews, PermissionKind, SelectOption, SiteNote, TILE, TabId, Tile,
 };
 
 /// Servo (and winit's event loop) start once per process.
@@ -64,6 +65,8 @@ enum Wake {
     Audible(WebViewId, bool),
     /// A tab has something to play, and there is no FFmpeg.
     NoPlayer(WebViewId),
+    /// A page's notification, or its question about them.
+    Notify(NotificationRequest),
     /// Something of a download, from the network's threads.
     Download(downloads::Told),
     /// The app is done with the engine: shut down.
@@ -308,6 +311,7 @@ impl ApplicationHandler<Wake> for App {
             Wake::Download(told) => engine.download(told),
             Wake::Audible(webview, on) => engine.audible(webview, on),
             Wake::NoPlayer(webview) => engine.no_player(webview),
+            Wake::Notify(request) => engine.notify(request),
             _ => {}
         }
         engine.pump();
@@ -560,6 +564,13 @@ impl Engine {
         crate::media::listen(move |webview| {
             let _ = players.send_event(Wake::NoPlayer(webview));
         });
+        // From the pages' own threads, each in its turn (the proxy is not for many at once
+        // on every system).
+        let pages = Mutex::new(proxy.clone());
+        script::on_notification_request(move |request| {
+            let proxy = pages.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = proxy.send_event(Wake::Notify(request));
+        });
         diagnostic(Step::ServoStarting, None);
         let servo = ServoBuilder::default()
             .opts(opts)
@@ -674,6 +685,15 @@ impl Engine {
             Command::Sandboxed { tab, flags } => {
                 self.sandboxed.insert(tab, flags);
             }
+            Command::NotifyAsked { id, .. } => script::notification_question_done(id),
+            Command::NotifyNews { id, news, .. } => script::notification_news(
+                id,
+                match news {
+                    NotifyNews::Clicked => NotificationNews::Clicked,
+                    NotifyNews::Closed => NotificationNews::Closed,
+                    NotifyNews::Failed => NotificationNews::Failed,
+                },
+            ),
             Command::Place { tab, window, page } => {
                 if let Some(t) = self.tabs.get(&tab) {
                     t.state.window.set(Some(window));
@@ -1115,6 +1135,47 @@ impl Engine {
             .map(|(tab, _)| *tab)
     }
 
+    /// What a page asks about notifications goes to the app with its tab; from a page in none,
+    /// there is nobody to ask.
+    fn notify(&self, request: NotificationRequest) {
+        let webview = match &request {
+            NotificationRequest::Ask { webview, .. }
+            | NotificationRequest::Withdraw { webview, .. }
+            | NotificationRequest::Close { webview, .. } => *webview,
+            NotificationRequest::Show(note) => note.webview,
+        };
+        // A closed tab's last words: the app finds what goes by its number.
+        let tab = self.tab_of(webview);
+        let event = match (request, tab) {
+            (NotificationRequest::Ask { id, origin, .. }, Some(tab)) => Event::NotifyAsk { tab, id, origin },
+            (NotificationRequest::Ask { id, .. }, None) => return script::notification_question_done(id),
+            (NotificationRequest::Withdraw { id, .. }, tab) => {
+                Event::NotifyAskGone { tab: tab.unwrap_or_default(), id }
+            }
+            (NotificationRequest::Close { id, .. }, tab) => {
+                Event::NotifyClose { tab: tab.unwrap_or_default(), id }
+            }
+            (NotificationRequest::Show(note), Some(tab)) => Event::Notify {
+                tab,
+                note: SiteNote {
+                    id: note.id,
+                    origin: note.origin,
+                    title: note.title,
+                    body: note.body,
+                    tag: note.tag,
+                    renotify: note.renotify,
+                    silent: note.silent,
+                    sticky: note.require_interaction,
+                    icon: note.icon,
+                },
+            },
+            (NotificationRequest::Show(note), None) => {
+                return script::notification_news(note.id, NotificationNews::Failed);
+            }
+        };
+        (self.out)(Incoming::Event(event));
+    }
+
     fn audible(&self, webview: WebViewId, on: bool) {
         if let Some(tab) = self.tab_of(webview) {
             (self.out)(Incoming::Event(Event::Audible { tab, on }));
@@ -1454,7 +1515,7 @@ fn user_agent(servo: &str) -> String {
 }
 
 /// servoshell's `--enable-experimental-web-platform-features`, less the
-/// ones a browser inside an app has no use for (notifications, protocol handlers,
+/// ones a browser inside an app has no use for (protocol handlers,
 /// WebGPU). Without IntersectionObserver most React / Vite / Next sites
 /// throw on load.
 /// `named` is what the app calls the browser, when it does.
@@ -1501,8 +1562,10 @@ fn preferences(named: Option<String>) -> servo::Preferences {
     // Vertical text: servo-layout and servo-fonts in vendor/ have what
     // Servo lacks of it.
     p.layout_css_writing_mode_enabled = true;
-    // The visual viewport and cookieStore work. Notifications and
-    // geolocation stay off: nothing in the app shows or answers them.
+    // Asked and shown by the app. Service workers stay off, and push with them.
+    p.dom_notification_enabled = true;
+    // The visual viewport and cookieStore work. Geolocation stays off: nothing in
+    // the app answers it.
     p.dom_visual_viewport_enabled = true;
     // Script files are read by the engine's other threads, as in other browsers:
     // a big site's were 40% of the page's thread for its first half minute.

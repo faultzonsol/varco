@@ -2,15 +2,13 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use dom_struct::dom_struct;
-use embedder_traits::{
-    EmbedderMsg, Notification as EmbedderNotification,
-    NotificationAction as EmbedderNotificationAction,
-};
+use euclid::default::Size2D;
 use js::context::JSContext;
 use js::jsapi::Heap;
 use js::jsval::JSVal;
@@ -21,7 +19,7 @@ use net_traits::image_cache::{
 };
 use net_traits::request::{Destination, RequestBuilder, RequestId};
 use net_traits::{FetchMetadata, FetchResponseMsg, NetworkError, ResourceFetchTiming};
-use pixels::RasterImage;
+use pixels::{FilterQuality, PixelFormat, RasterImage, scale_rgba8_image, unmultiply_inplace};
 use rustc_hash::FxHashSet;
 use script_bindings::cell::DomRefCell;
 use script_bindings::domstring::TracedDOMString;
@@ -35,8 +33,9 @@ use crate::dom::bindings::codegen::Bindings::NotificationBinding::{
     NotificationPermission, NotificationPermissionCallback,
 };
 use crate::dom::bindings::codegen::Bindings::PermissionStatusBinding::{
-    PermissionDescriptor, PermissionName, PermissionState, PermissionStatusMethods,
+    PermissionName, PermissionState,
 };
+use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::codegen::UnionTypes::UnsignedLongOrUnsignedLongSequence;
 use crate::dom::bindings::error::{Error, Fallible};
 use crate::dom::bindings::inheritance::Castable;
@@ -49,13 +48,15 @@ use crate::dom::csp::{GlobalCspReporting, Violation};
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::performanceresourcetiming::InitiatorType;
-use crate::dom::permissions::{PermissionAlgorithm, Permissions, descriptor_permission_state};
-use crate::dom::permissionstatus::PermissionStatus;
+use crate::dom::permissions::descriptor_permission_state;
 use crate::dom::promise::{Promise, RootedPromise};
 use crate::dom::serviceworkerglobalscope::ServiceWorkerGlobalScope;
 use crate::dom::serviceworkerregistration::ServiceWorkerRegistration;
+use crate::dom::useractivation::UserActivation;
+use crate::dom::window::Window;
 use crate::fetch::fetch::{RequestWithGlobalScope, create_a_potential_cors_request_with_claim};
 use crate::fetch::network_listener::{self, FetchResponseListener, ResourceTimingListener};
+use crate::notifications::{self, NotificationNews, ShownNotification};
 use crate::url::ensure_blob_referenced_by_url_is_kept_alive;
 // TODO: Service Worker API (persistent notification)
 // https://notifications.spec.whatwg.org/#service-worker-api
@@ -115,6 +116,10 @@ pub(crate) struct Notification {
     #[conditional_malloc_size_of]
     #[no_trace]
     badge_resource: DomRefCell<Option<Arc<RasterImage>>>,
+    /// local patch: the app's number for it, once shown, and whether it is over
+    /// (closed by the page or by the person, or never shown).
+    shown: Cell<Option<u64>>,
+    over: Cell<bool>,
 }
 
 impl Notification {
@@ -243,104 +248,111 @@ impl Notification {
             image_resource: DomRefCell::new(None),
             icon_resource: DomRefCell::new(None),
             badge_resource: DomRefCell::new(None),
+            shown: Cell::new(None),
+            over: Cell::new(false),
         }
     }
 
     /// <https://notifications.spec.whatwg.org/#notification-show-steps>
+    /// local patch: the app shows it, gives it the place of the one with its tag
+    /// (steps 4 to 7), and says what becomes of it.
     fn show(&self) {
-        // step 3: set shown to false
-        let shown = false;
-
-        // TODO: step 4: Let oldNotification be the notification in the list of notifications
-        //               whose tag is not the empty string and is notification’s tag,
-        //               and whose origin is same origin with notification’s origin,
-        //               if any, and null otherwise.
-
-        // TODO: step 5: If oldNotification is non-null, then:
-        // TODO:   step 5.1: Handle close events with oldNotification.
-        // TODO:   step 5.2: If the notification platform supports replacement, then:
-        // TODO:     step 5.2.1: Replace oldNotification with notification, in the list of notifications.
-        // TODO:     step 5.2.2: Set shown to true.
-        // TODO:   step 5.3: Otherwise, remove oldNotification from the list of notifications.
-
-        // step 6: If shown is false, then:
-        if !shown {
-            // TODO: step 6.1: Append notification to the list of notifications.
-            // step 6.2: Display notification on the device
-            self.global()
-                .send_to_embedder(EmbedderMsg::ShowNotification(
-                    self.global().webview_id(),
-                    self.to_embedder_notification(),
-                ));
+        // Closed while its icon was on its way.
+        if self.over.get() {
+            return;
         }
-
-        // TODO: step 7: If shown is false or oldNotification is non-null,
-        //               and notification’s renotify preference is true,
-        //               then run the alert steps for notification.
-
+        let global = self.global();
+        let Some(webview) = global.webview_id() else {
+            return;
+        };
+        let source = global
+            .task_manager()
+            .dom_manipulation_task_source()
+            .to_sendable();
         // step 8: If notification is a non-persistent notification,
         //         then queue a task to fire an event named show on
         //         the Notification object representing notification.
-        if self.serviceworker_registration.is_none() {
-            self.global()
-                .task_manager()
-                .dom_manipulation_task_source()
-                .queue_simple_event(self.upcast(), atom!("show"));
-        }
+        global
+            .task_manager()
+            .dom_manipulation_task_source()
+            .queue_simple_event(self.upcast(), atom!("show"));
+
+        let this = Trusted::new(self);
+        let id = notifications::show(
+            &global,
+            ShownNotification {
+                webview,
+                id: 0,
+                origin: self.origin.ascii_serialization().into_owned(),
+                title: self.title.to_string(),
+                body: self.body.to_string(),
+                tag: self.tag.to_string(),
+                renotify: self.renotify,
+                silent: self.silent == Some(true),
+                require_interaction: self.require_interaction,
+                icon: self.icon_resource.borrow().as_deref().and_then(small_rgba),
+            },
+            move |news| {
+                let this = this.clone();
+                source.queue(task!(notification_news: move |cx| {
+                    this.root().hear(cx, news);
+                }));
+            },
+        );
+        self.shown.set(Some(id));
     }
 
-    /// Create an [`embedder_traits::Notification`].
-    fn to_embedder_notification(&self) -> EmbedderNotification {
-        let icon_resource = self
-            .icon_resource
-            .borrow()
-            .as_ref()
-            .map(|image| image.to_shared());
-        EmbedderNotification {
-            title: self.title.to_string(),
-            body: self.body.to_string(),
-            tag: self.tag.to_string(),
-            language: self.lang.to_string(),
-            require_interaction: self.require_interaction,
-            silent: self.silent,
-            icon_url: self
-                .icon
-                .as_ref()
-                .and_then(|icon| ServoUrl::parse(icon).ok()),
-            badge_url: self
-                .badge
-                .as_ref()
-                .and_then(|badge| ServoUrl::parse(badge).ok()),
-            image_url: self
-                .image
-                .as_ref()
-                .and_then(|image| ServoUrl::parse(image).ok()),
-            actions: self
-                .actions
-                .iter()
-                .map(|action| EmbedderNotificationAction {
-                    name: action.name.to_string(),
-                    title: action.title.to_string(),
-                    icon_url: action
-                        .icon_url
-                        .as_ref()
-                        .and_then(|icon| ServoUrl::parse(icon).ok()),
-                    icon_resource: icon_resource.clone(),
-                })
-                .collect(),
-            icon_resource,
-            badge_resource: self
-                .badge_resource
-                .borrow()
-                .as_ref()
-                .map(|image| image.to_shared()),
-            image_resource: self
-                .image_resource
-                .borrow()
-                .as_ref()
-                .map(|image| image.to_shared()),
+    fn hear(&self, cx: &mut JSContext, news: NotificationNews) {
+        if self.over.get() {
+            return;
+        }
+        match news {
+            NotificationNews::Clicked => {
+                // The person's click, as one in the page: `window.open()` may follow.
+                if let Some(window) = self.global().downcast::<Window>() {
+                    let document = window.Document();
+                    if document.is_fully_active() {
+                        UserActivation::handle_user_activation_notification(&document);
+                    }
+                }
+                self.upcast::<EventTarget>()
+                    .fire_cancelable_event(cx, atom!("click"));
+            },
+            NotificationNews::Closed => {
+                self.over.set(true);
+                self.upcast::<EventTarget>().fire_event(cx, atom!("close"));
+            },
+            NotificationNews::Failed => {
+                self.over.set(true);
+                self.upcast::<EventTarget>().fire_event(cx, atom!("error"));
+            },
         }
     }
+}
+
+/// local patch: the image as RGBA, no larger than a notification shows it.
+fn small_rgba(image: &RasterImage) -> Option<(u32, u32, Vec<u8>)> {
+    const LARGEST: u32 = 192;
+    let frame = image.frame(0)?;
+    let (width, height) = (frame.width, frame.height);
+    let mut bytes = frame.bytes.to_vec();
+    match image.format {
+        PixelFormat::BGRA8 => unmultiply_inplace::<true>(&mut bytes),
+        PixelFormat::RGBA8 => unmultiply_inplace::<false>(&mut bytes),
+        _ => return None,
+    }
+    let longest = width.max(height);
+    if longest <= LARGEST {
+        return Some((width, height, bytes));
+    }
+    let to = |side: u32| ((u64::from(side) * u64::from(LARGEST) / u64::from(longest)) as u32).max(1);
+    let small = scale_rgba8_image(
+        Size2D::new(width, height),
+        &bytes,
+        Size2D::new(to(width), to(height)),
+        FilterQuality::Medium,
+    )?;
+    Some((to(width), to(height), small))
 }
 
 impl NotificationMethods<crate::DomTypeHolder> for Notification {
@@ -370,7 +382,6 @@ impl NotificationMethods<crate::DomTypeHolder> for Notification {
         let notification =
             create_notification_with_settings_object(cx, global, title, options, proto)?;
 
-        // TODO: Run step 5.1, 5.2 in parallel
         // step 5.1: If the result of getting the notifications permission state is not "granted",
         //           then queue a task to fire an event named error on this, and abort these steps.
         let permission_state = get_notifications_permission_state(global);
@@ -379,7 +390,7 @@ impl NotificationMethods<crate::DomTypeHolder> for Notification {
                 .task_manager()
                 .dom_manipulation_task_source()
                 .queue_simple_event(notification.upcast(), atom!("error"));
-            // TODO: abort steps
+            notification.over.set(true);
         } else {
             // step 5.2: Run the notification show steps for notification
             // <https://notifications.spec.whatwg.org/#notification-show-steps>
@@ -404,11 +415,6 @@ impl NotificationMethods<crate::DomTypeHolder> for Notification {
         // Step 2: Let promise be a new promise in this’s relevant Realm.
         let promise = Promise::new(cx, global);
 
-        // TODO: Step 3: Run these steps in parallel:
-        // Step 3.1: Let permissionState be the result of requesting permission to use "notifications".
-        let notification_permission = request_notification_permission(cx, global);
-
-        // Step 3.2: Queue a global task on the DOM manipulation task source given global to run these steps:
         let trusted_promise = TrustedPromise::from(&promise);
         let uuid = Uuid::new_v4().simple().to_string();
         let uuid_ = uuid.clone();
@@ -417,10 +423,16 @@ impl NotificationMethods<crate::DomTypeHolder> for Notification {
             global.add_notification_permission_request_callback(uuid, callback);
         }
 
-        global.task_manager().dom_manipulation_task_source().queue(
-            task!(request_permission: move |cx| {
+        let source = global
+            .task_manager()
+            .dom_manipulation_task_source()
+            .to_sendable();
+        // Step 3.2: Queue a global task on the DOM manipulation task source given global to run these steps:
+        let done = move || {
+            source.queue(task!(request_permission: move |cx| {
                 let promise = trusted_promise.root(cx);
                 let global = promise.global();
+                let permission = get_notifications_permission_state(&global);
 
                 // Step 3.2.1: If deprecatedCallback is given,
                 //             then invoke deprecatedCallback with « permissionState » and "report".
@@ -428,13 +440,26 @@ impl NotificationMethods<crate::DomTypeHolder> for Notification {
                     .remove_notification_permission_request_callback(uuid_)
                     .as_deref()
                 {
-                    let _ = callback.Call__(cx, notification_permission, ExceptionHandling::Report);
+                    let _ = callback.Call__(cx, permission, ExceptionHandling::Report);
                 }
 
                 // Step 3.2.2: Resolve promise with permissionState.
-                promise.resolve_native(cx, &notification_permission);
-            }),
-        );
+                promise.resolve_native(cx, &permission);
+            }));
+        };
+
+        // Step 3.1: Let permissionState be the result of requesting permission to use "notifications".
+        // local patch: asked only of who has no answer yet, and only when the person
+        // has just done something in the page, as in Firefox; the page goes on meanwhile.
+        let asks = get_notifications_permission_state(global) == NotificationPermission::Default &&
+            global
+                .downcast::<Window>()
+                .is_some_and(Window::has_transient_activation);
+        if asks {
+            notifications::ask(global, done);
+        } else {
+            done();
+        }
 
         promise
     }
@@ -450,8 +475,8 @@ impl NotificationMethods<crate::DomTypeHolder> for Notification {
 
     /// <https://notifications.spec.whatwg.org/#maximum-number-of-actions>
     fn MaxActions(_global: &GlobalScope) -> u32 {
-        // TODO: determine the maximum number of actions
-        2
+        // local patch: only the notifications of service workers have actions.
+        0
     }
 
     /// <https://notifications.spec.whatwg.org/#dom-notification-title>
@@ -561,7 +586,11 @@ impl NotificationMethods<crate::DomTypeHolder> for Notification {
 
         // If notification is a non-persistent notification
         // then queue a task to fire an event named close on the Notification object representing notification.
-        if self.serviceworker_registration.is_none() {
+        // local patch: once, and off the person's screen.
+        if self.serviceworker_registration.is_none() && !self.over.replace(true) {
+            if let Some(id) = self.shown.get() {
+                notifications::close(id);
+            }
             self.global()
                 .task_manager()
                 .dom_manipulation_task_source()
@@ -701,27 +730,7 @@ fn get_notifications_permission_state(global: &GlobalScope) -> NotificationPermi
     }
 }
 
-fn request_notification_permission(
-    cx: &mut JSContext,
-    global: &GlobalScope,
-) -> NotificationPermission {
-    let promise = &Promise::new(cx, global);
-    let descriptor = PermissionDescriptor {
-        name: PermissionName::Notifications,
-    };
-    let status = PermissionStatus::new(cx, global, &descriptor);
-
-    // The implementation of `request_notification_permission` seemed to be synchronous
-    Permissions::permission_request(cx, promise, &descriptor, &status);
-
-    match status.State() {
-        PermissionState::Granted => NotificationPermission::Granted,
-        PermissionState::Denied => NotificationPermission::Denied,
-        // Should only receive "Granted" or "Denied" from the permission request
-        PermissionState::Prompt => NotificationPermission::Default,
-    }
-}
-
+#[allow(dead_code)]
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 enum ResourceType {
     Image,
@@ -833,13 +842,7 @@ impl Notification {
     /// <https://notifications.spec.whatwg.org/#fetch-steps>
     fn fetch_resources_and_show_when_ready(&self) {
         let mut pending_requests: Vec<(RequestBuilder, ResourceType)> = vec![];
-        if let Some(image_url) = &self.image &&
-            let Ok(url) = ServoUrl::parse(image_url)
-        {
-            let request = self.build_resource_request(&url);
-            self.pending_request_ids.borrow_mut().insert(request.id);
-            pending_requests.push((request, ResourceType::Image));
-        }
+        // local patch: the icon alone, the only image the app shows.
         if let Some(icon_url) = &self.icon &&
             let Ok(url) = ServoUrl::parse(icon_url)
         {
@@ -847,23 +850,11 @@ impl Notification {
             self.pending_request_ids.borrow_mut().insert(request.id);
             pending_requests.push((request, ResourceType::Icon));
         }
-        if let Some(badge_url) = &self.badge &&
-            let Ok(url) = ServoUrl::parse(badge_url)
-        {
-            let request = self.build_resource_request(&url);
-            self.pending_request_ids.borrow_mut().insert(request.id);
-            pending_requests.push((request, ResourceType::Badge));
-        }
-        for action in self.actions.iter() {
-            if let Some(icon_url) = &action.icon_url &&
-                let Ok(url) = ServoUrl::parse(icon_url)
-            {
-                let request = self.build_resource_request(&url);
-                self.pending_request_ids.borrow_mut().insert(request.id);
-                pending_requests.push((request, ResourceType::ActionIcon(action.id.clone())));
-            }
-        }
 
+        if pending_requests.is_empty() {
+            self.show();
+            return;
+        }
         for (request, resource_type) in pending_requests {
             self.fetch_and_show_when_ready(request, resource_type);
         }
