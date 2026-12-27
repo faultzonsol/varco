@@ -120,6 +120,7 @@ What each one changes:
 - A button with an `overflow` of its own stays on the line of its text (fragment_tree/).
 - So does a `<select>`, and without its `appearance` it is as high as the page wants.
 - A date field, a number's arrows and a textarea are as Firefox's (stylesheets/servo.css), and a box with `resize` has its handle (display_list/mod.rs).
+- Whether something of an element may be seen, through all that scrolls and clips it: `query_is_near_view()` (query.rs).
 - What is under the mouse is looked for only in what reaches that point (display_list/hit_test.rs, `reach()` in fragment_tree/): it went over all of the page for each movement of the mouse, and for each frame of an animation.
 
 ## taffy 0.16.1
@@ -131,6 +132,7 @@ What each one changes:
 - With one more question to the layout: where the characters of a text are (lib.rs), for Range.getClientRects().
 - Which elements a `:has()` reaches.
 - The size of a query container, and of a text field, and the color schemes a page supports. The two questions of the mouse events.
+- Whether an element is in view, or nearly.
 
 ## servo-paint 0.9.0
 
@@ -237,6 +239,7 @@ What each one changes:
 - Going back in a page's own history takes it where it was scrolled to, and `history.scrollRestoration` says if it should (dom/window/history.rs).
 - `locationbar` and the other bars, `external`, `originAgentCluster`; the ARIA attributes of ElementInternals; `PopStateEvent.hasUAVisualTransition`; `PermissionStatus.name`; `WebSocket.extensions`; `CSSImportRule.href`.
 - `createConicGradient()`, `letterSpacing`, `wordSpacing`, `fontKerning`, `fontStretch`, `textRendering` and `isContextLost()` of a canvas (dom/canvas/2d/).
+- An animation that nobody sees, out of view or in a hidden page, asks for no frames (dom/document/animation_manager.rs). Its events come when they should, scripts read the value of the moment, and in view again it is where it would have been. One that changes places is looked at five times a second, since it may come into view by itself. A GIF out of view waits too.
 
 ## servo-script-bindings 0.9.0
 
@@ -298,6 +301,7 @@ What each one changes:
 - `1lh` where the line has its normal height (device/servo.rs, font_metrics.rs).
 - `content-visibility` (properties/longhands.toml), `resize`, and `-moz-padding-start` and `-end`, by which some style libraries place the text of a select.
 - `::-moz-color-swatch`, by which pages size the color in its field (servo/selector_parser.rs).
+- An animation nobody ticked for a while goes over all the iterations it missed at once, and says when its next event is and how far what it changes reaches (servo/animation.rs).
 
 ## stylo_atoms 0.25.0
 

@@ -18,9 +18,10 @@ use layout_api::{
     LayoutElementType, LayoutNode, LayoutNodeType, OffsetParentResponse, ScrollContainerQueryFlags,
     ScrollContainerResponse,
 };
-use paint_api::display_list::ScrollTree;
+use paint_api::display_list::{ScrollTree, SpatialTreeNodeInfo};
 use script::layout_dom::ServoLayoutNode;
 use servo_arc::Arc as ServoArc;
+use servo_base::id::ScrollTreeNodeId;
 use servo_base::text::{RangeAny, Utf32CodeUnits};
 use servo_geometry::{FastLayoutTransform, au_rect_to_f32_rect, f32_rect_to_au_rect};
 use servo_url::ServoUrl;
@@ -176,6 +177,125 @@ pub(crate) fn process_box_area_request(
 
         transform_au_rectangle(rect_union, transform)
     })?
+}
+
+/// local patch: so many pixels from what is seen, something is near it: for what a shadow or a
+/// filter paints around its box, and for what a scroll brings before the script hears of it.
+const NEAR_VIEW: f32 = 100.;
+
+/// local patch: whether something of the node, of its pseudo-elements or of what is in them, also
+/// where a position takes it elsewhere, may be seen in the window, or nearly. A node without a
+/// box of its own, as those in an `<svg>`, is where the nearest one with a box is.
+#[expect(unsafe_code)]
+pub(crate) fn process_near_view_query(
+    layout_thread: &LayoutThread,
+    stacking_context_tree: &StackingContextTree,
+    node: ServoLayoutNode<'_>,
+) -> Option<bool> {
+    let mut search = NearViewSearch {
+        layout_thread,
+        stacking_context_tree,
+        fragments_left: 1000,
+        is_unknown: false,
+    };
+    let mut node = node;
+    loop {
+        let mut has_box = false;
+        let mut is_near = false;
+        node.with_layout_box_base_including_pseudos(|base| {
+            for fragment in base.fragments().iter() {
+                has_box = true;
+                is_near = is_near || search.is_near(fragment);
+            }
+        });
+        if is_near {
+            return Some(true);
+        }
+        if has_box {
+            return (!search.is_unknown).then_some(false);
+        }
+        node = unsafe { node.dangerous_flat_tree_parent() }?;
+    }
+}
+
+/// local patch: see [`process_near_view_query`].
+struct NearViewSearch<'a> {
+    layout_thread: &'a LayoutThread,
+    stacking_context_tree: &'a StackingContextTree,
+    /// What is in more pieces than this is taken for near.
+    fragments_left: usize,
+    /// Whether one had no place yet.
+    is_unknown: bool,
+}
+
+impl NearViewSearch<'_> {
+    fn is_near(&mut self, fragment: &Fragment) -> bool {
+        if self.fragments_left == 0 {
+            return true;
+        }
+        self.fragments_left -= 1;
+
+        if let Fragment::AbsoluteOrFixedPositionedPlaceholder(hoisted) = fragment {
+            return hoisted
+                .borrow()
+                .fragment
+                .as_ref()
+                .is_some_and(|fragment| self.is_near(fragment));
+        }
+        if let Some(box_fragment) = fragment.retrieve_box_fragment() &&
+            self.is_box_near(&box_fragment)
+        {
+            return true;
+        }
+        fragment
+            .children()
+            .is_some_and(|children| children.iter().any(|child| self.is_near(child)))
+    }
+
+    fn is_box_near(&mut self, fragment: &Arc<BoxFragment>) -> bool {
+        let Some(node_id) = fragment.spatial_tree_node() else {
+            self.is_unknown = true;
+            return false;
+        };
+        let border_rect = fragment.border_rect();
+        let origin = fragment
+            .cumulative_border_box_rect(self.layout_thread.into())
+            .origin;
+        let rect = border_rect
+            .union(&fragment.with_style().scrollable_overflow())
+            .translate(origin - border_rect.origin);
+
+        let scroll_tree = &self.stacking_context_tree.paint_info.scroll_tree;
+        let Some(rect) = transform_f32_rectangle(
+            au_rect_to_f32_rect(rect).cast_unit(),
+            scroll_tree.cumulative_node_to_root_transform(node_id),
+        ) else {
+            return true;
+        };
+
+        // It is seen where everything that scrolls it, and the window, let it through.
+        let lets_through = |node_id: ScrollTreeNodeId| {
+            let node = scroll_tree.get_node(node_id);
+            let (SpatialTreeNodeInfo::Scroll(info), Some(parent)) = (&node.info, node.parent)
+            else {
+                return true;
+            };
+            let clip = info
+                .clip_rect
+                .translate(scroll_tree.reference_frame_offset(parent).to_vector())
+                .to_rect();
+            transform_f32_rectangle(clip, scroll_tree.cumulative_node_to_root_transform(parent))
+                .is_none_or(|clip| clip.inflate(NEAR_VIEW, NEAR_VIEW).intersects(&rect))
+        };
+        let mut ancestor = Some(node_id);
+        while let Some(node_id) = ancestor {
+            if !lets_through(node_id) {
+                return false;
+            }
+            ancestor = scroll_tree.get_node(node_id).parent;
+        }
+        lets_through(self.stacking_context_tree.paint_info.root_scroll_node_id)
+    }
 }
 
 pub(crate) fn process_box_areas_request(

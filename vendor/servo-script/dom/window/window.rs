@@ -2920,6 +2920,30 @@ impl Window {
             selection.update_overlaps_document_selection_flags(cx.no_gc());
         }
 
+        // local patch: what the answer depends on has to be of now.
+        let only_moving = match &reflow_goal {
+            ReflowGoal::LayoutQuery(
+                QueryMsg::ResolvedStyleQuery(..) |
+                QueryMsg::ResolvedFontStyleQuery |
+                QueryMsg::StyleQuery,
+            ) => Some(false),
+            ReflowGoal::LayoutQuery(
+                QueryMsg::BoxArea |
+                QueryMsg::BoxAreas |
+                QueryMsg::ElementsFromPoint |
+                QueryMsg::NodesFromPointQuery,
+            ) => Some(true),
+            _ => None,
+        };
+        if let Some(only_moving) = only_moving {
+            document.animation_manager().style_sleepers(
+                cx.no_gc(),
+                self,
+                document.current_animation_timeline_value(),
+                only_moving,
+            );
+        }
+
         let restyle_reason = document.restyle_reason(cx.no_gc());
         document.clear_restyle_reasons();
         let restyle = if restyle_reason.needs_restyle() {
@@ -4047,6 +4071,8 @@ impl Window {
             self.as_global_scope().slow_down_timers();
         } else {
             self.as_global_scope().speed_up_timers();
+            // local patch
+            self.Document().visibility_of_animations_changed();
         }
     }
 

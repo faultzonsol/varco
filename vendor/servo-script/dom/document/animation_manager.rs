@@ -17,7 +17,7 @@ use layout_api::AnimatingImages;
 use libc::c_void;
 use paint_api::ImageUpdate;
 use parking_lot::RwLock;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use script_bindings::cell::DomRefCell;
 use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
 use script_bindings::domstring::TracedDOMString;
@@ -26,8 +26,8 @@ use serde::{Deserialize, Serialize};
 use servo_base::id::PipelineId;
 use servo_constellation_traits::ScriptToConstellationMessage;
 use style::animation::{
-    Animation, AnimationSetKey, AnimationState, DocumentAnimationSet, ElementAnimationSet,
-    KeyframesIterationState, Transition,
+    Animation, AnimationReach, AnimationSetKey, AnimationState, DocumentAnimationSet,
+    ElementAnimationSet, KeyframesIterationState, Transition,
 };
 use style::dom::OpaqueNode;
 use style::selector_parser::PseudoElement;
@@ -45,6 +45,7 @@ use crate::dom::bindings::num::Finite;
 use crate::dom::bindings::root::{Dom, DomRoot};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::bindings::trace::NoTrace;
+use crate::dom::document::RenderingUpdateReason;
 use crate::dom::element::Element;
 use crate::dom::event::Event;
 use crate::dom::eventtarget::EventTarget;
@@ -52,6 +53,20 @@ use crate::dom::node::{Node, NodeDamage, NodeTraits, from_untrusted_node_address
 use crate::dom::transitionevent::TransitionEvent;
 use crate::dom::window::Window;
 use crate::event_loop::script_thread::with_script_thread;
+
+/// local patch: how often what moves where nobody sees it is looked at, in seconds: it may come
+/// into view by itself.
+const LOOK_AGAIN: f64 = 0.2;
+
+/// local patch: an element whose animations nobody sees. They keep their time and have their
+/// events, but the element gets another style only when a script asks for it.
+#[derive(Clone, Copy)]
+struct Asleep {
+    /// Whether they move the element.
+    moves: bool,
+    /// The time of the style it has.
+    styled_at: f64,
+}
 
 /// The set of animations for a document.
 #[derive(Default, JSTraceable, MallocSizeOf)]
@@ -100,6 +115,20 @@ pub(crate) struct AnimationManager {
     /// and whether it did.
     has_rest_timer: Cell<bool>,
     is_rest_due: Cell<bool>,
+
+    /// local patch: the elements whose animations nobody sees.
+    #[no_trace]
+    #[ignore_malloc_size_of = "small, and seldom"]
+    asleep: DomRefCell<FxHashMap<OpaqueNode, Asleep>>,
+
+    /// local patch: those with a moving picture that nobody sees.
+    #[no_trace]
+    #[ignore_malloc_size_of = "small, and seldom"]
+    unseen_images: DomRefCell<FxHashSet<OpaqueNode>>,
+
+    /// local patch: the timer for the next event of what sleeps.
+    #[no_trace]
+    wake_timer_id: Cell<Option<TimerId>>,
 }
 
 impl AnimationManager {
@@ -117,6 +146,9 @@ impl AnimationManager {
             image_callback_timer_id: Default::default(),
             has_rest_timer: Default::default(),
             is_rest_due: Default::default(),
+            asleep: Default::default(),
+            unseen_images: Default::default(),
+            wake_timer_id: Default::default(),
         }
     }
 
@@ -136,6 +168,8 @@ impl AnimationManager {
         self.pending_events.borrow_mut().clear();
         self.script_animations.borrow_mut().clear();
         self.script_animation_events.borrow_mut().clear();
+        self.asleep.borrow_mut().clear();
+        self.unseen_images.borrow_mut().clear();
     }
 
     /// local patch: those that scripts started on the elements asked for.
@@ -167,22 +201,197 @@ impl AnimationManager {
                 animation.tick(cx);
             }
         }
-        self.update_running_animations_presence(
-            window,
-            self.has_playing_script_animations() ||
-                self.sets
-                    .sets
-                    .read()
-                    .values()
-                    .any(|state| state.needs_animation_ticks()),
-        );
+        let needs_ticks = self.needs_ticks(&self.sets.sets.read());
+        self.update_running_animations_presence(window, needs_ticks);
     }
 
-    fn has_playing_script_animations(&self) -> bool {
-        self.script_animations
-            .borrow()
-            .iter()
-            .any(|animation| animation.is_playing())
+    /// local patch: whether something moves that is not asleep.
+    fn needs_ticks(&self, sets: &style::FxHashMap<AnimationSetKey, ElementAnimationSet>) -> bool {
+        let asleep = self.asleep.borrow();
+        sets.iter()
+            .any(|(key, set)| set.needs_animation_ticks() && !asleep.contains_key(&key.node)) ||
+            self.script_animations.borrow().iter().any(|animation| {
+                animation.is_playing() &&
+                    script_animation_node(animation)
+                        .is_none_or(|node| !asleep.contains_key(&node))
+            })
+    }
+
+    fn is_asleep(&self, node: OpaqueNode) -> bool {
+        self.asleep.borrow().contains_key(&node)
+    }
+
+    /// local patch: a script changed the animations of this element.
+    pub(crate) fn wake(&self, node: OpaqueNode) {
+        self.asleep.borrow_mut().remove(&node);
+    }
+
+    /// local patch: puts to sleep what moves where nobody sees it, and wakes what is seen, or
+    /// nearly. Returns whether something has to be brought up to date for that.
+    pub(crate) fn look_who_is_seen(&self, window: &Window, now: f64) -> bool {
+        if self.sets.sets.read().is_empty() &&
+            self.asleep.borrow().is_empty() &&
+            self.animating_images.read().is_empty()
+        {
+            return false;
+        }
+
+        let mut reaches: FxHashMap<OpaqueNode, AnimationReach> = FxHashMap::default();
+        for (key, set) in self.sets.sets.read().iter() {
+            if let Some(reach) = set.reach() {
+                let known = reaches.entry(key.node).or_insert(reach);
+                *known = reach.max(*known);
+            }
+        }
+        let is_near = |nodes: &DomRefCell<FxHashMap<NoTrace<OpaqueNode>, Dom<Node>>>, node| {
+            window
+                .layout()
+                .query_is_near_view(nodes.borrow().get(&NoTrace(node))?.to_trusted_node_address())
+        };
+
+        let mut has_changed = false;
+        {
+            let mut asleep = self.asleep.borrow_mut();
+            asleep.retain(|node, _| reaches.contains_key(node));
+            for (node, reach) in reaches {
+                let slept = asleep.contains_key(&node);
+                let sleeps = reach != AnimationReach::Everything &&
+                    is_near(&self.rooted_animation_nodes, node).map_or(slept, |is_near| !is_near);
+                if sleeps {
+                    asleep
+                        .entry(node)
+                        .or_insert(Asleep {
+                            moves: false,
+                            styled_at: self.timeline_value_at_last_dirty.get(),
+                        })
+                        .moves = reach == AnimationReach::Place;
+                } else if slept {
+                    asleep.remove(&node);
+                    has_changed = true;
+                }
+            }
+        }
+        {
+            let mut unseen_images = self.unseen_images.borrow_mut();
+            let images = self.animating_images.read();
+            unseen_images.retain(|node| images.node_to_state_map.contains_key(node));
+            for node in images.node_to_state_map.keys() {
+                match is_near(&self.rooted_image_nodes, *node) {
+                    Some(false) => {
+                        unseen_images.insert(*node);
+                    },
+                    Some(true) if unseen_images.remove(node) => {
+                        window.Document().set_has_pending_animated_image_update();
+                    },
+                    _ => {},
+                }
+            }
+        }
+
+        let needs_ticks = self.needs_ticks(&self.sets.sets.read());
+        self.update_running_animations_presence(window, needs_ticks);
+        self.schedule_wake(window, now);
+        has_changed
+    }
+
+    /// local patch: what sleeps is looked at for its next event, and what may move into view a
+    /// few times a second.
+    fn schedule_wake(&self, window: &Window, now: f64) {
+        with_script_thread(|script_thread| {
+            if let Some(timer_id) = self.wake_timer_id.take() {
+                script_thread.cancel_timer(timer_id);
+            }
+            // Ticks come anyway, or are not wanted.
+            if self.has_running_animations.get() || window.throttled() {
+                return;
+            }
+            let Some(next) = self.next_event_of_sleepers() else {
+                return;
+            };
+            let trusted_window = Trusted::new(window);
+            let timer_id = script_thread.schedule_timer(timers::TimerEventRequest {
+                callback: Box::new(move || {
+                    let window = trusted_window.root();
+                    let document = window.Document();
+                    document.animation_manager().wake_timer_id.set(None);
+                    document.add_rendering_update_reason(RenderingUpdateReason::SleepersAreDue);
+                }),
+                duration: Duration::from_secs_f64((next - now).clamp(1. / 60., 3600.)),
+            });
+            self.wake_timer_id.set(Some(timer_id));
+        })
+    }
+
+    fn next_event_of_sleepers(&self) -> Option<f64> {
+        let asleep = self.asleep.borrow();
+        let looks = asleep
+            .values()
+            .filter(|asleep| asleep.moves)
+            .map(|asleep| asleep.styled_at + LOOK_AGAIN);
+        let script_animations = self.script_animations.borrow();
+        let script_events = script_animations.iter().filter_map(|animation| {
+            asleep.get(&script_animation_node(animation)?)?;
+            animation.next_event()
+        });
+        let sets = self.sets.sets.read();
+        let events = sets.iter().filter_map(|(key, set)| {
+            asleep.get(&key.node)?;
+            set.next_event()
+        });
+        looks
+            .chain(script_events)
+            .chain(events)
+            .filter(|time| time.is_finite())
+            .reduce(f64::min)
+    }
+
+    /// Whether something moves that is not asleep.
+    pub(crate) fn has_running_animations(&self) -> bool {
+        self.has_running_animations.get()
+    }
+
+    /// local patch: whether something sleeps, for which no tick brings the time on.
+    pub(crate) fn has_sleepers(&self) -> bool {
+        !self.asleep.borrow().is_empty()
+    }
+
+    /// local patch: whether there are events that no tick would send.
+    pub(crate) fn has_events_without_ticks(&self) -> bool {
+        !self.has_running_animations.get() &&
+            (!self.pending_events.borrow().is_empty() ||
+                !self.script_animation_events.borrow().is_empty())
+    }
+
+    /// local patch: a script asks for a style, or where something is: what sleeps gets the
+    /// style of now. `only_moving` leaves out what stays where it is.
+    pub(crate) fn style_sleepers(
+        &self,
+        no_gc: &NoGC,
+        window: &Window,
+        now: f64,
+        only_moving: bool,
+    ) {
+        let mut nodes = Vec::new();
+        for (node, asleep) in self.asleep.safe_borrow_mut(no_gc).iter_mut() {
+            if asleep.styled_at < now && (asleep.moves || !only_moving) {
+                asleep.styled_at = now;
+                nodes.push(*node);
+            }
+        }
+        if nodes.is_empty() {
+            return;
+        }
+        for animation in self.script_animations(|target| {
+            nodes.contains(&target.upcast::<Node>().to_opaque())
+        }) {
+            self.update_script_animation(no_gc, window, &animation);
+        }
+        let rooted_nodes = self.rooted_animation_nodes.borrow();
+        for node in nodes {
+            if let Some(node) = rooted_nodes.get(&NoTrace(node)) {
+                node.dirty(no_gc, NodeDamage::Style);
+            }
+        }
     }
 
     /// local patch: how a script's animation stands now, for the style system.
@@ -209,7 +418,10 @@ impl AnimationManager {
                 .safe_borrow_mut(no_gc)
                 .push(Dom::from_ref(animation));
         }
-        if playing {
+        // local patch
+        let is_asleep =
+            script_animation_node(animation).is_some_and(|node| self.is_asleep(node));
+        if playing && !is_asleep {
             self.update_running_animations_presence(window, true);
         }
 
@@ -244,7 +456,9 @@ impl AnimationManager {
             }
             known.progress = progress;
         }
-        node.dirty(no_gc, NodeDamage::Style);
+        if !is_asleep {
+            node.dirty(no_gc, NodeDamage::Style);
+        }
     }
 
     /// local patch: a script's animation that neither moves nor has an effect any more.
@@ -298,10 +512,18 @@ impl AnimationManager {
 
         let sets = self.sets.sets.read();
         let rooted_nodes = self.rooted_animation_nodes.borrow();
-        for node in sets
+        let mut asleep = self.asleep.borrow_mut();
+        for (key, node) in sets
             .keys()
-            .filter_map(|key| rooted_nodes.get(&NoTrace(key.node)))
+            .filter_map(|key| Some((key, rooted_nodes.get(&NoTrace(key.node))?)))
         {
+            // local patch
+            if let Some(asleep) = asleep.get_mut(&key.node) {
+                if !asleep.moves || current_timeline_value - asleep.styled_at < LOOK_AGAIN {
+                    continue;
+                }
+                asleep.styled_at = current_timeline_value;
+            }
             node.dirty(no_gc, NodeDamage::Style);
         }
 
@@ -393,8 +615,7 @@ impl AnimationManager {
         // up space as soon as we are no longer tracking any animations for
         // a node.
         sets.retain(|_, state| !state.is_empty());
-        let have_running_animations = sets.values().any(|state| state.needs_animation_ticks()) ||
-            self.has_playing_script_animations();
+        let have_running_animations = self.needs_ticks(&sets);
 
         self.update_running_animations_presence(window, have_running_animations);
 
@@ -420,12 +641,15 @@ impl AnimationManager {
             return;
         }
 
+        // local patch: those that nobody sees wait.
+        let unseen_images = self.unseen_images.borrow();
         let updates = self
             .animating_images
             .write()
             .node_to_state_map
-            .values_mut()
-            .filter_map(|state| {
+            .iter_mut()
+            .filter(|(node, _)| !window.throttled() && !unseen_images.contains(*node))
+            .filter_map(|(_, state)| {
                 if !state.update_frame_for_animation_timeline_value(now) {
                     return None;
                 }
@@ -449,6 +673,7 @@ impl AnimationManager {
                 }
             })
             .collect();
+        drop(unseen_images);
         window
             .paint_api()
             .update_images(window.webview_id().into(), updates);
@@ -468,6 +693,11 @@ impl AnimationManager {
             if let Some(current_timer_id) = self.image_callback_timer_id.take() {
                 self.image_callback_timer_id.set(None);
                 script_thread.cancel_timer(current_timer_id);
+            }
+
+            // local patch
+            if window.throttled() {
+                return;
             }
 
             if let Some(duration) = self.duration_to_next_image_animation_frame(now) {
@@ -518,8 +748,9 @@ impl AnimationManager {
         self.animating_images
             .read()
             .node_to_state_map
-            .values()
-            .filter_map(|state| state.duration_to_next_frame(now))
+            .iter()
+            .filter(|(node, _)| !self.unseen_images.borrow().contains(*node))
+            .filter_map(|(_, state)| state.duration_to_next_frame(now))
             .min()
     }
 
@@ -981,6 +1212,12 @@ pub(crate) struct TransitionOrAnimationEvent {
     pub(crate) property_or_animation_name: Atom,
     /// The elapsed time property to send with this transition event.
     pub(crate) elapsed_time: f64,
+}
+
+/// local patch: the element that an animation of a script moves.
+fn script_animation_node(animation: &ScriptedAnimation) -> Option<OpaqueNode> {
+    let target = animation.keyframe_effect()?.target()?;
+    Some(target.upcast::<Node>().to_opaque())
 }
 
 /// Inserts [opaque_node] into [rooted_nodes], if it isn't already present. This should be

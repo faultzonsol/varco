@@ -111,6 +111,68 @@ impl AnimationState {
     }
 }
 
+/// local patch: what an animation changes, from the least to the most.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum AnimationReach {
+    /// How the element is painted.
+    Paint,
+    /// Where it is painted too, or how big.
+    Place,
+    /// Anything, also of other elements.
+    Everything,
+}
+
+impl AnimationReach {
+    fn of(property: PropertyDeclarationId) -> Self {
+        let PropertyDeclarationId::Longhand(property) = property else {
+            return Self::Everything;
+        };
+        match property {
+            LonghandId::AccentColor
+            | LonghandId::BackdropFilter
+            | LonghandId::BackgroundColor
+            | LonghandId::BackgroundImage
+            | LonghandId::BackgroundPositionX
+            | LonghandId::BackgroundPositionY
+            | LonghandId::BackgroundSize
+            | LonghandId::BorderBottomColor
+            | LonghandId::BorderLeftColor
+            | LonghandId::BorderRightColor
+            | LonghandId::BorderTopColor
+            | LonghandId::BoxShadow
+            | LonghandId::CaretColor
+            | LonghandId::ClipPath
+            | LonghandId::Color
+            | LonghandId::Fill
+            | LonghandId::FillOpacity
+            | LonghandId::Filter
+            | LonghandId::MaskImage
+            | LonghandId::MaskPositionX
+            | LonghandId::MaskPositionY
+            | LonghandId::MaskSize
+            | LonghandId::MixBlendMode
+            | LonghandId::Opacity
+            | LonghandId::OutlineColor
+            | LonghandId::Stroke
+            | LonghandId::StrokeDasharray
+            | LonghandId::StrokeDashoffset
+            | LonghandId::StrokeOpacity
+            | LonghandId::StrokeWidth
+            | LonghandId::TextDecorationColor
+            | LonghandId::TextShadow
+            | LonghandId::Visibility => Self::Paint,
+            LonghandId::Perspective
+            | LonghandId::PerspectiveOrigin
+            | LonghandId::Rotate
+            | LonghandId::Scale
+            | LonghandId::Transform
+            | LonghandId::TransformOrigin
+            | LonghandId::Translate => Self::Place,
+            _ => Self::Everything,
+        }
+    }
+}
+
 enum IgnoreTransitions {
     Canceled,
     CanceledAndFinished,
@@ -629,7 +691,13 @@ impl Animation {
             return false;
         }
 
-        self.iterate_by(1.) == 1.
+        // local patch: all the iterations that passed, after a time without ticks.
+        let passed = if self.duration > 0. {
+            ((time - self.started_at) / self.duration).max(1.)
+        } else {
+            1.
+        };
+        self.iterate_by(passed) >= 1.
     }
 
     /// Attempts to advance this animation by `n` iterations, but stops when reaching
@@ -1358,6 +1426,59 @@ impl ElementAnimationSet {
                 .transitions
                 .iter()
                 .any(|transition| transition.state.needs_to_be_ticked())
+    }
+
+    /// local patch: what those that move change; `None` when nothing moves.
+    pub fn reach(&self) -> Option<AnimationReach> {
+        let properties = self
+            .animations
+            .iter()
+            .filter(|animation| animation.state.needs_to_be_ticked())
+            .map(|animation| &animation.properties_changed)
+            .chain(
+                self.script_animations
+                    .iter()
+                    .filter(|animation| animation.playing)
+                    .map(|animation| &animation.keyframes.properties_changed),
+            )
+            .map(|properties| {
+                properties
+                    .iter()
+                    .map(AnimationReach::of)
+                    .max()
+                    .unwrap_or(AnimationReach::Paint)
+            });
+        let transitions = self
+            .transitions
+            .iter()
+            .filter(|transition| transition.state.needs_to_be_ticked())
+            .map(|transition| AnimationReach::of(transition.property_animation.property_id()));
+        properties.chain(transitions).max()
+    }
+
+    /// local patch: when the next of its events is, but for those of the scripts' animations.
+    pub fn next_event(&self) -> Option<f64> {
+        let animations = self
+            .animations
+            .iter()
+            .filter_map(|animation| match animation.state {
+                AnimationState::Pending => Some(animation.started_at),
+                AnimationState::Running => {
+                    Some(animation.started_at + animation.current_iteration_duration())
+                },
+                _ => None,
+            });
+        let transitions = self
+            .transitions
+            .iter()
+            .filter_map(|transition| match transition.state {
+                AnimationState::Pending => Some(transition.start_time),
+                AnimationState::Running => {
+                    Some(transition.start_time + transition.property_animation.duration)
+                },
+                _ => None,
+            });
+        animations.chain(transitions).reduce(f64::min)
     }
 
     /// The number of running animations and transitions for this `ElementAnimationSet`.

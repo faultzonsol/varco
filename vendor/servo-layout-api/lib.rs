@@ -368,6 +368,10 @@ pub trait Layout {
     /// without another each time.
     fn has_moving_parts(&self) -> bool;
 
+    /// local patch: whether something of the node's boxes, or of what is in them, may be seen in
+    /// the window, or nearly. `None` where it is not known.
+    fn query_is_near_view(&self, node: TrustedNodeAddress) -> Option<bool>;
+
     /// What came to rest is painted there with the next rendering update.
     fn settle_moving_parts(&self);
 

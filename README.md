@@ -49,7 +49,8 @@ OpenStreetMap, and YouTube, with sound and full screen.
 - Calls with a camera or microphone, location, extensions, protected video (Netflix and the like), saved passwords,
   sync, and printing.
 - On Windows, WebGL is off because of a crash with some graphics drivers, and emoji are drawn in one color.
-- A page with an endless animation keeps the processor busy: some Wikipedia articles take about half of one core.
+- A page where something in view never stops moving, like the dot beside the bookmark on Wikipedia, takes about a quarter
+  of one core on the computer below.
 
 Measured with the packaged version on a desktop computer of 2015 (Intel Core i5-6400, built-in graphics, Debian 13,
 Wayland), in a window of 1440 × 940:

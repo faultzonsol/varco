@@ -37,6 +37,7 @@ use crate::dom::bindings::root::MutNullableDom;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::html::htmlelement::HTMLElement;
+use crate::dom::node::Node;
 use crate::dom::promise::{Promise, RootedPromise, TracedPromise};
 use crate::dom::svg::svgelement::SVGElement;
 use crate::dom::types::AnimationTimeline;
@@ -176,10 +177,29 @@ impl Animation {
         }
     }
 
-    /// Tells the document's animations how it stands now.
+    /// When it next needs a tick, wherever it is, in seconds of its timeline: to start, or to say
+    /// that it finished.
+    pub(crate) fn next_event(&self) -> Option<f64> {
+        if self.pending.get() {
+            return Some(0.);
+        }
+        if !self.is_playing() {
+            return None;
+        }
+        let rate = self.playback_rate.get();
+        let last = if rate > 0. { self.effect_end() } else { 0. };
+        Some((self.start_time.get()? + last / rate) / 1000.)
+    }
+
+    /// Tells the document's animations how it stands now, after a script changed it.
     pub(crate) fn sync(&self, no_gc: &NoGC) {
-        self.window
-            .Document()
+        let document = self.window.Document();
+        if let Some(target) = self.keyframe_effect().and_then(|effect| effect.target()) {
+            document
+                .animation_manager()
+                .wake(target.upcast::<Node>().to_opaque());
+        }
+        document
             .animation_manager()
             .update_script_animation(no_gc, &self.window, self);
     }
@@ -270,7 +290,10 @@ impl Animation {
         };
         self.become_ready(cx, now);
         self.update_finished_state(cx, false);
-        self.sync(cx.no_gc());
+        self.window
+            .Document()
+            .animation_manager()
+            .update_script_animation(cx.no_gc(), &self.window, self);
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#play-an-animation>

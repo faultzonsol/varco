@@ -420,6 +420,9 @@ bitflags! {
         /// one more rendering update possibility after this happens, so that any potential screenshot
         /// reflects the up-to-date contents.
         const FontReadyPromiseFulfilled = 1 << 2;
+        /// local patch: an animation that nobody sees has an event, or may have come into view;
+        /// or the page is shown again.
+        const SleepersAreDue = 1 << 3;
     }
 }
 
@@ -3516,6 +3519,9 @@ impl Document {
         if self.animation_manager.is_rest_due() {
             return true;
         }
+        if !self.window().throttled() && self.animation_manager.has_events_without_ticks() {
+            return true;
+        }
         if self.window().has_pending_media_query_evaluation() {
             return true;
         }
@@ -5498,6 +5504,8 @@ impl Document {
             .update_for_new_timeline_value(&self.window, current_timeline_value);
         self.animation_manager
             .update_script_animations(self.window(), cx);
+        // local patch: something else may have scrolled into view.
+        self.look_who_is_seen();
         self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
 
         // > 3. Perform a microtask checkpoint.
@@ -5506,6 +5514,38 @@ impl Document {
         // Steps 4 through 7 occur inside `send_pending_events().`
         self.animation_manager()
             .send_pending_events(self.window(), cx);
+    }
+
+    /// local patch: see [`AnimationManager::look_who_is_seen`].
+    pub(crate) fn look_who_is_seen(&self) -> bool {
+        // A test that keeps the time looks at each step.
+        !self.layout_animations_test_enabled &&
+            self.animation_manager
+                .look_who_is_seen(self.window(), self.current_animation_timeline_value())
+    }
+
+    /// local patch: while all that moves sleeps, no tick brings the time on. A task finds it as
+    /// the last frame would have left it.
+    pub(crate) fn keep_time_of_sleepers(&self) {
+        if !self.animation_manager.has_sleepers() ||
+            !self.is_fully_active() ||
+            self.window().throttled()
+        {
+            return;
+        }
+        let now = (CrossProcessInstant::now() - self.window().navigation_start()).as_seconds_f64();
+        if now - self.current_animation_timeline_value() < 1. / 60. {
+            return;
+        }
+        self.timeline.update(self.window());
+        self.animation_manager
+            .update_for_new_timeline_value(&self.window, self.current_animation_timeline_value());
+    }
+
+    /// local patch: the page is shown, or no longer.
+    pub(crate) fn visibility_of_animations_changed(&self) {
+        self.set_has_pending_animated_image_update();
+        self.add_rendering_update_reason(RenderingUpdateReason::SleepersAreDue);
     }
 
     pub(crate) fn set_has_pending_animated_image_update(&self) {

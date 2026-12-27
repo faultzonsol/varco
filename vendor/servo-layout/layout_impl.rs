@@ -101,6 +101,7 @@ use crate::layout_root::LayoutRoot;
 use crate::query::{
     BoxAreaInclusion, find_character_offset_in_fragment_descendants, get_the_text_steps,
     process_box_area_request, process_box_areas_request, process_client_rect_request,
+    process_near_view_query,
     process_containing_block_descendant_query, process_containing_block_query,
     process_text_areas_request,
     process_current_css_zoom_query, process_effective_overflow_query,
@@ -474,6 +475,14 @@ impl Layout for LayoutThread {
             };
 
             process_box_area_request(self, stacking_context_tree, node, area, inclusion)
+        })
+    }
+
+    fn query_is_near_view(&self, node: TrustedNodeAddress) -> Option<bool> {
+        with_layout_state(|| {
+            self.fragment_tree.borrow().as_ref()?;
+            let node = unsafe { ServoLayoutNode::new(&node) };
+            process_near_view_query(self, self.stacking_context_tree.borrow().as_ref()?, node)
         })
     }
 

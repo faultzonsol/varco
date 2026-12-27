@@ -139,7 +139,9 @@ use crate::dom::customelementregistry::{
     CallbackReaction, CustomElementDefinition, CustomElementReactionStack,
 };
 use crate::dom::document::focus::FocusableArea;
-use crate::dom::document::{AbortReason, Document, HasBrowsingContext, IsHTMLDocument};
+use crate::dom::document::{
+    AbortReason, Document, HasBrowsingContext, IsHTMLDocument, RenderingUpdateReason,
+};
 use crate::dom::element::Element;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::html::htmliframeelement::{
@@ -1292,6 +1294,11 @@ impl ScriptThread {
                 painters_generating_frames.insert(document.webview_id().into());
             }
 
+            // local patch: what the layout, or the scroll, took out of view or brought in.
+            if document.look_who_is_seen() {
+                document.add_rendering_update_reason(RenderingUpdateReason::SleepersAreDue);
+            }
+
             // > 23. For each doc of docs, process top layer removals given doc.
             document.overlay_handler().process_top_layer_removals(cx);
 
@@ -1330,7 +1337,7 @@ impl ScriptThread {
         let running_animations = self.documents.borrow().iter().any(|(_, document)| {
             document.is_fully_active() &&
                 !document.window().throttled() &&
-                (document.animation_manager().running_animation_count() != 0 ||
+                (document.animation_manager().has_running_animations() ||
                     document.has_active_request_animation_frame_callbacks())
         });
 
@@ -1523,6 +1530,11 @@ impl ScriptThread {
             // iteration and check for events. If there are no events pending, we'll move
             // on and execute the sequential events.
             next_event = self.receivers.try_recv(&self.task_queue, &fully_active);
+        }
+
+        // local patch
+        for (_, document) in self.documents.borrow().iter() {
+            document.keep_time_of_sleepers();
         }
 
         debug!("Processing {} messages", sequential.len());
