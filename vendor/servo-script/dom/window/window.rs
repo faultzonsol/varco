@@ -108,7 +108,7 @@ use style_traits::CSSPixel;
 use stylo_atoms::Atom;
 use time::Duration as TimeDuration;
 use webrender_api::ExternalScrollId;
-use webrender_api::units::{DeviceIntSize, DevicePixel, LayoutPixel, LayoutPoint};
+use webrender_api::units::{DeviceIntSize, DevicePixel, LayoutPixel, LayoutPoint, LayoutVector2D};
 
 use crate::dom::StatelessWorkletThreadPool;
 use crate::dom::bindings::callback::RootedCallback;
@@ -203,6 +203,7 @@ use crate::dom::window::external::External;
 use crate::dom::window::idledeadline::IdleCallbacks;
 use crate::dom::window::layout_image::fetch_image_for_layout;
 use crate::dom::window::screen::Screen;
+use crate::dom::window::scrolling::Scrolling;
 use crate::dom::window::scrolling_box::{ScrollingBox, ScrollingBoxSource};
 use crate::dom::window::useractivation::UserActivationTimestamp;
 use crate::dom::windowproxy::{WindowProxy, WindowProxyHandler};
@@ -551,6 +552,9 @@ pub(crate) struct Window {
 
     /// <https://html.spec.whatwg.org/multipage/#close-watcher-manager>
     close_watcher_manager: CloseWatcherManager,
+
+    /// local patch: the scrolls that take their time.
+    scrolling: Scrolling,
 }
 
 impl Window {
@@ -2738,7 +2742,7 @@ impl Window {
         // Step 10: If position is the same as the viewport’s current scroll position, and
         // the viewport does not have an ongoing smooth scroll, abort these steps.
         let scroll_offset = self.scroll_offset(cx);
-        if x == scroll_offset.x && y == scroll_offset.y {
+        if x == scroll_offset.x && y == scroll_offset.y && !self.scrolling.is_moving() {
             return;
         }
 
@@ -2763,11 +2767,18 @@ impl Window {
         x: f32,
         y: f32,
         scroll_id: ExternalScrollId,
-        _behavior: ScrollBehavior,
+        behavior: ScrollBehavior,
         element: Option<&Element>,
     ) {
         // Step 1. Abort any ongoing smooth scroll for box.
-        // TODO: Implement this when we have smooth scrolling.
+        self.stop_moving(scroll_id);
+        let element = element.filter(|_| !scroll_id.is_root());
+        let from = self.scroll_offset_of(cx, scroll_id);
+        let mut to = Vector2D::new(x, y);
+        let is_smooth = self.scrolls_smoothly(element, behavior);
+        if is_smooth || self.snaps(element) {
+            to = self.resting_place(cx, element, from, to, false);
+        }
 
         // Step 2. Resolve all pending scroll Promises whose scroll container is box with
         // an interrupted scroll result.
@@ -2786,34 +2797,52 @@ impl Window {
         // * behavior is smooth
         // then perform a smooth scroll of box to position; otherwise, perform an instant
         // scroll of box to position.
-        //
-        // TODO(mrobinson, #18709): Add smooth scrolling support to WebRender so that we
-        // can properly process ScrollBehavior here.
-        let (reflow_phases_run, _) = self.reflow(
-            cx,
-            ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
-        );
+        if is_smooth && (to - from).length() >= 1. {
+            self.begin_moving(scroll_id, element, from, to);
+        } else {
+            self.put_scroll(cx, scroll_id, element, to);
+        }
+
+        // Steps 6 and 7. The scrollend event comes when the box is there, see scrolling.rs.
+        // TODO: the promise.
+    }
+
+    /// local patch: puts the box there now. Returns whether it was elsewhere.
+    pub(crate) fn put_scroll(
+        &self,
+        cx: &mut JSContext,
+        scroll_id: ExternalScrollId,
+        element: Option<&Element>,
+        to: LayoutVector2D,
+    ) -> bool {
+        let (reflow_phases_run, _) =
+            self.reflow(cx, ReflowGoal::UpdateScrollNode(scroll_id, to));
         if reflow_phases_run.needs_frame() {
             self.paint_api()
                 .generate_frame(vec![self.webview_id().into()]);
         }
 
-        // Step 6. Wait until either the position has finished updating, or scrollPromise
-        // has been resolved.
-        // TODO: Implement this when we have smooth scrolling.
-
-        // Step 7. If scrollPromise is still in the pending state:
-        // Step 7.1. If the scroll position changed as a result of this call, emit the
-        // scrollend event.
-        if reflow_phases_run.contains(ReflowPhasesRun::UpdatedScrollNodeOffset) {
+        let has_moved = reflow_phases_run.contains(ReflowPhasesRun::UpdatedScrollNodeOffset);
+        if has_moved {
             match element {
-                Some(element) if !scroll_id.is_root() => element.handle_scroll_event(),
-                _ => self.Document().handle_viewport_scroll_event(),
+                Some(element) => element.handle_scroll_event(),
+                None => self.Document().handle_viewport_scroll_event(),
             };
         }
+        has_moved
+    }
 
-        // Step 7.2. Resolve scrollPromise with a non-interrupted scroll result.
-        // TODO: Implement this when we have smooth scrolling.
+    pub(crate) fn scrolling(&self) -> &Scrolling {
+        &self.scrolling
+    }
+
+    /// local patch: how far the box, or the viewport, is scrolled.
+    pub(crate) fn scroll_offset_of(
+        &self,
+        cx: &mut JSContext,
+        scroll_id: ExternalScrollId,
+    ) -> LayoutVector2D {
+        self.scroll_offset_query_with_external_scroll_id(cx, scroll_id)
     }
 
     pub(crate) fn device_pixel_ratio(&self) -> Scale<f32, CSSPixel, DevicePixel> {
@@ -3452,7 +3481,7 @@ impl Window {
         self.scroll_offset_query_with_external_scroll_id_no_reflow(external_scroll_id)
     }
 
-    fn scroll_offset_query_with_external_scroll_id_no_reflow(
+    pub(crate) fn scroll_offset_query_with_external_scroll_id_no_reflow(
         &self,
         external_scroll_id: ExternalScrollId,
     ) -> Vector2D<f32, LayoutPixel> {
@@ -4581,6 +4610,7 @@ impl Window {
                 UserActivationTimestamp::PositiveInfinity,
             ),
             close_watcher_manager: CloseWatcherManager::new(),
+            scrolling: Default::default(),
         });
 
         WindowBinding::Wrap::<crate::DomTypeHolder>(cx, &origin, win)

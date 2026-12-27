@@ -2143,6 +2143,9 @@ impl ScriptThread {
             return;
         };
 
+        // local patch: where it was, for where it comes to rest.
+        let from = window
+            .scroll_offset_query_with_external_scroll_id_no_reflow(scroll_states.scrolled_node);
         self.profile_event(
             ScriptThreadEventCategory::SetScrollState,
             Some(pipeline_id),
@@ -2156,7 +2159,7 @@ impl ScriptThread {
         window
             .Document()
             .event_handler()
-            .handle_embedder_scroll_event(scroll_states.scrolled_node);
+            .handle_embedder_scroll_event(scroll_states.scrolled_node, from);
     }
 
     #[cfg(feature = "webgpu")]

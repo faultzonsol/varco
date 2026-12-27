@@ -1836,13 +1836,13 @@ impl Document {
 
     /// <https://drafts.csswg.org/cssom-view/#document-run-the-scroll-steps>
     pub(crate) fn run_the_scroll_steps(&self, cx: &mut JSContext) {
+        // local patch: the scrolls that take their time, see scrolling.rs.
+        self.window.end_scrolls_of_person(cx);
+        self.window.move_scrolls(cx);
+
         // Step 1: For each scrolling box `box` that was scrolled:
         //
-        // Note: Since scrolling is currently synchronous (no scroll animations /
-        // smooth scrolling), we consider any box event target that had a scroll
-        // event to be a box that scrolled. Once scrolling is asynchronous this
-        // should reflect scrolling targets which have finished their scroll
-        // animation.
+        // Note: What is still on its way has its `scrollend` when it is there.
         let boxes_that_were_scrolled: Vec<_> = self
             .pending_scroll_events
             .borrow()
@@ -1862,10 +1862,14 @@ impl Document {
             // let doc be the VisualViewport’s associated document and target be the
             // VisualViewport. Otherwise, box belongs to an element and let doc be the
             // element’s node document and target be the element.
-            let Some(element) = target.downcast::<Element>() else {
+            let element = target.downcast::<Element>();
+            if element.is_none() && !target.is::<Document>() {
                 continue;
-            };
-            let document = element.owner_document();
+            }
+            if self.window.scrolling().is_under_way(element) {
+                continue;
+            }
+            let document = self;
 
             // Step 1.2: If box belongs to a snap container, snapcontainer, run the
             // update scrollsnapchange targets steps for snapcontainer.
@@ -1933,6 +1937,25 @@ impl Document {
 
         // Steps 3 and 4 are shared with other scroll targets.
         self.finish_handle_scroll_event(self.upcast());
+    }
+
+    /// local patch: a scroll came to its end, and nothing moved in the last step.
+    pub(crate) fn scroll_is_over(&self, element: Option<&Element>) {
+        let target = match element {
+            Some(element) => element.upcast::<EventTarget>(),
+            None => self.upcast(),
+        };
+        let event = "scrollend".into();
+        let mut pending_scroll_events = self.pending_scroll_events.borrow_mut();
+        if !pending_scroll_events
+            .iter()
+            .any(|existing| existing.equivalent(target, &event))
+        {
+            pending_scroll_events.push(PendingScrollEvent {
+                target: Dom::from_ref(target),
+                event,
+            });
+        }
     }
 
     /// <https://drafts.csswg.org/cssom-view/#scrolling-events>
