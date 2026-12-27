@@ -219,6 +219,7 @@ fn serve(dir: std::path::PathBuf) -> String {
                 Some("webm") => "video/webm",
                 Some("pdf") => "application/pdf",
                 Some("js" | "ahead") => "text/javascript",
+                Some("css") => "text/css",
                 _ => "text/html",
             };
             // "/cookies" gives five; "/sent" says which came with it to any site that asks, "/told"
@@ -239,6 +240,10 @@ fn serve(dir: std::path::PathBuf) -> String {
                     ("200 OK", b"window.ran = 1".to_vec(), "Cache-Control: max-age=60\r\n".into())
                 }
                 "worker.js" => ("200 OK", b"postMessage(1)".to_vec(), String::new()),
+                // One sheet that imports another from the other name of this machine.
+                "near.css" => ("200 OK", format!("@import url({}/one.css); p {{ color: red }}", here.replace("127.0.0.1", "localhost")).into_bytes(), String::new()),
+                "far.css" => ("200 OK", format!("@import url({here}/one.css); p {{ color: red }}").into_bytes(), String::new()),
+                "one.css" => ("200 OK", b"p { margin: 1px }".to_vec(), String::new()),
                 "keep" => {
                     let name = "Content-Disposition: attachment; filename=\"x.txt\"; filename*=UTF-8''..%2Fna%C3%AFve%20file.txt\r\n";
                     ("200 OK", format!("kept {sent}").into_bytes(), name.into())

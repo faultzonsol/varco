@@ -173,6 +173,7 @@ What each one changes:
 
 ## servo-script 0.9.0
 
+- A sheet that imports another keeps its own word on who may read it (css/stylesheet_loader.rs): upstream the last import to come decided, so a page could not read its own sheet, or could read another site's.
 - Where a page that starts or closes a MessagePort its global no longer tracks gets a warning (dom/globalscope/globalscope.rs, "local patch"): upstream panicked, and the page's script thread died with it. A page that goes is garbage collected at once (event_loop/script_thread.rs), and disentangles the ports it held from their partners in other pages, which otherwise kept sending into the void with a warning each (globalscope.rs). An inline SVG's copy for resvg takes the page's CSS: var() values, the color for currentColor, the blend mode, made again when <html> or <body> change theme (svg/svgsvgelement.rs, element/element.rs), and the fill, stroke and the like that CSS rules give its elements. A file it can't show (a PDF, a document) is handed to the app's viewers rather than "Unknown content type" (dom/servoparser/mod.rs), and the player's bar seeks (resources/media-controls.js).
 - What was wrong or missing: a worker's messages from its page have an empty origin, as the spec says (dom/workers/dedicatedworkerglobalscope.rs).
 - `performance.timeOrigin` and performance.timing count from 1970, not from the machine's boot (dom/performance/).
