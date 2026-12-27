@@ -1,4 +1,4 @@
-# The engine and its page tests on a Mac. By itself and not at each push: GitHub has few of these machines, and a run
+# The engine and its page tests, and the browser's window, on a Mac. By itself and not at each push: GitHub has few of these machines, and a run
 # that gets none ends as a failure although nothing failed. Here a red run with a log is a fault.
 name: mac
 
@@ -92,3 +92,33 @@ jobs:
             grep -n -i -A12 '^error\|: error\|: fatal\|panicked at' log | cut -c1-400 | head -c 12000 | say || true
             grep -v '^ *Compiling\|^ *Downloaded\| = None$\|PATH = \|rerun-if' log | cut -c1-400 | tail -n 60 | tail -c 8000 | say
           fi
+
+  # As window.yml does on the other systems.
+  window:
+    runs-on: macos-15
+    timeout-minutes: 60
+    concurrency:
+      group: window-macos-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: build and test
+        run: |
+          cargo test --locked -p varco-view -p varco-window --no-default-features 2>&1 | tee log
+          cargo build --locked -p varco-window --no-default-features 2>&1 | tee -a log
+      - name: what went wrong
+        if: failure()
+        run: |
+          say() {
+            text=$(cat)
+            text=${text//'%'/'%25'}
+            text=${text//$'\r'/}
+            echo "::error::${text//$'\n'/'%0A'}"
+          }
+          # First what the compiler or a tool calls an error, then how it ended.
+          grep -n -i -A12 '^error\|: error\|: fatal\|panicked at' log | cut -c1-400 | head -c 12000 | say || true
+          grep -v '^ *Compiling\|^ *Downloaded\| = None$\|PATH = \|rerun-if' log | cut -c1-400 | tail -n 60 | tail -c 8000 | say
