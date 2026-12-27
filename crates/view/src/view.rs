@@ -822,6 +822,10 @@ impl PageView {
             ScrollDelta::Lines(d) => (d.x * LINE_PX * scale, d.y * LINE_PX * scale),
         };
         self.send(Command::Wheel { tab: self.tab, dx: dx as f64, dy: dy as f64, x, y }, cx);
+        // The link goes away from under the pointer, and the page says so only when that moves.
+        if self.hover.take().is_some() {
+            self.changed(cx);
+        }
         cx.stop_propagation();
     }
 
