@@ -6,7 +6,8 @@
 //! thing our patches add to layout and drawing, with what Firefox answers on it (measures by a script, and
 //! the color of some pixels). Those that need an origin ("http": true) come from a small server, "mouse"
 //! (where it is pressed, where it is let go and, if it is held, for how many milliseconds), "wheel" (where,
-//! and how far) and "keys" come before its script runs, and "dark" is for who prefers it.
+//! and how far) and "keys" come before its script runs, "dark" is for who prefers it, and "busy" is for how
+//! many milliseconds the engine's thread hears nothing once the page has changed its title.
 //!
 //! It needs a display and GL, so it is asked for by name:
 //! `xvfb-run -a cargo test -p varco-engine --test local_page -- --ignored`
@@ -15,7 +16,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -26,6 +27,9 @@ use varco_engine::{
 use serde_json::{Value, json};
 
 const SMALL_PAGES: &str = include_str!("small_pages.json");
+
+/// "busy" of the page being tried.
+static BUSY: AtomicU64 = AtomicU64::new(0);
 
 /// A program that ends with the part that started it, also when that fails: it holds the test's output open.
 struct Stopped(std::process::Child);
@@ -1012,8 +1016,7 @@ impl Engine {
         let served = serve(dir.to_owned());
         for (page, tab) in pages.iter().zip(100..) {
             let name = page["name"].as_str().unwrap();
-            // Its answer has the height of lines in pixels, which Firefox rounds in another way elsewhere;
-            // or what it holds for an instant would be held for as long as a slow machine draws.
+            // Its answer has the height of lines in pixels, which Firefox rounds in another way elsewhere.
             if page["linux"] == true && !cfg!(target_os = "linux") || page["mac"] == false && cfg!(target_os = "macos") {
                 continue;
             }
@@ -1022,6 +1025,7 @@ impl Engine {
             let style = "*{margin:0}body{font:16px/20px sans-serif}";
             std::fs::write(&file, format!("<!doctype html><meta charset=utf-8><style>{style}</style>{html}")).unwrap();
             let at = if page["http"] == true { format!("{served}/{tab}.html") } else { address(&file) };
+            BUSY.store(page["busy"].as_u64().unwrap_or(0), Ordering::Relaxed);
             self.open_at(tab, &at, page["scale"].as_f64().unwrap_or(1.0) as f32);
             if page["dark"] == true {
                 self.browser.send(Command::Theme { tab, dark: true });
@@ -2408,7 +2412,12 @@ fn clicks_in_an_iframe_and_webdriver() {
     unsafe { std::env::set_var("HOST_FILE", hosts) };
     let (tx, rx) = channel();
     let browser = Browser::start(None, Some(ffmpeg()), move |incoming| {
+        let is_title = matches!(incoming, Incoming::Event(Event::Title { .. }));
         let _ = tx.send(incoming);
+        if is_title {
+            // On the engine's thread: it hears nothing meanwhile, as while it paints on a slow machine.
+            std::thread::sleep(Duration::from_millis(BUSY.load(Ordering::Relaxed)));
+        }
     })
     .expect("start");
     let engine = Engine { browser, rx, pictures: RefCell::default() };
