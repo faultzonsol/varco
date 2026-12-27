@@ -4,6 +4,7 @@
 
 pub(crate) mod external_documents;
 pub(crate) mod svgaelement;
+pub(crate) mod svganimationelement;
 pub(crate) mod svgcircleelement;
 pub(crate) mod svgdata;
 pub(crate) mod svgdefselement;
@@ -75,6 +76,11 @@ modules!(svgelements:
     svgdescelement SVGDescElement,
     svgmetadataelement SVGMetadataElement,
     svgswitchelement SVGSwitchElement,
+    svganimateelement SVGAnimateElement,
+    svgsetelement SVGSetElement,
+    svganimatetransformelement SVGAnimateTransformElement,
+    svganimatemotionelement SVGAnimateMotionElement,
+    svgmpathelement SVGMPathElement,
     svgforeignobjectelement SVGForeignObjectElement,
     svgfilterelement SVGFilterElement,
     svgfeblendelement SVGFEBlendElement,

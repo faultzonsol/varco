@@ -50,6 +50,7 @@ use crate::dom::element::Element;
 use crate::dom::event::Event;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::node::{Node, NodeDamage, NodeTraits, from_untrusted_node_address};
+use crate::dom::svg::svgsvgelement::SVGSVGElement;
 use crate::dom::transitionevent::TransitionEvent;
 use crate::dom::window::Window;
 use crate::event_loop::script_thread::with_script_thread;
@@ -126,6 +127,9 @@ pub(crate) struct AnimationManager {
     #[ignore_malloc_size_of = "small, and seldom"]
     unseen_images: DomRefCell<FxHashSet<OpaqueNode>>,
 
+    /// local patch: the drawings with parts that move, by `<animate>` and the like.
+    drawings: DomRefCell<Vec<Dom<SVGSVGElement>>>,
+
     /// local patch: the timer for the next event of what sleeps.
     #[no_trace]
     wake_timer_id: Cell<Option<TimerId>>,
@@ -148,6 +152,7 @@ impl AnimationManager {
             is_rest_due: Default::default(),
             asleep: Default::default(),
             unseen_images: Default::default(),
+            drawings: Default::default(),
             wake_timer_id: Default::default(),
         }
     }
@@ -170,6 +175,27 @@ impl AnimationManager {
         self.script_animation_events.borrow_mut().clear();
         self.asleep.borrow_mut().clear();
         self.unseen_images.borrow_mut().clear();
+        self.drawings.borrow_mut().clear();
+    }
+
+    /// local patch: something moves in this one, by `<animate>` and the like.
+    pub(crate) fn add_drawing(&self, drawing: &SVGSVGElement) {
+        let mut drawings = self.drawings.borrow_mut();
+        if !drawings.iter().any(|known| &**known == drawing) {
+            drawings.push(Dom::from_ref(drawing));
+        }
+    }
+
+    fn rooted_drawings(&self) -> Vec<DomRoot<SVGSVGElement>> {
+        let drawings = self.drawings.borrow();
+        drawings.iter().map(|drawing| DomRoot::from_ref(&**drawing)).collect()
+    }
+
+    /// local patch: brings them to the time of the page.
+    pub(crate) fn move_drawings(&self, cx: &mut JSContext) {
+        for drawing in self.rooted_drawings() {
+            drawing.move_on(cx, false);
+        }
     }
 
     /// local patch: those that scripts started on the elements asked for.
@@ -214,6 +240,10 @@ impl AnimationManager {
                 animation.is_playing() &&
                     script_animation_node(animation)
                         .is_none_or(|node| !asleep.contains_key(&node))
+            }) ||
+            self.drawings.borrow().iter().any(|drawing| {
+                let soon = self.timeline_value_at_last_dirty.get() + 0.05;
+                drawing.next_move().is_some_and(|next| next <= soon)
             })
     }
 
@@ -231,7 +261,8 @@ impl AnimationManager {
     pub(crate) fn look_who_is_seen(&self, window: &Window, now: f64) -> bool {
         if self.sets.sets.read().is_empty() &&
             self.asleep.borrow().is_empty() &&
-            self.animating_images.read().is_empty()
+            self.animating_images.read().is_empty() &&
+            self.drawings.borrow().is_empty()
         {
             return false;
         }
@@ -288,6 +319,15 @@ impl AnimationManager {
             }
         }
 
+        self.drawings
+            .borrow_mut()
+            .retain(|drawing| drawing.has_moving_parts());
+        for drawing in self.rooted_drawings() {
+            let node = drawing.upcast::<Node>().to_trusted_node_address();
+            has_changed |=
+                drawing.set_seen(window.layout().query_is_near_view(node) == Some(true));
+        }
+
         let needs_ticks = self.needs_ticks(&self.sets.sets.read());
         self.update_running_animations_presence(window, needs_ticks);
         self.schedule_wake(window, now);
@@ -338,9 +378,11 @@ impl AnimationManager {
             asleep.get(&key.node)?;
             set.next_event()
         });
+        let drawings = self.drawings.borrow();
         looks
             .chain(script_events)
             .chain(events)
+            .chain(drawings.iter().filter_map(|drawing| drawing.next_move()))
             .filter(|time| time.is_finite())
             .reduce(f64::min)
     }

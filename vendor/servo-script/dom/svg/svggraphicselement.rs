@@ -60,7 +60,7 @@ impl SVGGraphicsElement {
     }
 
     /// The outermost `<svg>` this element is in (itself, for that one).
-    fn outermost_svg(&self) -> Option<DomRoot<SVGSVGElement>> {
+    pub(crate) fn outermost_svg(&self) -> Option<DomRoot<SVGSVGElement>> {
         self.upcast::<Node>()
             .inclusive_ancestors(ShadowIncluding::No)
             .filter_map(DomRoot::downcast::<SVGSVGElement>)

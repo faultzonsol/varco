@@ -17,9 +17,11 @@ use layout_api::SVGElementData;
 use script_bindings::num::Finite;
 use net_traits::image_cache::ImageCacheResult;
 use net_traits::request::RequestId;
+use net_traits::smil::MovingDrawing;
 use net_traits::{
     FetchMetadata, FetchResponseMsg, Metadata, ResourceFetchTiming, ResourceTimingType,
 };
+use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_url::ServoUrl;
 use style::attr::{AttrValue, parse_double};
 use style::parser::ParserContext;
@@ -56,9 +58,10 @@ use crate::dom::geometry::domrect::DOMRect;
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{
-    ChildrenMutation, CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext,
+    BindContext, ChildrenMutation, CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext,
 };
 use crate::dom::svg::external_documents::external_svg;
+use crate::dom::svg::svganimationelement::SVGAnimationElement;
 use crate::dom::svg::svgdata::{
     SVGAngle, SVGLength, SVGNumber, SVGTransform, svg_attributes,
 };
@@ -98,6 +101,17 @@ pub(crate) struct SVGSVGElement {
     drawn_clip_paths: std::cell::RefCell<String>,
     /// local patch.
     current_translate: MutNullableDom<DOMPointReadOnly>,
+    /// local patch: its copy, when `<animate>` and the like move something in it.
+    #[no_trace]
+    #[ignore_malloc_size_of = "about as large as the copy"]
+    moving: std::cell::RefCell<Option<MovingDrawing>>,
+    /// local patch: when something in it moves again, in its own time.
+    moves_at: Cell<Option<f64>>,
+    /// local patch: when its time began, in that of the page, and where it was stopped.
+    started_at: Cell<f64>,
+    paused_at: Cell<Option<f64>>,
+    /// local patch: whether anybody sees it.
+    is_seen: Cell<bool>,
 }
 
 impl SVGSVGElement {
@@ -117,6 +131,11 @@ impl SVGSVGElement {
             copied_styles: Default::default(),
             drawn_clip_paths: Default::default(),
             current_translate: Default::default(),
+            moving: Default::default(),
+            moves_at: Default::default(),
+            started_at: Default::default(),
+            paused_at: Default::default(),
+            is_seen: Cell::new(true),
         }
     }
 
@@ -147,6 +166,11 @@ impl SVGSVGElement {
         }
         self.serialize_and_cache_subtree(cx);
         self.copied_styles.set(styles);
+        self.has_other_copy(old)
+    }
+
+    /// Whether its copy is another one than this, which is forgotten.
+    fn has_other_copy(&self, old: Option<Result<ServoUrl, ()>>) -> bool {
         let new = self.cached_serialized_data_url.borrow().clone();
         if old == new {
             return false;
@@ -159,6 +183,86 @@ impl SVGSVGElement {
                 .evict_completed_image(&url, window.origin().immutable(), &None);
         }
         true
+    }
+
+    /// local patch: the time of what `<animate>` and the like move in it, in seconds.
+    pub(crate) fn time(&self) -> f64 {
+        self.paused_at.get().unwrap_or_else(|| {
+            let now = self.owner_document().current_animation_timeline_value();
+            (now - self.started_at.get()).max(0.)
+        })
+    }
+
+    /// local patch: whether this one may still move, and so is in the document's list.
+    pub(crate) fn has_moving_parts(&self) -> bool {
+        self.moving.borrow().is_some()
+    }
+
+    /// local patch: when something in it moves again, in the time of the page.
+    pub(crate) fn next_move(&self) -> Option<f64> {
+        if self.paused_at.get().is_some() || !self.is_seen.get() {
+            return None;
+        }
+        Some(self.started_at.get() + self.moves_at.get()?)
+    }
+
+    /// local patch. Returns whether it was not seen before, and now is.
+    pub(crate) fn set_seen(&self, is_seen: bool) -> bool {
+        !self.is_seen.replace(is_seen) && is_seen
+    }
+
+    /// local patch: draws it as it is now, if it is another than before.
+    pub(crate) fn move_on(&self, cx: &mut JSContext, was_moved: bool) {
+        let time = self.time();
+        if !was_moved &&
+            (!self.is_seen.get() || self.moves_at.get().is_none_or(|next| next > time))
+        {
+            return;
+        }
+        // Without a copy there will be one.
+        let Some(old) = self.cached_serialized_data_url.borrow().clone() else {
+            return;
+        };
+        let Some(source) = self.source_at(time) else {
+            return;
+        };
+        self.set_copy(&source);
+        if self.has_other_copy(Some(old)) {
+            self.load_copy();
+            self.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
+        }
+    }
+
+    fn source_at(&self, time: f64) -> Option<String> {
+        let mut moving = self.moving.borrow_mut();
+        let moving = moving.as_mut()?;
+        let source = moving.at(time);
+        self.moves_at.set(moving.moves_after(time));
+        Some(source)
+    }
+
+    /// local patch: when this one of its elements began, if it is going.
+    pub(crate) fn began(&self, cx: &mut JSContext, animation: &SVGAnimationElement) -> Option<f64> {
+        if self.cached_serialized_data_url.borrow().is_none() {
+            self.serialize_and_cache_subtree(cx);
+        }
+        self.source_at(self.time())?;
+        let order = self
+            .upcast::<Node>()
+            .traverse_preorder(ShadowIncluding::No)
+            .filter_map(DomRoot::downcast::<SVGAnimationElement>)
+            .position(|other| &*other == animation)?;
+        self.moving.borrow().as_ref()?.began(order)
+    }
+
+    /// local patch: what moves in it was changed.
+    pub(crate) fn has_other_moves(&self, no_gc: &NoGC) {
+        self.invalidate_cached_serialized_subtree_and_rasterization_result(no_gc);
+    }
+
+    fn outermost(&self) -> DomRoot<SVGSVGElement> {
+        let outermost = self.upcast::<SVGGraphicsElement>().outermost_svg();
+        outermost.unwrap_or_else(|| DomRoot::from_ref(self))
     }
 
     /// Have the image cache read the copy now, as if it had been fetched: the
@@ -251,11 +355,24 @@ impl SVGSVGElement {
         self.uses_page_styles
             .set(self.resolve_page_styles(cx, self.upcast(), &cloned_node, false));
         self.fit_to_box(cx, &cloned_node);
+        // local patch
+        SVGAnimationElement::write_times(cx, self.upcast(), &cloned_node);
         let Some(xml_source) = self.xml_with_references(cx, &cloned_node) else {
             *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
             return;
         };
 
+        // local patch: with `<animate>` and the like, as it is now.
+        *self.moving.borrow_mut() = MovingDrawing::new(&xml_source);
+        self.moves_at.set(None);
+        if self.has_moving_parts() {
+            self.owner_document().animation_manager().add_drawing(self);
+        }
+        let xml_source = self.source_at(self.time()).unwrap_or(xml_source);
+        self.set_copy(&xml_source);
+    }
+
+    fn set_copy(&self, xml_source: &str) {
         let base64_encoded_source = base64::engine::general_purpose::STANDARD.encode(xml_source);
         let data_url = format!("data:image/svg+xml;base64,{base64_encoded_source}");
         match ServoUrl::parse(&data_url) {
@@ -736,7 +853,7 @@ impl SVGSVGElement {
 
     /// The element `id` names for this one: in its own tree, or in those of
     /// the shadow trees' hosts up to the document.
-    fn element_in_scope(&self, cx: &mut JSContext, id: &str) -> Option<DomRoot<Element>> {
+    pub(crate) fn element_in_scope(&self, cx: &mut JSContext, id: &str) -> Option<DomRoot<Element>> {
         let mut root = self.upcast::<Node>().containing_shadow_root();
         while let Some(shadow_root) = root {
             if let Some(element) = shadow_root
@@ -861,6 +978,46 @@ impl SVGSVGElementMethods<crate::DomTypeHolder> for SVGSVGElement {
         ViewBox, SVGAnimatedRect("viewBox");
         PreserveAspectRatio, SVGAnimatedPreserveAspectRatio("preserveAspectRatio");
     );
+
+    /// <https://svgwg.org/specs/animations/#__svg__SVGSVGElement__pauseAnimations>
+    fn PauseAnimations(&self) {
+        let svg = self.outermost();
+        svg.paused_at.set(Some(svg.time()));
+    }
+
+    /// <https://svgwg.org/specs/animations/#__svg__SVGSVGElement__unpauseAnimations>
+    fn UnpauseAnimations(&self) {
+        let svg = self.outermost();
+        let Some(time) = svg.paused_at.take() else {
+            return;
+        };
+        let document = svg.owner_document();
+        svg.started_at.set(document.current_animation_timeline_value() - time);
+        document.visibility_of_animations_changed();
+    }
+
+    /// <https://svgwg.org/specs/animations/#__svg__SVGSVGElement__animationsPaused>
+    fn AnimationsPaused(&self) -> bool {
+        self.outermost().paused_at.get().is_some()
+    }
+
+    /// <https://svgwg.org/specs/animations/#__svg__SVGSVGElement__getCurrentTime>
+    fn GetCurrentTime(&self) -> Finite<f32> {
+        Finite::wrap(self.outermost().time() as f32)
+    }
+
+    /// <https://svgwg.org/specs/animations/#__svg__SVGSVGElement__setCurrentTime>
+    fn SetCurrentTime(&self, cx: &mut JSContext, seconds: Finite<f32>) {
+        let svg = self.outermost();
+        let time = f64::from(*seconds).max(0.);
+        if svg.paused_at.get().is_some() {
+            svg.paused_at.set(Some(time));
+        }
+        let document = svg.owner_document();
+        svg.started_at.set(document.current_animation_timeline_value() - time);
+        svg.move_on(cx, true);
+        document.visibility_of_animations_changed();
+    }
 
     /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__currentScale>
     /// Only a document that is an `<svg>` can be magnified, and here none is.
@@ -1032,10 +1189,24 @@ impl VirtualMethods for SVGSVGElement {
         self.invalidate_cached_serialized_subtree_and_rasterization_result(cx.no_gc());
     }
 
+    /// local patch: the time of what moves in it begins.
+    fn bind_to_tree(&self, cx: &mut JSContext, context: &BindContext) {
+        if let Some(s) = self.super_type() {
+            s.bind_to_tree(cx, context);
+        }
+        if context.tree_connected {
+            let start = self.owner_window().navigation_start();
+            let now = (CrossProcessInstant::now() - start).as_seconds_f64();
+            self.started_at.set(now);
+        }
+    }
+
     fn unbind_from_tree(&self, cx: &mut js::context::JSContext, context: &UnbindContext<'_>) {
         if let Some(s) = self.super_type() {
             s.unbind_from_tree(cx, context);
         }
+        // local patch: it is out of the document's list too.
+        *self.moving.borrow_mut() = None;
 
         // local patch: only now; when the copy changes, the old
         // picture stays until the new one is drawn.

@@ -42,6 +42,7 @@ use crate::dom::bindings::codegen::Bindings::SVGFETurbulenceElementBinding::SVGF
 use crate::dom::bindings::codegen::Bindings::SVGFilterElementBinding::SVGFilterElementMethods;
 use crate::dom::bindings::codegen::Bindings::SVGMarkerElementBinding::SVGMarkerElementMethods;
 use crate::dom::bindings::codegen::Bindings::SVGForeignObjectElementBinding::SVGForeignObjectElementMethods;
+use crate::dom::bindings::codegen::Bindings::SVGMPathElementBinding::SVGMPathElementMethods;
 use crate::dom::bindings::codegen::Bindings::SVGMaskElementBinding::SVGMaskElementMethods;
 use crate::dom::bindings::codegen::Bindings::SVGTextPathElementBinding::SVGTextPathElementMethods;
 use crate::dom::bindings::inheritance::Castable;
@@ -50,6 +51,7 @@ use crate::dom::bindings::str::DOMString;
 use crate::dom::document::Document;
 use crate::dom::element::{Element, reflect_cross_origin_attribute, set_cross_origin_attribute};
 use crate::dom::node::Node;
+use crate::dom::svg::svganimationelement::SVGAnimationElement;
 use crate::dom::svg::svgdata::{
     self, SVGAngle, SVGAnimatedAngle, SVGAnimatedEnumeration, SVGAnimatedNumber, svg_attributes,
 };
@@ -109,6 +111,11 @@ elements!(
     SVGDescElement: SVGElement;
     SVGMetadataElement: SVGElement;
     SVGSwitchElement: SVGGraphicsElement;
+    SVGAnimateElement: SVGAnimationElement;
+    SVGSetElement: SVGAnimationElement;
+    SVGAnimateTransformElement: SVGAnimationElement;
+    SVGAnimateMotionElement: SVGAnimationElement;
+    SVGMPathElement: SVGElement;
     SVGForeignObjectElement: SVGGraphicsElement;
     SVGFilterElement: SVGElement;
     SVGFEBlendElement: SVGElement;
@@ -148,6 +155,11 @@ constructors!(
     SVGDescElement,
     SVGMetadataElement,
     SVGSwitchElement,
+    SVGAnimateElement,
+    SVGSetElement,
+    SVGAnimateTransformElement,
+    SVGAnimateMotionElement,
+    SVGMPathElement,
     SVGForeignObjectElement,
     SVGFilterElement,
     SVGFEBlendElement,
@@ -181,6 +193,12 @@ impl SVGClipPathElementMethods<crate::DomTypeHolder> for SVGClipPathElement {
     svg_attributes!(
         ClipPathUnits, SVGAnimatedEnumeration("clipPathUnits", svgdata::UNITS, 1);
         Transform, SVGAnimatedTransformList("transform");
+    );
+}
+
+impl SVGMPathElementMethods<crate::DomTypeHolder> for SVGMPathElement {
+    svg_attributes!(
+        Href, SVGAnimatedString("href");
     );
 }
 

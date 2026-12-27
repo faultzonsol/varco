@@ -31,6 +31,13 @@ interface SVGSVGElement : SVGGraphicsElement {
 
   Element? getElementById(DOMString elementId);
 
+  // https://svgwg.org/specs/animations/#InterfaceSVGSVGElement
+  undefined pauseAnimations();
+  undefined unpauseAnimations();
+  boolean animationsPaused();
+  float getCurrentTime();
+  undefined setCurrentTime(float seconds);
+
   // Deprecated methods that have no effect when called,
   // but which are kept for compatibility reasons.
   unsigned long suspendRedraw(unsigned long maxWaitMilliseconds);

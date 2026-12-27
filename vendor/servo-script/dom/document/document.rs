@@ -5504,6 +5504,7 @@ impl Document {
             .update_for_new_timeline_value(&self.window, current_timeline_value);
         self.animation_manager
             .update_script_animations(self.window(), cx);
+        self.animation_manager.move_drawings(cx);
         // local patch: something else may have scrolled into view.
         self.look_who_is_seen();
         self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());

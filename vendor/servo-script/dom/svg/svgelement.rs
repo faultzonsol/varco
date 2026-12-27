@@ -36,6 +36,7 @@ use crate::dom::element::{AttributeMutation, Element};
 use crate::dom::node::focus::FocusTrigger;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{Node, NodeTraits};
+use crate::dom::svg::svganimationelement::SVGAnimationElement;
 use crate::dom::svg::svgcircleelement::SVGCircleElement;
 use crate::dom::svg::svgdata::{AttributeObject, svg_attributes};
 use crate::dom::svg::svgellipseelement::SVGEllipseElement;
@@ -116,6 +117,16 @@ impl VirtualMethods for SVGElement {
         self.super_type()
             .unwrap()
             .attribute_mutated(cx, attr, mutation);
+        // local patch: how something moves is changed.
+        if self.is::<SVGAnimationElement>() &&
+            let Some(svg) = self
+                .upcast::<Node>()
+                .ancestors()
+                .filter_map(DomRoot::downcast::<SVGSVGElement>)
+                .last()
+        {
+            svg.has_other_moves(cx.no_gc());
+        }
         let element = self.as_element();
         if let (&local_name!("nonce"), mutation) = (attr.local_name(), mutation) {
             match mutation {

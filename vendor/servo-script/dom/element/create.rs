@@ -93,7 +93,8 @@ use crate::dom::svg::svgcircleelement::SVGCircleElement;
 use crate::dom::svg::svgdefselement::SVGDefsElement;
 use crate::dom::svg::svgelement::SVGElement;
 use crate::dom::svg::svgelements::{
-    SVGClipPathElement, SVGDescElement, SVGFEBlendElement, SVGFEColorMatrixElement,
+    SVGAnimateElement, SVGAnimateMotionElement, SVGAnimateTransformElement, SVGClipPathElement,
+    SVGDescElement, SVGFEBlendElement, SVGFEColorMatrixElement,
     SVGFEComponentTransferElement, SVGFECompositeElement, SVGFEConvolveMatrixElement,
     SVGFEDiffuseLightingElement, SVGFEDisplacementMapElement, SVGFEDistantLightElement,
     SVGFEDropShadowElement, SVGFEFloodElement, SVGFEFuncAElement, SVGFEFuncBElement,
@@ -101,7 +102,7 @@ use crate::dom::svg::svgelements::{
     SVGFEMergeElement, SVGFEMergeNodeElement, SVGFEMorphologyElement, SVGFEOffsetElement,
     SVGFEPointLightElement, SVGFESpecularLightingElement, SVGFESpotLightElement, SVGFETileElement,
     SVGFETurbulenceElement, SVGFilterElement, SVGForeignObjectElement, SVGMarkerElement,
-    SVGMaskElement, SVGMetadataElement, SVGSwitchElement, SVGTextPathElement, SVGTitleElement,
+    SVGMPathElement, SVGMaskElement, SVGMetadataElement, SVGSetElement, SVGSwitchElement, SVGTextPathElement, SVGTitleElement,
 };
 use crate::dom::svg::svgellipseelement::SVGEllipseElement;
 use crate::dom::svg::svggelement::SVGGElement;
@@ -169,6 +170,11 @@ fn create_svg_element(
         local_name!("desc") => make!(SVGDescElement),
         local_name!("metadata") => make!(SVGMetadataElement),
         local_name!("switch") => make!(SVGSwitchElement),
+        local_name!("animate") => make!(SVGAnimateElement),
+        local_name!("set") => make!(SVGSetElement),
+        local_name!("animateTransform") => make!(SVGAnimateTransformElement),
+        local_name!("animateMotion") => make!(SVGAnimateMotionElement),
+        local_name!("mpath") => make!(SVGMPathElement),
         local_name!("foreignObject") => make!(SVGForeignObjectElement),
         local_name!("filter") => make!(SVGFilterElement),
         local_name!("feBlend") => make!(SVGFEBlendElement),
