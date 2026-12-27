@@ -1,18 +1,108 @@
 # Varco
 
-A web browser in Rust, on the [Servo](https://servo.org) engine, and the engine by itself, for other Rust apps to show
-web pages in.
+A web browser written in Rust, on [Servo](https://servo.org), the independent web engine. The same engine and page view
+can be used on their own, to show web pages in any Rust app.
 
-Work in progress: the engine and the browser's window are here, and have not run together yet. There is nothing to download so far.
+![Varco with a Wikipedia article open](docs/wikipedia.png)
+
+**[Download for Linux and Windows](https://github.com/faultzonsol/varco/releases/latest)** · [What works](#what-works-and-what-does-not) ·
+[What it sends](#what-it-sends-and-to-whom) · [For websites](#if-you-run-a-website) · [Use it in your app](#use-it-in-your-app) · [Security](SECURITY.md)
+
+Varco is young: this is the first version people can download. It is good for reading the web and for trying out Servo.
+Please keep your usual browser for your bank and your main accounts, and see [why](SECURITY.md#what-protects-you-and-what-does-not-yet).
+
+## Install
+
+| System | File | How |
+| --- | --- | --- |
+| Debian 13, Ubuntu 24.04, or later | `varco_…_amd64.deb` | `sudo apt install ./varco_*_amd64.deb` |
+| Other Linux of 2024 or later (glibc 2.39), Wayland or X11 | `varco-…-linux-x86_64.tar.gz` | Unpack it and run `varco` in the folder. |
+| Windows 10 and 11, 64-bit | `varco-…-windows-x86_64.zip` | Extract it all, then open `varco.exe`. |
+
+- **Windows warns you the first time**: "Windows protected your PC". The program is not signed, because a certificate
+  costs money. If you trust this page, choose **More info**, then **Run anyway**. You can check the file against
+  `SHA256SUMS` first: `certutil -hashfile varco-…-windows-x86_64.zip SHA256`.
+- **Linux** does not warn. To check the files: `sha256sum -c --ignore-missing SHA256SUMS`.
+- **There is no version for the Mac yet.** Servo does not run in our window there so far.
+- It does not update itself. Choose **Watch → Custom → Releases** on this page to hear of new versions.
+
+## What works, and what does not
+
+| ![GitHub](docs/github.png) | ![A video on YouTube](docs/youtube.jpg) |
+| --- | --- |
+| ![OpenStreetMap](docs/map.jpg) | ![A private window](docs/private.png) |
+
+<sub>In the pictures: *Big Buck Bunny*, © Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/); the map, ©
+[OpenStreetMap contributors](https://www.openstreetmap.org/copyright).</sub>
+
+**Works:** tabs, several windows, private windows, history, bookmarks, downloads, find in page, zoom, a dark theme, and
+tabs that come back after a restart. We used it on Wikipedia, GitHub, MDN, docs.rs, the Guardian, OpenStreetMap, and
+YouTube, with sound and full screen.
+
+**Does not work yet:**
+
+- **Sites behind Cloudflare's check** ("Verify you are human") may not let you in. Varco shows the check and leaves it
+  alone: it does not pretend to be another browser, and nothing in it tries to get around a check.
+- Some pages do not look right, or miss something that Chrome and Firefox have. Servo is not finished.
+- Calls with a camera or microphone, location, notifications, extensions, protected video (Netflix and the like),
+  saved passwords, sync, and printing.
+- On Windows, WebGL is off because of a crash with some graphics drivers, and emoji are drawn in one color.
+- A page with an endless animation keeps the processor busy: some Wikipedia articles take about half of one core.
+
+Measured with the packaged version on a desktop computer of 2015 (Intel Core i5-6400, built-in graphics, Debian 13,
+Wayland), in a window of 1440 × 940:
+
+| | |
+| --- | --- |
+| First window | 0.14 s, or 0.35 s when the program is not in memory yet |
+| Memory, one tab (MDN) | 290 MB, and 270 MB for graphics |
+| Memory, ten tabs on ten real sites | 950 MB, and 390 MB for graphics |
+| Processor, on a page that stands still | 0% to 0.1% |
+
+## What it sends, and to whom
+
+Varco has no telemetry, no account, and no server of its own. It opens connections only for what you open:
+
+- **The sites you visit**, and whatever their pages load from others. With an empty new tab it connects to nothing.
+- **Your search engine**, when you press Enter on words that are not an address. DuckDuckGo to begin with; you can change
+  it in the settings. What you type is not sent while you type: suggestions come from your own history and bookmarks.
+- **Your system's DNS**, to find the sites' addresses.
+- **On Windows, the authority that issued a site's certificate**: the system may ask it whether the certificate is still
+  valid, and keeps the answer in a cache of its own.
+
+Cookies from other sites inside a page are not blocked yet.
+
+History, bookmarks, and cookies stay on your computer, unencrypted, in `~/.local/share/varco` or `%LOCALAPPDATA%\Varco`.
+Delete that folder and what is left is the files you downloaded and, as with any program that draws with the graphics
+card, the cache of its driver (`~/.cache/mesa_shader_cache_db`, for example). While Varco is open, the videos of a page
+and what sites keep in a private window may be in your system's temporary folder. They are deleted when you close them,
+but a crash can leave them there.
+
+## If you run a website
+
+- **How to recognize it.** Every request says `Mozilla/5.0 (X11; Linux x86_64) Servo/0.9.0 Varco/0.1.0`, with the
+  system in the parentheses: look for `Varco/`. It does not pass for another browser, in that or in anything else it
+  sends, and nothing in it answers or gets around a check meant to tell people from programs.
+- **A person is using it.** The browser has no remote control: no WebDriver, no debugging port, no headless mode. It
+  listens on no network port.
+- **The engine can also be part of other apps**, under a name of their own or this one. An app that drives a page by
+  program is meant to say so (`Command::Automated`): `navigator.webdriver` is then true, as
+  [the standard](https://www.w3.org/TR/webdriver2/#interface) asks. Varco itself never does either.
+- **If Varco gives you trouble**, or your site or service turns it away and you would like it not to, please
+  [open an issue](https://github.com/faultzonsol/varco/issues), or write
+  [in private](https://github.com/faultzonsol/varco/security/advisories/new) if it is about security.
+
+## The parts
 
 | Folder | What it is |
 | --- | --- |
+| `crates/window` | `varco-window`: the browser: tabs, address bar, history, bookmarks, downloads, and settings. |
 | `crates/engine` | `varco-engine`: Servo on a thread of its own. Commands go in, events and pictures of the page come out; no GUI toolkit is needed. On macOS it goes through the system's WebKit. |
-| `crates/view` | `varco-view`: a page as a [GPUI](https://www.gpui.rs) view, for the window of any GPUI app. |
+| `crates/view` | `varco-view`: a page as a [GPUI](https://www.gpui.rs) view, for the window of any GPUI app. On macOS it shows no pages yet. |
 | `crates/example` | `varco-example`: the smallest GPUI app with a page in it. |
-| `crates/window` | `varco-window`: the browser: tabs, address bar, history, bookmarks, downloads, and settings. On macOS it shows no pages yet. |
 | `crates/api` | `varco-api`: those commands, events and pictures, without the engine. |
 | `crates/media-source` | `media-source`: what a page's `MediaSource` holds, for the engine's player. |
+| `packaging` | How the downloads are made, with our own small build of FFmpeg for videos and sounds. |
 | `vendor` | Servo's crates with our changes: [what each one changes](vendor/README.md). |
 
 ## Build
@@ -22,16 +112,17 @@ The Rust toolchain comes by itself through [rustup](https://rustup.rs) (`rust-to
 ```sh
 sudo apt install build-essential cmake pkg-config python3 libclang-dev libfontconfig1-dev libfreetype-dev \
   libasound2-dev libx11-dev libxcb1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
-cargo build --release -p varco-engine --example probe
-cargo run --release -p varco-engine --example probe -- https://servo.org
+cargo run --release -p varco-window
 ```
 
 Windows wants Visual Studio's C++ tools, [LLVM](https://llvm.org) (`LIBCLANG_PATH` its `bin` folder), Python 3 and, when
 the C++ library is newer than that Clang takes, `BINDGEN_EXTRA_CLANG_ARGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`.
 macOS wants Xcode's command line tools; the engine there is WebKit, which lays its own views over the app's window
-instead of giving pictures (`Browser::place`): `probe`, the page tests and, for now, `varco-view` are not for it.
+instead of giving pictures (`Browser::place`): the browser, the page tests and, for now, `varco-view` are not for it.
 
-Servo is large: a first build takes up to 6 GB of memory and 4 GB of disk. Have 8 GB of memory. Videos and sounds in pages play through the `ffmpeg` program, when the app names one.
+Servo is large: a first build takes up to 6 GB of memory and 4 GB of disk. Have 8 GB of memory. Videos and sounds in pages
+play through FFmpeg: the browser looks for `ffmpeg` beside itself, then in the `PATH`. `cargo run --release -p varco-engine --example probe -- https://servo.org` tries the engine by
+itself, without a window.
 
 ## Use it in your app
 
@@ -62,26 +153,27 @@ for what in incoming {
 An app made with GPUI (`gpui-kit` 0.7.1) takes `varco-view` too, which draws the page and gives it the pointer, the keys
 and the dialogs: [`crates/example`](crates/example/src/main.rs) is a whole app with it.
 
+An app with a name of its own can give it to sites, with `Browser::start_as` in place of `Browser::start`.
+
 No `[patch]` is needed. Two things to know: Servo sets the program's global allocator, so an app can't set another, and
 on Linux the engine uses the system's FreeType.
 
 ## Test
 
 The page tests open small pages in the engine and compare them with what Firefox does. They need a display and OpenGL,
-the DejaVu, Liberation and Symbola fonts, and `ffmpeg`:
+the DejaVu, Liberation and Symbola fonts, `ffmpeg` and `openssl`:
 
 ```sh
-sudo apt install xvfb ffmpeg fonts-dejavu fonts-liberation fonts-symbola
+sudo apt install xvfb ffmpeg openssl fonts-dejavu fonts-liberation fonts-symbola
 xvfb-run -a cargo test -p varco-engine --test local_page -- --ignored
 ```
 
-## What it says to sites
+## Contribute
 
-Its own name: `Mozilla/5.0 (X11; Linux x86_64) Servo/0.9.0 Varco/0.1.0`. It does not pass for another browser, in that
-or in anything else it sends.
+Bug reports and pull requests are welcome: [CONTRIBUTING.md](CONTRIBUTING.md). Security problems go
+[in private](https://github.com/faultzonsol/varco/security/advisories/new).
 
-An app with a name of its own can put it there, with `Browser::start_as` in place of `Browser::start`.
+## License
 
-## Licence
-
-[MPL-2.0](LICENSE), as Servo. The crates in `vendor` keep their own.
+[MPL-2.0](LICENSE), as Servo. The crates in `vendor` keep their own, and the downloads have the licenses of everything in
+them. Varco is not a project of Servo's, nor endorsed by it.

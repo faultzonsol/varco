@@ -31,4 +31,5 @@ main accounts.
 
 What it does: certificates are checked against the authorities your system trusts, HSTS is respected, including the
 preload list, and a site with HSTS and a bad certificate cannot be opened at all. Private windows keep cookies and
-storage in memory, apart from the others, and forget them when the last one closes.
+storage apart from the others, partly in a temporary folder that only you can read, and delete them when the last one
+closes. If the browser crashes, that folder stays until you or your system empty it.
