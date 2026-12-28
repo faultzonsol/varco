@@ -2,7 +2,11 @@
 # Record actual Wayland windows, never just a running process. Stop polling
 # even if the person using the live desktop leaves the terminal closed.
 set -eu
-[ "$(cat /sys/class/dmi/id/product_name)" = VarcoTest ] || exit 0
+mode=$(cat /sys/class/dmi/id/product_name)
+case "$mode" in
+    VarcoTest|VarcoHomeWrite|VarcoHomeRead) ;;
+    *) exit 0 ;;
+esac
 test "$(id -u)" = 1000
 swaymsg -rt get_outputs | grep -Eq '"active" *: *true'
 wait_for_app() {
@@ -15,6 +19,23 @@ wait_for_app() {
     echo "Varco OS: $1 mapped on Wayland as uid $(id -u)"
 }
 wait_for_app varco-shell
+if [ "$mode" != VarcoTest ]; then
+    # The runner only sets these modes with a fresh temporary disk.
+    grep -q ' /home/varco ext4 ' /proc/self/mounts
+    marker=$HOME/.varco-boot-test
+    if [ "$mode" = VarcoHomeWrite ]; then
+        set -C
+        cat /proc/sys/kernel/random/boot_id > "$marker"
+    fi
+    previous=$(cat "$marker")
+    test -n "$previous"
+    if [ "$mode" = VarcoHomeRead ]; then
+        test "$previous" != "$(cat /proc/sys/kernel/random/boot_id)"
+    fi
+    echo "Varco OS: $mode $previous"
+    swaymsg exit
+    exit 0
+fi
 if [ -x /usr/bin/varco ]; then
     wait_for_app varco
 fi

@@ -20,9 +20,9 @@ The [session](sway.conf) starts the launcher under Sway. Super+Space opens it ag
 starts a terminal and Super+Shift+E offers to end the session. Sway owns the windows, input and
 outputs. The VM also runs a Sway bar with the clock and shortcuts.
 
-A development disk boots in QEMU from UEFI to this session. The live user has a temporary
-home directory. All changes disappear at shutdown. Login, installation, persistent storage,
-updates, recovery and hardware qualification remain open.
+A development disk boots in QEMU from UEFI to this session. By default, all changes disappear
+at shutdown. You can [keep the guest home](#keep-the-guest-home-between-boots) on a separate
+virtual disk. Login, installation, updates, recovery and hardware qualification remain open.
 
 ## Boot the development disk
 
@@ -31,7 +31,7 @@ On Debian 13, the additional build and VM tools are available from the following
 
 ```sh
 sudo apt install python3 apt ca-certificates debian-archive-keyring curl dpkg kmod cpio zstd \
-  fdisk mtools qemu-system-x86 ovmf
+  fdisk mtools qemu-system-x86 ovmf e2fsprogs
 ```
 
 As an ordinary user, run these commands at the repository root. Start with a clean staging
@@ -76,6 +76,39 @@ versions, payload digests, staged files and disk digest. The launcher can come f
 build, so its digest identifies the supplied binary independently of the recipe revision.
 Keep this manifest and the logs together with the disk. Disk IDs, file timestamps and the
 builder's tools can still affect the bytes.
+
+### Keep the guest home between boots
+
+Run `os/run-live --persistent` to keep files in `/home/varco`. This works with either build of
+the development disk. Rebuild an older disk with `os/build-live` first. The runner needs
+`e2fsprogs` on the host. On first use it creates `target/varco-vm/home.img`, a private 1 GiB
+ext4 filesystem. Only the guest mounts it. The OS still runs from RAM. Starting `os/run-live`
+without options leaves the data disk detached.
+
+**To shut down, use Super+Shift+E and select Log out.** Wait for the VM to power off.
+Closing QEMU directly can interrupt writes. If the file is unclean, damaged or unexpected,
+the runner refuses to boot with it. Keep a copy and inspect it offline. The runner never
+repairs or reformats an existing file.
+
+A new `os/build-live` replaces the system disk and manifest and leaves `home.img` in place.
+Stop the VM before rebuilding. Only one runner can use the output directory at a time.
+**Back up the file outside the repository before cleaning the build tree.** In particular,
+`cargo clean` can delete it. The guest logs in automatically and this file is unencrypted.
+Use it for development data only. There is no migration or rollback of application profiles.
+
+To verify persistence without using any existing home data, run these checks.
+
+```sh
+python3 -B os/test_vm_home.py
+os/run-live --test-home
+```
+
+The boot check creates a fresh temporary data disk. It opens the launcher as user 1000,
+writes the first boot ID to a file in the mounted home and exits the session. A second boot
+with fresh UEFI variables must read that same file and have a different boot ID. Both guests
+must power off. The host checks the filesystem read-only before and after each boot.
+The logs are `target/varco-vm/VarcoHomeWrite.log` and `target/varco-vm/VarcoHomeRead.log`.
+Neither this test nor `--test` attaches the regular data disk.
 
 ## Run and verify
 

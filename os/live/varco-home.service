@@ -1,0 +1,11 @@
+[Unit]
+Description=Mount the optional Varco VM home
+After=systemd-udev-trigger.service
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/grep -Exq VarcoHome(Write|Read)? /sys/class/dmi/id/product_name
+ExecStart=/usr/bin/udevadm settle --timeout=20
+ExecStart=/usr/bin/mount -t ext4 -o nodev,nosuid /dev/disk/by-id/virtio-varco-home /home/varco
+ExecStart=/usr/bin/chmod 0700 /home/varco
+RemainAfterExit=yes

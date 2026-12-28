@@ -50,8 +50,14 @@ the video group. The launcher, Sway, Foot and Thunar run without root privileges
 The [VM packages](live.list) and [desktop packages](varco.list.chroot) come from the same
 Debian main and security snapshots. Advance those indexes and rebuild to change package
 versions. This development recipe has no signed Varco release, Secure Boot qualification,
-login prompt or persistent storage. The boot test exercises a disposable guest. The
-installed-system layout remains a separate decision.
+login prompt or physical disk installer. The installed-system layout remains a separate decision.
+
+The optional [persistent VM home](ROADMAP.md#keep-the-guest-home-between-boots) uses a second
+virtio disk. The host creates a new file using e2fsprogs and checks its ownership, format and
+filesystem before attaching it. The same open file descriptor identifies it throughout
+validation and QEMU startup. Firmware boots only the OS image. The [guest mount service](live/varco-home.service)
+uses the data disk serial to mount it at `/home/varco` with `nosuid,nodev` before Sway starts.
+A failed mount blocks that session. The default VM starts without the data disk.
 
 ## System image and state
 
