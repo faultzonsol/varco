@@ -14,11 +14,12 @@ pub struct AdStyle {
 
 impl AdStyle {
     pub fn set(&self, enabled: bool) {
-        if self.enabled.replace(enabled) == enabled {
-            return;
-        }
+        #[cfg(not(feature = "engine"))]
+        self.enabled.set(enabled);
         #[cfg(feature = "engine")]
-        if let Some(browser) = self.browser.borrow().upgrade() {
+        if self.enabled.replace(enabled) != enabled
+            && let Some(browser) = self.browser.borrow().upgrade()
+        {
             browser.set_user_style(enabled.then(|| varco_extensions::network::STYLE.to_owned()));
         }
     }

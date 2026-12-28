@@ -569,7 +569,7 @@ impl Store {
                 && let Ok(icon) = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
             {
                 let mut icon = icon.to_rgba8();
-                icon.chunks_exact_mut(4).for_each(|px| px.swap(0, 2));
+                swap_red_blue(&mut icon);
                 self.icons.insert(host, Arc::new(RenderImage::new(vec![image::Frame::new(icon)])));
             }
         }
@@ -586,7 +586,7 @@ impl Store {
         if let Some(bytes) = icon.as_bytes(0).filter(|_| due) {
             self.icons_kept.insert(host.clone(), Instant::now());
             let mut rgba = bytes.to_vec();
-            rgba.chunks_exact_mut(4).for_each(|px| px.swap(0, 2));
+            swap_red_blue(&mut rgba);
             if let Some(png) = image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, rgba) {
                 let _ = png.save(self.icon_file(&host));
             }
@@ -612,6 +612,13 @@ impl Store {
             (download.received, download.total, download.state) = (received, total, state);
             cx.notify();
         }
+    }
+}
+
+// PNG uses RGBA and GPUI stores BGRA. The same swap works in both directions.
+fn swap_red_blue(bytes: &mut [u8]) {
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
     }
 }
 
@@ -694,6 +701,16 @@ fn profile_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icon_colors_round_trip_between_png_and_gpui() {
+        let rgba = [1, 2, 3, 255, 4, 5, 6, 70];
+        let mut bytes = rgba;
+        swap_red_blue(&mut bytes);
+        assert_eq!(bytes, [3, 2, 1, 255, 6, 5, 4, 70]);
+        swap_red_blue(&mut bytes);
+        assert_eq!(bytes, rgba);
+    }
 
     #[test]
     fn tab_layout_defaults_to_compact_and_keeps_a_saved_choice() {

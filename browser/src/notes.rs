@@ -25,6 +25,7 @@ const TEXT_MOST: usize = 400;
 
 /// By site, whether it may show notifications.
 pub type Answers = HashMap<String, bool>;
+type AnswersCallback = Box<dyn Fn(Answers)>;
 
 /// The answers of the person, that the engine must know before a page asks: it starts after
 /// they were read, and some change while it runs.
@@ -34,7 +35,7 @@ pub struct Choices(Rc<Told>);
 #[derive(Default)]
 struct Told {
     answers: RefCell<Answers>,
-    tell: RefCell<Option<Box<dyn Fn(Answers)>>>,
+    tell: RefCell<Option<AnswersCallback>>,
 }
 
 impl Choices {

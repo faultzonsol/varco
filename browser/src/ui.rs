@@ -34,7 +34,7 @@ fn is_dark(icon: &Arc<RenderImage>) -> bool {
     SEEN.with_borrow_mut(|seen| {
         *seen.entry(icon.id).or_insert_with(|| {
             let (mut light, mut parts) = (0u64, 0u64);
-            for px in icon.as_bytes(0).unwrap_or_default().chunks_exact(4) {
+            for px in icon.as_bytes(0).unwrap_or_default().as_chunks::<4>().0 {
                 light += px[..3].iter().map(|c| u64::from(*c)).sum::<u64>() * u64::from(px[3]);
                 parts += u64::from(px[3]) * 3;
             }

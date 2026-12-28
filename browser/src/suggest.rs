@@ -165,10 +165,14 @@ mod tests {
 
     #[test]
     fn what_was_typed_is_marked() {
-        assert_eq!(marks("wi", "Triumphal arch - Wikipedia"), [17..19]);
+        for (query, text, expected) in [
+            ("wi", "Triumphal arch - Wikipedia", 17..19),
+            ("ew", "a view", 4..6),
+            ("ser servo", "Servo", 0..5),
+        ] {
+            assert_eq!(marks(query, text), [expected], "{query} in {text}");
+        }
         assert_eq!(marks("wi", "a view with wit"), [7..9, 12..14]);
-        assert_eq!(marks("ew", "a view"), [4..6]);
-        assert_eq!(marks("ser servo", "Servo"), [0..5]);
         assert!(marks("è", "caffe").is_empty());
     }
 
