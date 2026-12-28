@@ -7,7 +7,7 @@ use std::rc::Rc;
 use html5ever::{parse_document, tendril::TendrilSink};
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
 pub(super) use selectors::Selector;
-pub(super) use values::{Align, Display, Length, Style};
+pub(super) use values::{Align, Display, Fit, Length, Style};
 
 /// Blue, green and red, in the same order as the frame.
 pub(super) type Color = [u8; 3];
@@ -63,6 +63,7 @@ pub(super) struct Document {
     // RcDom clears descendant lists when the root is dropped, even for retained handles.
     _root: Handle,
     pub body: Handle,
+    pub images: Vec<super::Raster>,
     rules: Vec<Rule>,
 }
 
@@ -89,7 +90,13 @@ impl Document {
             pending.extend(node.children.borrow().iter().rev().cloned());
         }
         rules.sort_by_key(|rule| rule.selector.specificity());
-        Self { title, body: body.unwrap_or_else(|| dom.document.clone()), _root: dom.document, rules }
+        Self { title, body: body.unwrap_or_else(|| dom.document.clone()), _root: dom.document, rules, images: Vec::new() }
+    }
+
+    pub fn image(&self, node: &Handle) -> Option<(usize, &super::Raster)> {
+        let index = attribute(node, "data-varco-image").parse::<usize>().ok()?;
+        let image = self.images.get(index)?;
+        image.valid().then_some((index, image))
     }
 
     pub fn root_style(&self) -> Style {
@@ -98,6 +105,11 @@ impl Document {
 
     pub fn style(&self, node: &Handle, tag: &str, parent: Style) -> Style {
         let mut style = Style::inherited(parent, tag);
+        if tag == "img" {
+            // Presentation hints precede even a universal author selector.
+            style.width = Length::html_dimension(&attribute(node, "width"));
+            style.height = Length::html_dimension(&attribute(node, "height"));
+        }
         let rules: Vec<_> = self.rules.iter().filter(|rule| rule.selector.matches(node)).collect();
         let inline = declarations(&attribute(node, "style"));
         // Specificity and source order are stable inside each importance level.

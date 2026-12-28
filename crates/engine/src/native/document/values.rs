@@ -14,6 +14,15 @@ pub(crate) enum Length {
 impl Length {
     pub const ZERO: Self = Self::Px(0.0);
 
+    pub fn html_dimension(value: &str) -> Self {
+        let value = value.trim();
+        if let Some(percent) = value.strip_suffix('%').and_then(number) {
+            Self::Percent(percent / 100.)
+        } else {
+            number(value).map_or(Self::Auto, Self::Px)
+        }
+    }
+
     fn parse(value: &str) -> Option<Self> {
         if value == "auto" { return Some(Self::Auto) }
         if value == "0" { return Some(Self::ZERO) }
@@ -88,6 +97,9 @@ fn color(value: &str) -> Option<Color> {
 pub(crate) enum Display { Auto, Block, Inline, Flex, None }
 
 #[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Fit { Fill, Contain, Cover, None, ScaleDown }
+
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Align { Start, Center, End, Between, Stretch }
 
 fn alignment(value: &str) -> Option<Align> {
@@ -124,6 +136,10 @@ pub(crate) struct Style {
     pub min_height: Length,
     pub max_height: Length,
     pub aspect: Option<f32>,
+    pub fit: Fit,
+    pub object_position: [Length; 2],
+    pub pixelated: bool,
+    pub clip_overflow: bool,
     pub column: bool,
     pub grow: f32,
     pub gap: Length,
@@ -138,7 +154,9 @@ impl Default for Style {
             line_limit: None, wrap_words: false, text_align: Align::Start, display: Display::Block,
             padding: [Length::ZERO; 4], margin: [Length::ZERO; 4], border: 0., border_color: None,
             border_box: false, width: Length::Auto, height: Length::Auto, min_width: Length::ZERO, max_width: Length::Auto,
-            min_height: Length::ZERO, max_height: Length::Auto, aspect: None, column: false, grow: 0., gap: Length::ZERO,
+            min_height: Length::ZERO, max_height: Length::Auto, aspect: None, fit: Fit::Fill, object_position: [Length::Percent(0.5); 2],
+            pixelated: false, clip_overflow: false,
+            column: false, grow: 0., gap: Length::ZERO,
             justify: Align::Start, align: Align::Stretch,
         }
     }
@@ -156,17 +174,35 @@ fn edges(slot: &mut [Length; 4], value: &str, allow_auto: bool) {
     };
 }
 
+fn object_position(value: &str) -> Option<[Length; 2]> {
+    let mut parts = value.split_ascii_whitespace();
+    let mut x = parts.next()?;
+    let mut y = parts.next().unwrap_or("center");
+    if parts.next().is_some() { return None }
+    if matches!(x, "top" | "bottom") || matches!(y, "left" | "right") {
+        std::mem::swap(&mut x, &mut y);
+    }
+    let position = |value, start, end| match value {
+        "center" => Some(Length::Percent(0.5)),
+        name if name == start => Some(Length::ZERO),
+        name if name == end => Some(Length::Percent(1.)),
+        _ => Length::parse(value).filter(|l| *l != Length::Auto),
+    };
+    Some([position(x, "left", "right")?, position(y, "top", "bottom")?])
+}
+
 impl Style {
     pub fn inherited(parent: Self, tag: &str) -> Self {
         let mut style = Self {
             color: parent.color, font_size: parent.font_size, leading: parent.leading, bold: parent.bold,
-            text_align: parent.text_align, wrap_words: parent.wrap_words, ..Self::default()
+            text_align: parent.text_align, wrap_words: parent.wrap_words, pixelated: parent.pixelated, ..Self::default()
         };
         match tag {
             "a" | "b" | "strong" | "i" | "em" | "small" | "span" | "code" | "label" | "u" | "mark" => {
                 style.display = Display::Auto;
                 style.bold |= matches!(tag, "b" | "strong");
             }
+            "img" => style.display = Display::Inline,
             "input" | "button" => {
                 style.border = 1.;
                 style.border_color = Some([190, 182, 170]);
@@ -192,7 +228,7 @@ impl Style {
         let line = self.line_height();
         for length in [&mut self.width, &mut self.height, &mut self.min_width, &mut self.min_height,
             &mut self.max_width, &mut self.max_height, &mut self.gap]
-            .into_iter().chain(&mut self.padding).chain(&mut self.margin)
+            .into_iter().chain(&mut self.padding).chain(&mut self.margin).chain(&mut self.object_position)
         {
             *length = length.computed(font, line);
         }
@@ -267,6 +303,18 @@ impl Style {
             "max-width" => self.max_width = length().unwrap_or(self.max_width),
             "min-height" => self.min_height = length().unwrap_or(self.min_height),
             "max-height" => self.max_height = length().unwrap_or(self.max_height),
+            "object-fit" => self.fit = match value {
+                "contain" => Fit::Contain,
+                "cover" => Fit::Cover,
+                "none" => Fit::None,
+                "scale-down" => Fit::ScaleDown,
+                "fill" => Fit::Fill,
+                _ => self.fit,
+            },
+            "object-position" => self.object_position = object_position(value).unwrap_or(self.object_position),
+            "image-rendering" => self.pixelated = matches!(value, "pixelated" | "crisp-edges"),
+            "overflow" => self.clip_overflow = matches!(value, "hidden" | "clip"),
+            "aspect-ratio" if value == "auto" => self.aspect = None,
             "aspect-ratio" => {
                 let ratio = if let Some((w, h)) = value.split_once('/') {
                     number(w.trim()).zip(number(h.trim())).map(|(w,h)| w/h)

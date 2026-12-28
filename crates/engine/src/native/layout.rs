@@ -1,6 +1,9 @@
 //! Flow blocks and lines in CSS pixels. Device scale only affects rasterization.
 
 mod flow;
+mod image;
+
+use image::Rect;
 
 use std::ops::Range;
 #[cfg(any(feature = "scripting", test))]
@@ -30,6 +33,7 @@ impl Fonts {
 }
 
 pub(super) enum Paint {
+    Image { index: usize, bounds: Rect, clip: Rect, pixelated: bool },
     Block { bounds: Element, background: Option<Color> },
     Rect { x: f32, y: f32, width: f32, height: f32, color: Color },
     Text { x: f32, baseline: f32, text: String, style: Style },
@@ -50,6 +54,7 @@ struct Fragment {
     index: usize,
     node: Handle,
     scroll_width: f32,
+    clip: Option<Rect>,
 }
 
 pub(super) struct Layout {
@@ -81,6 +86,11 @@ impl Layout {
     fn hit(&self, x: f32, y: f32, scroll: f32) -> Option<(usize, &Element, &Handle)> {
         self.nodes.iter().rev().find_map(|fragment| {
             let Paint::Block { bounds, .. } = &self.items[fragment.index] else { return None };
+            if let Some(clip) = fragment.clip
+                && (x < clip.x || x >= clip.x + clip.width || y + scroll < clip.y || y + scroll >= clip.y + clip.height)
+            {
+                return None;
+            }
             let top = bounds.y - scroll;
             (x >= bounds.x && x < bounds.x + bounds.width && y >= top && y < top + bounds.height)
                 .then_some((fragment.index, bounds, &fragment.node))
@@ -155,7 +165,7 @@ fn offset(align: Align, space: f32) -> f32 {
 }
 
 impl Builder<'_> {
-    fn style(&self, node: &Handle, parent: Style) -> Option<Style> {
+    fn style(&self, node: &Handle, parent: Style, area: Area) -> Option<Style> {
         let NodeData::Element { attrs, .. } = &node.data else { return None };
         let name = tag(node);
         if matches!(name, "script" | "style" | "title" | "template" | "meta" | "link" | "noscript")
@@ -166,6 +176,7 @@ impl Builder<'_> {
         }
         let mut style = self.doc.style(node, name, parent);
         if style.display == Display::None { return None }
+        if name == "img" { self.size_image(node, &mut style, area) }
         if matches!(name, "input" | "button") {
             if style.display == Display::Inline { style.display = Display::Block }
             if attribute(node, "data-varco-focus") == "true" {
@@ -184,7 +195,7 @@ impl Builder<'_> {
             x: area.x, y: area.y, width: area.width, height: area.height.unwrap_or_default(), ..Element::default()
         };
         let start = self.page.items.len();
-        self.page.nodes.push(Fragment { index: start, node: node.clone(), scroll_width: area.width });
+        self.page.nodes.push(Fragment { index: start, node: node.clone(), scroll_width: area.width, clip: None });
         self.page.items.push(Paint::Block { bounds, background });
         start
     }
@@ -229,10 +240,13 @@ impl Builder<'_> {
         let content = Area { x: x + pl, y: y + pt, width, height };
         // Scroll width includes the padding box and overflowing descendants,
         // never the outer border or the contents of earlier siblings.
+        let previous_bottom = self.page.height;
         let fragment = self.page.nodes.len();
         let outer_edge = std::mem::replace(&mut self.right_edge, x + border_width - style.border);
         let start = self.fragment(node, Area { x, y, width: border_width, height: None }, style.background);
-        let natural = if name == "input" {
+        let natural = if name == "img" {
+            self.image(node, style, content, depth)
+        } else if name == "input" {
             self.field(node, style, content)
         } else if style.display == Display::Flex {
             self.flex(node, style, content, depth)
@@ -246,6 +260,20 @@ impl Builder<'_> {
         bounds.height = height;
         if matches!(name, "input" | "button") && bounds.width > 0. && bounds.height > 0. {
             self.page.controls.push(Control { node: node.clone(), bounds: bounds.clone(), items: start..self.page.items.len() });
+        }
+        if style.clip_overflow {
+            self.page.height = previous_bottom;
+            self.right_edge = outer_edge.max(x + border_width);
+            let b = style.border;
+            let inside = Rect { x: x + b, y: y + b, width: border_width - 2. * b, height: height - 2. * b };
+            for item in &mut self.page.items[start + 1..] {
+                if let Paint::Image { clip, .. } = item { *clip = clip.intersect(inside) }
+            }
+            for child in &mut self.page.nodes[fragment + 1..] {
+                if tag(&child.node) == "img" {
+                    child.clip = Some(child.clip.map_or(inside, |clip| clip.intersect(inside)));
+                }
+            }
         }
         if style.border > 0. {
             let color = style.border_color.unwrap_or(style.color);

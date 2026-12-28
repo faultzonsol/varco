@@ -88,7 +88,7 @@ fn flex_row_reserves_gaps_and_distributes_remaining_space() {
 fn border_and_contents_are_rasterized_at_device_scale() {
     let layout = render("<div style='box-sizing:border-box;width:16px;height:12px;border:2px solid #f00;background:rgb(0, 0, 255)'></div>", 20.);
     let mut picture = Picture::default();
-    layout.draw(&Fonts::new(), 1, (40, 40), 2., 0., &mut picture);
+    layout.draw((&Fonts::new(), &[]), 1, (40, 40), 2., 0., &mut picture);
     let pixel = |x: usize, y: usize| &picture.bgra[(40 * y + x) * 4..][..4];
     assert_eq!(pixel(3, 10), [0, 0, 255, 255]);
     assert_eq!(pixel(4, 10), [255, 0, 0, 255]);
@@ -189,3 +189,5 @@ fn scroll_width_measures_descendant_line_advances_excluding_borders_and_siblings
     assert!(widths[0] > 100.);
     assert_eq!(&widths[1..], [58., 124.]);
 }
+
+mod images;

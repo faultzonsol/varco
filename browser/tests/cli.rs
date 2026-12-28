@@ -46,3 +46,29 @@ fn the_reader_extracts_html_in_a_separate_process_without_a_display() {
         }}
     ]));
 }
+
+#[cfg(all(feature = "reader", not(feature = "engine"), target_os = "linux"))]
+#[test]
+fn the_reader_decodes_images_in_a_closed_process_without_a_display() {
+    use image::{ImageEncoder, codecs::png::PngEncoder};
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let run = |input: &[u8]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_varco"))
+            .arg("--varco-decode-image").env_clear()
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let pixels = [17, 24, 53, 255, 31, 48, 69, 96];
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png).write_image(&pixels, 2, 1, image::ExtendedColorType::Rgba8).unwrap();
+    let output = run(&png);
+    assert!(output.status.success());
+    assert_eq!(output.stdout, [b"VRG1\x02\0\0\0\x01\0\0\0".as_slice(), &pixels].concat());
+
+    let invalid = run(b"<svg/>");
+    assert!(!invalid.status.success());
+    assert!(invalid.stdout.is_empty());
+}

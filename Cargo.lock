@@ -13485,6 +13485,7 @@ dependencies = [
  "boa_engine",
  "boa_gc",
  "cpal",
+ "cssparser",
  "dpi",
  "euclid",
  "html5ever 0.27.0",

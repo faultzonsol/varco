@@ -31,7 +31,37 @@ pub fn demo(url: &str) -> Option<String> {
     }
 }
 
-type Loaded = Result<(String, String), String>;
+/// Tightly packed, unpremultiplied RGBA pixels in row-major order.
+/// A raster belongs to a single document and has no URL or access to the network.
+#[derive(Clone, Debug)]
+pub struct Raster {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl Raster {
+    pub fn valid(&self) -> bool {
+        (1..=1600).contains(&self.width) && (1..=1200).contains(&self.height)
+            && self.rgba.len() == (self.width * self.height * 4) as usize
+    }
+}
+
+/// A trusted template and its decoded images. An img element indexes this
+/// document's rasters using the zero-based data-varco-image attribute.
+pub struct LoadedDocument {
+    pub url: String,
+    pub html: String,
+    pub images: Vec<Raster>,
+}
+
+impl From<(String, String)> for LoadedDocument {
+    fn from((url, html): (String, String)) -> Self {
+        Self { url, html, images: Vec::new() }
+    }
+}
+
+type Loaded = Result<LoadedDocument, String>;
 type Loader = dyn Fn(&str) -> Loaded + Send + Sync;
 
 struct Request {
@@ -95,7 +125,7 @@ impl Browser {
         load: impl Fn(&str) -> Result<(String, String), String> + Send + Sync + 'static,
         out: impl Fn(Incoming) + Send + 'static,
     ) -> std::io::Result<Self> {
-        Self::run(resolve, Some(Arc::new(load)), false, out)
+        Self::run(resolve, Some(Arc::new(move |url| load(url).map(LoadedDocument::from))), false, out)
     }
 
     /// Allow classic inline scripts and host evaluation only on documents
@@ -108,7 +138,18 @@ impl Browser {
         load: impl Fn(&str) -> Result<(String, String), String> + Send + Sync + 'static,
         out: impl Fn(Incoming) + Send + 'static,
     ) -> std::io::Result<Self> {
-        Self::run(resolve, Some(Arc::new(load)), true, out)
+        Self::run(resolve, Some(Arc::new(move |url| load(url).map(LoadedDocument::from))), true, out)
+    }
+
+    /// Resolve pages with document-local images. Scripts can only run on
+    /// trusted documents from the synchronous resolver, if explicitly enabled.
+    pub fn start_with_resources(
+        resolve: impl Fn(&str) -> Option<String> + Send + 'static,
+        load: impl Fn(&str) -> Result<LoadedDocument, String> + Send + Sync + 'static,
+        script_local: bool,
+        out: impl Fn(Incoming) + Send + 'static,
+    ) -> std::io::Result<Self> {
+        Self::run(resolve, Some(Arc::new(load)), script_local, out)
     }
 
     fn run(
@@ -470,7 +511,7 @@ impl Page {
         self.dirty = false;
         let url = self.history[self.at].url.clone();
         let result = if let Some(document) = (sources.resolve)(&url) {
-            Ok((url, document))
+            Ok(LoadedDocument::from((url, document)))
         } else if let Some(jobs) = &sources.jobs {
             let request = Arc::new(Request { tab, url });
             if jobs.send(Arc::downgrade(&request)).is_ok() {
@@ -488,12 +529,14 @@ impl Page {
         self.pending = None;
         let say = |event| out(Incoming::Event(event));
         match result {
-            Ok((url, document)) => {
+            Ok(LoadedDocument { url, html, images }) => {
                 if self.history[self.at].url != url {
                     self.history[self.at] = Visit { url: url.clone(), scroll: 0.0 };
                     self.last = Picture::default();
                 }
-                let doc = std::rc::Rc::new(Document::parse(document));
+                let mut doc = Document::parse(html);
+                doc.images = images;
+                let doc = std::rc::Rc::new(doc);
                 let title = doc.title.clone();
                 #[cfg(feature = "scripting")]
                 let title = if _scripted {
@@ -542,7 +585,7 @@ impl Page {
         let scroll = &mut self.history[self.at].scroll;
         *scroll = scroll.clamp(0.0, (layout.height - height as f32 / scale).max(0.0));
         self.find.highlight(layout, fonts);
-        let frame = layout.draw(fonts, tab, self.size, scale, *scroll, &mut self.last);
+        let frame = layout.draw((fonts, &doc.images), tab, self.size, scale, *scroll, &mut self.last);
         self.find.restore(layout);
         self.report_field(tab, out);
         if !frame.tiles.is_empty() {

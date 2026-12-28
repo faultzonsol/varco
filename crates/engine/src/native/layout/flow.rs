@@ -11,6 +11,8 @@ struct Line {
     descent: f32,
     space: bool,
     remaining: usize,
+    images: Vec<(Range<usize>, f32)>,
+    after_image: bool,
 }
 
 impl Line {
@@ -19,7 +21,23 @@ impl Line {
         let height = (self.ascent + self.descent).max(minimum);
         let layout = &mut builder.page;
         builder.right_edge = builder.right_edge.max(self.area.x + shift + self.used);
-        for item in &mut layout.items[self.start..] {
+        let mut images = self.images.drain(..).peekable();
+        for (index, item) in layout.items.iter_mut().enumerate().skip(self.start) {
+            if images.peek().is_some_and(|(range, _)| range.end <= index) { images.next(); }
+            if let Some((range, height)) = images.peek() && range.contains(&index) {
+                // Align the replaced box's bottom margin edge with the baseline.
+                // Move its border, content and any fallback text as a single unit.
+                let dy = self.ascent - height;
+                match item {
+                    Paint::Block { bounds, .. } => { bounds.x += shift; bounds.y += dy; }
+                    Paint::Image { bounds, clip, .. } => {
+                        for rect in [bounds, clip] { rect.x += shift; rect.y += dy; }
+                    }
+                    Paint::Rect { x, y, .. } => { *x += shift; *y += dy; }
+                    Paint::Text { x, baseline, .. } => { *x += shift; *baseline += dy; }
+                }
+                continue;
+            }
             match item {
                 Paint::Text { x, baseline, .. } => {
                     *x += shift;
@@ -39,6 +57,34 @@ impl Line {
         self.ascent = 0.;
         self.descent = 0.;
         self.space = false;
+        self.after_image = false;
+    }
+
+    fn image(&mut self, builder: &mut Builder, node: &Handle, mut style: Style, depth: usize) {
+        let font = builder.fonts.scaled(style, 1.);
+        let gap = if self.space && self.used > 0. { font.h_advance(font.glyph_id(' ')) } else { 0. };
+        let mut width = style.width.px(self.area.width);
+        for side in [1, 3] {
+            if !style.border_box {
+                width += style.padding[side].px(self.area.width) + style.border;
+            }
+            if style.margin[side] == Length::Auto { style.margin[side] = Length::ZERO }
+            width += style.margin[side].px(self.area.width);
+        }
+        if self.used > 0. && self.used + gap + width > self.area.width {
+            self.finish(builder, 0.);
+            if self.remaining == 0 { return }
+        } else {
+            self.used += gap;
+        }
+        let start = builder.page.items.len();
+        let area = Area { x: self.area.x + self.used, ..self.area };
+        let height = builder.block(node, style, area, depth);
+        self.images.push((start..builder.page.items.len(), height));
+        self.used += width;
+        self.ascent = self.ascent.max(height);
+        self.space = false;
+        self.after_image = true;
     }
 
     fn emit(&self, builder: &mut Builder, owner: Option<&Handle>, style: Style, x: f32, text: &mut String) {
@@ -65,7 +111,7 @@ impl Line {
             }
             let width = word.chars().map(advance).sum::<f32>();
             let gap = if self.space && self.used > 0. { advance(' ') } else { 0. };
-            if self.used > 0. && self.space && self.used + gap + width > self.area.width {
+            if self.used > 0. && (self.space || self.after_image) && self.used + gap + width > self.area.width {
                 self.emit(builder, owner, style, x, &mut run);
                 self.finish(builder, 0.);
                 if self.remaining == 0 { return }
@@ -73,6 +119,7 @@ impl Line {
                 if !run.is_empty() { run.push(' ') }
                 self.used += gap;
             }
+            self.after_image = false;
             if run.is_empty() { x = self.used }
             for ch in word.chars() {
                 let w = advance(ch);
@@ -96,10 +143,14 @@ impl Line {
 impl Builder<'_> {
     pub(super) fn flow(&mut self, node: &Handle, style: Style, area: Area, depth: usize) -> f32 {
         let mut line = Line {
-            remaining: style.line_limit.unwrap_or(usize::MAX),
+            images: Vec::new(), after_image: false, remaining: style.line_limit.unwrap_or(usize::MAX),
             area, align: style.text_align, start: self.page.items.len(), used: 0., ascent: 0., descent: 0., space: false,
         };
-        self.children(node, style, &mut line, depth);
+        if tag(node) == "img" {
+            line.text(self, None, style, &attribute(node, "alt"));
+        } else {
+            self.children(node, style, &mut line, depth);
+        }
         line.finish(self, 0.);
         line.area.y - area.y
     }
@@ -113,9 +164,11 @@ impl Builder<'_> {
                 line.text(self, owner, style, &contents.borrow());
                 continue;
             }
-            let Some(child_style) = self.style(child, style) else { continue };
+            let Some(child_style) = self.style(child, style, line.area) else { continue };
             if tag(child) == "br" {
                 line.finish(self, style.line_height());
+            } else if tag(child) == "img" && child_style.display == Display::Inline {
+                line.image(self, child, child_style, depth + 1);
             } else if child_style.display == Display::Inline {
                 let start = self.page.items.len();
                 self.children(child, child_style, line, depth + 1);
@@ -145,7 +198,7 @@ impl Builder<'_> {
         let mut reserved = 0.;
         let mut total_grow = 0.;
         for child in children.iter() {
-            let Some(mut item) = self.style(child, style) else { continue };
+            let Some(mut item) = self.style(child, style, area) else { continue };
             let pad = item.padding.map(|l| l.px(area.width) + item.border);
             let margin = item.margin.map(|l| l.px(area.width));
             let (a, b) = if column { (0, 1) } else { (1, 0) };

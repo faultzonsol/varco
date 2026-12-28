@@ -55,7 +55,7 @@ impl Form {
     pub(super) fn render(&self, out: &mut String) -> Result<(), &'static str> {
         if !self.valid() { return Err(PARSE_ERROR) }
         let action = checked(Url::parse(&self.action).map_err(|_| ADDRESS_ERROR)?)?;
-        write!(out, r#"<p>Send to {}</p><form method="get" action="{}">"#,
+        write!(out, r#"<varco-destination>Send to {}</varco-destination><form method="get" action="{}">"#,
             escape(&action.origin().ascii_serialization()), escape(action.as_str())).unwrap();
         for field in &self.fields {
             let kind = if field.search { "search" } else { "text" };

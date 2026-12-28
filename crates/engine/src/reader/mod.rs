@@ -1,20 +1,30 @@
-//! Linux text reader. The renderer only receives a local template with escaped
+//! Linux HTTPS reader. The renderer only receives a local template with escaped
 //! fields. The process that parses remote HTML has no file or network access.
 
 mod extract;
 mod form;
+mod media;
+mod resources;
+mod styles;
+mod template;
 
-use std::fmt::Write as _;
 use std::io::{self, Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use url::Url;
 
-use extract::{Block, MAX_BLOCKS, MAX_BYTES, MAX_LABEL, MAX_LINKS, MAX_TEXT, MAX_URL};
+use crate::native::LoadedDocument;
+use extract::{Block, MAX_BLOCKS, MAX_BYTES, MAX_TEXT, MAX_URL};
+use resources::{Kind, Network};
+use template::Asset;
 
 /// Call before connecting to a display or opening a profile. Only the helper
-/// invocation reads HTML from stdin and exits.
+/// invocations read HTML or encoded images from stdin and exit.
 pub fn page_process() {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == media::DECODE) {
+        media::decode_process();
+        std::process::exit(0);
+    }
     if std::env::args_os().nth(1).is_some_and(|arg| arg == EXTRACT) {
         extract_process();
         std::process::exit(0);
@@ -24,7 +34,8 @@ pub fn page_process() {
 /// Start the Servo-independent Linux backend. The embedding program must
 /// dispatch [`page_process`] at startup so the reader can spawn its parser.
 pub fn start(out: impl Fn(crate::Incoming) + Send + 'static) -> io::Result<crate::native::Browser> {
-    crate::native::Browser::start_scripted(local, load, out)
+    let visual = std::env::var_os("VARCO_TEXT_ONLY").is_none_or(|v| v != "1");
+    crate::native::Browser::start_with_resources(local, move |address| request(address, visual), true, out)
 }
 
 const EXTRACT: &str = "--varco-extract-html";
@@ -53,15 +64,25 @@ fn redirect(base: &Url, location: &str) -> Result<Url, &'static str> {
     checked(base.join(location).map_err(|_| ADDRESS_ERROR)?)
 }
 
-/// Fetch a user-selected HTTPS page and turn its readable parts into local markup.
-/// The executable must handle [`EXTRACT`] to parse HTML in a closed child process.
+/// Fetch only the text representation, without requesting additional resources.
+/// Start the embedding executable with [`page_process`] to dispatch reader helpers.
 pub fn load(address: &str) -> Result<(String, String), String> {
+    let doc = request(address, false)?;
+    Ok((doc.url, doc.html))
+}
+
+/// Fetch the page and its supported same-origin resources.
+pub fn load_document(address: &str) -> Result<LoadedDocument, String> {
+    request(address, true)
+}
+
+fn request(address: &str, visual: bool) -> Result<LoadedDocument, String> {
     let mut url = checked(Url::parse(address).map_err(|_| ADDRESS_ERROR)?)?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .https_only(true)
         .max_redirects(0)
         .max_redirects_will_error(false)
-        .user_agent(concat!("Varco/", env!("CARGO_PKG_VERSION"), " (text reader)"))
+        .user_agent(concat!("Varco/", env!("CARGO_PKG_VERSION"), " (Varco Reader)"))
         .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
         .build().into();
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -70,7 +91,7 @@ pub fn load(address: &str) -> Result<(String, String), String> {
         let mut request = url.clone();
         request.set_fragment(None);
         let mut response = agent.get(request.as_str())
-            .header("Accept", "text/html, text/plain")
+            .header("Accept", if visual { "text/html, text/plain, image/png, image/jpeg, image/webp" } else { "text/html, text/plain" })
             .config().timeout_global(Some(timeout)).build()
             .call().map_err(|err| format!("HTTPS request failed. {err}"))?;
         if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
@@ -82,10 +103,19 @@ pub fn load(address: &str) -> Result<(String, String), String> {
         if !response.status().is_success() {
             return Err(format!("The site returned HTTP {}.", response.status()));
         }
-        let html = match response.body().mime_type().unwrap_or("").to_ascii_lowercase().as_str() {
+        let mime = response.body().mime_type().unwrap_or("").to_ascii_lowercase();
+        if visual && resources::image_type(&mime) {
+            let bytes = response.body_mut().with_config().limit(media::MAX_INPUT as u64).read_to_vec()
+                .map_err(|_| "Could not read the image (3 MiB limit).")?;
+            let image = media::decode(&bytes).map_err(|_| "Unsupported or oversized image.")?;
+            let title = escape(url.path_segments().and_then(|mut s| s.next_back()).filter(|s| !s.is_empty()).unwrap_or("Image"));
+            let html = format!(r#"<title>{title}</title><style>body{{background:#131b2b}}img{{display:block;max-width:100%;margin:16px auto}}</style><body><img data-varco-image="0" alt="{title}"></body>"#);
+            return Ok(LoadedDocument { url: url.into(), html, images: vec![image] });
+        }
+        let html = match mime.as_str() {
             "text/html" => true,
             "text/plain" => false,
-            _ => return Err("The reader can only open HTML and plain text.".into()),
+            _ => return Err("This document type is unavailable in the reader.".into()),
         };
         // ureq applies this limit after transparent gzip decompression.
         let body = response.body_mut().with_config().limit(BODY_LIMIT as u64).read_to_vec()
@@ -95,8 +125,18 @@ pub fn load(address: &str) -> Result<(String, String), String> {
         } else {
             plain(&String::from_utf8_lossy(&body))
         };
-        let page = render(&url, &blocks)?;
-        return Ok((url.into(), page));
+        // Until policy directives are implemented, fall back to text on
+        // responses with a Content-Security-Policy header.
+        let visual = visual && html && !response.headers().contains_key("content-security-policy");
+        let mut network = Network::new(&agent, deadline);
+        let mut fetch = |url: &Url, kind| {
+            let bytes = network.fetch(url, kind)?;
+            match kind {
+                Kind::Image => media::decode(&bytes).ok().map(Asset::Image),
+                Kind::Stylesheet => String::from_utf8(bytes).ok().map(Asset::Css),
+            }
+        };
+        return Ok(template::build(&url, &blocks, if visual { Some(&mut fetch) } else { None })?);
     }
     Err("Too many redirects.".into())
 }
@@ -172,52 +212,9 @@ fn escape(text: &str) -> String {
     out
 }
 
+#[cfg(test)]
 fn render(url: &Url, blocks: &[Block]) -> Result<String, &'static str> {
-    if blocks.len() > MAX_BLOCKS || blocks.iter().map(Block::bytes).sum::<usize>() > MAX_BYTES {
-        return Err(PARSE_ERROR);
-    }
-    let mut title = None;
-    let mut content = String::new();
-    let mut links = 0;
-    let mut forms = 0;
-    for block in blocks {
-        match block {
-            Block::Title(s) if s.len() <= MAX_LABEL => { title.get_or_insert(s.as_str()); }
-            Block::Heading(s) if s.len() <= MAX_LABEL => write!(content, "<h1>{}</h1>", escape(s)).unwrap(),
-            Block::Text(s) if s.len() <= MAX_TEXT => write!(content, "<p>{}</p>", escape(s)).unwrap(),
-            Block::Link { label, url } if label.len() <= MAX_LABEL && links < MAX_LINKS => {
-                let target = checked(Url::parse(url).map_err(|_| ADDRESS_ERROR)?)?;
-                links += 1;
-                write!(content, "<a href=\"{}\">{}  ·  {}</a>", escape(target.as_str()),
-                    escape(label), escape(target.host_str().unwrap())).unwrap();
-            }
-            Block::Form(form) if forms < form::MAX_FORMS => {
-                forms += 1;
-                form.render(&mut content)?;
-            }
-            _ => return Err(PARSE_ERROR),
-        }
-    }
-    if content.is_empty() {
-        return Err("No readable text found. This site may require JavaScript.");
-    }
-    let host = url.host_str().unwrap();
-    let title = title.unwrap_or(host);
-    if !blocks.iter().any(|b| matches!(b, Block::Heading(s) if s == title)) {
-        content.insert_str(0, &format!("<h1>{}</h1>", escape(title)));
-    }
-    Ok(format!(r#"<!doctype html>
-<meta charset="utf-8"><title>{}</title>
-<style>
-  body {{ background: #eef2f8; color: #172241; padding: 28px }}
-  header {{ background: #182548; padding: 18px; color: #87e2c3; font-weight: bold }}
-  main {{ padding: 18px; background: #ffffff }}
-  h1 {{ font-size: 26px; font-weight: bold; padding: 10px }}
-  p {{ font-size: 18px; padding: 10px }}
-  a {{ font-size: 17px; color: #245ac6; font-weight: bold; padding: 10px }}
-</style>
-<body><header>Text preview  ·  {}</header><main>{content}</main></body>"#,
-        escape(title), escape(host)))
+    template::build(url, blocks, None).map(|doc| doc.html)
 }
 
 #[cfg(test)]
