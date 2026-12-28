@@ -9,14 +9,15 @@ for the boundary between Varco's code and the system components we reuse.
 The browser and launcher share native GPUI controls and run as separate programs. You can use
 the browser on another desktop or build the launcher without a web engine.
 
-The [development disk](os/ROADMAP.md#boot-the-development-disk) boots a temporary desktop
-in QEMU. Installation on physical hardware, atomic updates, rollback and recovery remain
+The [development disk](os/ROADMAP.md#boot-the-development-disk) boots a live desktop
+in QEMU. You can [keep your home folder](os/ROADMAP.md#keep-the-guest-home-between-boots)
+on a separate virtual disk. Installation on physical hardware, atomic updates, rollback and recovery remain
 [release requirements](os/RELEASE.md).
 
 [Download Varco Browser](https://github.com/faultzonsol/varco/releases/latest) ·
 [Run from source](#build) · [Varco OS roadmap](os/ROADMAP.md) · [Engine roadmap](ROADMAP.md#moving-from-servo-to-varco-engine)
 
-![Varco Desktop's launcher open over a private Varco Browser window on Linux](docs/launcher-and-browser.png)
+![Varco OS running in QEMU with application search and desktop controls](docs/varco-live.png)
 
 <a id="the-parts"></a>
 
@@ -24,8 +25,8 @@ in QEMU. Installation on physical hardware, atomic updates, rollback and recover
 
 | Component | Current state | Start here |
 | --- | --- | --- |
-| [**Varco OS**](os) | An x86-64 UEFI disk boots Debian 13 into a live Sway session with a launcher, terminal and file manager. Changes disappear at shutdown. | [Boot in QEMU](os/ROADMAP.md#boot-the-development-disk) |
-| [**Varco Desktop**](desktop/shell) | A native Linux launcher opens the browser, your home folder and a terminal. Sway manages windows in the test session. | [Launcher and shortcuts](os/ROADMAP.md#what-runs-now) |
+| [**Varco OS**](os) | An x86-64 UEFI disk boots Debian 13 into a live Sway session. The home folder is temporary by default. | [Boot in QEMU](os/ROADMAP.md#boot-the-development-disk) |
+| [**Varco Desktop**](desktop/shell) | Search installed Linux apps in the launcher. Use the top bar to open files, start a terminal or end the session. | [Launcher and shortcuts](os/ROADMAP.md#what-runs-now) |
 | [**Varco Browser**](browser) | A standalone browser with tabs, private windows and downloads. This source tree also includes AdBlock and local filter lists. | [Install and use the browser](browser/README.md) |
 | [**Varco Engine**](crates/engine) | The default backend uses [Servo](https://servo.org) with [local patches](vendor/README.md). The experimental Rust backend draws trusted local HTML and a subset of CSS without Servo. | [Embed a page in Rust](crates/engine/README.md) |
 | **Varco UI** | The browser and launcher share controls, light and dark palettes, icons and fonts. | [UI source](crates/ui/src) |
@@ -59,7 +60,11 @@ sudo apt install build-essential pkg-config libfontconfig1-dev libfreetype-dev \
 
 ### Native desktop and OS
 
-To boot Varco OS, follow the [QEMU instructions](os/ROADMAP.md#boot-the-development-disk).
+After [building the disk](os/ROADMAP.md#boot-the-development-disk), run `os/run-live` to boot
+Varco OS. Use `os/run-live --persistent` to save files in the guest home between boots.
+This development VM logs in automatically and stores the home unencrypted. Select **End session**
+and **Log out** to shut it down cleanly.
+
 The command below opens just the launcher on your current Linux desktop.
 The [Wayland session test](os/ROADMAP.md#run-and-verify) runs separately without replacing your desktop.
 
@@ -82,7 +87,8 @@ See [browser build notes](browser/README.md#build) for Windows, macOS and hardwa
 
 ### Try the native engine
 
-The browser and example can open the same local `about:varco` page. Resize the window to
+The browser and example can open the same local `about:varco` page. Select **How pages work**
+to visit `about:layout`, then try Back and Forward in the browser. Resize the window to
 see the text wrap. The example also accepts a trusted HTML file after `--`. The browser
 uses a separate preview profile. Network requests from pages, JavaScript and external
 resources are [future work](ROADMAP.md#moving-from-servo-to-varco-engine).

@@ -22,6 +22,7 @@ The [session](sway.conf) starts the launcher under Sway. Super+Space shows or cl
 starts a terminal and Super+Shift+E offers to end the session. Sway owns the windows, input and
 outputs. The [status command](../desktop/shell/src/status.rs) provides buttons for Apps,
 Files, Terminal and End session in Swaybar, alongside the clock and the guest home mode.
+The [live desktop](../docs/varco-live.png) uses the [Arches wallpaper](../docs/arches.md).
 
 A development disk boots in QEMU from UEFI to this session. By default, all changes disappear
 at shutdown. You can [keep the guest home](#keep-the-guest-home-between-boots) on a separate
@@ -67,6 +68,8 @@ preview in `target/native-preview` and includes its binary and licenses in the g
 Select Varco Browser in the launcher to open the offline `about:varco` demo.
 With this option the boot test also opens the browser and captures `browser.png`.
 
+![Native browser, Foot terminal and Thunar side by side in the live VM](../docs/varco-session.png)
+
 To check the guest without a visible VM window, run `os/run-live --test`. It waits for the
 launcher, opens the terminal with Super+Enter, then searches for Thunar and opens its
 desktop entry. A [guest probe](live/check-session) reports windows observed by Sway under
@@ -89,7 +92,7 @@ the development disk. Rebuild an older disk with `os/build-live` first. The runn
 `~/.local/share`. Only the guest mounts it. The OS still runs from RAM. Starting `os/run-live`
 without options leaves the data disk detached.
 
-**To shut down, use Super+Shift+E and select Log out.** Wait for the VM to power off.
+**To shut down, click End session or press Super+Shift+E, then select Log out.** Wait for the VM to power off.
 Closing QEMU directly can interrupt writes. If the file is unclean, damaged or unexpected,
 the runner refuses to boot with it. Keep a copy and inspect it offline. The runner never
 repairs or reformats an existing file.
