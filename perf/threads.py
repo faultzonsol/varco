@@ -35,7 +35,7 @@ def by_name(before, after):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
-    parser.add_argument("case", choices=("layout", "canvas"))
+    parser.add_argument("case", choices=("layout", "canvas", "canvas_frames"))
     args = parser.parse_args()
     readings = []
     result = measure(args.executable, args.case, inspect=lambda pid: readings.append(snapshot(pid)))

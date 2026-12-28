@@ -629,6 +629,12 @@
     "firefox": [60, 60, 60, 40, 60, 40, 40]
   },
   {
+    "name": "a broken image shows its alternative text and follows changes to it",
+    "html": "<style>img{font:20px/25px monospace;vertical-align:top}#b{display:block}</style><img id=a src='data:image/png,invalid' alt='Title of the film'><img id=b src='data:image/png,invalid' alt='Another title' width=220 height=60><img id=c src='data:image/png,invalid'><img id=e src='data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==' alt='Invisible title'>",
+    "script": "(()=>{const w=a.offsetWidth;a.alt='New';const shorter=a.offsetWidth<w;a.alt='Title of the film';c.alt='Late title';return [w>80,shorter,b.offsetWidth,b.offsetHeight,c.offsetWidth>60,e.offsetWidth,a.naturalWidth,a.childNodes.length]})()",
+    "firefox": [true, true, 220, 60, true, 1, 0, 0]
+  },
+  {
     "name": "a GIF with no colors, or no pixels, is an empty image",
     "html": "<img src='data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==' alt=''><img src='data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=' alt=''><img src='data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=' alt=''><img src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' alt=''><img src='data:image/gif;base64,R0lGODlhKAAoAIAAAP8AAAAA/yw=' alt=''>",
     "script": "[...document.images].map(i=>[i.complete,i.naturalWidth])",

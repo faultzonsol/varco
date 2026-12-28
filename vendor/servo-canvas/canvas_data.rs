@@ -24,7 +24,8 @@ pub(crate) enum Filter {
 }
 
 pub(crate) struct CanvasData<DrawTarget: GenericDrawTarget> {
-    draw_target: DrawTarget,
+    // local patch: allow the painter to batch solid shapes for this target.
+    pub(crate) draw_target: DrawTarget,
     paint_api: CrossProcessPaintApi,
     image_key: Option<ImageKey>,
 }

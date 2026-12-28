@@ -1659,6 +1659,12 @@ fn preferences(named: Option<String>) -> servo::Preferences {
     p.dom_exec_command_enabled = true;
     p.dom_entries_api_enabled = true;
     p.dom_offscreen_canvas_enabled = true;
+    // The painter shares a device between canvases and falls back to software.
+    if std::env::var("VARCO_CANVAS").as_deref() != Ok("cpu") {
+        p.dom_canvas_backend = "auto".into();
+    }
+    // Amortize IPC for shapes. Reads and presentation still flush immediately.
+    p.dom_canvas_msg_buffer_size = 64;
     p.dom_permissions_enabled = true;
     p.dom_sanitizer_enabled = true;
     p.dom_storage_manager_api_enabled = true;

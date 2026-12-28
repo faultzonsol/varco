@@ -1051,13 +1051,16 @@ again when its place had not changed. Servo lays out boxes side by side on sever
 
 **What you get.** Smooth scrolling and games on a weak card.
 
-**Now.** MotionMark 1.3.1 reaches about three-fifths of Firefox's on the same computer (780 against 1270). The page is
-drawn on the card by WebRender (`vendor/webrender`), canvases by the processor on one
-thread for all of them (`servo-canvas/vello_cpu_backend.rs`).
+**Now.** The last MotionMark 1.3.1 comparison predates GPU canvas drawing (780 against Firefox's 1270).
+WebRender draws the page. Canvas 2D can send a full redraw of solid shapes to one shared Vello renderer
+(`vendor/servo-canvas/vello_backend/accelerator.rs`). Small draws, pixel reads and frames with text, filters or
+shadows stay on the processor. A page batches up to 64 solid draws per message. The canvas thread still serves
+all tabs.
 
-**Know first.** `servo-canvas/vello_backend.rs` draws canvases on the card, and needs WebGPU's library: not built today.
-A canvas that is read back often is better on the processor, as the other browsers found out. A page with an animation
-that never ends keeps us awake: a quarter of a core for the dot beside a bookmark on Wikipedia.
+**Know first.** The card's picture still comes back to memory for WebRender. Measure that transfer and Vello's
+scratch buffers before extending this to more kinds of drawing. Compare `canvas` and `canvas_frames` in
+[perf](perf/README.md), then repeat MotionMark on hardware. A page with an animation that never ends keeps us
+awake: a quarter of a core for the dot beside a bookmark on Wikipedia.
 
 **Done when.** MotionMark is at 90% of Firefox's on the same computer, and that dot costs less than 5% of a core.
 

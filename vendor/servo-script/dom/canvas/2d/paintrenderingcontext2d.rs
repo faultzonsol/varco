@@ -75,7 +75,8 @@ impl PaintRenderingContext2D {
     }
 
     pub(crate) fn update_rendering(&self) -> bool {
-        self.canvas_state.update_rendering(None)
+        // local patch: pass the readback policy to the painter.
+        self.canvas_state.update_rendering(None, true)
     }
 
     pub(crate) fn image_key(&self) -> ImageKey {

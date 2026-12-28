@@ -56,6 +56,16 @@ class CompareTests(unittest.TestCase):
             self.assertEqual(result["samples"], [{"A": {"startup_ms": 8}}])
             self.assertEqual(result["metrics"]["startup_ms"], {"A": {"median": 8, "mad": 0}})
 
+    def test_animated_canvas_is_opt_in(self):
+        for args, expected in [
+            ([], ["startup", "tabs", "layout", "canvas"]),
+            (["--case", "canvas_frames"], ["canvas_frames"]),
+        ]:
+            with patch.object(compare, "measure", return_value={"ms": 10}) as measure:
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    compare.main([sys.executable, "--runs", "1", "--warmups", "0", *args])
+                self.assertEqual([call.args[1] for call in measure.call_args_list], expected)
+
     def test_reject_invalid_arguments_before_running(self):
         with patch.object(compare, "measure") as measure, contextlib.redirect_stderr(io.StringIO()):
             for args in [["--runs", "0"], ["--warmups", "-1"], ["--case", "missing"]]:

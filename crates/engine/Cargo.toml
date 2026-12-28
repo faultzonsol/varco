@@ -25,6 +25,7 @@ servo = { path = "../../vendor/servo", default-features = false, features = [
     "js_jit",
     "multiprocess",
     "subtlecrypto",
+    "vello",
     "webgl",
 ] }
 # The vendored one: which tabs an agent drives (`navigator.webdriver`).

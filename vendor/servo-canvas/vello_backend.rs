@@ -16,6 +16,12 @@ use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+mod accelerator;
+pub(crate) use accelerator::Accelerator;
+use accelerator::Resources;
 
 use euclid::default::{Point2D, Rect, Size2D, Transform2D};
 use fonts::FontIdentifier;
@@ -198,12 +204,9 @@ impl VelloDrawTarget {
     }
 }
 
-impl GenericDrawTarget for VelloDrawTarget {
-    type SourceSurface = Vec<u8>; // TODO: this should be texture
-
-    fn new(size: Size2D<u32>) -> Self {
-        // TODO: we should read prefs instead of env
-
+// local patch: initialization is fallible and can run off the canvas thread.
+impl Resources {
+    fn new(hardware_only: bool) -> Option<Self> {
         // we forbid GL because it clashes with servo's GL usage
         let backends = Backends::from_env().unwrap_or_default() - Backends::GL;
         let flags = InstanceFlags::from_build_config().with_env();
@@ -219,10 +222,23 @@ impl GenericDrawTarget for VelloDrawTarget {
             instance,
             devices: Vec::new(),
         };
-        let device_id = pollster::block_on(context.device(None)).unwrap();
+        let device_id = pollster::block_on(context.device(None))?;
         let device_handle = &mut context.devices[device_id];
+        let info = device_handle.adapter().get_info();
+        if hardware_only && !matches!(info.device_type,
+            vello::wgpu::DeviceType::IntegratedGpu | vello::wgpu::DeviceType::DiscreteGpu) {
+            return None;
+        }
         let device = device_handle.device.clone();
         let queue = device_handle.queue.clone();
+        let failed = Arc::new(AtomicBool::new(false));
+        let flag = failed.clone();
+        device.on_uncaptured_error(Arc::new(move |error| {
+            flag.store(true, Ordering::Release);
+            log::warn!("Canvas GPU error: {error}");
+        }));
+        let flag = failed.clone();
+        device.set_device_lost_callback(move |_, _| flag.store(true, Ordering::Release));
         let renderer = vello::Renderer::new(
             &device,
             vello::RendererOptions {
@@ -232,10 +248,17 @@ impl GenericDrawTarget for VelloDrawTarget {
                 pipeline_cache: None,
             },
         )
-        .unwrap();
-        device.on_uncaptured_error(Arc::new(|error| {
-            log::error!("VELLO WGPU ERROR: {error}");
-        }));
+        .ok()?;
+        log::info!("Canvas GPU ready on {}", info.name);
+        Some(Self { device, queue, renderer, failed })
+    }
+}
+
+impl GenericDrawTarget for VelloDrawTarget {
+    type SourceSurface = Vec<u8>;
+
+    fn new(size: Size2D<u32>) -> Self {
+        let Resources { device, queue, renderer, .. } = Resources::new(false).expect("Vello device");
         Self::new_with_renderer(device, queue, Rc::new(RefCell::new(renderer)), size)
     }
 
@@ -678,12 +701,12 @@ fn convert_to_brush(
 }
 
 impl VelloDrawTarget {
-    fn render_to_texture(&mut self) {
+    fn render_to_texture(&mut self) -> Result<(), vello::Error> {
         if matches!(
             self.state,
             State::RenderedToTexture | State::RenderedToBuffer
         ) {
-            return;
+            return Ok(());
         }
 
         self.renderer
@@ -699,8 +722,7 @@ impl VelloDrawTarget {
                     height: self.size.height,
                     antialiasing_method: vello::AaConfig::Area,
                 },
-            )
-            .unwrap();
+            )?;
         self.state = State::RenderedToTexture;
         // prune scene
         self.scene.reset();
@@ -709,13 +731,14 @@ impl VelloDrawTarget {
             self.scene
                 .push_clip_layer(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, &path.0);
         }
+        Ok(())
     }
 
-    fn render_to_buffer(&mut self) {
+    fn render_to_buffer(&mut self) -> Result<(), vello::Error> {
         if matches!(self.state, State::RenderedToBuffer) {
-            return;
+            return Ok(());
         }
-        self.render_to_texture();
+        self.render_to_texture()?;
 
         let size = extend3d(self.size);
         // TODO(perf): do a render pass that will multiply with alpha on GPU
@@ -738,18 +761,25 @@ impl VelloDrawTarget {
         );
         self.queue.submit([encoder.finish()]);
         self.state = State::RenderedToBuffer;
+        Ok(())
     }
 
     fn map_read<R>(&mut self, f: impl FnOnce(Option<&[u8]>) -> R) -> R {
-        self.render_to_buffer();
+        if let Err(error) = self.render_to_buffer() {
+            log::warn!("Canvas GPU render failed: {error}");
+            return f(None);
+        }
         let result = {
             let buf_slice = self.rendered_buffer.slice(..);
-            let (sender, receiver) = futures_intrusive::channel::shared::oneshot_channel();
-            buf_slice.map_async(MapMode::Read, move |v| sender.send(v).unwrap());
-            if let Err(error) =
-                vello::util::block_on_wgpu(&self.device, receiver.receive()).unwrap()
-            {
-                log::warn!("VELLO WGPU MAP ASYNC ERROR {error}");
+            // local patch: a failed read must release the shared paint thread.
+            let (sender, receiver) = crossbeam_channel::bounded(1);
+            buf_slice.map_async(MapMode::Read, move |v| { let _ = sender.send(v); });
+            let wait = vello::wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_secs(2)),
+            };
+            if self.device.poll(wait).is_err() || !matches!(receiver.try_recv(), Ok(Ok(()))) {
+                self.rendered_buffer.unmap();
                 return f(None);
             }
             match buf_slice.get_mapped_range() {

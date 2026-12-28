@@ -80,6 +80,10 @@ package = "servo-profile-traits"
 [dependencies.serde]
 version = "1.0.228"
 
+# local patch: short pixel replies go in the message itself.
+[dependencies.serde_bytes]
+version = "0.11"
+
 [dependencies.servo-base]
 path = "../servo-base"
 version = "=0.9.0"

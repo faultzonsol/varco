@@ -9,7 +9,8 @@ import subprocess
 import tempfile
 import time
 
-CASES = ("startup", "tabs", "layout", "canvas")
+DEFAULT_CASES = ("startup", "tabs", "layout", "canvas")
+CASES = (*DEFAULT_CASES, "canvas_frames")
 PAGES = Path(__file__).resolve().with_name("pages")
 
 

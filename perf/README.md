@@ -49,6 +49,29 @@ The two page tests warm up inside each page before timing. A failed geometry or 
 exit during a test fails the run. These targeted workloads leave full Speedometer, MotionMark and hardware
 frame pacing to separate measurements.
 
+## Canvas frames on a graphics card
+
+The optional `canvas_frames` case draws 2,560 circles per frame plus strokes and a translucent rectangle.
+It times 90 animation frames after 30 warmup frames. It checks pixels, canvas copies, incremental drawing,
+clipping and resizing after the timer stops. The result includes frame pacing and is sensitive to the refresh
+rate. The default cases and CI continue to use software rendering.
+
+```sh
+perf/run --gpu target/before/varco target/release/varco --case canvas_frames --runs 3
+perf/run --gpu --threads target/release/varco canvas_frames
+VARCO_CANVAS=cpu perf/run --gpu --threads target/release/varco canvas_frames
+```
+
+`--gpu` allows the system Vulkan drivers under Xvfb. OpenGL still uses llvmpipe. A software Vulkan device
+or unavailable card leads to a CPU draw. Timing alone cannot confirm hardware use. On Linux, compare the
+browser's DRM engine counters in `/proc/PID/fdinfo` during the two thread runs on drivers that expose them.
+The window itself can also use Vulkan. Open the page with `#read` to exercise `willReadFrequently`.
+
+By default Varco tries Vello for 256 to 8,192 solid shapes in a row after an unclipped full clear, up to
+65,536 path elements and dash entries. The canvas must fit within 4,096 pixels on each side and 4,096 × 2,160
+pixels in area. The CPU draws while the renderer starts. The renderer releases its buffers after ten seconds
+without another eligible frame. `VARCO_CANVAS=cpu` disables the GPU path while keeping the IPC changes.
+
 ## Find where time goes
 
 ```sh

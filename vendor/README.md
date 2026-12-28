@@ -83,6 +83,8 @@ knows which site the process is for.
 
 ## servo-layout 0.9.0
 
+- When an image fails to load, its box shows the page's alternative text and follows changes to it (dom_traversal.rs). Only a broken image icon appeared before.
+
 - Pages without list items or generated counter text skip a walk of the whole document when a script changes a box. As soon as a counter is read, it is computed from the root (traversal.rs, counters.rs, layout_impl.rs).
 
 - Painting CSS `mask-image` (display_list/mask.rs and the "local patch" notes in display_list/mod.rs and style_ext.rs): icons drawn as background-color + mask came out as solid squares. Without the UA rule `svg > * { display: none }` (stylesheets/servo.css), which left everything under an <svg>'s children unstyled.
@@ -180,12 +182,14 @@ knows which site the process is for.
 
 ## servo-canvas 0.9.0
 
+- In `auto` mode one Vello renderer serves complete frames of solid shapes. Upstream chose one backend for all canvases and made a device for each GPU canvas. Reads and mixed drawing use the CPU, as does a frame the card failed to draw (canvas_paint_thread.rs, vello_backend/accelerator.rs, vello_cpu_backend.rs).
 - servo-canvas and servo-canvas-traits 0.9.0 that draw the text of a canvas at its weight, when its font is a variable one, and shadows, without which what had one was not drawn at all (canvas_data.rs, vello_cpu_backend.rs, canvas.rs). Whether a point is on a path's line (servo-canvas-traits, canvas.rs). Gradients around a point (peniko_conversions.rs).
 - `filter` of a canvas: what is drawn is a picture of its own first, blurred, with its colors changed, or with a shadow (vello_cpu_backend.rs, canvas_data.rs, canvas.rs).
 - A letter that vello cannot read, of a damaged font or of a kind it does not know, is left out: it ended the thread that draws every canvas (vello_cpu_backend.rs).
 
 ## servo-canvas-traits 0.9.0
 
+- Solid shapes omit the default drawing state. Pixel replies up to 4 KiB travel in the message itself. Larger replies still use shared memory (canvas.rs).
 - Its half of the changes above.
 
 ## servo-fonts 0.9.0
@@ -207,6 +211,7 @@ knows which site the process is for.
 
 ## servo-script 0.9.0
 
+- Canvas 2D sends compact solid draws in larger batches, keeps the old limit on images and fonts and passes `willReadFrequently` to the painter (dom/canvas/2d/).
 - Changing counter-increment, counter-set or counter-reset triggers renumbering, so a later sibling’s generated text changes too (layout_dom/servo_dangerous_style_element.rs).
 
 - Who may read a sheet depends on that sheet alone, not on what it imports (css/stylesheet_loader.rs).

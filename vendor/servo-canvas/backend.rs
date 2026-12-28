@@ -7,7 +7,7 @@ use paint_api::SerializableImageData;
 use pixels::Snapshot;
 use profile_traits::mem::ReportKind;
 use servo_canvas_traits::canvas::{
-    CompositionOptions, FillOrStrokeStyle, FillRule, LineOptions, Path, ShadowOptions, TextRun,
+    CompositionOptions, FillOrStrokeStyle, FillRule, LineOptions, Path, ShadowOptions, SolidDraw, SolidShape, TextRun,
 };
 use webrender_api::ImageDescriptor;
 
@@ -30,6 +30,19 @@ pub(crate) trait GenericDrawTarget {
         &self,
         ops: &mut malloc_size_of::MallocSizeOfOps,
     ) -> Option<Vec<CanvasStoreSizesPerType>>;
+
+    // local patch: these have no pattern to bound, shadow to draw or filter to apply.
+    fn solid(&mut self, draw: SolidDraw) {
+        let style = FillOrStrokeStyle::Color(draw.color);
+        let options = CompositionOptions { alpha: draw.alpha, composition_operation: Default::default() };
+        let transform = draw.transform.unwrap_or_default();
+        match draw.shape {
+            SolidShape::FillRect(rect) => self.fill_rect(&rect, style, options, transform),
+            SolidShape::FillPath(path, rule) => self.fill(&path, rule, style, options, transform),
+            SolidShape::StrokeRect(rect, line) => self.stroke_rect(&rect, style, line, options, transform),
+            SolidShape::StrokePath(path, line) => self.stroke(&path, style, line, options, transform),
+        }
+    }
 
     fn clear_rect(&mut self, rect: &Rect<f32>, transform: Transform2D<f64>);
     fn copy_surface(

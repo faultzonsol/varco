@@ -105,9 +105,35 @@ pub(crate) struct VelloCPUDrawTarget {
     spare: Option<vello_cpu::Pixmap>,
     clips: Vec<(Path, kurbo::Affine)>,
     state: State,
+    // local patch: keep drawing immediately between successive pixel reads.
+    #[cfg(feature = "vello")]
+    read_since_present: bool,
 }
 
 impl VelloCPUDrawTarget {
+    // local patch: a transformed bounding box can cover the viewport while
+    // leaving corners untouched. Only accelerate an unambiguous full clear.
+    #[cfg(feature = "vello")]
+    pub(crate) fn starts_frame(&self, rect: &Rect<f32>, transform: Transform2D<f64>) -> bool {
+        let size = self.size();
+        !self.read_since_present && self.clips.is_empty() && transform == Transform2D::identity() &&
+            rect.contains_rect(&Rect::from_size(size.to_f32())) &&
+            size.width <= 4096 && size.height <= 4096 && size.area() <= 4096 * 2160
+    }
+
+    /// local patch: keep one authoritative picture for reads, incremental
+    /// drawing and copies into other canvases, regardless of who drew it.
+    #[cfg(feature = "vello")]
+    pub(crate) fn accept_frame(&mut self, bytes: &[u8], stride: usize) {
+        let width = self.size().width as usize * 4;
+        let pixels = Arc::make_mut(&mut self.pixmap).data_as_u8_slice_mut();
+        for (row, source) in pixels.chunks_exact_mut(width).zip(bytes.chunks_exact(stride)) {
+            row.copy_from_slice(&source[..width]);
+        }
+        pixels::generic_transform_inplace::<1, false, false>(pixels);
+        self.state = State::Rendered;
+    }
+
     fn with_composition(
         &mut self,
         composition_operation: CompositionOrBlending,
@@ -431,6 +457,8 @@ impl GenericDrawTarget for VelloCPUDrawTarget {
             spare: None,
             clips: Vec::new(),
             state: State::Rendered,
+            #[cfg(feature = "vello")]
+            read_since_present: false,
         }
     }
 
@@ -766,6 +794,8 @@ impl GenericDrawTarget for VelloCPUDrawTarget {
     fn image_descriptor_and_serializable_data(
         &mut self,
     ) -> (ImageDescriptor, SerializableImageData) {
+        #[cfg(feature = "vello")]
+        { self.read_since_present = false; }
         let image_desc = ImageDescriptor {
             format: webrender_api::ImageFormat::RGBA8,
             size: self.size().cast().cast_unit(),
@@ -778,6 +808,8 @@ impl GenericDrawTarget for VelloCPUDrawTarget {
     }
 
     fn snapshot(&mut self) -> pixels::Snapshot {
+        #[cfg(feature = "vello")]
+        { self.read_since_present = true; }
         Snapshot::from_vec(
             self.size().cast(),
             SnapshotPixelFormat::RGBA,
@@ -789,6 +821,8 @@ impl GenericDrawTarget for VelloCPUDrawTarget {
     }
 
     fn snapshot_rect(&mut self, rect: Rect<u32>) -> pixels::Snapshot {
+        #[cfg(feature = "vello")]
+        { self.read_since_present = true; }
         let size = self.size();
         Snapshot::from_vec(
             rect.size,
@@ -796,7 +830,7 @@ impl GenericDrawTarget for VelloCPUDrawTarget {
             SnapshotAlphaMode::Transparent {
                 premultiplied: true,
             },
-            pixels::rgba8_get_rect(self.pixmap(), size, rect).to_vec(),
+            pixels::rgba8_get_rect(self.pixmap(), size, rect).into_owned(),
         )
     }
 

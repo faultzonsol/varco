@@ -106,6 +106,13 @@ impl Convert<peniko::Mix> for BlendingStyle {
 
 impl Convert<kurbo::Stroke> for LineOptions {
     fn convert(self) -> kurbo::Stroke {
+        (&self).convert()
+    }
+}
+
+// local patch: borrow the line until the card has finished drawing it.
+impl Convert<kurbo::Stroke> for &LineOptions {
+    fn convert(self) -> kurbo::Stroke {
         let LineOptions {
             width,
             cap_style,
@@ -115,13 +122,13 @@ impl Convert<kurbo::Stroke> for LineOptions {
             dash_offset,
         } = self;
         kurbo::Stroke {
-            width,
+            width: *width,
             join: join_style.convert(),
-            miter_limit,
+            miter_limit: *miter_limit,
             start_cap: cap_style.convert(),
             end_cap: cap_style.convert(),
             dash_pattern: dash.iter().map(|x| *x as f64).collect(),
-            dash_offset,
+            dash_offset: *dash_offset,
         }
     }
 }

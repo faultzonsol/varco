@@ -13,7 +13,7 @@ from statistics import median
 import subprocess
 import sys
 
-from measure import CASES, measure
+from measure import CASES, DEFAULT_CASES, measure
 
 
 def sha256(path):
@@ -37,7 +37,8 @@ def environment():
         "logical_cpus": os.cpu_count(),
         "python": platform.python_version(),
         "graphics": {k: os.environ[k] for k in ("GALLIUM_DRIVER", "LIBGL_ALWAYS_SOFTWARE",
-                                                "MESA_LOADER_DRIVER_OVERRIDE", "VK_LOADER_DRIVERS_SELECT")
+                                                "MESA_LOADER_DRIVER_OVERRIDE", "VK_LOADER_DRIVERS_SELECT",
+                                                "VARCO_CANVAS", "WGPU_BACKEND")
                      if k in os.environ},
     }
 
@@ -90,7 +91,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("first", type=Path, help="baseline executable (A)")
     parser.add_argument("second", type=Path, nargs="?", help="candidate executable (B)")
-    parser.add_argument("--case", action="append", choices=CASES, help="repeat to select cases (default: all)")
+    parser.add_argument("--case", action="append", choices=CASES, help="repeat to select cases (default: startup, tabs, layout, canvas)")
     parser.add_argument("--runs", type=int, default=5, help="measured runs per case and executable (default: 5)")
     parser.add_argument("--warmups", type=int, default=1, help="discarded runs before each case (default: 1)")
     parser.add_argument("--output", type=Path, help="write raw samples and summaries to this JSON file")
@@ -121,7 +122,7 @@ def main(argv=None):
         print(f"{label} = {path}")
     if args.second:
         print("Change is the median of paired differences (B/A − 1), with the observed range.")
-    for case in dict.fromkeys(args.case or CASES):
+    for case in dict.fromkeys(args.case or DEFAULT_CASES):
         print(f"Measuring {case}...", file=sys.stderr)
         samples = collect(paths, case, args.runs, args.warmups)
         metrics = summarize(samples)

@@ -380,7 +380,14 @@ impl CanvasState {
         if !self.is_paintable() {
             return;
         }
-        self.buffered_sender.send(msg).unwrap();
+        // local patch: solid draws carry no file descriptors. Keep the old
+        // limit for commands that can carry shared images or font data.
+        let msg = msg.compact();
+        if !matches!(msg, CanvasCommand::Solid(_)) && self.buffered_sender.len() >= 15 {
+            self.buffered_sender.send_immediate(msg).unwrap();
+        } else {
+            self.buffered_sender.send(msg).unwrap();
+        }
     }
 
     /// Send a canvas command immediately.
@@ -396,12 +403,12 @@ impl CanvasState {
     }
 
     /// Updates WR image and blocks on completion
-    pub(super) fn update_rendering(&self, canvas_epoch: Option<Epoch>) -> bool {
+    pub(super) fn update_rendering(&self, epoch: Option<Epoch>, will_read_frequently: bool) -> bool {
         if !self.is_paintable() {
             return false;
         }
 
-        self.send_canvas_command_immediate(CanvasCommand::UpdateImage(canvas_epoch));
+        self.send_canvas_command_immediate(CanvasCommand::UpdateImage { epoch, will_read_frequently });
         true
     }
 
@@ -2176,7 +2183,7 @@ impl CanvasState {
                 sender,
             ));
 
-            let mut snapshot = receiver.recv().unwrap().to_owned();
+            let mut snapshot = receiver.recv().unwrap().into_snapshot();
             snapshot.transform(
                 SnapshotAlphaMode::Transparent {
                     premultiplied: false,

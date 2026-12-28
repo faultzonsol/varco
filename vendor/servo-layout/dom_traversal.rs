@@ -16,6 +16,7 @@ use style::properties::ComputedValues;
 use style::selector_parser::PseudoElement;
 use style::values::generics::counters::{Content, ContentItem};
 use style::values::specified::{ContentVisibility, Quotes};
+use web_atoms::{local_name, ns};
 
 use crate::context::LayoutContext;
 use crate::counter_styles::represent;
@@ -23,7 +24,7 @@ use crate::counters::counter_values;
 use crate::dom::{BoxSlot, LayoutBox, NodeExt};
 use crate::flow::inline::SharedInlineStyles;
 use crate::quotes::quotes_for_lang;
-use crate::replaced::ReplacedContents;
+use crate::replaced::{ReplacedContentKind, ReplacedContents};
 use crate::style_ext::{
     ComputedValuesExt, Display, DisplayGeneratingBox, DisplayInside, DisplayLayoutInternal,
     DisplayOutside,
@@ -103,6 +104,8 @@ pub(super) enum Contents {
 
 #[derive(Debug)]
 pub(super) enum NonReplacedContents {
+    /// local patch: alternative text inside the box of a broken image.
+    ImageAlt(String),
     /// Refers to a DOM subtree, plus `::before` and `::after` pseudo-elements.
     OfElement,
     /// Content of a `::before` or `::after` pseudo-element that is being generated.
@@ -378,6 +381,19 @@ impl Contents {
         if is_widget {
             Self::Widget(NonReplacedContents::OfElement)
         } else if let Some(replaced) = ReplacedContents::for_element(node, context) {
+            // local patch: like a widget, a failed image keeps its own box (including
+            // its width and height) but can lay out text inside it. Track changes to
+            // the attribute even if the page only supplies it after the error.
+            if let ReplacedContentKind::Image(image) = &replaced.kind {
+                node.set_uses_content_attribute_with_attr(image.showing_broken_image_icon);
+                if image.showing_broken_image_icon &&
+                    let Some(element) = node.as_element() &&
+                    let Some(alt) = element.attribute_as_str(&ns!(), &local_name!("alt")) &&
+                    !alt.is_empty()
+                {
+                    return Self::Widget(NonReplacedContents::ImageAlt(alt.to_owned()));
+                }
+            }
             Self::Replaced(replaced)
         } else {
             Self::NonReplaced(NonReplacedContents::OfElement)
@@ -404,6 +420,7 @@ impl NonReplacedContents {
         handler: &mut impl TraversalHandler<'dom>,
     ) {
         match self {
+            NonReplacedContents::ImageAlt(text) => handler.handle_text(info, text.into()),
             NonReplacedContents::OfElement => traverse_children_of(info, context, handler),
             NonReplacedContents::OfPseudoElement(items) => {
                 traverse_pseudo_element_contents(info, context, handler, items)

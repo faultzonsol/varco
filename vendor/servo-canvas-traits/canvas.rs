@@ -13,7 +13,7 @@ use fonts_traits::{FontDataAndIndex, FontIdentifier};
 use kurbo::{BezPath, ParamCurveNearest as _, PathEl, Point, Shape, Triangle};
 use malloc_size_of::MallocSizeOf;
 use malloc_size_of_derive::MallocSizeOf;
-use pixels::SharedSnapshot;
+use pixels::{SharedSnapshot, Snapshot, SnapshotAlphaMode, SnapshotPixelFormat};
 use serde::{Deserialize, Serialize};
 use servo_base::Epoch;
 use servo_base::generic_channel::GenericSender;
@@ -677,6 +677,63 @@ pub struct LineOptions {
     pub dash_offset: f64,
 }
 
+/// local patch: passing a shared memory handle for a pixel or a short row
+/// costs more than copying it. Keep larger pictures in shared memory.
+#[derive(Debug, Deserialize, Serialize)]
+pub enum Readback {
+    Inline {
+        size: Size2D<u32>,
+        format: SnapshotPixelFormat,
+        alpha_mode: SnapshotAlphaMode,
+        #[serde(with = "serde_bytes")]
+        bytes: Vec<u8>,
+    },
+    Shared(SharedSnapshot),
+}
+
+impl From<Snapshot> for Readback {
+    fn from(snapshot: Snapshot) -> Self {
+        if snapshot.as_raw_bytes().len() <= 4096 {
+            Self::Inline {
+                size: snapshot.size(),
+                format: snapshot.format(),
+                alpha_mode: snapshot.alpha_mode(),
+                bytes: snapshot.into(),
+            }
+        } else {
+            Self::Shared(snapshot.into_shared())
+        }
+    }
+}
+
+impl Readback {
+    pub fn into_snapshot(self) -> Snapshot {
+        match self {
+            Self::Inline { size, format, alpha_mode, bytes } => Snapshot::from_vec(size, format, alpha_mode, bytes),
+            Self::Shared(snapshot) => snapshot.to_owned(),
+        }
+    }
+}
+
+/// local patch: most frames draw solid shapes with source-over, without
+/// shadows or filters. Leave that state and the identity matrix off the wire.
+/// Keep the original color space and coordinate precision.
+#[derive(Debug, Deserialize, MallocSizeOf, Serialize)]
+pub struct SolidDraw {
+    pub shape: SolidShape,
+    pub color: AbsoluteColor,
+    pub alpha: f64,
+    pub transform: Option<Transform2D<f64>>,
+}
+
+#[derive(Debug, Deserialize, MallocSizeOf, Serialize)]
+pub enum SolidShape {
+    FillRect(Rect<f32>),
+    FillPath(Path, FillRule),
+    StrokeRect(Rect<f32>, LineOptions),
+    StrokePath(Path, LineOptions),
+}
+
 pub type CanvasMsg = (CanvasId, CanvasCommand);
 
 #[derive(Debug, Deserialize, Serialize, Display, MallocSizeOf)]
@@ -747,7 +804,7 @@ pub enum CanvasCommand {
         CompositionOptions,
         Transform2D<f64>,
     ),
-    GetImageData(Option<Rect<u32>>, GenericSender<SharedSnapshot>),
+    GetImageData(Option<Rect<u32>>, GenericSender<Readback>),
     PutImageData(Rect<u32>, SharedSnapshot),
     StrokeRect(
         Rect<f32>,
@@ -765,8 +822,41 @@ pub enum CanvasCommand {
         CompositionOptions,
         Transform2D<f64>,
     ),
-    UpdateImage(Option<Epoch>),
+    // local patch: send the readback hint with the frame, including after a reset.
+    UpdateImage { epoch: Option<Epoch>, will_read_frequently: bool },
+    Solid(SolidDraw),
     ProcessBatchMessages(Vec<CanvasCommand>),
+}
+
+impl CanvasCommand {
+    /// local patch: use the shorter representation only for equivalent draws.
+    pub fn compact(self) -> Self {
+        use FillOrStrokeStyle::Color;
+        let simple = |shadow: &ShadowOptions, composition: &CompositionOptions| {
+            !shadow.need_a_picture() && composition.composition_operation == CompositionOrBlending::default()
+        };
+        let (shape, color, composition, transform) = match self {
+            Self::FillRect(rect, Color(color), shadow, composition, transform)
+                if simple(&shadow, &composition) =>
+                (SolidShape::FillRect(rect), color, composition, transform),
+            Self::FillPath(Color(color), path, rule, shadow, composition, transform)
+                if simple(&shadow, &composition) =>
+                (SolidShape::FillPath(path, rule), color, composition, transform),
+            Self::StrokeRect(rect, Color(color), line, shadow, composition, transform)
+                if simple(&shadow, &composition) =>
+                (SolidShape::StrokeRect(rect, line), color, composition, transform),
+            Self::StrokePath(path, Color(color), line, shadow, composition, transform)
+                if simple(&shadow, &composition) =>
+                (SolidShape::StrokePath(path, line), color, composition, transform),
+            other => return other,
+        };
+        Self::Solid(SolidDraw {
+            shape,
+            color,
+            alpha: composition.alpha,
+            transform: (transform != Transform2D::identity()).then_some(transform),
+        })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]

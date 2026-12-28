@@ -21,9 +21,15 @@ use servo_canvas_traits::ConstellationCanvasMsg;
 use servo_canvas_traits::canvas::*;
 use webrender_api::ImageKey;
 
+use crate::backend::GenericDrawTarget;
 use crate::canvas_data::*;
+#[cfg(feature = "vello")]
+use crate::vello_backend::Accelerator;
 
 pub struct CanvasPaintThread {
+    // local patch: one renderer for the thread, only for complete frames.
+    #[cfg(feature = "vello")]
+    accelerator: Option<Accelerator>,
     canvases: FxHashMap<CanvasId, Canvas>,
     /// local patch: the canvases whose number was given out, to be made when their
     /// first command comes.
@@ -37,6 +43,8 @@ impl CanvasPaintThread {
         numbered_canvases: Receiver<(CanvasId, Size2D<u64>)>,
     ) -> CanvasPaintThread {
         CanvasPaintThread {
+            #[cfg(feature = "vello")]
+            accelerator: (servo_config::pref!(dom_canvas_backend) == "auto").then(Accelerator::default),
             canvases: FxHashMap::default(),
             numbered_canvases,
             paint_api,
@@ -88,11 +96,25 @@ impl CanvasPaintThread {
                 let _registration = registration;
                 let mut canvas_paint_thread =
                     CanvasPaintThread::new(paint_api, numbered_receiver);
+                // local patch: no periodic wakeups when the card is idle.
+                let never = crossbeam_channel::never::<std::time::Instant>();
                 loop {
+                    let idle = &never;
+                    #[cfg(feature = "vello")]
+                    let idle = canvas_paint_thread.accelerator.as_ref()
+                        .and_then(Accelerator::idle_timer).unwrap_or(idle);
                     select! {
+                        recv(idle) -> _ => {
+                            #[cfg(feature = "vello")]
+                            if let Some(accelerator) = &mut canvas_paint_thread.accelerator {
+                                accelerator.release();
+                            }
+                        }
                         recv(msg_receiver) -> msg => {
                             match msg {
                                 Ok(Ok((canvas_id, command))) => {
+                                    // local patch: check for newly numbered canvases once per IPC batch.
+                                    canvas_paint_thread.make_numbered_canvases();
                                     canvas_paint_thread.process_command(command, canvas_id);
                                 },
                                 Ok(Err(e)) => {
@@ -155,8 +177,46 @@ impl CanvasPaintThread {
         fields(message = message.to_string())
     )]
     fn process_command(&mut self, message: CanvasCommand, canvas_id: CanvasId) {
-        self.make_numbered_canvases();
+        // local patch: a batch boundary is not a frame boundary.
+        if let CanvasCommand::ProcessBatchMessages(messages) = message {
+            for message in messages {
+                self.process_command(message, canvas_id);
+            }
+            return;
+        }
+        #[cfg(feature = "vello")]
+        if let Some(accelerator) = &mut self.accelerator {
+            if let Some(id) = accelerator.pending() {
+                let present = id == canvas_id && matches!(message,
+                    CanvasCommand::UpdateImage { epoch: Some(_), will_read_frequently: false });
+                if id != canvas_id || !matches!(message, CanvasCommand::Solid(_)) {
+                    // Flush before *any* other operation, including a read or a copy
+                    // into another canvas. Only a presentation can use the card.
+                    if let Some(Canvas::VelloCPU(canvas)) = self.canvases.get_mut(&id) {
+                        accelerator.finish(&mut canvas.draw_target, present);
+                    }
+                }
+            }
+        }
         match message {
+            CanvasCommand::Solid(draw) => {
+                #[cfg(feature = "vello")]
+                if let Some(accelerator) = &mut self.accelerator &&
+                    accelerator.pending() == Some(canvas_id) {
+                    if accelerator.push(draw) {
+                        return;
+                    }
+                    if let Some(Canvas::VelloCPU(canvas)) = self.canvases.get_mut(&canvas_id) {
+                        accelerator.finish(&mut canvas.draw_target, false);
+                    }
+                    return;
+                }
+                match self.canvas(canvas_id) {
+                    #[cfg(feature = "vello")]
+                    Canvas::Vello(canvas) => canvas.draw_target.solid(draw),
+                    Canvas::VelloCPU(canvas) => canvas.draw_target.solid(draw),
+                }
+            },
             CanvasCommand::Recreate(size) => self.canvas(canvas_id).recreate(size),
             CanvasCommand::Destroy => {
                 self.canvases.remove(&canvas_id);
@@ -233,6 +293,12 @@ impl CanvasPaintThread {
                 );
             },
             CanvasCommand::ClearRect(ref rect, transform) => {
+                #[cfg(feature = "vello")]
+                if let Some(accelerator) = &mut self.accelerator &&
+                    let Some(Canvas::VelloCPU(canvas)) = self.canvases.get(&canvas_id) &&
+                    canvas.draw_target.starts_frame(rect, transform) {
+                    accelerator.begin(canvas_id);
+                }
                 self.canvas(canvas_id).clear_rect(rect, transform)
             },
             CanvasCommand::FillPath(
@@ -342,7 +408,7 @@ impl CanvasPaintThread {
             },
             CanvasCommand::GetImageData(dest_rect, sender) => {
                 let snapshot = self.canvas(canvas_id).read_pixels(dest_rect);
-                if let Err(error) = sender.send(snapshot.into_shared()) {
+                if let Err(error) = sender.send(snapshot.into()) {
                     warn!("GetImageData response failed ({error})");
                 }
             },
@@ -350,15 +416,11 @@ impl CanvasPaintThread {
                 self.canvas(canvas_id)
                     .put_image_data(snapshot.to_owned(), rect);
             },
-            CanvasCommand::UpdateImage(canvas_epoch) => {
-                self.canvas(canvas_id).update_image_rendering(canvas_epoch);
+            CanvasCommand::UpdateImage { epoch, .. } => {
+                self.canvas(canvas_id).update_image_rendering(epoch);
             },
             CanvasCommand::PopClips(clips) => self.canvas(canvas_id).pop_clips(clips),
-            CanvasCommand::ProcessBatchMessages(messages) => {
-                for message in messages {
-                    self.process_command(message, canvas_id);
-                }
-            },
+            CanvasCommand::ProcessBatchMessages(_) => unreachable!(),
         }
     }
 

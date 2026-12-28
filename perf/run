@@ -4,10 +4,16 @@
 set -euo pipefail
 unset WAYLAND_DISPLAY
 export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
-export VK_LOADER_DRIVERS_SELECT='lvp*'
+# Keep X11 OpenGL on llvmpipe. Allow hardware Vulkan for the optional
+# animated canvas test (the window toolkit may use this device too).
+if [[ ${1:-} == --gpu ]]; then
+    shift
+else
+    export VK_LOADER_DRIVERS_SELECT='lvp*'
+fi
 script=compare.py
 if [[ ${1:-} == --threads ]]; then
     script=threads.py
     shift
 fi
-exec xvfb-run -a -s '-screen 0 1920x1080x24' python3 "$(dirname "$0")/$script" "$@"
+exec xvfb-run -a -s '-screen 0 1920x1080x24 -noreset' python3 "$(dirname "$0")/$script" "$@"

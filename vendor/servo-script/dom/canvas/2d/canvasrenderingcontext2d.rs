@@ -148,7 +148,8 @@ impl CanvasRenderingContext2D {
         if !self.onscreen() {
             return false;
         }
-        self.canvas_state.update_rendering(Some(canvas_epoch))
+        // local patch: pass the readback policy to the painter.
+        self.canvas_state.update_rendering(Some(canvas_epoch), self.will_read_frequently)
     }
 }
 
@@ -180,7 +181,7 @@ impl CanvasContext for CanvasRenderingContext2D {
         let (sender, receiver) = generic_channel::channel().unwrap();
         self.canvas_state
             .send_canvas_command_immediate(CanvasCommand::GetImageData(None, sender));
-        Some(receiver.recv().unwrap().to_owned())
+        Some(receiver.recv().unwrap().into_snapshot())
     }
 
     fn origin_is_clean(&self) -> bool {

@@ -1,0 +1,112 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>VARCO_RUNNING</title>
+<!-- Odd width exercises the padding between rows in the GPU readback buffer. -->
+<canvas width="1025" height="640"></canvas>
+<script>
+const canvas = document.querySelector("canvas");
+const ctx = canvas.getContext("2d", {willReadFrequently: location.hash === "#read"});
+const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+
+function draw(step) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = step % 2 ? "#f00" : "#00f";
+    for (let y = 8; y < 640; y += 16) {
+        for (let x = 8; x < 1024; x += 16) {
+            ctx.beginPath();
+            ctx.arc(x, y, 3 + (x + y + step) % 5, 0, Math.PI * 2);
+            ctx.fill();
+        }
+    }
+    ctx.strokeStyle = "cyan";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(16, 16, 16, 16);
+    ctx.beginPath();
+    ctx.moveTo(32, 16);
+    ctx.lineTo(48, 16);
+    ctx.stroke();
+    ctx.save();
+    ctx.translate(1024, 639);
+    ctx.globalAlpha = 0.5;
+    ctx.fillStyle = "lime";
+    ctx.fillRect(0, 0, 1, 1);
+    ctx.restore();
+}
+
+function check(context, x, y, expected) {
+    const pixel = context.getImageData(x, y, 1, 1).data;
+    if (pixel.some((v, i) => Math.abs(v - expected[i]) > 1))
+        throw Error("wrong pixel at " + x + "," + y + " expected " + expected.join() + " (" + pixel.join() + ")");
+}
+
+async function run() {
+    if (!ctx) throw Error("missing canvas");
+    for (let i = 0; i < 30; i++) {
+        draw(i);
+        await nextFrame();
+    }
+    if (location.hash === "#profile") {
+        document.title = "VARCO_READY";
+        await new Promise(resolve => addEventListener("keydown", resolve, {once: true}));
+    }
+    const start = performance.now();
+    for (let i = 0; i < 90; i++) {
+        draw(i);
+        await nextFrame();
+    }
+    const elapsed = performance.now() - start;
+
+    // Read after presentation. An immediate read would force CPU rendering.
+    check(ctx, 0, 0, [0, 0, 0, 0]);
+    check(ctx, 8, 8, [255, 0, 0, 255]);
+    check(ctx, 1016, 632, [255, 0, 0, 255]);
+    check(ctx, 1024, 639, [0, 255, 0, 128]);
+    check(ctx, 16, 24, [0, 255, 255, 255]);
+    check(ctx, 40, 16, [0, 255, 255, 255]);
+
+    // The following incremental draw must preserve the previous frame.
+    const copy = document.createElement("canvas");
+    copy.width = canvas.width;
+    copy.height = canvas.height;
+    const dest = copy.getContext("2d");
+    dest.drawImage(canvas, 0, 0);
+    ctx.fillStyle = "blue";
+    ctx.fillRect(0, 0, 16, 16);
+    check(dest, 8, 8, [255, 0, 0, 255]);
+    check(ctx, 8, 8, [0, 0, 255, 255]);
+    check(ctx, 1016, 632, [255, 0, 0, 255]);
+    // Check both sides of the inline readback limit with non-contiguous rows.
+    for (const height of [32, 33]) {
+        const pixels = ctx.getImageData(0, 0, 32, height).data;
+        if (pixels.length !== 128 * height || pixels.slice(0, 4).join() !== "0,0,255,255" ||
+            pixels.slice(24 * 128 + 64, 24 * 128 + 68).join() !== "0,255,255,255")
+            throw Error("wrong rectangular readback");
+    }
+    await nextFrame();
+    // A clip must flush earlier shapes in order.
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "red";
+    for (let x = 0; x < 320; x++) ctx.fillRect(x, 0, 1, 16);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, 160, 16);
+    ctx.clip();
+    ctx.fillStyle = "lime";
+    ctx.fillRect(0, 0, 320, 16);
+    ctx.restore();
+    check(ctx, 8, 8, [0, 255, 0, 255]);
+    check(ctx, 300, 8, [255, 0, 0, 255]);
+    canvas.width = 512;
+    check(ctx, 8, 8, [0, 0, 0, 0]);
+    // Overflow the deferred frame and check shapes before and after the limit.
+    canvas.width = 512;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "red";
+    for (let i = 0; i < 8300; i++) ctx.fillRect(i % 512, Math.floor(i / 512), 1, 1);
+    check(ctx, 310, 15, [255, 0, 0, 255]);
+    check(ctx, 3, 16, [255, 0, 0, 255]);
+    check(ctx, 310, 16, [0, 0, 0, 0]);
+    document.title = "VARCO_RESULT " + elapsed.toFixed(3);
+}
+run().catch(error => document.title = "VARCO_ERROR " + error.message);
+</script>
