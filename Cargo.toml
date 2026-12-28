@@ -15,7 +15,7 @@ publish = false
 
 [workspace.dependencies]
 varco-api = { path = "crates/api" }
-varco-engine = { path = "crates/engine" }
+varco-engine = { path = "crates/engine", default-features = false }
 varco-extensions = { path = "crates/extensions" }
 media-source = { path = "crates/media-source" }
 varco-closed = { path = "crates/closed" }

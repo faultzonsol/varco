@@ -7,9 +7,8 @@
 //!   newer versions.
 //! - `brand.rs`: the name.
 //!
-//! The page itself is `varco-view`'s, the engine `varco-engine`'s. Without the `engine`
-//! feature a stand-in (`standin.rs`) takes its place, to work on the window without building
-//! Servo.
+//! `varco-view` displays the default Servo backend or an experimental native page.
+//! With neither feature the picture stand-in lets us work on the window alone.
 
 // A release build is a window and nothing else: no console behind it on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -29,7 +28,7 @@ mod own;
 mod panels;
 mod shell;
 mod single;
-#[cfg(not(feature = "engine"))]
+#[cfg(not(any(feature = "engine", feature = "native")))]
 mod standin;
 mod start;
 mod store;
@@ -66,6 +65,10 @@ fn main() {
                 Err(_) => typed.to_owned(),
             }),
         }
+    }
+    #[cfg(all(feature = "native", not(feature = "engine")))]
+    if urls.is_empty() {
+        urls.push(varco_engine::native::DEMO_URL.into());
     }
     let request = Request { urls, private };
     let dir = store::data_dir();
@@ -169,9 +172,15 @@ fn answer(request: Request, cx: &mut App) {
     }
 }
 
-#[cfg(not(feature = "engine"))]
+#[cfg(not(any(feature = "engine", feature = "native")))]
 fn engine(out: varco_view::Incomings, _: notes::Choices, _: extensions::AdStyle) -> std::io::Result<varco_view::Commands> {
     standin::start(out)
+}
+
+#[cfg(all(feature = "native", not(feature = "engine")))]
+fn engine(out: varco_view::Incomings, _: notes::Choices, _: extensions::AdStyle) -> std::io::Result<varco_view::Commands> {
+    let browser = varco_engine::native::Browser::start(varco_engine::native::demo, out)?;
+    Ok(Box::new(move |command| browser.send(command)))
 }
 
 /// Servo, with its cookies and sites' data in the browser's folder.

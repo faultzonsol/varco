@@ -1,6 +1,7 @@
-//! A browser engine for Rust apps: Servo, inside the app.
+//! A browser engine for Rust apps. The optional `native` module renders trusted local HTML.
+//! The default `servo` backend handles web content as described below.
 //!
-//! [`Browser::start`] runs Servo on a thread of its own: every tab is a
+//! `Browser::start` runs Servo on a thread of its own: every tab is a
 //! Servo `WebView` rendering into an offscreen framebuffer, and each new
 //! frame reaches the app as BGRA pixels (one in flight per tab, paced by
 //! [`Command::FrameShown`]). The app draws them as images: the page is
@@ -10,7 +11,7 @@
 //! Servo starts once per process (SpiderMonkey initialises once, and so does
 //! winit, whose hidden window gives Servo its GL context, but on macOS):
 //! the engine lives from the first page to the app's exit. The pages run in
-//! processes of their own on Linux and Windows, closed ([`page_process`]):
+//! processes of their own on Linux and Windows, closed (`page_process`):
 //! one that crashes takes with it only its tab. On macOS they
 //! run in the app's, and one that crashes leaves the browser stopped until
 //! the app restarts.
@@ -18,36 +19,54 @@
 //! What the two say to each other, [`Command`], [`Event`] and [`Frame`], is
 //! the crate `varco-api`, which this one gives out whole.
 
+pub use varco_api::*;
+
+#[cfg(feature = "native")]
+pub mod native;
+
+#[cfg(feature = "servo")]
 mod apart;
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "servo", target_os = "linux"))]
 mod card;
+#[cfg(feature = "servo")]
 pub mod decode;
+#[cfg(feature = "servo")]
 mod distant;
+#[cfg(feature = "servo")]
 mod engine;
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "servo", target_os = "macos"))]
 mod mac;
+#[cfg(feature = "servo")]
 mod media;
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "servo", target_os = "linux"))]
 mod moving;
+#[cfg(feature = "servo")]
 mod mse;
+#[cfg(feature = "servo")]
 mod sound;
+#[cfg(feature = "servo")]
 pub mod steps;
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(feature = "servo", not(target_os = "macos")))]
 mod winit_loop;
 
+#[cfg(feature = "servo")]
 use std::collections::HashMap;
+#[cfg(feature = "servo")]
 use std::path::PathBuf;
 
+#[cfg(feature = "servo")]
 pub use apart::{page_process, page_program};
+#[cfg(feature = "servo")]
 pub use net::request_interceptor::{ResourceFilter, set_resource_filter};
-pub use varco_api::*;
 
 /// The running engine. Commands are cheap to send; dropping it shuts Servo
 /// down (cookies and site storage flushed), waiting a moment for that.
+#[cfg(feature = "servo")]
 pub struct Browser {
     inner: engine::Handle,
 }
 
+#[cfg(feature = "servo")]
 impl Browser {
     /// Start Servo, keeping cookies and site storage in `profile` when
     /// given, and playing the pages' videos and sounds with the `ffmpeg`
@@ -103,6 +122,7 @@ impl Browser {
 }
 
 /// Pick mode's probe (inspect.js) for the point `x`, `y` (CSS pixels).
+#[cfg(feature = "servo")]
 fn inspect_script(x: f32, y: f32, pick: bool) -> String {
     let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
     include_str!("inspect.js")
@@ -112,12 +132,14 @@ fn inspect_script(x: f32, y: f32, pick: bool) -> String {
 }
 
 /// Find in the page (find.js), which answers what [`found`] reads.
+#[cfg(feature = "servo")]
 fn find_script(text: &str, forward: bool, again: bool, match_case: bool) -> String {
     let asked = serde_json::json!({ "text": text, "forward": forward, "again": again, "matchCase": match_case });
     include_str!("find.js").trim_end().replace("__ASKED__", &asked.to_string())
 }
 
 /// "3/12": the one shown, and how many there are.
+#[cfg(feature = "servo")]
 fn found(answer: &str) -> (usize, usize) {
     let number = |text: &str| text.parse().unwrap_or(0);
     answer.split_once('/').map_or((0, 0), |(which, all)| (number(which), number(all)))

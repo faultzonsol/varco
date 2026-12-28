@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Varco Engine</title>
+<style>
+  body { background: #f1f3f8; color: #172241; padding: 32px }
+  header { background: #182548; padding: 32px; color: #ffffff }
+  #mark { width: 48px; height: 6px; background: #87e2c3 }
+  h1 { font-size: 40px; font-weight: bold }
+  p { color: #cdd9f6; font-size: 19px }
+  main { padding: 32px; background: #ffffff }
+  h2 { font-size: 21px; font-weight: bold; color: #245ac6 }
+  .gap { height: 16px }
+  article { font-size: 18px }
+</style>
+<body>
+  <header>
+    <div id="mark"></div>
+    <div class="gap"></div>
+    <h1>Varco Engine</h1>
+    <p>A local page drawn in Rust</p>
+  </header>
+  <main>
+    <h2>Resize the window</h2>
+    <div class="gap"></div>
+    <article>Watch this paragraph wrap as the page gets narrower. The browser sends the new dimensions to Varco, which lays out the text again and draws the page in tiles.</article>
+  </main>
+</body>

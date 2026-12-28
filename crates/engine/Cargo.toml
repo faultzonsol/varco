@@ -1,22 +1,38 @@
 [package]
 name = "varco-engine"
-description = "A browser engine for Rust apps: Servo, rendered offscreen on a thread of its own"
+description = "A browser engine for Rust apps: offscreen frames and events on a worker thread"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["servo"]
+native = ["dep:ab_glyph", "dep:html5ever", "dep:markup5ever_rcdom"]
+servo = [
+    "dep:varco-closed", "dep:serde_json", "dep:tracing", "dep:cpal",
+    "dep:servo", "dep:servo-script", "dep:servo-net", "dep:dpi",
+    "dep:euclid", "dep:url", "dep:servo-base", "dep:servo-media",
+    "dep:servo-media-dummy", "dep:servo-malloc-size-of", "dep:media-source", "dep:varco-gpu",
+    "dep:yuv", "dep:rustls", "dep:tempfile", "dep:stylo_static_prefs",
+    "dep:servo-net-traits", "dep:servo-script-traits", "dep:servo-url", "dep:winit",
+    "dep:objc2", "dep:objc2-core-graphics", "dep:servo-allocator", "dep:windows-sys",
+]
+
 [dependencies]
+ab_glyph = { version = "0.2", optional = true }
+html5ever = { version = "0.27", optional = true }
+markup5ever_rcdom = { version = "0.3", optional = true }
 varco-api.workspace = true
-varco-closed.workspace = true
-serde_json.workspace = true
-tracing.workspace = true
+varco-closed = { optional = true, workspace = true }
+serde_json = { optional = true, workspace = true }
+tracing = { optional = true, workspace = true }
 # The sound of videos (src/decode.rs), to the speakers.
-cpal = "0.18"
+cpal = { optional = true, version = "0.18" }
 # subtlecrypto: crypto.subtle, which every browser has.
 # And Servo's defaults but for a FreeType of its own (`bundled_freetype`): the system's, which an app's
 # toolkit uses too.
-servo = { path = "../../vendor/servo", default-features = false, features = [
+servo = { optional = true, path = "../../vendor/servo", default-features = false, features = [
     "aws-lc-rs",
     "baked-in-resources",
     "clipboard",
@@ -29,49 +45,58 @@ servo = { path = "../../vendor/servo", default-features = false, features = [
     "webgl",
 ] }
 # The vendored one: which tabs an agent drives (`navigator.webdriver`).
-servo-script = { path = "../../vendor/servo-script" }
+servo-script = { optional = true, path = "../../vendor/servo-script" }
 # And what becomes a download.
-servo-net = { path = "../../vendor/servo-net" }
-dpi = "0.1"
-euclid = "0.22"
-url = "2"
+servo-net = { optional = true, path = "../../vendor/servo-net" }
+dpi = { optional = true, version = "0.1" }
+euclid = { optional = true, version = "0.22" }
+url = { optional = true, version = "2" }
 # The pages' player (src/media.rs): the same versions Servo is built with.
-servo-base = { path = "../../vendor/servo-base" }
-servo-media = { path = "../../vendor/servo-media" }
-servo-media-dummy = { path = "../../vendor/servo-media-dummy" }
-servo-malloc-size-of = { path = "../../vendor/servo-malloc-size-of" }
-media-source.workspace = true
+servo-base = { optional = true, path = "../../vendor/servo-base" }
+servo-media = { optional = true, path = "../../vendor/servo-media" }
+servo-media-dummy = { optional = true, path = "../../vendor/servo-media-dummy" }
+servo-malloc-size-of = { optional = true, path = "../../vendor/servo-malloc-size-of" }
+media-source = { optional = true, workspace = true }
 # Videos decoded on the graphics card (src/card.rs).
-varco-gpu.workspace = true
+varco-gpu = { optional = true, workspace = true }
 # FFmpeg's pictures to the page's (src/mse.rs); the version Servo's tree has.
-yuv = "0.8"
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
+yuv = { optional = true, version = "0.8" }
+rustls = { optional = true, version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 # What pages play, while it plays (src/media.rs).
-tempfile.workspace = true
+tempfile = { optional = true, workspace = true }
 # Stylo's own prefs: CSS masking has no Servo preference.
-stylo_static_prefs = "0.25"
+stylo_static_prefs = { optional = true, version = "0.25" }
+
+# These three Servo dependencies are also used directly by the page-process tests.
+servo-net-traits = { optional = true, path = "../../vendor/servo-net-traits" }
+servo-script-traits = { optional = true, path = "../../vendor/servo-script-traits" }
+servo-url = { optional = true, path = "../../vendor/servo-url" }
 
 # The hidden window Servo's GL context is made with. macOS needs none.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-winit = "0.30"
+winit = { optional = true, version = "0.30" }
 
 # macOS: the main monitor's size, and what the system's libraries leave to be freed (src/mac.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
-objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGDirectDisplay"] }
+objc2 = { optional = true, version = "0.6" }
+objc2-core-graphics = { optional = true, version = "0.3", default-features = false, features = ["std", "CGDirectDisplay"] }
 
 # Servo sets the process's global allocator (servo_allocator), and its memory
 # reports measure blocks with that allocator's own calls. On Linux it is
 # jemalloc, which hands freed pages back to the OS (the app's own reason for
 # leaving system malloc); on Windows, the system heap.
 [target.'cfg(target_os = "linux")'.dependencies]
-servo-allocator = { version = "0.9", features = ["use-jemalloc"] }
+servo-allocator = { optional = true, version = "0.9", features = ["use-jemalloc"] }
+
+[target.'cfg(windows)'.dependencies]
+# To hide winit's own window (src/engine.rs).
+windows-sys = { optional = true, version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
-# The network, as a process of pages has it (src/apart.rs).
-servo-net-traits = { path = "../../vendor/servo-net-traits" }
-servo-script-traits = { path = "../../vendor/servo-script-traits" }
-servo-url = { path = "../../vendor/servo-url" }
 # The probe example saves a frame as PNG.
 image = { version = "0.25", default-features = false, features = ["png"] }
 # The pages of tests/local_page.rs.
@@ -79,10 +104,18 @@ tempfile.workspace = true
 # And prints the engine's log when RUST_LOG is set.
 tracing-subscriber.workspace = true
 
-[target.'cfg(windows)'.dependencies]
-# To hide winit's own window (src/engine.rs).
-windows-sys = { version = "0.61", features = [
-    "Win32_Foundation",
-    "Win32_System_Threading",
-    "Win32_UI_WindowsAndMessaging",
-] }
+[[example]]
+name = "probe"
+required-features = ["servo"]
+
+[[example]]
+name = "page_process"
+required-features = ["servo"]
+
+[[test]]
+name = "local_page"
+required-features = ["servo"]
+
+[[test]]
+name = "native_page"
+required-features = ["native"]

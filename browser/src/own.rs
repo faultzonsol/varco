@@ -18,7 +18,13 @@ const SIDE: f32 = 220.0;
 /// With less room than this, the navigation shows only icons.
 const NARROW: f32 = 860.0;
 
-const ENGINE: &str = "Built on the Servo engine. Open source, MPL 2.0.";
+const ENGINE: &str = if cfg!(feature = "engine") {
+    "Built on the Servo engine. Open source, MPL 2.0."
+} else if cfg!(feature = "native") {
+    "Varco Engine preview. Local documents only. Open source, MPL 2.0."
+} else {
+    "Window preview with saved pictures. Open source, MPL 2.0."
+};
 
 impl Shell {
     pub fn render_own(&mut self, own: Own, width: Pixels, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

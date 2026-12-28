@@ -32,7 +32,7 @@ Varco's product components are written in Rust. A working session alone does not
 | Product | What exists | Next acceptance check |
 | --- | --- | --- |
 | Browser | The [browser](browser) owns tabs, history, private mode, extensions and browser settings. | Run the packaged browser independently of Varco Desktop on each supported platform. |
-| Engine | The [replacement work](#moving-from-servo-to-varco-engine) can proceed alongside the browser phases. | A second build renders the same local page through the existing view without loading Servo. |
+| Engine | The [native preview](crates/engine/README.md#render-a-local-page-without-servo) renders a trusted local document in the example and browser. | Compare more [page fixtures](crates/engine/tests/small_pages.json) with both backends and isolate pages before accepting untrusted content. |
 | Shared UI | [Varco UI](crates/ui) supplies GPUI controls, palettes, typography and icons to both applications. | Test shared controls in the browser and launcher, including appearance changes. Keep private window styling in the browser. |
 | Desktop | [The launcher](desktop/shell) runs as a native window and starts other applications in their own processes. | Discover installed applications and build the Rust desktop against the [session requirements](os/RELEASE.md#desktop-and-applications), including focus, locking and recovery. |
 | Varco OS | [The live-build inputs](os/ROADMAP.md#run-and-verify) stage the shell, licenses, packages and a development Sway session. | Build the recorded system image, then qualify installation, atomic updates and recovery through the [ordered milestones](os/ROADMAP.md#delivery-order). No everyday-use release before all [OS gates](os/RELEASE.md) pass. |
@@ -49,6 +49,12 @@ or starting with `servo-` in its normal and build dependencies. [The API](crates
 [the view](crates/view/src/host.rs) already exchange commands, events and frames without Servo.
 The window's [stand-in](browser/src/standin.rs) displays saved pictures. It cannot verify that an
 engine parsed or rendered a document.
+
+**Local page preview.** The [native build](crates/engine/README.md#render-a-local-page-without-servo)
+uses the existing GPUI view and a separate [Rust renderer](crates/engine/src/native).
+The [native tests](crates/engine/tests/native_page.rs) change the document and viewport,
+inspect boxes and reconstruct the BGRA tiles at two scales. The default remains Servo.
+Scripting, resource loading, page isolation and web compatibility are still pending.
 
 ### Work that can start together
 
@@ -88,7 +94,8 @@ is ready. Keep the fixtures in tests and run the same checks with real inputs at
    that About, HTTP requests and `navigator.userAgent` identify the engine actually in use.
 
 Track the dependency count alongside working features. Run this for each release target with the same
-features as the package. The final count must be zero for all three products. A renamed or copied Servo
+features as the package. To check the local preview, add `--no-default-features --features native`
+to the `cargo tree` command below. The final count must be zero for all three products. A renamed or copied Servo
 runtime would still fail the source and package review.
 
 ```sh

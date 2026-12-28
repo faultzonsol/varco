@@ -12,8 +12,9 @@ path = "src/main.rs"
 
 [features]
 default = ["engine"]
-# Off, a stand-in shows pictures in place of pages: to work on the window without building Servo.
-engine = ["dep:varco-engine", "dep:ureq"]
+# Without either feature the window uses the picture stand-in.
+engine = ["varco-engine/servo", "dep:ureq"]
+native = ["varco-engine/native"]
 
 [dependencies]
 varco-extensions.workspace = true

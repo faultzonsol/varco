@@ -13054,10 +13054,13 @@ dependencies = [
 name = "varco-engine"
 version = "0.4.1"
 dependencies = [
+ "ab_glyph",
  "cpal",
  "dpi",
  "euclid",
+ "html5ever 0.27.0",
  "image",
+ "markup5ever_rcdom",
  "media-source",
  "objc2 0.6.4",
  "objc2-core-graphics",
