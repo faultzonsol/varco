@@ -11,3 +11,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde_json.workspace = true
 gpui-kit.workspace = true
 varco-ui.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+freedesktop-desktop-entry = { version = "0.8.4", default-features = false }
+
+[dev-dependencies]
+tempfile.workspace = true
