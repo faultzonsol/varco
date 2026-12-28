@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Populate only the Varco files of a Debian live-build tree, without root.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+binary=${1:-target/release/varco-shell}
+if [[ ! -x "$binary" || ! -f "$binary" ]]; then
+    echo "Build the launcher first with cargo build --locked --release -p varco-shell" >&2
+    exit 1
+fi
+
+config=target/varco-live/config
+root=$config/includes.chroot
+install -Dm755 "$binary" "$root/usr/bin/varco-shell"
+install -Dm644 os/varco.desktop "$root/usr/share/wayland-sessions/varco.desktop"
+install -Dm644 os/sway.conf "$root/etc/varco/sway.conf"
+install -Dm644 os/varco.list.chroot "$config/package-lists/varco.list.chroot"
+host=$(rustc -vV | sed -n 's/^host: //p')
+python3 packaging/licenses.py "$host" varco-shell "$root/usr/share/doc/varco-shell"

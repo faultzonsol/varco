@@ -4,8 +4,9 @@ name: window
 on:
   push:
     branches: [main]
-    paths: ["crates/window/**", "crates/view/**", "crates/api/**", "Cargo.*", ".github/workflows/window.yml"]
+    paths: ["browser/**", "crates/ui/**", "crates/view/**", "crates/api/**", "Cargo.*", ".github/workflows/window.yml"]
   pull_request:
+    paths-ignore: ["desktop/**", "os/**", ".github/workflows/desktop.yml"]
   workflow_dispatch:
 
 permissions:
@@ -46,8 +47,8 @@ jobs:
           cache-on-failure: true
       - name: build and test
         run: |
-          cargo test --locked -p varco-view -p varco-window --no-default-features 2>&1 | tee log
-          cargo build --locked -p varco-window --no-default-features 2>&1 | tee -a log
+          cargo test --locked -p varco-view -p varco-browser --no-default-features 2>&1 | tee log
+          cargo build --locked -p varco-browser --no-default-features 2>&1 | tee -a log
       - name: what went wrong
         if: failure()
         run: |

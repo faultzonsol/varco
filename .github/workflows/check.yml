@@ -4,8 +4,9 @@ name: check
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md", "docs/**", "crates/window/**", "crates/view/**", ".github/workflows/window.yml", ".github/workflows/browser.yml", ".github/workflows/mac.yml"]
+    paths-ignore: ["desktop/**", "os/**", "crates/ui/**", ".github/workflows/desktop.yml", "**.md", "docs/**", "browser/**", "crates/view/**", ".github/workflows/window.yml", ".github/workflows/browser.yml", ".github/workflows/mac.yml"]
   pull_request:
+    paths-ignore: ["desktop/**", "os/**", ".github/workflows/desktop.yml"]
   workflow_dispatch:
 
 permissions:
@@ -60,7 +61,7 @@ jobs:
           echo 'pcm.!default { type null }' > ~/.asoundrc
           xvfb-run -a -s "-screen 0 1920x1080x24" cargo test --locked -p varco-engine --test local_page -- --ignored 2>&1 | tee log
       - name: an app with a page in it, and the browser
-        run: cargo build --locked -p varco-example -p varco-window 2>&1 | tee log
+        run: cargo build --locked -p varco-example -p varco-browser 2>&1 | tee log
       - name: extensions in the browser
         run: xvfb-run -a -s "-screen 0 1920x1080x24" python3 crates/extensions/tests/browser.py target/debug/varco 2>&1 | tee log
       - name: what went wrong
@@ -133,7 +134,7 @@ jobs:
           GALLIUM_DRIVER: llvmpipe
         run: cargo test --locked -p varco-engine --test local_page -- --ignored 2>&1 | tee log
       - name: an app with a page in it, and the browser
-        run: cargo build --locked -p varco-example -p varco-window 2>&1 | tee log
+        run: cargo build --locked -p varco-example -p varco-browser 2>&1 | tee log
       - name: what went wrong
         if: failure()
         run: *wrong

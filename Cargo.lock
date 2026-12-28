@@ -13015,6 +13015,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "varco-browser"
+version = "0.4.1"
+dependencies = [
+ "async-channel",
+ "chrono",
+ "embed-resource",
+ "futures",
+ "gpui-kit",
+ "image",
+ "notify",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ureq",
+ "url",
+ "varco-engine",
+ "varco-extensions",
+ "varco-ui",
+ "varco-view",
+ "windows 0.62.2",
+ "windows-registry 0.6.1",
+ "zbus",
+]
+
+[[package]]
 name = "varco-closed"
 version = "0.4.1"
 dependencies = [
@@ -13093,6 +13119,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "varco-shell"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "varco-ui",
+]
+
+[[package]]
+name = "varco-ui"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+]
+
+[[package]]
 name = "varco-view"
 version = "0.4.1"
 dependencies = [
@@ -13102,31 +13143,6 @@ dependencies = [
  "gpui-pre-wgpu",
  "image",
  "varco-api",
-]
-
-[[package]]
-name = "varco-window"
-version = "0.4.1"
-dependencies = [
- "async-channel",
- "chrono",
- "embed-resource",
- "futures",
- "gpui-kit",
- "image",
- "notify",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "ureq",
- "url",
- "varco-engine",
- "varco-extensions",
- "varco-view",
- "windows 0.62.2",
- "windows-registry 0.6.1",
- "zbus",
 ]
 
 [[package]]

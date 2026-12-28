@@ -2,7 +2,6 @@
 //! program.
 
 use std::borrow::Cow;
-use std::sync::Arc;
 
 use gpui_kit::{App, AssetSource, Result, SharedString};
 
@@ -111,10 +110,4 @@ pub fn register_fonts(cx: &mut App) {
     if let Err(why) = cx.text_system().add_fonts(fonts.map(Cow::Borrowed).to_vec()) {
         eprintln!("the window's font was not loaded: {why}");
     }
-}
-
-/// The program's icon, for the window.
-pub fn icon() -> Option<Arc<image::RgbaImage>> {
-    let icon = image::load_from_memory_with_format(include_bytes!("../assets/icon.png"), image::ImageFormat::Png);
-    icon.ok().map(|icon| Arc::new(icon.to_rgba8()))
 }

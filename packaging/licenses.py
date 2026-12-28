@@ -1,26 +1,33 @@
 #!/usr/bin/env python3
 """The licenses of everything built into the program, in one text for the packages.
 
-    packaging/licenses.py <target triple> > LICENSES.txt
+    packaging/licenses.py <target triple> [<package> <output folder>]
+    With only a target, print the browser package licenses to stdout.
 
 Cargo downloads what it has not yet: also packages that only tests use.
 """
 
 import json
 import pathlib
+import shutil
 import subprocess
 import sys
 
 NAMES = ("license", "licence", "copying", "notice", "unlicense", "copyright")
 
-target = sys.argv[1]
+if len(sys.argv) == 2:
+    target, product, destination = sys.argv[1], "varco-browser", None
+else:
+    target, product, destination = sys.argv[1:]
 run = ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target]
 data = json.loads(subprocess.run(run, check=True, stdout=subprocess.PIPE).stdout)
 packages = {package["id"]: package for package in data["packages"]}
 nodes = {node["id"]: node for node in data["resolve"]["nodes"]}
 
 # What the program is linked with: not what only its build or its tests use.
-wanted, left = set(), [p["id"] for p in data["packages"] if p["name"] == "varco-window"]
+wanted, left = set(), [p["id"] for p in data["packages"] if p["name"] == product and p["id"] in data["workspace_members"]]
+if not left:
+    sys.exit(f"Unknown workspace package {product}")
 while left:
     one = left.pop()
     if one in wanted:
@@ -39,5 +46,14 @@ for package in sorted((packages[one] for one in wanted), key=lambda p: (p["name"
 out = ["Varco is under the Mozilla Public License 2.0 (LICENSE). It is built with the packages below, each under its own license."]
 for text, names in sorted(texts.items(), key=lambda item: item[1][0].lower()):
     out.append("=" * 100 + "\n" + "\n".join(names) + ("\n\n" + text if text else "\n\nIts license is the one named above; the package has no text of it."))
-sys.stdout.reconfigure(encoding="utf-8", newline="\n")
-print("\n\n".join(out))
+report = "\n\n".join(out) + "\n"
+if destination is None:
+    sys.stdout.buffer.write(report.encode())
+    sys.exit(0)
+
+out_dir = pathlib.Path(destination)
+out_dir.mkdir(parents=True, exist_ok=True)
+(out_dir / "PACKAGES.txt").write_bytes(report.encode())
+shutil.copyfile("LICENSE", out_dir / "LICENSE.txt")
+shutil.copyfile("crates/ui/assets/fonts/Inter-LICENSE.txt", out_dir / "Inter-LICENSE.txt")
+shutil.copyfile("crates/ui/assets/icons/LICENSE.txt", out_dir / "ICONS-LICENSE.txt")

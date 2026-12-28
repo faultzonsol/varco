@@ -1,11 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/*"]
+members = ["browser", "crates/*", "desktop/shell"]
 # Servo's crates with our changes. They find each other by path, so an app that depends on varco-engine gets these
 # and needs no `[patch]` of its own: vendor/README.md.
 exclude = ["vendor"]
-# Without Servo: a bare `cargo build` is quick. The engine and the browser are asked for by name, `-p varco-window`.
-default-members = ["crates/api", "crates/closed", "crates/gpu", "crates/media-source", "crates/view"]
+# Without Servo: a bare `cargo build` is quick. The engine and the browser are asked for by name, `-p varco-browser`.
+default-members = ["crates/api", "crates/closed", "crates/gpu", "crates/media-source", "crates/ui", "crates/view"]
 
 [workspace.package]
 version = "0.4.1"
@@ -16,12 +16,14 @@ publish = false
 [workspace.dependencies]
 varco-api = { path = "crates/api" }
 varco-engine = { path = "crates/engine" }
+varco-extensions = { path = "crates/extensions" }
 media-source = { path = "crates/media-source" }
 varco-closed = { path = "crates/closed" }
 varco-gpu = { path = "crates/gpu" }
 varco-view = { path = "crates/view" }
 
-# The interface of the browser's window.
+# Native applications and the desktop.
+varco-ui = { path = "crates/ui" }
 gpui-kit = "=0.7.1"
 
 serde = { version = "1", features = ["derive"] }

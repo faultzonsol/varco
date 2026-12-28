@@ -25,13 +25,35 @@ Servo's: fixing it there helps everyone, and we take it from there.
 
 Security problems do not go in an issue: see [SECURITY.md](SECURITY.md).
 
+## Where shared code goes
+
+One workspace lets each program choose the smallest set of libraries it needs.
+Start a feature in the crate that uses it. When a second caller needs the same behavior, move the
+common implementation and its tests to the lowest layer both can use. Keep the callers' policy local.
+
+| Use case | Depend on | Keep outside |
+| --- | --- | --- |
+| Native application or desktop panel | `varco-ui` and GPUI | Browser profiles, web engine and page state |
+| App with a web page | `varco-view` and a host-provided engine | Browser chrome and Linux session |
+| Host with its own view | `varco-engine` and its re-exported messages | GPUI and the desktop |
+| Message consumer or test double | `varco-api` | Engines, display servers and toolkits |
+| Browser | UI, view, extensions and the selected engine | Desktop shell, compositor and distribution |
+| OS image | Packaged programs and session configuration | Copies of application code or vendored system packages |
+
+The [browser package](browser/Cargo.toml) is `varco-browser`. Keep the executable name `varco` for the
+launcher, file associations and packaging. The application icon and [Linux desktop entry](browser/assets/varco.desktop)
+belong to the browser. The desktop launcher lives in `desktop/shell`. Shared icons
+and fonts live once under `crates/ui/assets`, with their licenses. The distribution uses the same
+license collector as the browser. A new system control starts as a module in the desktop. Extract an
+adapter when another program needs it. Prefer the system service's own protocol when one exists.
+
 ## The rules that hold
 
 - **Varco says its name.** `Varco/` is in every request. No code makes the browser pass for another one, answers a site's
   check for bots, gets around one, or clicks on one by itself. A site that turns us away is a reason to mend the engine
   or to write to the site.
-- **Nothing leaves the computer that the README does not say**, and nothing new without the person's yes. The browser
-  listens on no port.
+- **Document browser network activity** in the [privacy section](browser/README.md#what-it-sends-and-to-whom)
+  and get consent before adding new requests. The browser listens on no port.
 - **No test is skipped to get green.** One that fails is telling something: find out what and mend it. If the test was
   wrong, say in the commit why, and measure again what it measured. A page left out on one system
   (`"linux": true`, `"mac": false`) has its reason written beside it.
@@ -53,8 +75,8 @@ What you send is under the repository's license, [MPL-2.0](LICENSE), or for a cr
 Much of the work needs no Servo at all, and any computer with Rust will do. The window, with pictures in place of pages:
 
 ```sh
-cargo run -p varco-window --no-default-features
-cargo test -p varco-view -p varco-window --no-default-features
+cargo run --locked -p varco-browser --no-default-features
+cargo test --locked -p varco-view -p varco-browser --no-default-features
 ```
 
 `VARCO_STANDIN` may name a folder with those pictures, `VARCO_PROFILE` one for the settings, history and tabs, so that
@@ -81,7 +103,8 @@ of us work this way, and write on a computer that has never built the engine.
 
 | Workflow | What it does | When |
 | --- | --- | --- |
-| [`check`](.github/workflows/check.yml) | Builds the engine and runs all of its tests, page tests included, on Linux and Windows; then the example and the browser. | By itself on pull requests, and on `main` when more than texts or the window changed. By hand on a branch. |
+| [`desktop`](.github/workflows/desktop.yml) | Checks the native dependency tree, tests UI and shell, and opens the staged launcher in headless Sway. | Desktop, OS, shared UI and build input changes. |
+| [`check`](.github/workflows/check.yml) | Builds the engine and runs all of its tests, page tests included, on Linux and Windows; then the example and the browser. | On pull requests outside desktop-only work, and on engine-related changes to `main`. By hand on a branch. |
 | [`window`](.github/workflows/window.yml) | The window and the view without the engine, on Linux and Windows. Short. | By itself on pull requests, and on `main` when they changed. |
 | [`mac`](.github/workflows/mac.yml) | The same as both on a Mac, and pictures of the example and of the browser with a page. | Once a day, and by hand. Machines with a Mac are few: it may wait long for one. |
 | [`browser`](.github/workflows/browser.yml) | The packages people download, with our FFmpeg. | By hand to try them; a tag `v1.2.3` also makes a draft release. |
@@ -94,7 +117,7 @@ first run in a fork builds all of Servo; the next ones only what changed, from t
 ## How the parts talk
 
 ```
- varco-window ── varco-view ──────┐ Command            ┌───────────── Servo ─────────────┐
+ varco-browser ── varco-view ─────┐ Command            ┌───────────── Servo ─────────────┐
  (tabs, address,  (a page as a    ├───────► varco-engine ──► constellation ──► script, layout
   bookmarks…)      GPUI view)     │ Event,   (one thread)         │               (a page's thread)
                                   ◄─────── Frame                  ├──► net, storage
@@ -117,7 +140,7 @@ first run in a fork builds all of Servo; the next ones only what changed, from t
 - **What plays** is `crates/engine/src/media.rs`: it starts `ffmpeg` for a file and reads pictures and sound from it.
   `mse.rs` does it for a page that feeds the video itself, with `crates/media-source`. On Linux `crates/gpu` asks
   `varco-video` first, a program in C that decodes on the card and closes itself in.
-- **The window** (`crates/window/src/shell.rs` to begin with) keeps its files in one place, `store.rs`, and has all of its
+- **The window** (`browser/src/shell.rs` to begin with) keeps its files in one place, `store.rs`, and has all of its
   keys in `actions.rs`. The name, wherever it is said, comes from `brand.rs`.
 
 On Linux and Windows each site of a tab runs in a process of its own, closed by `crates/closed`; on the Mac all pages are
@@ -228,7 +251,7 @@ Do it for all the crates in one go: they only build together. Then:
    Servo crate twice.
 4. Servo's preferences: read what is new in `servo-config`, and what `fn preferences` turns on that is now on by itself
    or is gone.
-5. The user agent takes Servo's version by itself; `README.md` shows it, and says the version we are on.
+5. Check the [browser user agent example](browser/README.md#if-you-run-a-website) against the new Servo version.
 6. `check` on the branch, the packages with `browser`, and an hour with the sites one knows, beside the version before.
 
 `webrender`, `stylo`, `taffy` and `surfman` have versions of their own: the ones that Servo's new `Cargo.toml` asks for.
@@ -269,7 +292,7 @@ For who can push tags. A version is never changed after it is public: a fault is
    `Cargo.lock` along.
 3. `packaging/notes/<version>.md`: what a person notices, the table of the downloads with the new names, the problems
    that are still true. It becomes the text of the release. Its links go to the tag, not to `main`.
-4. `README.md` and [SECURITY.md](SECURITY.md): the numbers and what does not work, if they changed.
+4. Update the [browser guide](browser/README.md) and [security notes](SECURITY.md) if measurements or limitations changed.
 5. `browser` by hand on that commit, then `try` with the number of its run. Look at the pictures. Then use the packages
    yourself: the `.deb` on a clean Debian, the `.zip` on a Windows; some real sites, a video with its sound, a private
    window, a restart with tabs open, `varco --version`.

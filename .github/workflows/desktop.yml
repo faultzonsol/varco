@@ -1,0 +1,44 @@
+name: desktop
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - desktop/**
+      - os/**
+      - crates/ui/**
+      - vendor/gpui-pre-wgpu/**
+      - packaging/licenses.py
+      - Cargo.*
+      - rust-toolchain.toml
+      - .github/workflows/desktop.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wayland:
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v5
+      - name: Native UI and headless Wayland
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libfontconfig1-dev \
+            libfreetype-dev libx11-dev libxcb1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev mesa-vulkan-drivers libgl1-mesa-dri sway swaybg dbus-daemon desktop-file-utils
+      - uses: Swatinem/rust-cache@v2
+      - name: Keep the desktop independent of browser code
+        run: |
+          cargo tree --locked -p varco-shell -e normal,build --prefix none --format '{p}' |
+            awk '/^(servo[- ]|varco-|media-source )/ {print $1}' | sort -u > packages
+          printf 'varco-shell\nvarco-ui\n' | diff -u - packages
+      - run: cargo test --locked -p varco-ui -p varco-shell
+      - run: cargo build --locked -p varco-shell
+      - run: os/prepare target/debug/varco-shell
+      - run: dbus-run-session -- os/test-session

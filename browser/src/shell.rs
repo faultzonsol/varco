@@ -1098,15 +1098,14 @@ impl Shell {
     }
 
     fn settle_palette(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let dark = match store(cx).read(cx).settings.appearance {
-            Appearance::Dark => true,
-            Appearance::Light => false,
-            Appearance::System => matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
-        };
-        self.palette = match (self.private, dark) {
-            (true, _) => Palette::private(),
-            (false, true) => Palette::dark(),
-            (false, false) => Palette::light(),
+        self.palette = if self.private {
+            theme::private()
+        } else {
+            match store(cx).read(cx).settings.appearance {
+                Appearance::Dark => Palette::dark(),
+                Appearance::Light => Palette::light(),
+                Appearance::System => Palette::system(window.appearance()),
+            }
         };
         theme::apply(&self.palette, cx);
     }

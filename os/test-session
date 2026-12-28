@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Run the staged launcher in an isolated Wayland session with no physical outputs.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD/target/varco-live/config/includes.chroot
+desktop-file-validate "$root/usr/share/wayland-sessions/varco.desktop"
+export PATH="$root/usr/bin:$PATH"
+test -x "$root/usr/bin/varco-shell"
+unset DISPLAY WAYLAND_DISPLAY SWAYSOCK
+runtime=$(mktemp -d)
+export XDG_RUNTIME_DIR="$runtime" WLR_BACKENDS=headless WLR_RENDERER=pixman
+export LIBGL_ALWAYS_SOFTWARE=1
+sway --validate --config "$root/etc/varco/sway.conf"
+sway --config "$root/etc/varco/sway.conf" >"$runtime/log" 2>&1 &
+session=$!
+cleanup() {
+    local status=$?
+    kill "$session" 2>/dev/null || true
+    wait "$session" || true
+    if ((status)); then tail -n 25 "$runtime/log"; fi
+    rm -r "$runtime"
+}
+trap cleanup EXIT
+for _ in {1..150}; do
+    kill -0 "$session" || exit 1
+    socket="$runtime/sway-ipc.$UID.$session.sock"
+    if [[ -S "$socket" ]] && swaymsg -s "$socket" -rt get_tree | grep -E '"app_id" *: *"varco-shell"' >/dev/null; then
+        echo 'Wayland mapped the Varco launcher'
+        exit 0
+    fi
+    sleep 0.1
+done
+echo 'The launcher did not appear' >&2
+exit 1

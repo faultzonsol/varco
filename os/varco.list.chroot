@@ -1,0 +1,10 @@
+sway
+swaybg
+foot
+thunar
+xdg-utils
+dbus-user-session
+fonts-dejavu-core
+libxkbcommon-x11-0
+libgl1-mesa-dri
+mesa-vulkan-drivers

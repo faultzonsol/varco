@@ -1,7 +1,3 @@
-//! The colours. Three sets: light, dark, and the private window's, which is dark whatever the
-//! system says so that one is never taken for the other. The same colours go into
-//! gpui-component's theme, that the fields and the page's own menus read.
-//!
 //! Text reaches 4.5 to 1 on what is behind it (WCAG AA), `faint` left out: that is for icons and
 //! lines alone.
 
@@ -13,13 +9,13 @@ use crate::assets;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
     pub dark: bool,
-    /// The tabs' strip and the toolbar.
+    /// Toolbars and other window chrome.
     pub bar: Hsla,
-    /// The tab on screen.
+    /// The active tab.
     pub tab: Hsla,
-    /// The address field at rest, and other fields.
+    /// Text inputs at rest.
     pub field: Hsla,
-    /// The browser's own pages.
+    /// Content background.
     pub page: Hsla,
     /// Cards on them.
     pub card: Hsla,
@@ -97,18 +93,10 @@ impl Palette {
         }
     }
 
-    pub fn private() -> Self {
-        Palette {
-            bar: c(0x1d1530),
-            tab: c(0x3a2d58),
-            field: c(0x2b2143),
-            page: c(0x1a132a),
-            card: c(0x271e3c),
-            over: c(0x2b2143),
-            accent: c(0xb79aff),
-            on_accent: c(0x1f1038),
-            wash: ca(0xb79aff29),
-            ..Palette::dark()
+    pub fn system(appearance: WindowAppearance) -> Self {
+        match appearance {
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark(),
+            _ => Self::light(),
         }
     }
 }
@@ -164,3 +152,20 @@ pub fn apply(p: &Palette, cx: &mut App) {
 struct Made(Vec<(Palette, Theme, base::Theme)>);
 
 impl Global for Made {}
+
+#[cfg(test)]
+mod tests {
+    use super::Palette;
+    use gpui_kit::WindowAppearance;
+
+    #[test]
+    fn native_appearances_use_the_same_two_palettes() {
+        use WindowAppearance::*;
+        for appearance in [Light, VibrantLight] {
+            assert_eq!(Palette::system(appearance), Palette::light());
+        }
+        for appearance in [Dark, VibrantDark] {
+            assert_eq!(Palette::system(appearance), Palette::dark());
+        }
+    }
+}

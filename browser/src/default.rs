@@ -111,7 +111,7 @@ mod system {
         let this = this()?;
         let icon = this.with_file_name("varco.svg");
         let icon = if icon.is_file() { icon.to_string_lossy().replace('\\', r"\\") } else { brand::ID.into() };
-        let file = include_str!("../../../packaging/varco.desktop")
+        let file = include_str!("../assets/varco.desktop")
             .replace("Exec=varco", &format!("Exec={}", quoted(&this)))
             .replace("Icon=varco", &format!("Icon={icon}\n{MARK}"));
         if let Some(dir) = own_file().parent() {

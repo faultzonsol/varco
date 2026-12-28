@@ -54,7 +54,7 @@ jobs:
         timeout-minutes: 40
         run: cargo test --locked -p varco-engine --test local_page -- --ignored 2>&1 | tee log
       - name: an app with a page in it, and the browser
-        run: cargo build --locked -p varco-example -p varco-window 2>&1 | tee log
+        run: cargo build --locked -p varco-example -p varco-browser 2>&1 | tee log
       - name: pictures of both
         run: |
           mkdir pictures
@@ -108,8 +108,8 @@ jobs:
           cache-on-failure: true
       - name: build and test
         run: |
-          cargo test --locked -p varco-view -p varco-window --no-default-features 2>&1 | tee log
-          cargo build --locked -p varco-window --no-default-features 2>&1 | tee -a log
+          cargo test --locked -p varco-view -p varco-browser --no-default-features 2>&1 | tee log
+          cargo build --locked -p varco-browser --no-default-features 2>&1 | tee -a log
       - name: what went wrong
         if: failure()
         run: |

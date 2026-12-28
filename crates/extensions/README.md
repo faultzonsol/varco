@@ -59,7 +59,7 @@ Unreadable files, invalid manifests, empty lists and lists over the limits are s
 
 ```sh
 cargo test --locked -p varco-extensions
-cargo build --locked --release -p varco-window
+cargo build --locked --release -p varco-browser
 xvfb-run -a -s "-screen 0 1920x1080x24" python3 crates/extensions/tests/browser.py target/release/varco
 ```
 

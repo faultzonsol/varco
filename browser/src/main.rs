@@ -16,7 +16,6 @@
 
 mod actions;
 mod address;
-mod assets;
 mod brand;
 #[cfg(target_os = "linux")]
 mod bus;
@@ -42,6 +41,7 @@ mod ui;
 mod update;
 
 use gpui_kit::*;
+use varco_ui::assets;
 
 use crate::shell::Shell;
 use crate::single::Request;
@@ -71,9 +71,7 @@ fn main() {
     let dir = store::data_dir();
     let single::Start::First(lock) = single::start(&dir, &request) else { return };
     let Request { urls, private } = request;
-    application().with_assets(assets::Assets).run(move |cx| {
-        init(cx);
-        assets::register_fonts(cx);
+    varco_ui::run(move |cx| {
         actions::bind(cx);
         Store::open(dir.clone(), cx);
         let choices = store(cx).read(cx).choices.clone();
@@ -213,7 +211,7 @@ pub fn open_window(private: bool, session: Session, cx: &mut App) {
         }),
         window_decorations: Some(WindowDecorations::Client),
         app_id: Some(brand::ID.into()),
-        icon: assets::icon(),
+        icon: brand::icon(),
         app_owns_titlebar_drag: true,
         ..Default::default()
     };

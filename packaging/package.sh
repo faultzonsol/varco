@@ -13,12 +13,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 licenses() { # triple, folder
-  mkdir -p "$2"
-  cp LICENSE "$2/LICENSE.txt"
-  python3 packaging/licenses.py "$1" > "$2/PACKAGES.txt"
+  python3 packaging/licenses.py "$1" varco-browser "$2"
   cp "$ffmpeg/FFMPEG-LICENSE.txt" "$ffmpeg/DAV1D-LICENSE.txt" "$2/"
-  cp crates/window/assets/fonts/Inter-LICENSE.txt "$2/"
-  cp crates/window/assets/icons/LICENSE.txt "$2/ICONS-LICENSE.txt"
 }
 
 if [ "$system" = windows ]; then
@@ -41,8 +37,8 @@ fi
 dir=$work/varco-$version
 mkdir "$dir"
 install -m 755 target/release/varco "$ffmpeg/ffmpeg" "$ffmpeg/varco-video" "$dir/"
-install -m 644 packaging/varco.desktop "$dir/"
-install -m 644 crates/window/assets/icon.svg "$dir/varco.svg"
+install -m 644 browser/assets/varco.desktop "$dir/"
+install -m 644 browser/assets/icon.svg "$dir/varco.svg"
 licenses x86_64-unknown-linux-gnu "$dir/licenses"
 cat > "$dir/licenses/VARCO-VIDEO.txt" <<EOF
 varco-video decodes videos on the graphics card. It is a program of its own, under Varco's license (LICENSE.txt), with
@@ -62,9 +58,9 @@ mkdir -p "$deb/DEBIAN" "$deb/usr/bin" "$deb/usr/lib/varco" "$deb/usr/share/appli
   "$deb/usr/share/icons/hicolor/scalable/apps" "$deb/usr/share/icons/hicolor/256x256/apps"
 cp "$dir/varco" "$dir/ffmpeg" "$dir/varco-video" "$deb/usr/lib/varco/"
 ln -s ../lib/varco/varco "$deb/usr/bin/varco"
-cp packaging/varco.desktop "$deb/usr/share/applications/"
-cp crates/window/assets/icon.svg "$deb/usr/share/icons/hicolor/scalable/apps/varco.svg"
-cp crates/window/assets/icon.png "$deb/usr/share/icons/hicolor/256x256/apps/varco.png"
+cp browser/assets/varco.desktop "$deb/usr/share/applications/"
+cp browser/assets/icon.svg "$deb/usr/share/icons/hicolor/scalable/apps/varco.svg"
+cp browser/assets/icon.png "$deb/usr/share/icons/hicolor/256x256/apps/varco.png"
 cp "$dir"/licenses/* "$deb/usr/share/doc/varco/"
 cp LICENSE "$deb/usr/share/doc/varco/copyright"
 # What it is linked with, by the packages that have it here; the graphics libraries are opened by name.

@@ -7,7 +7,7 @@ fresh temporary Varco profile. All pages are local. The runner sends keys only t
 ```sh
 # In addition to the browser's build and runtime dependencies on Ubuntu 24.04
 sudo apt install python3 xvfb xauth xdotool mesa-vulkan-drivers libgl1-mesa-dri
-cargo build --locked --release -p varco-window
+cargo build --locked --release -p varco-browser
 perf/run target/release/varco --output target/baseline.json
 ```
 
@@ -18,7 +18,7 @@ Use the same executable twice to see how much the results vary without a code ch
 mkdir -p target/before
 cp target/release/varco target/before/
 # Make the change, then rebuild.
-cargo build --locked --release -p varco-window
+cargo build --locked --release -p varco-browser
 perf/run target/before/varco target/release/varco --runs 9 --output target/comparison.json
 perf/run target/before/varco target/release/varco --case layout --case canvas
 ```
@@ -85,7 +85,7 @@ end before the last snapshot are absent. Threads can run in parallel, so their t
 the elapsed time. The thread name alone cannot distinguish JavaScript, DOM and layout work on the same thread.
 
 For function names and source lines on a machine that allows Linux perf sampling, build with
-`cargo build --locked --profile profiling -p varco-window`. The executable is in `target/profiling/varco`.
+`cargo build --locked --profile profiling -p varco-browser`. The executable is in `target/profiling/varco`.
 On a desktop, record one local page and close the test window when its title shows the result.
 
 ```sh

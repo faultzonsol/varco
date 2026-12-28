@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Varco Desktop
+Comment=Start the Varco launcher on Wayland
+Exec=env XDG_CURRENT_DESKTOP=Varco:sway sway --config /etc/varco/sway.conf
+TryExec=sway
+Type=Application

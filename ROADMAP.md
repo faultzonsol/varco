@@ -1,9 +1,12 @@
 # Roadmap
 
-Where Varco should go, where it is, and every piece in between, written so that somebody with a clone of this
-repository and nothing else can take one and finish it. How to build, test, patch Servo and publish is in
-[CONTRIBUTING.md](CONTRIBUTING.md).
+Varco Browser, the in-house engine, Varco Desktop and Varco OS can advance in parallel. Each milestone below names
+the result to demonstrate. The numbered phases describe the browser's release criteria. The
+[contributor guide](CONTRIBUTING.md) covers builds, tests, Servo patches and releases.
 
+- [Parallel work across Varco](#parallel-work-across-varco)
+- [Varco OS and the Wayland session](os/ROADMAP.md)
+- [Moving from Servo to Varco Engine](#moving-from-servo-to-varco-engine)
 - [The goal, in things one can measure](#the-goal-in-things-one-can-measure)
 - [Where Varco is](#where-varco-is)
 - [The order, and what closes each phase](#the-order-and-what-closes-each-phase)
@@ -11,12 +14,89 @@ repository and nothing else can take one and finish it. How to build, test, patc
 - [Phase 2: safe to use](#phase-2-safe-to-use)
 - [Phase 3: sites work](#phase-3-sites-work)
 - [Phase 4: everybody can use it](#phase-4-everybody-can-use-it)
-- [Phase 5: a day without another browser](#phase-5-a-day-without-another-browser)
+- [Phase 5: everyday browsing](#phase-5-everyday-browsing)
 - [Phase 6: fast and light](#phase-6-fast-and-light)
 - [Phase 7: every system](#phase-7-every-system)
 - [Phase 8: an engine others can build on](#phase-8-an-engine-others-can-build-on)
 - [What needs money, a contract or a person](#what-needs-money-a-contract-or-a-person)
 - [Faults seen once, and not explained](#faults-seen-once-and-not-explained)
+
+## Parallel work across Varco
+
+Use one Cargo workspace and lockfile. Build each product by name. Keep the browser usable on other desktops
+and keep the desktop usable with the browser closed or absent. The [OS roadmap](os/ROADMAP.md) tracks the
+session, native applications, Linux services, image, installation and recovery.
+
+| Product | What exists | Next acceptance check |
+| --- | --- | --- |
+| Browser | The [browser](browser) owns tabs, history, private mode, extensions and browser settings. | Run the packaged browser independently of Varco Desktop on each supported platform. |
+| Engine | The [replacement work](#moving-from-servo-to-varco-engine) can proceed alongside the browser phases. | A second build renders the same local page through the existing view without loading Servo. |
+| Shared UI | [Varco UI](crates/ui) supplies GPUI controls, palettes, typography and icons to both applications. | Test shared controls in the browser and launcher, including appearance changes. Keep private window styling in the browser. |
+| Desktop | [The launcher](desktop/shell) runs as a native window and starts other applications in their own processes. | Discover installed applications and prototype a panel that reserves space and returns keyboard focus on Wayland. |
+| Varco OS | [The live-build inputs](os/ROADMAP.md#run-and-verify) stage the shell, licenses, packages and a Sway session. | Boot a Debian live image in QEMU and from USB. Verify login, use without a browser and recovery. |
+
+## Moving from Servo to Varco Engine
+
+**Goal.** Varco owns page loading, document state, layout, rendering and process coordination. The browser,
+example app and embeddable engine build and run without Servo. Independently maintained libraries such as
+SpiderMonkey, Stylo and WebRender can stay where they work independently of the Servo runtime. Record
+each retained library, its interface and how to update it.
+
+**Starting point.** At `a3d297c`, the Linux build of `varco-engine` has 56 distinct packages named `servo`
+or starting with `servo-` in its normal and build dependencies. [The API](crates/api/src/lib.rs) and
+[the view](crates/view/src/host.rs) already exchange commands, events and frames without Servo.
+The window's [stand-in](browser/src/standin.rs) displays saved pictures. It cannot verify that an
+engine parsed or rendered a document.
+
+### Work that can start together
+
+Use the existing `varco-api` messages at the window boundary. Agree on a small sample document, the expected
+styled nodes, layout boxes and drawing commands. Each group can work from those fixtures until its producer
+is ready. Keep the fixtures in tests and run the same checks with real inputs at integration.
+
+| Work | Independent first task | Evidence to merge |
+| --- | --- | --- |
+| Engine adapter | Keep `Browser`, page-process startup and shutdown in `crates/engine` stable. Isolate Servo behind an optional backend and give the in-house backend a separate build target. | The same view opens, resizes, hides and closes a tab with either backend. Only one frame per tab awaits `FrameShown`. |
+| HTML and DOM | Parse a supplied HTML string into nodes with stable IDs. Handle text, attributes and mutations. | Tests check tree order, title changes and the affected nodes after an edit without a window or network. |
+| CSS and layout | Start with a hand-built tree. Resolve inheritance and the cascade, lay out blocks and wrap text in CSS pixels. | A change to one row gives the same geometry as a full layout. Unaffected subtrees retain their layout. |
+| Rendering | Rasterize a supplied display list into clipped BGRA tiles using `varco_api::TILE`. Start with CPU drawing and `moving: None`. | `Picture::update` reconstructs the expected pixels at 1× and 2×, including partial tiles, scroll and resize. |
+| JavaScript and Web APIs | Connect an independent JavaScript runtime to a test DOM and event loop. Replace Servo's bindings by API family. | A script can handle an event, change text and schedule a frame. The resulting document matches the expected tree. |
+| Network, storage and extensions | Move the resource filter interface out of `servo-net`. Test navigation, redirects, cookies, user styles and private storage against a loopback server. | The [extension test](crates/extensions/tests/browser.py) observes the expected server requests. Private data disappears when the last private tab closes. |
+| Process isolation and media | Use `crates/closed` with a test page process. Define how it requests resources, fonts and media from the browser. | A page has no direct file or network access. Ending a page leaves the other tabs working. Media playback and GPU transfer have separate tests. |
+| Compatibility and performance | Separate the fixture runner in [local_page.rs](crates/engine/tests/local_page.rs) from Servo setup. Record results for each backend. | Report passes, failures and unsupported cases against the same [page fixtures](crates/engine/tests/small_pages.json). Preserve existing platform conditions and regression checks. |
+
+### Integration and release decisions
+
+1. **Render a local page.** Connect the adapter, HTML, layout and rendering through
+   `varco_view::set_engine`. Feed the engine trusted HTML and CSS in memory. Change the text and viewport
+   and verify title, geometry and pixels. This milestone can pass while networking and scripting are still
+   under development.
+2. **Run interactive pages.** Add scripting, input, resource loading, storage, media and extensions. Run
+   isolated local tests first. Require the [process protections](#pages-in-closed-processes) before loading
+   untrusted sites. Keep profiles separate and choose the backend at startup so a failed load cannot silently
+   fall back to Servo.
+3. **Qualify the new default.** Run both release builds against the same page tests, web platform tests and
+   [site list](#a-hundred-real-sites-beside-firefox). Meet the safety, compatibility and performance criteria
+   in phases 2, 3 and 6. Compare builds with [perf/run](perf/README.md) on the same host and check real GPUs
+   separately. [Test an app with its own view](#check-an-app-with-its-own-view) before changing the default.
+   Verify upgrades and rollback with copies of existing profiles. Keep a working release available for rollback.
+4. **Remove Servo.** Retire the adapter and its vendored sources once the replacement ships on every supported
+   target. From a clean checkout, build and test `varco-engine`, `varco-browser` and `varco-example`, then build
+   the packages. Check default features, build dependencies, lockfile, licenses and package contents. Verify
+   that About, HTTP requests and `navigator.userAgent` identify the engine actually in use.
+
+Track the dependency count alongside working features. Run this for each release target with the same
+features as the package. The final count must be zero for all three products. A renamed or copied Servo
+runtime would still fail the source and package review.
+
+```sh
+set -eo pipefail
+for package in varco-engine varco-browser varco-example; do
+    printf '%s ' "$package"
+    cargo tree --locked -p "$package" -e normal,build --prefix none --format '{p}' |
+        awk '/^servo[- ]/ {print $1}' | sort -u | wc -l
+done
+```
 
 ## The goal, in things one can measure
 
@@ -46,8 +126,8 @@ build, not ours: see [the first piece](#web-platform-tests-run-on-varco).
 
 ## Where Varco is
 
-What works and what does not, for the person who uses it, is in the [README](README.md#what-works-and-what-does-not);
-what protects them and what does not yet, in [SECURITY.md](SECURITY.md). Here are the numbers.
+The [browser guide](browser/README.md#what-works-and-what-does-not) covers features and limitations.
+[Security](SECURITY.md) explains the protections available on each platform.
 
 ### The web platform, by area
 
@@ -86,7 +166,7 @@ Files wholly passed, in percent, from the same four runs as above. The areas are
 
 ### Speed
 
-On the computer in the [README](README.md#what-works-and-what-does-not) — a 2015 desktop with built-in graphics,
+On the computer in the [browser measurements](browser/README.md#earlier-measurements) — a 2015 desktop with built-in graphics,
 Debian 13, Wayland — we ran each benchmark three times in Varco 0.3.0 and in Firefox 162, one after the other, and
 took the best of the three: a machine with other work on it lowers every run, so the best is the truest, and ours were
 steady (Varco's Speedometer 5.7 twice, Firefox's 14.2 to 14.3). Firefox reached **14.3** on Speedometer 3.1 and about
@@ -98,20 +178,21 @@ Servo measures itself too: on its developers' laptop, Speedometer 3.1 went from 
 0.9.0, the one we build on ([its notes](https://servo.org/blog/2026/12/11/servo-0.9.0-release/)).
 
 Memory, the time to the first window and what a page that stands still costs are in the
-[README](README.md#what-works-and-what-does-not), taken on the same computer.
+[browser measurements](browser/README.md#earlier-measurements), taken on the same computer.
 
 ## The order, and what closes each phase
 
-A phase is closed when its gate is true for the version people download, not for a branch. Pieces of a later phase may
-be done earlier when somebody wants to: the order says what to pick when nobody has a reason of their own.
+A phase closes when the version people download meets its criteria. Work on the
+[in-house engine](#moving-from-servo-to-varco-engine) and the desktop proceeds alongside all eight phases.
+Each browser phase applies to whichever engine ships.
 
 | Phase | Why there | Its gate |
 | --- | --- | --- |
 | 1. Know where we stand | Without a number for every version, the other gates cannot be checked, and what breaks is found by the person who uses it. | Each version's notes give its web platform tests by area, its Speedometer and MotionMark, and how many of the sites on the list open; a fall in any of them is explained there. |
 | 2. Safe to use | A browser that is fast and complete but lets a page read your files is worse than none. Passwords, passkeys and payments must wait for this. | [SECURITY.md](SECURITY.md) no longer asks people to keep their usual browser for their bank, and every sentence in it that says why is a test or a public record. |
-| 3. Sites work | It is what makes people close Varco in the first minute. After phase 2 because most of what is missing (camera, passkeys, files) gives pages more power. | Servo's own number and ours are both past 83% of files, and 95 of the 100 sites on the list look and work as in Firefox. |
+| 3. Sites work | Camera, passkeys and file access depend on the protections in phase 2. | Varco passes at least 83% of web platform test files in full, and 95 of the 100 sites on the list look and work as in Firefox. |
 | 4. Everybody can use it | It touches every part of the window: later, there would be more to do again. | A blind person signs in, reads an article and writes a message with a screen reader, on each system; the window speaks ten languages, one from right to left. |
-| 5. A day without another browser | People forgive a missing feature for an hour, not for a week. It stands on 2 (passwords) and 3 (extensions need service workers whole). | Ten people use only Varco for their own things, and what made them open another browser is a list that is empty or explained. |
+| 5. Everyday browsing | Passwords depend on phase 2 and extensions need service workers from phase 3. | Ten people use only Varco for their own things, and what made them open another browser is a list that is empty or explained. |
 | 6. Fast and light | Measured from phase 1 on and never let slip; made better here because the changes are deep, and safer when the tests are many. | The two speed rows of the first table; the window answering within a frame of the best of Chrome and Safari, with frames held at the screen's rate while scrolling and opening a tab; and an hour of video on battery that costs what it costs in Firefox. |
 | 7. Every system | Each system multiplies the work of every other piece. | A signed package for each row of the first table's last line, made and tried by the same workflows. |
 | 8. An engine others can build on | It is used that way already; promising that it will not change must wait until it has stopped changing. | An app moves from one version to the next by reading the notes, and a published version number says what may break. |
@@ -155,7 +236,7 @@ longer does.
 
 **What you get.** The sites people use open and look right, and stay so.
 
-**Now.** We looked at some by hand: the README says which. The page tests (`crates/engine/tests/small_pages.json`) keep
+**Now.** The [browser guide](browser/README.md#what-works-and-what-does-not) lists sites checked by hand. The page tests (`crates/engine/tests/small_pages.json`) keep
 what we learned there, one small page for each fault.
 
 **Know first.** Open each site once in each browser, as a person would, and never in a row: after a few visits in a few
@@ -200,8 +281,8 @@ and an NVIDIA card, and on a Mac. *It takes the computers, or people who have th
 
 **What you get.** What makes Varco close is mended without you writing a line.
 
-**Now.** Nothing is sent, and the README promises so. When the engine's thread or the window ends badly,
-`crates/window/src/failure.rs` shows a page or a message with what happened. A
+**Now.** The browser sends no crash reports. See the [network disclosures](browser/README.md#what-it-sends-and-to-whom). When the engine's thread or the window ends badly,
+`browser/src/failure.rs` shows a page or a message with what happened. A
 page whose own thread ends has a page that says so (`Event::Crashed`).
 
 **Know first.** A panic in Rust has a message and a stack; a fault in C++ (SpiderMonkey, FFmpeg, a card's driver) only
@@ -221,11 +302,11 @@ server to receive them, and somebody answerable for that data.*
 somebody signed in to GitHub can download.
 
 **Know first.** Two installed side by side need different names for the program, the data folder, the single-instance
-lock and what makes it the default browser: they all come from `crates/window/src/brand.rs`. `update.rs` asks for
+lock and what makes it the default browser: they all come from `browser/src/brand.rs`. `update.rs` asks for
 GitHub's *latest* release, which a pre-release never is.
 
-**Done when.** A pre-release named apart is made from `main` by the calendar, not by hand; both can be installed on one
-computer, and each only hears of its own versions.
+**Done when.** A workflow builds a separately named pre-release from `main` after the checks pass. Both versions
+can be installed on one computer, and each only hears of its own versions.
 
 ## Phase 2: safe to use
 
@@ -331,7 +412,7 @@ a file. *[It takes a certificate](#what-needs-money-a-contract-or-a-person).*
 
 **What you get.** You are on the latest version without doing anything, and can say no.
 
-**Now.** `crates/window/src/update.rs` asks GitHub once a day, after your yes, which version is the latest, and shows a
+**Now.** `browser/src/update.rs` asks GitHub once a day, after your yes, which version is the latest, and shows a
 button that opens its page.
 
 **Know first.** The file must be checked with a key that is in the program before anything of it is used; the list of
@@ -366,7 +447,7 @@ can be reached every day, and a second one.*
 **Now.** None in this repository.
 
 **Know first.** Begin with what is ours and reads what a site sends: `crates/media-source` (MP4, WebM and MKV by hand),
-`crates/gpu/video` (a program in C), the import of other browsers' files (`crates/window/src/import.rs`), the changes in
+`crates/gpu/video` (a program in C), the import of other browsers' files (`browser/src/import.rs`), the changes in
 `servo-net/cookie.rs` and `http_loader.rs`, then the messages between a page's process and the browser. Whole pages come
 after: generators such as Domato make them. Many of the panics we met were a layout given a size of zero, a font that
 was cut, a gradient with too many stops.
@@ -378,7 +459,7 @@ a test.
 
 **What you get.** A warning before a page that steals passwords, and before a program that is known to be bad.
 
-**Now.** Nothing, and [SECURITY.md](SECURITY.md) says so. `crates/window/src/notes.rs` and `failure.rs` have the bar and
+**Now.** Nothing, and [SECURITY.md](SECURITY.md) says so. `browser/src/notes.rs` and `failure.rs` have the bar and
 the full page such a warning would use; downloads are in `panels.rs` and `store.rs`.
 
 **Know first.** Google's Safe Browsing gives a list of short pieces of hashes to keep on the computer, so that the
@@ -387,7 +468,7 @@ address you visit is not sent; its terms allow only
 fresh. A list asked for address by address would tell somebody everything you open: not that. Windows can also be asked
 to look at a downloaded file, as it does for the other browsers.
 
-**Done when.** The public test pages of the list that is chosen are stopped, the README says what is sent and to whom,
+**Done when.** The public test pages of the list that is chosen are stopped, the [browser guide](browser/README.md#what-it-sends-and-to-whom) says what is sent and to whom,
 and it can be turned off. *It takes a choice, and terms accepted by somebody.*
 
 ### Other sites' cookies, and what is kept for them
@@ -549,7 +630,7 @@ on Linux, Media Foundation and WASAPI on Windows, AVFoundation on the Mac). The 
 or `str0m`, or Google's own in C++, which has what the others lack: the correction of echo and noise, and the
 adaptation to a bad line. The encoding, which our FFmpeg is built without. And the questions to the person, with a sign
 that stays while the camera is on: permissions today know only notifications (`Event::NotifyAsk`,
-`crates/window/src/panels.rs`). A permission belongs to the site in the address bar, and a frame has it only if the page
+`browser/src/panels.rs`). A permission belongs to the site in the address bar, and a frame has it only if the page
 gives it.
 
 **Done when.** A call between Varco and Firefox, and one between Varco and Chrome, is seen and heard both ways after a
@@ -728,7 +809,7 @@ fifty opens the sites of the list as fast as Firefox does.
 HTTP, and a mode can refuse plain HTTP outright, so who carries the line cannot read or change a page the site serves
 over HTTPS.
 
-**Now.** A typed name already goes over HTTPS: `as_url` in `crates/window/src/address.rs` turns `servo.org` into
+**Now.** A typed name already goes over HTTPS: `as_url` in `browser/src/address.rs` turns `servo.org` into
 `https://servo.org/`, and only localhost, an IP, or a bare name with a port go over plain HTTP. What is missing: a link
 or an address written `http://` is opened in the clear, not tried over HTTPS first; a typed name whose site has no HTTPS
 does not fall back, it fails to open (the "Can't reach" page); and there is no mode that refuses plain HTTP.
@@ -798,13 +879,13 @@ know the browser takes [a person](#what-needs-money-a-contract-or-a-person).*
 
 **What you get.** A person who does not see can use the browser and the pages.
 
-**Now.** Neither the window nor a page describes itself: no element in `crates/window` or `crates/view` has a role or a
+**Now.** Neither the window nor a page describes itself: no element in `browser` or `crates/view` has a role or a
 name. This is the largest hole of all for the people it touches. Both halves have their tool waiting. GPUI, which draws
 the window, speaks [AccessKit](https://accesskit.dev) on all three systems: an element with an id takes `.role(…)` and
 `.aria_label(…)`. Servo makes the same kind of tree of a page (`set_accessibility_active` in `servo/webview.rs`,
 `servo-layout/accessibility`, the preference `accessibility_enabled`), and nothing of ours asks for it.
 
-**Know first.** Begin from the window: its buttons and fields come from a few functions (`crates/window/src/ui.rs`), a
+**Know first.** Begin from the window: its buttons and fields come from a few functions (`crates/ui/src/controls.rs`), a
 role and a name there reach most of it, and it needs no Servo to build (`--no-default-features`). GPUI can print its tree
 (`Window::debug_a11y_tree_json`), so a test can ask that no button is without a name. A page's tree then hangs under the
 page's view (`crates/view/src/view.rs`): the comments on `set_accessibility_active` say in what order the two must be
@@ -820,7 +901,7 @@ when a button has no name.
 **What you get.** No mouse needed, and a window that follows your system's contrast, size of text and wish for less
 motion.
 
-**Now.** Most commands have a key (`crates/window/src/actions.rs`), and Tab goes through a page. Not looked at whole.
+**Now.** Most commands have a key (`browser/src/actions.rs`), and Tab goes through a page. Not looked at whole.
 Pages always hear the ordinary values: `forced-colors` and `prefers-contrast` are fixed in
 `stylo/servo/media_features.rs`.
 
@@ -832,7 +913,7 @@ both themes.
 
 **What you get.** Varco in the language of your computer.
 
-**Now.** English alone, with the words in the code (`crates/window/src`, `crates/view/src`), and the sentences for a site
+**Now.** English alone, with the words in the code (`browser/src`, `crates/view/src`), and the sentences for a site
 that cannot be reached in `servo-net/reasons.rs`. Pages are asked for in the system's language already.
 
 **Know first.** Whole sentences with places for names, never pieces put together, and plurals by each language's rule
@@ -847,14 +928,14 @@ word that is not translated shows in English.
 **What you get.** Chinese, Japanese and Korean writing, fingers, and two screens of different density.
 
 **Now.** Composed text works by the window's own protocol (`Command::Compose`), tried with made-up events, dead keys and
-two layouts, and by nobody who writes so every day. Lines are right at 125, 150 and 175%. `crates/window/src/frame.rs`
+two layouts, and by nobody who writes so every day. Lines are right at 125, 150 and 175%. `browser/src/frame.rs`
 has touch for the frame of the window; in a page, touch and the pinch were not tried on a real screen.
 `servo-paint/scrollbars.rs` draws our bars.
 
 **Done when.** Somebody who writes Japanese and somebody who writes Chinese use it for their own things with their own keyboard on
 each system; two fingers scroll and pinch as in Firefox; a window dragged between two screens is sharp on both.
 
-## Phase 5: a day without another browser
+## Phase 5: everyday browsing
 
 ### Passwords
 
@@ -865,7 +946,7 @@ the browser closes, and not on the disk. The import leaves the other browser's p
 
 **Know first.** Only after [each site has its process](#a-process-for-each-site-and-nothing-for-the-others): the window
 must know by itself which site a page is, never hear it from the page. Kept in cipher with a key the system holds
-(Secret Service or its portal, DPAPI, the Keychain), in a file of its own beside `crates/window/src/store.rs`. Fill only
+(Secret Service or its portal, DPAPI, the Keychain), in a file of its own beside `browser/src/store.rs`. Fill only
 after a click in a field, and only for that very site; a frame of another site gets nothing. Which fields are the name
 and the password is a craft of its own: Firefox's rules are public, and under our licence.
 
@@ -900,7 +981,7 @@ of the PDF can be copied.
 
 **What you get.** A PDF opens where you clicked it.
 
-**Now.** The system's program opens it, after a click (`crates/window/src/panels.rs`).
+**Now.** The system's program opens it, after a click (`browser/src/panels.rs`).
 
 **Know first.** Two ways. PDF.js, which Firefox has, is a page: nothing new to close off, and it tries our canvas and
 fonts hard; it needs to be served from the browser's own address, not a site's. PDFium is faster and is C++: only in a
@@ -941,7 +1022,7 @@ from the browser's other tabs.
 
 **What you get.** Sync.
 
-**Now.** Nothing leaves the computer. Bookmarks, history and tabs are files (`crates/window/src/store.rs`).
+**Now.** Nothing leaves the computer. Bookmarks, history and tabs are files (`browser/src/store.rs`).
 
 **Know first.** Put in cipher on the computer, with a key the server never sees. Firefox's is documented and free
 software, server included, and its client is in Rust (`application-services`): sync with Firefox itself would also bring
@@ -976,7 +1057,7 @@ is a download of some tens of megabytes. For the third, Hunspell's dictionaries 
 - **Settings of a site**: what it may do, how much it keeps, all in one place; its data deleted alone.
 
 Each is done when it is there on each system, reached from the menu and from the keyboard, with its test beside those of
-`crates/window/src`.
+`browser/src`.
 
 ### Developer tools
 
@@ -1006,7 +1087,7 @@ the strip are the window's own elements on its thread, the page is on the engine
 measured. Frames are not tied to the screen: the engine makes them on a fixed 8 ms timer
 (`vendor/servo-paint/refresh_driver.rs`), the window draws when something asks it to, and the page's next frame waits
 for the window to show the last (`view.rs`), so they do not pile up; how many drop while scrolling or animating is not
-measured. Nothing in the window moves but the spinner (`ui.rs`): a tab that opens, closes or is dragged past another
+measured. Nothing in the window moves but the spinner (`crates/ui/src/controls.rs`): a tab that opens, closes or is dragged past another
 jumps to its place. Gestures: none — two fingers do not go back or forward, and there is no pinch to zoom; the mouse's
 back and forward buttons work (`shell.rs`), and a wheel or touchpad scroll reaches the page as it comes, with no
 momentum of ours. A new tab (`start.rs`) shows up to eight most-visited sites and the last four closed, the mark and
@@ -1128,7 +1209,7 @@ somebody's only browser for a while. *[It takes a membership](#what-needs-money-
 
 **What you get.** A program in the Start menu, that goes away whole.
 
-**Now.** A `zip`. `crates/window/src/default.rs` writes what makes it the default browser for the folder it is in, and
+**Now.** A `zip`. `browser/src/default.rs` writes what makes it the default browser for the folder it is in, and
 must be asked again if that folder moves.
 
 **Know first.** For the person alone, without an administrator's password, as the other browsers do: then updates need
@@ -1163,7 +1244,7 @@ make by processor (`crates/gpu/video/lock-in.h`): look there first.
 
 **What you get.** One click, and updates by the store.
 
-**Now.** None. The name of the program, its icon and its texts are in `packaging` and `crates/window/assets`.
+**Now.** None. The name of the program, its icon and its texts are in `packaging` and `browser/assets`.
 
 **Know first.** Microsoft's takes browsers with their own engine and signs what it gives out. Apple's store for the Mac
 closes programs in a way a browser with its own processes finds hard: a signed file from our own page is the usual road.
@@ -1185,12 +1266,30 @@ Android and OpenHarmony, so the door is open.
 `crates/example` the smallest app. They change with every version, and only a commit names one: `publish = false` in
 `Cargo.toml`.
 
-**Know first.** `Command` and `Event` are plain enums: a new variant breaks who matches on all of them, so
-`#[non_exhaustive]` before the first promise. Once pages have processes of their own an app must start as one of them, on
-the first line of its `main`: write that where nobody can miss it. The engine sets the allocator of the whole program.
+**Know first.** Adding a variant to `Command` or `Event` breaks exhaustive matches. Adding a field to `Frame`
+breaks struct literals, including those in tests. Decide which types need `#[non_exhaustive]` and provide
+constructors before promising a stable interface. Since 0.4.0, a host calls `varco_engine::page_process()`
+first in `main` or supplies a separate executable with `page_program` before starting the browser.
+Check the allocator of the whole program on each target.
 
 **Done when.** `cargo semver-checks` runs on each pull request; each public item has a line of documentation, with an
 example that is compiled; a file of changes says for each version what an app must do.
+
+### Check an app with its own view
+
+The [example](crates/example) uses Varco's view. Also test a downstream app that consumes
+`varco_engine::Incoming` directly. Keep its released revision pinned while testing an upgrade in a separate
+checkout. Record both commits and run the same checks against the pin and the candidate.
+
+| Check | What must pass before switching engines |
+| --- | --- |
+| Build | Run `cargo check --locked --tests` on the host and its UI with the original lockfile. Change the engine revision, review the lockfile diff and repeat. Check matches on events, frame construction, keyboard input, diagnostics and the media decoder. |
+| Display | Exercise a view that uses CPU tiles alone and one that accepts GPU pictures. Resize, hide and restore a tab and acknowledge frames with `FrameShown`. On macOS, verify that the host displays frames and sends `Show` without the former WebKit overlay methods. |
+| Startup and recovery | Start the packaged app normally and through a link. On Linux and Windows, stop one test page process. Check `Crashed`, interact with another site and use the host's reload button. Verify that the error disappears, the page responds again and no child remains after exit. Test Windows on a clean installation. |
+| Host services | Check the host's forwarded local URLs, agent commands, saved permissions, private tabs and media playback. Verify that a host without extensions loads pages without installing a filter. |
+
+List any required host changes in the upgrade notes. Keep the previous engine available to that host until
+the updated build passes on every platform it ships.
 
 ### On crates.io
 
@@ -1198,27 +1297,25 @@ example that is compiled; a file of changes says for each version what an app mu
 
 **Now.** An app takes it from this repository.
 
-**Know first.** crates.io takes only crates that depend on crates there, and ours depend on Servo's with our changes, by
-path: some fifty of them. Either each change goes to Servo and the plain crates are enough, or ours are published under
-names of their own, for every version. The first is better, and slow: see
-[what goes to Servo](CONTRIBUTING.md#what-goes-to-servo).
+**Know first.** The current build uses path dependencies on our modified Servo crates. Publish the independent
+Varco libraries in dependency order. Check that the published engine resolves every dependency from the registry
+in a project outside this workspace.
 
 **Done when.** An empty app with one line in its `Cargo.toml` shows a page.
 
-### Closer to Servo
+### Maintain Servo during the migration
 
-**What you get.** The engine's faults mended once, for everybody, and new versions of Servo without a fight.
+**What you get.** The released browser keeps receiving fixes while the in-house engine is being built.
 
-**Now.** `vendor` is Servo 0.9.0 as published, with changes marked `local patch` in 504 of its files. How to move to a
-newer one is [in the guide](CONTRIBUTING.md#moving-to-a-newer-servo).
+**Now.** The current backend uses Servo 0.9.0 with [local patches](vendor/README.md).
+The [upgrade guide](CONTRIBUTING.md#moving-to-a-newer-servo) applies while it ships.
 
-**Know first.** Servo publishes a version each month: the further behind, the harder. Our patches are made on the
-published crates and shaped for this repository, so a change goes to Servo written anew on its own tree, with its
-tests, after reading [how it takes contributions](https://book.servo.org/contributing/getting-started.html). A page
-that shows the fault, made small, is welcome there from anybody.
+**Know first.** Keep Servo-specific fixes in the adapter or the vendored crates. Share regression cases across
+both backends and [send applicable fixes upstream](CONTRIBUTING.md#what-goes-to-servo). New public interfaces
+use Varco types so applications can move between engines without importing Servo.
 
-**Done when.** We are never more than one version of Servo behind, and the count of our changes goes down from one
-version to the next.
+**Done when.** The in-house engine meets the [release criteria](#integration-and-release-decisions) and
+the browser, engine and example build and ship independently of Servo.
 
 ## What needs money, a contract or a person
 
