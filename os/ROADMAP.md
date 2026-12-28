@@ -58,7 +58,7 @@ directory under `target/varco-live`. The builder includes its entire `config/inc
 Use a release build to keep the boot image small.
 
 ```sh
-cargo build --locked --release -p varco-shell -p varco-panel -p varco-files -p varco-terminal -p varco-settings
+cargo build --locked --release -p varco-shell -p varco-panel -p varco-files -p varco-terminal -p varco-settings -p varco-pkg
 os/prepare
 os/compositor/build
 os/build-live --with-niri --with-native-browser
@@ -122,6 +122,54 @@ build, so its digest identifies the supplied binary independently of the recipe 
 Keep this manifest and the logs together with the disk. Disk IDs, file timestamps and the
 builder's tools can still affect the bytes.
 
+### Install command-line tools in the guest
+
+Press Super+Enter to open the terminal. Node.js, npm, npx, APT and dpkg are included
+in the live image. Run these commands in the guest as the regular desktop user.
+
+```sh
+node --version
+npm --version
+mkdir example && cd example
+npm init -y
+npm install is-number
+node -e 'console.log(require("is-number")(42))'
+```
+
+npm installs project dependencies in the current project. Its global prefix defaults
+to `~/.local`. The terminal includes `~/.local/bin` at the end of the command search path.
+Use a [persistent guest home](#keep-the-guest-home-between-boots) to keep project files
+and tools after shutdown.
+
+For standalone Debian commands, refresh the signed Debian 13 indexes after boot. This
+example installs, runs and removes GNU Hello.
+
+```sh
+apt-get update
+apt-cache show hello
+varco-pkg install hello
+hello
+varco-pkg list
+varco-pkg remove hello
+```
+
+The [Rust installer](packages) checks APT's plan, downloads the requested archive
+with APT, extracts it under `~/.local/share/varco/packages` and links regular
+executables from its `usr/bin` into `~/.local/bin`. It refuses plans that need
+other packages, and leaves existing commands alone. It does not configure services,
+run maintainer scripts or relocate absolute data paths. Tools that depend on those
+features need integration at image build time.
+
+The [dpkg inventory](package_inventory.py) records the image payloads as unpacked.
+The desktop account cannot run system-wide `apt-get install` or upgrades. Rebuild
+the image with changes to [live.list](live.list) for additional base packages.
+The live session keeps APT indexes and download caches under `/run/varco/apt`.
+Interactive queries use current Debian mirrors. Image builds use the recorded snapshot.
+
+Run `os/run-live --test-packages` on the host for a disposable online check. It uses
+the npm registry and Debian mirrors, runs a small Node.js project, installs and removes
+`hello` as UID 1000 and saves a terminal capture in `target/varco-vm/packages.png`.
+
 ### Keep the guest home between boots
 
 Run `os/run-live --persistent` to keep files in `/home/varco`. This works with either build of
@@ -167,14 +215,14 @@ From the repository root, with Sway, dbus-run-session, gdbus, desktop-file-utils
 driver installed, run the same checks as [desktop CI](../.github/workflows/desktop.yml).
 
 ```sh
-cargo test --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui
-cargo build --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui
-python3 -B os/test_packages.py
+cargo test --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg
+cargo build --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg
+python3 -B -m unittest discover -s os
 os/prepare target/debug/varco-shell
 dbus-run-session -- os/test-session
 ```
 
-[os/prepare](prepare) stages all five Rust desktop binaries, licenses, session entry and Sway configuration in
+[os/prepare](prepare) stages the five Rust desktop apps, the package tool, licenses, session entry and Sway configuration in
 `target/varco-live/config/includes.chroot` and the [package list](varco.list.chroot) under
 `config/package-lists`. With no argument it expects a native release build. It writes only to the
 build tree. Run it on the target architecture. The package list covers the session and its tools.

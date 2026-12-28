@@ -95,6 +95,7 @@ mod tests {
     #[test]
     fn readline_and_application_modes() {
         let bytes = |key| key_bytes(&Keystroke::parse(key).unwrap(), TermMode::empty()).unwrap();
+        assert_eq!(bytes("enter"), b"\r");
         assert_eq!(bytes("ctrl-c"), [3]);
         assert_eq!(bytes("ctrl-d"), [4]);
         assert_eq!(bytes("alt-b"), b"\x1bb");

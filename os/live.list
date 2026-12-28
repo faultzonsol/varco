@@ -22,3 +22,13 @@ mawk
 iproute2
 ca-certificates
 curl
+apt
+dpkg
+debian-archive-keyring
+nodejs
+npm
+tar
+gzip
+xz-utils
+diffutils
+perl-base

@@ -13,8 +13,8 @@ configure_network = runpy.run_path(str(HERE / "build-live"))["configure_network"
 
 
 class Network(unittest.TestCase):
-    def test_only_interactive_sessions_and_network_test_enable_nat(self):
-        for argv in ([], ["--persistent"], ["--test-network"]):
+    def test_only_interactive_sessions_and_online_tests_enable_nat(self):
+        for argv in ([], ["--persistent"], ["--test-network"], ["--test-packages"]):
             with self.subTest(argv=argv):
                 args = runner["parse_args"](argv)
                 self.assertEqual(runner["network_options"](args), ["-nic", "user,model=virtio-net-pci,ipv4=on,ipv6=off"])
@@ -24,9 +24,12 @@ class Network(unittest.TestCase):
                 self.assertEqual(runner["network_options"](args), ["-nic", "none"])
 
     def test_conflicting_network_test_modes_are_rejected(self):
-        for option in ("--offline", "--persistent", "--test", "--test-home"):
-            with self.subTest(option=option), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
-                runner["parse_args"](["--test-network", option])
+        for test in ("--test-network", "--test-packages"):
+            for option in ("--offline", "--persistent", "--test", "--test-home", "--test-packages"):
+                if test == option:
+                    continue
+                with self.subTest(test=test, option=option), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                    runner["parse_args"]([test, option])
 
     def test_only_debian_mozilla_roots_in_the_bundle(self):
         with tempfile.TemporaryDirectory() as work:

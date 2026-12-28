@@ -1,0 +1,32 @@
+#!/bin/sh
+# Run only in the disposable, explicitly networked test guest.
+set -eu
+test "$(id -u)" = 1000
+test "$(cat /sys/class/dmi/id/product_name)" = VarcoPackages
+cd "$HOME"
+node --version
+npm --version
+test "$(npm prefix -g)" = "$HOME/.local"
+apt-get --version
+dpkg-query -W apt nodejs npm
+dpkg-query -L npm | grep -Fx /usr/bin/npm
+count=0
+until ip -4 route show default | grep -q '^default via '; do
+    count=$((count + 1))
+    [ "$count" -lt 40 ] || exit 1
+    sleep 0.5
+done
+mkdir example
+cd example
+printf '%s\n' '{"name":"example","version":"1.0.0","scripts":{"test":"node test.js"}}' > package.json
+printf '%s\n' 'if (!require("is-number")(42)) process.exit(1)' > test.js
+npm install --fetch-retries=1 --no-fund --no-audit --ignore-scripts is-number@7.0.0
+npm test
+echo "Varco OS: npm dependency verified as uid $(id -u)"
+apt-get --error-on=any update
+apt-cache show hello | grep -Fx 'Package: hello'
+varco-pkg install hello
+varco-pkg list | grep -Fx hello
+"$HOME/.local/bin/hello" | grep -Fx 'Hello, world!'
+varco-pkg remove hello
+test ! -L "$HOME/.local/bin/hello"

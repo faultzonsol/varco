@@ -13580,6 +13580,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "varco-pkg"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "varco-preferences"
 version = "0.1.0"
 dependencies = [

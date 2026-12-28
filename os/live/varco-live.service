@@ -14,10 +14,12 @@ RuntimeDirectoryMode=0700
 Environment=XDG_RUNTIME_DIR=/run/varco XDG_CURRENT_DESKTOP=Varco:sway XDG_SESSION_TYPE=wayland VARCO_SESSION=1
 Environment=LIBSEAT_BACKEND=seatd WLR_RENDERER=pixman LIBGL_ALWAYS_SOFTWARE=1
 Environment=LANG=C.UTF-8 XCURSOR_THEME=Adwaita
+Environment=APT_CONFIG=/etc/varco/apt.conf
 TTYPath=/dev/tty1
 StandardInput=tty-force
 StandardOutput=journal+console
 StandardError=journal+console
 NoNewPrivileges=yes
 ExecStartPre=/usr/bin/udevadm settle --timeout=20
+ExecStartPre=/usr/bin/mkdir -p /run/varco/apt/lists/partial /run/varco/apt/archives/partial
 ExecStart=/usr/bin/dbus-run-session -- /usr/bin/sway --config /etc/varco/live.conf

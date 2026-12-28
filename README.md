@@ -66,6 +66,7 @@ the Rust compositor and HTTPS reader with `os/build-live --with-niri --with-nati
 Then run `os/run-live` to boot Varco OS. Use `os/run-live --persistent` to save files in the guest home between boots.
 Both modes use IPv4 NAT. Pass `--offline` to disable networking or run `os/run-live --test-network`
 to check DHCP, DNS and HTTPS against `example.com`.
+The terminal includes [Node.js, npm, APT and a user-local package installer](os/ROADMAP.md#install-command-line-tools-in-the-guest).
 This development VM logs in automatically and stores the home unencrypted. Select the power icon on the taskbar
 and **Log out** to shut it down cleanly.
 

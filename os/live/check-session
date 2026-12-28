@@ -4,7 +4,7 @@
 set -eu
 mode=$(cat /sys/class/dmi/id/product_name)
 case "$mode" in
-    VarcoTest|VarcoNetwork|VarcoHomeWrite|VarcoHomeRead) ;;
+    VarcoTest|VarcoPackages|VarcoNetwork|VarcoHomeWrite|VarcoHomeRead) ;;
     *) exit 0 ;;
 esac
 test "$(id -u)" = 1000
@@ -52,6 +52,16 @@ if [ -n "${NIRI_SOCKET:-}" ]; then
     echo "Varco OS: varco-panel mapped on Wayland as uid $(id -u)"
 fi
 echo "Varco OS: desktop ready"
+if [ "$mode" = VarcoPackages ]; then
+    wait_for_app varco-terminal
+    if timeout 135 /usr/lib/varco/check-packages; then
+        echo "Varco OS: package test passed"
+    else
+        echo "Varco OS: package test failed"
+        exit 1
+    fi
+    exit 0
+fi
 if [ "$mode" = VarcoTest ] || [ "$mode" = VarcoNetwork ]; then
     wait_for_app varco-shell
 fi

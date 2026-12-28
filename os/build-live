@@ -16,6 +16,7 @@ from urllib.parse import unquote
 sys.dont_write_bytecode = True
 from resolve_packages import HERE, requested_packages, resolve
 from vm_home import exclusive
+from package_inventory import write_inventory
 
 TARGET = HERE.parent / "target"
 STAGE = TARGET / "varco-live/config/includes.chroot"
@@ -81,6 +82,7 @@ def assemble(root, manifest):
     with ThreadPoolExecutor(6) as pool:
         for deb in pool.map(download, manifest["packages"].values()):
             run("dpkg-deb", "--extract", deb, root)
+    write_inventory(root, manifest, CACHE)
     # This RAM root uses the package payloads directly. No package scripts run
     # on the builder. Supply the required alternatives and the live account.
     for name, target in [("init", "usr/lib/systemd/systemd"),
@@ -100,11 +102,15 @@ def assemble(root, manifest):
     (root / "etc/os-release").write_text('NAME="Varco OS"\nPRETTY_NAME="Varco OS (development)"\nID=varco\nID_LIKE=debian\n')
     shutil.copytree(STAGE, root, dirs_exist_ok=True)
     configure_network(root)
+    shutil.copy(HERE / "live/debian.sources", root / "etc/apt/sources.list.d")
+    shutil.copy(HERE / "live/apt.conf", root / "etc/varco")
+    (root / "etc/npmrc").write_text("prefix=${HOME}/.local\n")
     shutil.copy(HERE / "live/varco-live.service", root / "etc/systemd/system")
     shutil.copy(HERE / "live/varco-home.service", root / "etc/systemd/system")
     shutil.copy(HERE / "live/varco-caches.service", root / "etc/systemd/system")
     shutil.copy(HERE / "live/live.conf", root / "etc/varco")
     shutil.copy(HERE / "live/check-session", root / "usr/lib/varco")
+    shutil.copy(HERE / "live/check-packages", root / "usr/lib/varco")
     shutil.copy(HERE / "live/arches.png", root / "usr/share/varco-arches.png")
     kernel, = (root / "boot").glob("vmlinuz-*")
     version = kernel.name.removeprefix("vmlinuz-")
@@ -185,7 +191,7 @@ def main():
     args = parser.parse_args()
     if os.geteuid() == 0:
         sys.exit("Run the image builder as an ordinary user")
-    for app in ("shell", "panel", "settings", "terminal", "files"):
+    for app in ("shell", "panel", "settings", "terminal", "files", "pkg"):
         if not os.access(STAGE / f"usr/bin/varco-{app}", os.X_OK):
             sys.exit("Stage the Rust desktop with os/prepare first")
     if args.with_niri and not os.access(TARGET / "rust-compositor/bin/niri", os.X_OK):
@@ -209,7 +215,7 @@ def main():
             "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=HERE, text=True).strip(),
             "cargo_lock_sha256": digest(HERE.parent / "Cargo.lock"),
             "files_sha256": {p.relative_to(HERE.parent).as_posix(): digest(p) for p in [
-                HERE / "build-live", HERE / "vm_home.py", HERE / "resolve_packages.py", HERE / "varco.list.chroot",
+                HERE / "build-live", HERE / "package_inventory.py", HERE / "vm_home.py", HERE / "resolve_packages.py", HERE / "varco.list.chroot",
                 HERE / "live.list", *sorted((HERE / "compositor").glob("*")), *sorted((HERE / "live").glob("*"))] if p.is_file()},
         }
         manifest["staged_files_sha256"] = {

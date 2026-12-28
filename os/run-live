@@ -25,7 +25,7 @@ def network_options(args):
     return ["-nic", "user,model=virtio-net-pci,ipv4=on,ipv6=off"]
 
 
-def check(vm, log, browser, display_socket, *, network=False):
+def check(vm, log, browser, display_socket, *, network=False, packages=False):
     def send(command):
         vm.stdin.write(command + "\n")
         vm.stdin.flush()
@@ -37,7 +37,7 @@ def check(vm, log, browser, display_socket, *, network=False):
             if marker in text:
                 print(marker, flush=True)
                 return
-            if "Varco OS: timed out waiting for " in text or "Varco OS: network test failed" in text:
+            if "Varco OS: timed out waiting for " in text or "Varco OS: network test failed" in text or "Varco OS: package test failed" in text:
                 break
             time.sleep(0.2)
         sys.exit(f"Did not see {marker}. Check {log}")
@@ -66,6 +66,17 @@ def check(vm, log, browser, display_socket, *, network=False):
         wait_for("varco-panel")
     if "EFI stub: Loaded initrd" not in log.read_text(errors="replace"):
         sys.exit(f"Missing EFI boot evidence in {log}")
+    if packages:
+        send("sendkey meta_l-ret")
+        wait_for("varco-terminal")
+        time.sleep(1)
+        for command in ("node", "npm", "apt-get"):
+            keys = ["minus" if c == "-" else c for c in command]
+            type_keys([*keys, "spc", "minus", "minus", *"version", "ret"])
+            time.sleep(0.6)
+        capture("packages")
+        wait_for_marker("Varco OS: package test passed")
+        return
     if not network:
         capture("workspace")
     send("sendkey meta_l-spc")
@@ -147,12 +158,13 @@ def parse_args(argv=None):
     modes.add_argument("--persistent", action="store_true", help="keep the guest home in a separate disk across boots")
     modes.add_argument("--test-home", action="store_true", help="verify two boots with temporary home data")
     modes.add_argument("--test", action="store_true", help="test keyboard input and capture the guest display")
+    modes.add_argument("--test-packages", action="store_true", help="test APT and npm over HTTPS in a disposable guest")
     modes.add_argument("--test-network", action="store_true", help="verify guest DHCP, DNS and HTTPS against example.com")
     parser.add_argument("--offline", action="store_true", help="disable the virtual network adapter")
     parser.add_argument("--ovmf", type=Path, default=Path("/usr/share/OVMF"))
     args = parser.parse_args(argv)
-    if args.offline and args.test_network:
-        parser.error("--offline cannot be used with --test-network")
+    if args.offline and (args.test_network or args.test_packages):
+        parser.error("--offline cannot be used with --test-network or --test-packages")
     return args
 
 
@@ -174,6 +186,8 @@ def boot(args, image):
         sys.exit("Rebuild with os/build-live to enable the optional home disk")
     if args.test_network and "os/live/10-varco.network" not in manifest["recipe"]["files_sha256"]:
         sys.exit("Rebuild with os/build-live to test guest networking")
+    if args.test_packages and "os/live/apt.conf" not in manifest["recipe"]["files_sha256"]:
+        sys.exit("Rebuild with os/build-live to test package tools")
     niri = "usr/bin/niri" in manifest["staged_files_sha256"]
     with tempfile.TemporaryDirectory(dir=OUTPUT) as work:
         variables = Path(work) / "vars.fd"
@@ -187,7 +201,7 @@ def boot(args, image):
                "-drive", "if=none,id=os,format=raw,file=varco.img,snapshot=on",
                "-device", "virtio-blk-pci,drive=os,bootindex=1", "-boot", "strict=on"]
         cmd += ["-accel", "kvm", "-cpu", "host"] if os.access("/dev/kvm", os.R_OK | os.W_OK) else ["-accel", "tcg", "-cpu", "max"]
-        headless = args.test or args.test_home or args.test_network
+        headless = args.test or args.test_home or args.test_network or args.test_packages
         if niri:
             # niri uses KMS and needs a real render node via virgl.
             cmd += ["-device", "virtio-vga-gl", "-display", "egl-headless" if headless else "gtk,gl=on"]
@@ -212,6 +226,8 @@ def boot(args, image):
         if not headless:
             sys.exit(subprocess.call(cmd, cwd=OUTPUT))
         captures = ("network.png",) if args.test_network else ("workspace.png", "launcher.png", "browser.png", "search.png", "desktop.png", "settings.png", "minimized.png", "restored.png")
+        if args.test_packages:
+            captures = ("packages.png",)
         for name in captures:
             (OUTPUT / name).unlink(missing_ok=True)
         log = OUTPUT / "serial.log"
@@ -222,10 +238,12 @@ def boot(args, image):
             display_socket = Path(work).relative_to(OUTPUT) / "display.sock"
             cmd += ["-vnc", f"unix:{display_socket}"]
         mode = "VarcoNetwork" if args.test_network else "VarcoTest"
+        if args.test_packages:
+            mode = "VarcoPackages"
         cmd += ["-monitor", "stdio", "-smbios", f"type=1,product={mode}"]
         with subprocess.Popen(cmd, cwd=OUTPUT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True) as vm:
             try:
-                check(vm, log, "usr/bin/varco" in manifest["staged_files_sha256"], display_socket, network=args.test_network)
+                check(vm, log, "usr/bin/varco" in manifest["staged_files_sha256"], display_socket, network=args.test_network, packages=args.test_packages)
             finally:
                 vm.terminate()
 

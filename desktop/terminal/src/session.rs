@@ -64,17 +64,47 @@ pub struct Session {
     sender: EventLoopSender,
 }
 
+// VARCO_SESSION also exists on host distributions running our desktop.
+fn is_guest(release: &str) -> bool {
+    release.lines().any(|line| matches!(line, "ID=varco" | "ID=\"varco\"" | "ID='varco'"))
+}
+
+fn bash_options(guest: bool) -> tty::Options {
+    // The guest home can start empty, with no login profile to source ~/.bashrc.
+    // Use a normal interactive shell there so the user's startup file wins.
+    let flags = if guest { "-i" } else { "-il" };
+    let mut options = tty::Options {
+        shell: Some(tty::Shell::new("/bin/bash".into(), vec![flags.into()])),
+        working_directory: std::env::home_dir(),
+        env: [
+            ("TERM".into(), "xterm-256color".into()),
+            ("COLORTERM".into(), "truecolor".into()),
+        ].into(),
+        ..Default::default()
+    };
+    if guest {
+        options.env.insert("PS1".into(), r"\u@\h:\w\$ ".into());
+        let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
+        user_tools(&mut options, &path);
+    }
+    options
+}
+
+fn user_tools(options: &mut tty::Options, path: &std::ffi::OsStr) {
+    let Some(home) = &options.working_directory else { return };
+    let bin = home.join(".local/bin");
+    if !std::env::split_paths(path).any(|p| p == bin)
+        && let Ok(joined) = std::env::join_paths(std::env::split_paths(path).chain([bin]))
+        && let Ok(value) = joined.into_string()
+    {
+        options.env.insert("PATH".into(), value);
+    }
+}
+
 impl Session {
     pub fn bash(size: GridSize) -> io::Result<(Self, async_channel::Receiver<Event>)> {
-        Self::start(size, tty::Options {
-            shell: Some(tty::Shell::new("/bin/bash".into(), vec!["-il".into()])),
-            working_directory: std::env::home_dir(),
-            env: [
-                ("TERM".into(), "xterm-256color".into()),
-                ("COLORTERM".into(), "truecolor".into()),
-            ].into(),
-            ..Default::default()
-        })
+        let guest = std::fs::read_to_string("/etc/os-release").is_ok_and(|s| is_guest(&s));
+        Self::start(size, bash_options(guest))
     }
 
     fn start(size: GridSize, options: tty::Options) -> io::Result<(Self, async_channel::Receiver<Event>)> {
@@ -124,6 +154,29 @@ impl Drop for Session {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn only_varco_os_gets_an_interactive_non_login_shell_and_local_tools() {
+        assert!(is_guest("NAME=Varco OS\nID=varco\nID_LIKE=debian\n"));
+        assert!(!is_guest("ID=debian\nID_LIKE=varco\n"));
+        let host = bash_options(false);
+        assert_eq!(host.shell, Some(tty::Shell::new("/bin/bash".into(), vec!["-il".into()])));
+        for key in ["PS1", "PATH", "NPM_CONFIG_PREFIX"] {
+            assert!(!host.env.contains_key(key));
+        }
+        let guest = bash_options(true);
+        assert_eq!(guest.shell, Some(tty::Shell::new("/bin/bash".into(), vec!["-i".into()])));
+        assert_eq!(guest.env["PS1"], r"\u@\h:\w\$ ");
+
+        let mut options = tty::Options { working_directory: Some("/nonexistent/varco".into()), ..Default::default() };
+        user_tools(&mut options, "/usr/bin:/bin".as_ref());
+        assert_eq!(options.env["PATH"], "/usr/bin:/bin:/nonexistent/varco/.local/bin");
+
+        // An existing PATH is inherited verbatim from the parent.
+        options.env.clear();
+        user_tools(&mut options, "/nonexistent/varco/.local/bin:/usr/bin".as_ref());
+        assert!(options.env.is_empty());
+    }
 
     #[test]
     #[cfg(target_os = "linux")]
