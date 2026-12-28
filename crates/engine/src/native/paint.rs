@@ -46,7 +46,7 @@ impl Layout {
                     let start = (y * width as usize + left) * 4;
                     pixels[start..start + row.len()].copy_from_slice(&row);
                 }
-            } else if let Paint::Text { x, baseline, text, style } = item {
+            } else if let Paint::Text { x, baseline, text, style, .. } = item {
                 let mut at = point(x * scale, (baseline - scroll) * scale);
                 let font = fonts.scaled(*style, scale);
                 if at.y < -font.height() || at.y > height as f32 + font.height() {

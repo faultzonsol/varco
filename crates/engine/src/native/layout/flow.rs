@@ -87,14 +87,14 @@ impl Line {
         self.after_image = true;
     }
 
-    fn emit(&self, builder: &mut Builder, owner: Option<&Handle>, style: Style, x: f32, text: &mut String) {
+    fn emit(&self, builder: &mut Builder, owner: Option<&Handle>, style: Style, x: f32, text: &mut String, join_previous: bool) {
         if text.is_empty() { return }
         let x = self.area.x + x;
         if let Some(node) = owner {
             let width = self.area.x + self.used - x;
             builder.fragment(node, Area { x, width, ..self.area }, style.background);
         }
-        builder.page.items.push(Paint::Text { x, baseline: 0., text: std::mem::take(text), style });
+        builder.page.items.push(Paint::Text { x, baseline: 0., text: std::mem::take(text), style, join_previous });
     }
 
     fn text(&mut self, builder: &mut Builder, owner: Option<&Handle>, style: Style, text: &str) {
@@ -103,6 +103,7 @@ impl Line {
         let leading = (style.line_height() - font.height()) / 2.;
         let mut run = String::new();
         let mut x = self.used;
+        let mut join = false;
         for token in text.split_inclusive(|c: char| c.is_ascii_whitespace()) {
             let word = token.trim_end_matches(|c: char| c.is_ascii_whitespace());
             if word.is_empty() {
@@ -112,22 +113,26 @@ impl Line {
             let width = word.chars().map(advance).sum::<f32>();
             let gap = if self.space && self.used > 0. { advance(' ') } else { 0. };
             if self.used > 0. && (self.space || self.after_image) && self.used + gap + width > self.area.width {
-                self.emit(builder, owner, style, x, &mut run);
+                self.emit(builder, owner, style, x, &mut run, join);
                 self.finish(builder, 0.);
                 if self.remaining == 0 { return }
             } else if gap > 0. {
                 if !run.is_empty() { run.push(' ') }
                 self.used += gap;
             }
+            if run.is_empty() {
+                x = self.used;
+                join = x > 0. && !self.space && !self.after_image;
+            }
             self.after_image = false;
-            if run.is_empty() { x = self.used }
             for ch in word.chars() {
                 let w = advance(ch);
                 if style.wrap_words && self.used > 0. && self.used + w > self.area.width {
-                    self.emit(builder, owner, style, x, &mut run);
+                    self.emit(builder, owner, style, x, &mut run, join);
                     self.finish(builder, 0.);
                     if self.remaining == 0 { return }
                     x = 0.;
+                    join = true;
                 }
                 run.push(ch);
                 self.used += w;
@@ -136,7 +141,7 @@ impl Line {
             }
             self.space = word.len() != token.len();
         }
-        self.emit(builder, owner, style, x, &mut run);
+        self.emit(builder, owner, style, x, &mut run, join);
     }
 }
 
@@ -171,7 +176,15 @@ impl Builder<'_> {
                 line.image(self, child, child_style, depth + 1);
             } else if child_style.display == Display::Inline {
                 let start = self.page.items.len();
+                let top = line.area.y;
                 self.children(child, child_style, line, depth + 1);
+                // The first word may have wrapped. An empty anchor still has
+                // a scroll destination without introducing a clickable box.
+                let y = match self.page.items.get(start) {
+                    Some(Paint::Block { bounds, .. }) => bounds.y,
+                    _ => top,
+                };
+                self.page.record_target(child, y);
                 self.link(child, start);
             } else {
                 line.finish(self, 0.);

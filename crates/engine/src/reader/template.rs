@@ -1,6 +1,6 @@
 //! Revalidate the parser's output. Only fixed tags, escaped fields and rebuilt
 //! CSS cross into the native renderer. Image indices are local to this page.
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use url::Url;
 
@@ -33,8 +33,12 @@ fn anchor(content: &mut String, target: &Url, attributes: &str, label: &str) {
 fn metadata(id: &str, class: &str, style: &str, visual: bool) -> Result<String> {
     if id.len() > 64 || class.len() > 256 || style.len() > 1024 { return Err(PARSE_ERROR) }
     let mut out = String::new();
+    // Fragment navigation also works in text mode. HTML ids may include
+    // Unicode and punctuation that our CSS selector grammar cannot express.
+    if !id.is_empty() && !id.chars().any(|c| c.is_ascii_whitespace() || c.is_control()) {
+        write!(out, " id=\"{}\"", escape(id)).unwrap();
+    }
     if visual {
-        if styles::ident(id) { write!(out, " id=\"{id}\"").unwrap() }
         let classes = class.split_ascii_whitespace().filter(|c| styles::ident(c)).collect::<Vec<_>>().join(" ");
         if !classes.is_empty() { write!(out, " class=\"{classes}\"").unwrap() }
         let css = styles::inline(style);
@@ -76,13 +80,19 @@ pub(super) fn build(url: &Url, blocks: &[Block], mut fetch: Option<&mut Fetch<'_
     let mut stack = Vec::new();
     let mut images = Images::default();
     let mut styles = styles::Styles::default();
-    let mut imported = HashSet::new();
+    let mut imported = HashMap::new();
     let (mut links, mut forms, mut pictures, mut sheets) = (0, 0, 0, 0);
     let mut style_bytes = 0;
     let mut readable = false;
     for block in blocks {
         match block {
             Block::Policy => {}
+            Block::Target(id) => {
+                let attrs = metadata(id, "", "", false)?;
+                if !attrs.is_empty() {
+                    write!(content, "<span{attrs} style=\"display:inline\"></span>").unwrap();
+                }
+            }
             Block::Title(s) if s.len() <= MAX_LABEL => { title.get_or_insert(s.as_str()); }
             Block::Heading(s) if s.len() <= MAX_LABEL => {
                 write!(content, "<h1>{}</h1>", escape(s)).unwrap();
@@ -103,17 +113,49 @@ pub(super) fn build(url: &Url, blocks: &[Block], mut fetch: Option<&mut Fetch<'_
                 content.push_str("</varco-form>");
                 readable = true;
             }
-            Block::Style(css) => {
+            Block::Style { css, media } => {
                 style_bytes += css.len();
                 if style_bytes > MAX_STYLE_BYTES { return Err(PARSE_ERROR) }
-                if fetch.is_some() { styles.add(css) }
+                if fetch.is_some() { styles.conditional(css, media) }
             }
-            Block::Stylesheet(address) if sheets < MAX_STYLESHEETS => {
+            Block::Stylesheet { url: address, media } if sheets < MAX_STYLESHEETS => {
                 sheets += 1;
-                if let Some(fetch) = fetch.as_mut() && let Some(src) = same_origin(url, address)
-                    && imported.insert(src.clone()) && let Some(Asset::Css(css)) = fetch(&src, Kind::Stylesheet) {
-                    styles.add(&css);
+                if !media.is_empty() && !crate::native::supported_media(media) { continue }
+                if let Some(fetch) = fetch.as_mut() && let Some(src) = same_origin(url, address) {
+                    let css = imported.entry(src).or_insert_with_key(|src| match fetch(src, Kind::Stylesheet) {
+                        Some(Asset::Css(css)) => Some(css),
+                        _ => None,
+                    });
+                    if let Some(css) = css { styles.conditional(css, media) }
                 }
+            }
+            Block::Rich { tag, id, class, style, runs } => {
+                let limit = match tag.as_str() {
+                    "p" => MAX_TEXT,
+                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => MAX_LABEL,
+                    _ => return Err(PARSE_ERROR),
+                };
+                style_bytes += style.len();
+                if style_bytes > MAX_STYLE_BYTES || runs.is_empty() || runs.len() > 2 * MAX_LINKS + 1
+                    || runs.iter().map(|run| run.text.len()).sum::<usize>() > limit {
+                    return Err(PARSE_ERROR);
+                }
+                let attrs = metadata(id, class, style, fetch.is_some())?;
+                write!(content, "<{tag}{attrs}>").unwrap();
+                for run in runs {
+                    if let Some(address) = &run.url {
+                        if run.text.len() > MAX_LABEL || run.text.trim().is_empty() { return Err(PARSE_ERROR) }
+                        let target = link(address, &mut links)?;
+                        // Keep the text of the sentence intact. The browser
+                        // reports the full destination when hovering the link.
+                        write!(content, "<a href=\"{}\" style=\"display:inline\">{}</a>",
+                            escape(target.as_str()), escape(&run.text)).unwrap();
+                    } else {
+                        content.push_str(&escape(&run.text));
+                    }
+                }
+                write!(content, "</{tag}>").unwrap();
+                readable = true;
             }
             Block::Element { tag, id, class, style, text, url } => {
                 style_bytes += style.len();
@@ -174,6 +216,8 @@ pub(super) fn build(url: &Url, blocks: &[Block], mut fetch: Option<&mut Fetch<'_
     let title = title.unwrap_or(host);
     if !blocks.iter().any(|b| match b {
         Block::Heading(s) => s == title,
+        Block::Rich { tag, runs, .. } if tag.starts_with('h') =>
+            runs.iter().map(|r| r.text.as_str()).collect::<String>() == title,
         Block::Element { tag, text: Some(s), .. } => tag.starts_with('h') && s == title,
         _ => false,
     }) {
@@ -188,7 +232,8 @@ pub(super) fn build(url: &Url, blocks: &[Block], mut fetch: Option<&mut Fetch<'_
   varco-page {{ padding: 18px; background: #ffffff }}
   h1 {{ font-size: 26px; font-weight: bold; padding: 10px }}
   p {{ font-size: 18px; padding: 10px; overflow-wrap: break-word }}
-  a {{ font-size: 17px; color: #245ac6; font-weight: bold; padding: 10px; overflow-wrap: break-word }}
+  a {{ color: #245ac6; font-weight: bold; padding: 10px; overflow-wrap: break-word }}
+  p a, h1 a, h2 a, h3 a, h4 a, h5 a, h6 a {{ padding: 0 }}
   img {{ display: block; max-width: 100%; margin: 10px auto; object-fit: contain }}
   {}
   varco-form {{ color: #172241; background: #ffffff; padding: 10px }}
@@ -213,6 +258,109 @@ mod tests {
         <script>document.title="bad"</script></article>"#;
 
     fn base() -> Url { Url::parse("https://example.org:8443/news").unwrap() }
+
+    #[test]
+    fn sentences_survive_text_mode_and_only_validated_links_are_clickable() {
+        let url = base();
+        let blocks = extract(r##"<p>Read <a href="#café">today's news</a>, then continue.</p>
+            <h2 id="café">Details</h2>"##, &url);
+        let page = build(&url, &blocks, None).unwrap();
+        assert_eq!(page.html.matches("today&#39;s news").count(), 1);
+        assert!(page.html.contains(r#"<p>Read <a href="https://example.org:8443/news#caf%C3%A9" style="display:inline">today&#39;s news</a>, then continue.</p>"#));
+        assert!(page.html.contains(r#"<h2 id="café">Details</h2>"#));
+        let mut blocks = blocks;
+        let Block::Rich { runs, .. } = &mut blocks[0] else { panic!() };
+        runs[1].url = Some("javascript:alert(1)".to_owned());
+        assert!(build(&url, &blocks, None).is_err());
+    }
+
+    #[test]
+    fn media_attributes_filter_each_use_of_a_shared_stylesheet() {
+        let url = base();
+        let html = r#"<link rel="stylesheet" media="(min-width: 700px)" href="same.css">
+            <link rel="stylesheet" media="(max-width: 480px)" href="same.css">
+            <style media="screen and (min-width: 60em)">p {color:green}</style>
+            <style media="(orientation: portrait)">p {color:yellow}</style><p>Guide</p>"#;
+        let mut requests = 0;
+        let page = build(&url, &extract(html, &url), Some(&mut |src, _| {
+            assert_eq!(src.path(), "/same.css");
+            requests += 1;
+            Some(Asset::Css("p {color:red}".into()))
+        })).unwrap();
+        assert_eq!(requests, 1);
+        assert!(page.html.contains("@media (min-width: 700px){varco-page p{color:red;}}"));
+        assert!(page.html.contains("@media (max-width: 480px){varco-page p{color:red;}}"));
+        assert!(page.html.contains("@media screen and (min-width: 60em){varco-page p{color:green;}}"));
+        assert!(!page.html.contains("yellow"));
+
+        let blocks = [
+            Block::Stylesheet { url: url.to_string(), media: "screen{}</style>".into() },
+            Block::Style { css: "p {color:red}".into(), media: "screen{}</style>".into() },
+            Block::Text("safe".into()),
+        ];
+        let page = build(&url, &blocks, Some(&mut |_, _| panic!("invalid condition"))).unwrap();
+        assert_eq!(page.html.matches("</style>").count(), 1);
+        assert!(!page.html.contains("color:red"));
+    }
+
+    #[test]
+    fn resizing_and_following_an_inline_fragment_reuse_the_loaded_document() {
+        use crate::{MouseAction, MouseButton};
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        let url = base();
+        let html = format!(r##"<title>Guide</title><link rel="stylesheet" href="/reader.css">
+            <p class="lead">See <a href="#section">details</a>.</p>{}
+            <p id="details"><a name="section"></a>Target</p>{}<p id="end">End</p>"##,
+            "<p>before</p>".repeat(12), "<p>after</p>".repeat(12));
+        let blocks = extract(&html, &url);
+        let loads = Arc::new(AtomicUsize::new(0));
+        let count = loads.clone();
+        let (sender, frames) = mpsc::channel();
+        let browser = Browser::start_with_resources(
+            |_| None,
+            move |address| {
+                count.fetch_add(1, Ordering::SeqCst);
+                build(&Url::parse(address).unwrap(), &blocks, Some(&mut |_, _| {
+                    Some(Asset::Css(".lead {background:#fffabc} #details {background:#ffeedd} #end {background:#112233}
+                        @media (max-width: 500px) { .lead {background:#bbffcc} }".into()))
+                })).map_err(str::to_string)
+            },
+            false,
+            move |event| {
+                if let Incoming::Frame(frame) = event { let _ = sender.send(frame); }
+            },
+        ).unwrap();
+        let mut picture = Picture::default();
+        let mut paint = |color| {
+            let frame = frames.recv_timeout(Duration::from_secs(5)).unwrap();
+            picture.update(&frame);
+            browser.send(Command::FrameShown { tab: 1 });
+            let pixels = picture.bgra.as_chunks::<4>().0;
+            assert!(pixels.contains(&color));
+            pixels.iter().position(|p| *p == [198, 90, 36, 255]).map(|index| {
+                let width = frame.width as usize;
+                ((index % width) as f32, (index / width) as f32)
+            })
+        };
+        browser.send(Command::Open { tab: 1, width: 640, height: 300, scale: 1.0, private: false, url: url.into() });
+        paint([188, 250, 255, 255]);
+        browser.send(Command::Resize { tab: 1, width: 420, height: 300, scale: 1.0 });
+        let (x, y) = paint([204, 255, 187, 255]).unwrap();
+        for action in [MouseAction::Down, MouseAction::Up] {
+            browser.send(Command::Mouse { tab: 1, action, button: MouseButton::Left, x, y, at: None });
+        }
+        paint([221, 238, 255, 255]);
+        browser.send(Command::Back { tab: 1 });
+        paint([204, 255, 187, 255]);
+        let press = |key: &str| browser.send(Command::Key {
+            tab: 1, key: key.into(), code: String::new(), modifiers: Default::default(), down: true, repeat: false,
+        });
+        press("End");
+        paint([51, 34, 17, 255]);
+        press("Home");
+        paint([204, 255, 187, 255]);
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+    }
 
     #[test]
     fn resources_are_local_to_a_document_and_reach_the_frame() {

@@ -13494,6 +13494,7 @@ dependencies = [
  "media-source",
  "objc2 0.6.4",
  "objc2-core-graphics",
+ "percent-encoding",
  "rustls",
  "serde",
  "serde_json",

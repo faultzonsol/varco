@@ -1,15 +1,16 @@
 //! A small structural vocabulary. The parent still validates every tag and
 //! escapes all fields, including data returned by the isolated parser.
-use super::{Block, MAX_STYLE_BYTES, Reader, Tag, attr};
+use super::{Block, Kind, MAX_BLOCKS, MAX_STYLE_BYTES, Reader, Tag, attr};
 use html5ever::LocalName;
 
 const DEPTH: usize = 8;
 
+#[derive(Default)]
 pub(super) struct Meta {
-    tag: String,
-    id: String,
-    class: String,
-    style: String,
+    pub(super) tag: String,
+    pub(super) id: String,
+    pub(super) class: String,
+    pub(super) style: String,
 }
 
 impl Meta {
@@ -36,6 +37,58 @@ impl Reader<'_> {
             return None;
         }
         Some(Meta { tag: tag.name.to_string(), id, class, style })
+    }
+
+    // Keep an inline id on the paragraph if possible. A linked anchor can
+    // also get its own block, so wait for flush before deciding it needs an alias.
+    pub(super) fn inline_target(&mut self, tag: &Tag) {
+        let legacy = if &*tag.name == "a" { attr(tag, "name") } else { None };
+        for id in [attr(tag, "id"), legacy].into_iter().flatten().map(str::trim) {
+            if id.is_empty() || id.len() > 64 || matches!(self.kind, Kind::Title) { continue }
+            if self.anchor.is_none() {
+                let meta = self.meta.get_or_insert_with(|| Meta {
+                    tag: match &self.kind {
+                        Kind::Heading(name) => name.to_string(),
+                        _ => "p".into(),
+                    },
+                    ..Default::default()
+                });
+                if meta.id.is_empty() {
+                    meta.id = id.to_owned();
+                }
+                if meta.id == id { continue }
+            }
+            if self.pending_ids.len() + self.targets.len() < MAX_BLOCKS
+                && !self.pending_ids.iter().any(|old| old == id) {
+                self.pending_ids.push(id.to_owned());
+            }
+        }
+    }
+
+    pub(super) fn remember_targets(&mut self, first: usize) {
+        let paragraph = &self.blocks[first..];
+        for id in self.pending_ids.drain(..) {
+            let present = paragraph.iter().any(|block| match block {
+                Block::Element { id: used, .. } | Block::Rich { id: used, .. } => *used == id,
+                _ => false,
+            });
+            if !paragraph.is_empty() && !present {
+                self.targets.push((first, id));
+            }
+        }
+    }
+
+    // Reserve capacity for the entire document before spending any of the
+    // remaining block or byte budget on extra fragment destinations.
+    pub(super) fn insert_targets(&mut self) {
+        let mut inserted = 0;
+        for (index, id) in std::mem::take(&mut self.targets) {
+            if self.accepts(1, id.len()) {
+                self.bytes += id.len();
+                self.blocks.insert(index + inserted, Block::Target(id));
+                inserted += 1;
+            }
+        }
     }
 
     pub(super) fn open(&mut self, tag: &Tag) {

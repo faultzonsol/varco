@@ -618,3 +618,118 @@ fn find_wraps_case_sensitive_matches_and_ignores_field_values() {
     host.browser.send(Command::Find { tab: 1, text: String::new(), forward: true, again: false, match_case: false });
     host.expect(Event::Found { tab: 1, current: 0, total: 0 });
 }
+
+impl Host {
+    fn fragment(&self, url: &str, back: bool, forward: bool) {
+        self.expect(Event::Url { tab: 1, url: url.into() });
+        self.expect(Event::History { tab: 1, back, forward });
+        self.show(1);
+    }
+
+    fn address(&self, url: &str, expected: &str) {
+        self.browser.send(Command::Navigate { tab: 1, url: url.into() });
+        self.expect(Event::Url { tab: 1, url: expected.into() });
+        self.expect(Event::History { tab: 1, back: true, forward: false });
+        self.expect(Event::Load { tab: 1, state: LoadState::Complete });
+        self.show(1);
+    }
+}
+
+#[test]
+fn fragment_click_and_history_keep_independent_scroll_offsets_without_fetching() {
+    const BASE: &str = "https://example.org/guide?mode=one";
+    const TARGET: &str = "https://example.org/guide?mode=one#caff%C3%A8+latte";
+    let (asked, requests) = mpsc::channel();
+    let host = Host::with_loader(move |url| {
+        asked.send(url.to_owned()).unwrap();
+        Ok((url.to_owned(), "<title>Guide</title>
+            <a href='#caff%C3%A8+latte' style='height:32px'>Jump</a>
+            <div style='height:128px'></div>
+            <div id='caffè+latte' style='height:150px'>Coffee</div>
+            <div style='height:240px'></div>".into()))
+    });
+    let tab = 1;
+    host.browser.send(Command::Open { tab, url: BASE.into(), private: false, width: 240, height: 140, scale: 2. });
+    host.visit(tab, BASE, "Guide", false, false);
+    host.show(tab);
+    host.browser.send(Command::Wheel { tab, dx: 0., dy: -20., x: 8., y: 8. });
+    host.show(tab);
+    assert_eq!(host.inspect(tab, 3., 3.).y, -10.);
+
+    host.click(tab, 8., 8.);
+    host.fragment(TARGET, true, false);
+    let at = host.inspect(tab, 3., 3.);
+    assert_eq!((at.element_id.as_str(), at.y), ("caffè+latte", 0.));
+    host.browser.send(Command::Wheel { tab, dx: 0., dy: -30., x: 8., y: 8. });
+    host.show(tab);
+
+    host.browser.send(Command::Back { tab });
+    host.fragment(BASE, false, true);
+    assert_eq!(host.inspect(tab, 3., 3.).y, -10.);
+    host.browser.send(Command::Forward { tab });
+    host.fragment(TARGET, true, false);
+    assert_eq!(host.inspect(tab, 3., 3.).y, -15.);
+
+    // Repeating a jump realigns the target without creating a duplicate visit.
+    host.address(TARGET, TARGET);
+    assert_eq!(host.inspect(tab, 3., 3.).y, 0.);
+    host.browser.send(Command::Back { tab });
+    host.fragment(BASE, false, true);
+    host.address("#top", &format!("{BASE}#top"));
+    assert_eq!(host.inspect(tab, 3., 3.).y, 0.);
+    assert_eq!(requests.try_iter().collect::<Vec<_>>(), [BASE]);
+}
+
+#[test]
+fn initial_fragment_waits_for_layout_and_survives_a_redirect_and_a_different_page() {
+    let (asked, requests) = mpsc::channel();
+    let host = Host::with_loader(move |url| {
+        asked.send(url.to_owned()).unwrap();
+        let final_url = if url == "host:start" { "host:guide" } else { url };
+        Ok((final_url.into(), "<title>Guide</title><div style='height:200px'></div>
+            <a id=empty></a><p id=section style='height:100px'>Section</p>
+            <div style='height:200px'></div>".into()))
+    });
+    let tab = 1;
+    host.browser.send(Command::Open { tab, url: "host:start#empty".into(), private: false, width: 0, height: 0, scale: 1. });
+    host.visit(tab, "host:guide#empty", "Guide", false, false);
+    host.browser.send(Command::Resize { tab, width: 240, height: 140, scale: 1. });
+    host.show(tab);
+    assert_eq!(host.inspect(tab, 1., 1.).element_id, "section");
+    host.browser.send(Command::Wheel { tab, dx: 0., dy: -12., x: 1., y: 1. });
+    host.show(tab);
+
+    host.browser.send(Command::Navigate { tab, url: "host:guide?version=2#section".into() });
+    host.visit(tab, "host:guide?version=2#section", "Guide", true, false);
+    host.show(tab);
+    assert_eq!(host.inspect(tab, 1., 1.).y, 0.);
+    host.browser.send(Command::Back { tab });
+    host.visit(tab, "host:guide#empty", "Guide", false, true);
+    host.show(tab);
+    assert_eq!(host.inspect(tab, 1., 1.).y, -12.);
+    assert_eq!(requests.try_iter().collect::<Vec<_>>(), ["host:start", "host:guide?version=2", "host:guide"]);
+}
+
+#[test]
+fn local_fragment_links_handle_unknown_names_top_and_an_empty_hash() {
+    let host = Host::new(|url| (url == DEMO_URL).then(|| "<title>Local</title>
+        <a id=first href='#second' style='height:30px'>Second</a>
+        <div style='height:200px'></div>
+        <a name=second></a><a id=back href='#' style='height:30px'>Up</a>
+        <div style='height:200px'></div>".into()));
+    host.browser.send(open(1, 200, 80, 1.));
+    host.loaded(1, "Local");
+    host.show(1);
+    host.click(1, 2., 2.);
+    host.fragment("about:varco#second", true, false);
+    assert_eq!(host.inspect(1, 1., 1.).element_id, "back");
+    host.address("#missing", "about:varco#missing");
+    assert_eq!(host.inspect(1, 1., 1.).element_id, "back");
+    host.click(1, 2., 2.);
+    host.fragment("about:varco#", true, false);
+    assert_eq!(host.inspect(1, 1., 1.).element_id, "first");
+    host.address("#back", "about:varco#back");
+    assert_eq!(host.inspect(1, 1., 1.).element_id, "back");
+    host.address("#TOP", "about:varco#TOP");
+    assert_eq!(host.inspect(1, 1., 1.).element_id, "first");
+}

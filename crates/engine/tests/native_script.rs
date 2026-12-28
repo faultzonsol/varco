@@ -167,3 +167,39 @@ fn only_classic_inline_scripts_run_in_the_trusted_resolver() {
     assert_eq!(host.open(1, "about:test").as_deref(), Some("Ready"));
     assert_eq!(host.eval(1, "[getComputedStyle(d).width,d.offsetWidth]").unwrap(), r#"["40px",60]"#);
 }
+
+#[test]
+fn the_same_document_and_runtime_follow_fragment_visits() {
+    let mut host = Host::new(r##"
+        <a id=jump href="#t%61rget" style="height:40px">Jump</a>
+        <div style="height:700px"></div>
+        <section id=target style="height:700px">End</section>
+        <script>
+            const initial = document.URL;
+            let clicks = 0;
+            jump.addEventListener('click', () => clicks++);
+        </script>"##);
+    host.open(1, "about:test#top");
+    assert_eq!(host.eval(1, "const saved = document.getElementById('target'); initial").unwrap(), "about:test#top");
+    let check = |host: &mut Host, url: &str, clicks: u32| {
+        let state = host.eval(1, "[document.URL, initial, clicks, saved === target, target.getBoundingClientRect().top]").unwrap();
+        let top = if url == "about:test#top" { 740 } else { 0 };
+        assert_eq!(serde_json::from_str::<Value>(&state).unwrap(), serde_json::json!([url, "about:test#top", clicks, true, top]));
+    };
+    let click = |host: &Host| {
+        for action in [MouseAction::Down, MouseAction::Up] {
+            host.browser.send(Command::Mouse { tab: 1, action, button: MouseButton::Left, x: 10., y: 10., at: None });
+        }
+    };
+    click(&host);
+    check(&mut host, "about:test#t%61rget", 1);
+    host.browser.send(Command::Back { tab: 1 });
+    check(&mut host, "about:test#top", 1);
+    host.browser.send(Command::Forward { tab: 1 });
+    check(&mut host, "about:test#t%61rget", 1);
+    host.browser.send(Command::Navigate { tab: 1, url: "about:test#top".into() });
+    check(&mut host, "about:test#top", 1);
+    assert_eq!(host.eval(1, "document.URL = 'other'; document.URL").unwrap(), "about:test#top");
+    click(&host);
+    check(&mut host, "about:test#t%61rget", 2);
+}

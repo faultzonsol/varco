@@ -27,17 +27,17 @@ impl Find {
         let mut runs = Vec::new();
         let mut fields = layout.controls.iter().peekable();
         for (index, item) in layout.items.iter().enumerate() {
-            let Paint::Text { text, .. } = item else { continue };
+            let Paint::Text { text, join_previous, .. } = item else { continue };
             while fields.peek().is_some_and(|field| field.items.end <= index) {
                 fields.next();
             }
             if fields.peek().is_some_and(|field| field.items.contains(&index)) {
                 continue;
             }
+            if !page.is_empty() && !join_previous { page.push(' ') }
             let start = page.len();
             page.push_str(&fold(text));
             runs.push((index, start..page.len()));
-            page.push(' ');
         }
         let needle = fold(&needle);
         let matches = page.match_indices(&needle);
@@ -82,7 +82,7 @@ impl Find {
     // Insert only while rasterizing, then restore the indices used for hit testing.
     pub fn highlight(&self, layout: &mut Layout, fonts: &Fonts) {
         for (i, range) in self.selection.iter().rev() {
-            let Paint::Text { x, baseline, text, style } = &layout.items[*i] else { continue };
+            let Paint::Text { x, baseline, text, style, .. } = &layout.items[*i] else { continue };
             let font = fonts.scaled(*style, 1.);
             let width = |s: &str| s.chars().map(|c| font.h_advance(font.glyph_id(c))).sum::<f32>();
             let rect = Paint::Rect {
@@ -96,6 +96,31 @@ impl Find {
     pub fn restore(&self, layout: &mut Layout) {
         for (i, _) in &self.selection {
             layout.items.remove(*i);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native::Document;
+
+    #[test]
+    fn inline_links_and_mid_word_wraps_preserve_the_search_text() {
+        let doc = Document::parse("<p style='overflow-wrap:anywhere'>Visit <a href='#'>Varco</a>, then
+            re<b>ad</b> the documentation.</p><p>Second paragraph</p>".into());
+        let fonts = Fonts::new();
+        for width in [800., 45.] {
+            let mut layout = Layout::new(&doc, &fonts, width);
+            let mut find = Find::default();
+            let text = "Visit Varco, then read the documentation. Second".to_owned();
+            assert!(find.search(Some(&layout), text, true, true, false).is_some());
+            assert_eq!(find.total, 1);
+            let count = layout.items.len();
+            find.highlight(&mut layout, &fonts);
+            assert!(layout.items.len() > count);
+            find.restore(&mut layout);
+            assert_eq!(layout.items.len(), count);
         }
     }
 }

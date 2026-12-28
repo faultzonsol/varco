@@ -13,13 +13,18 @@ fn same_origin(base: &Url, raw: &str) -> Option<String> {
     (url.origin() == base.origin()).then(|| url.into())
 }
 
-fn screen(tag: &Tag) -> bool {
-    attr(tag, "disabled").is_none()
-        && attr(tag, "type").is_none_or(|s| s.trim().is_empty() || s.trim().eq_ignore_ascii_case("text/css"))
-        && attr(tag, "media").is_none_or(|s| s.split(',').any(|m| {
-            let m = m.trim();
-            m.is_empty() || m.eq_ignore_ascii_case("screen") || m.eq_ignore_ascii_case("all")
-        }))
+fn media(tag: &Tag) -> Option<String> {
+    if attr(tag, "disabled").is_some() || attr(tag, "type")
+        .is_some_and(|s| !s.trim().is_empty() && !s.trim().eq_ignore_ascii_case("text/css")) {
+        return None;
+    }
+    let query = attr(tag, "media").unwrap_or("").trim();
+    if query.is_empty() || query.split(',').map(str::trim).any(|s| {
+        s.eq_ignore_ascii_case("screen") || s.eq_ignore_ascii_case("all")
+    }) {
+        return Some(String::new());
+    }
+    crate::native::supported_media(query).then(|| query.to_owned())
 }
 
 fn dimension(tag: &Tag, axis: &str) -> Option<u32> {
@@ -56,25 +61,27 @@ impl Reader<'_> {
     pub(super) fn stylesheet(&mut self, tag: &Tag) {
         let Some(rel) = attr(tag, "rel") else { return };
         let has = |token| rel.split_ascii_whitespace().any(|s| s.eq_ignore_ascii_case(token));
-        if self.sheets >= MAX_STYLESHEETS || !has("stylesheet") || has("alternate") || !screen(tag) {
+        if self.sheets >= MAX_STYLESHEETS || !has("stylesheet") || has("alternate") {
             return;
         }
+        let Some(media) = media(tag) else { return };
         let Some(url) = attr(tag, "href").and_then(|href| same_origin(self.base, href)) else { return };
-        if !self.blocks.iter().any(|block| matches!(block, Block::Stylesheet(old) if old == &url)) {
-            self.push(Block::Stylesheet(url));
+        let block = Block::Stylesheet { url, media };
+        if !self.blocks.contains(&block) {
+            self.push(block);
             self.sheets += 1;
         }
     }
 
     pub(super) fn start_style(&mut self, tag: &Tag) {
-        if screen(tag) && self.style_bytes < MAX_STYLE_BYTES {
-            self.css = Some(String::new());
+        if self.style_bytes < MAX_STYLE_BYTES && let Some(media) = media(tag) {
+            self.css = Some((String::new(), media));
         }
     }
 
     pub(super) fn finish_style(&mut self) {
-        if let Some(css) = self.css.take() && !css.trim().is_empty() {
-            self.push(Block::Style(css));
+        if let Some((css, media)) = self.css.take() && !css.trim().is_empty() {
+            self.push(Block::Style { css, media });
         }
     }
 
@@ -92,20 +99,26 @@ impl Reader<'_> {
             if alt.is_empty() && let Some(anchor) = &self.anchor {
                 alt = anchor.fallback.trim_end().to_owned();
             }
-            let image = Block::Image {
+            let mut image = Block::Image {
                 url, alt: alt.clone(), link,
                 width: width.filter(|&n| n <= 4096), height: height.filter(|&n| n <= 4096),
             };
             let duplicate = self.blocks.contains(&image);
             if !duplicate {
+                if let Some(a) = &self.anchor && self.text[a.start..].trim() == alt {
+                    self.text.truncate(a.start);
+                }
                 self.flush();
+                if self.link_count == MAX_LINKS && let Block::Image { link, .. } = &mut image {
+                    *link = None;
+                }
             }
             if duplicate || self.accepts(1, image.bytes()) {
-                if let Some(a) = &mut self.anchor && self.link_count < MAX_LINKS {
+                if let Some(a) = &mut self.anchor {
                     a.image_alt = Some(alt);
-                    if !duplicate { self.link_count += 1 }
                 }
                 if !duplicate {
+                    if matches!(image, Block::Image { link: Some(_), .. }) { self.link_count += 1 }
                     self.push(image);
                     self.images += 1;
                 }

@@ -5,6 +5,7 @@ mod image;
 
 use image::Rect;
 
+use std::collections::HashMap;
 use std::ops::Range;
 #[cfg(any(feature = "scripting", test))]
 use std::rc::Rc;
@@ -36,7 +37,8 @@ pub(super) enum Paint {
     Image { index: usize, bounds: Rect, clip: Rect, pixelated: bool },
     Block { bounds: Element, background: Option<Color> },
     Rect { x: f32, y: f32, width: f32, height: f32, color: Color },
-    Text { x: f32, baseline: f32, text: String, style: Style },
+    // Do not introduce a space when a word crosses markup or wraps mid-word.
+    Text { x: f32, baseline: f32, text: String, style: Style, join_previous: bool },
 }
 
 pub(super) struct Link {
@@ -63,15 +65,19 @@ pub(super) struct Layout {
     pub items: Vec<Paint>,
     // Each inline fragment has independent geometry, but retains its DOM identity.
     nodes: Vec<Fragment>,
+    ids: HashMap<String, f32>,
+    names: HashMap<String, f32>,
     pub background: Color,
     pub height: f32,
 }
 
 impl Layout {
     pub fn new(doc: &Document, fonts: &Fonts, width: f32) -> Self {
+        doc.set_viewport_width(width);
         let root = doc.root_style();
         let mut layout = Self {
             items: Vec::new(), links: Vec::new(), controls: Vec::new(), nodes: Vec::new(),
+            ids: HashMap::new(), names: HashMap::new(),
             background: root.background.unwrap_or([255; 3]), height: 0.,
         };
         let body = doc.style(&doc.body, "body", root);
@@ -81,6 +87,25 @@ impl Layout {
             builder.block(&doc.body, body, area, 0);
         }
         layout
+    }
+
+    fn record_target(&mut self, node: &Handle, top: f32) {
+        let id = attribute(node, "id");
+        if !id.is_empty() {
+            self.ids.entry(id).or_insert(top);
+        }
+        if tag(node) == "a" {
+            let name = attribute(node, "name");
+            if !name.is_empty() { self.names.entry(name).or_insert(top); }
+        }
+    }
+
+    pub fn fragment_y(&self, fragment: &str) -> Option<f32> {
+        if fragment.is_empty() { return Some(0.) }
+        let target = |key: &str| self.ids.get(key).or_else(|| self.names.get(key)).copied();
+        if let Some(top) = target(fragment) { return Some(top) }
+        let decoded = percent_encoding::percent_decode_str(fragment).decode_utf8_lossy();
+        target(&decoded).or_else(|| decoded.eq_ignore_ascii_case("top").then_some(0.))
     }
 
     fn hit(&self, x: f32, y: f32, scroll: f32) -> Option<(usize, &Element, &Handle)> {
@@ -235,6 +260,7 @@ impl Builder<'_> {
             _ => ml,
         };
         let (x, y) = (area.x + left, area.y + mt);
+        self.page.record_target(node, y);
         let clip_height = |h| (clamp(h, style.min_height, style.max_height, area.height) - inset_y).max(0.);
         let height = specified_height.or_else(|| style.aspect.map(|ratio| (sized_width / ratio).min(65536.))).map(clip_height);
         let content = Area { x: x + pl, y: y + pt, width, height };
@@ -328,7 +354,7 @@ impl Builder<'_> {
             self.page.items.push(Paint::Rect { x: x + cursor, y, width: 1., height, color: style.color });
         }
         let baseline = y + (height - font.height()) / 2. + font.ascent();
-        self.page.items.push(Paint::Text { x, baseline, text, style });
+        self.page.items.push(Paint::Text { x, baseline, text, style, join_previous: false });
         height
     }
 }

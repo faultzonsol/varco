@@ -4,10 +4,12 @@
 
 mod document;
 mod input;
+mod keys;
 mod find;
 #[cfg(feature = "scripting")]
 mod script;
 mod layout;
+mod navigation;
 mod paint;
 
 use std::collections::HashMap;
@@ -16,7 +18,10 @@ use std::thread;
 
 use crate::{Command, EditAction, Event, Incoming, LoadState, MouseAction, MouseButton, Picture, TabId};
 use document::Document;
+#[cfg(all(feature = "reader", target_os = "linux"))]
+pub(crate) use document::supported_media;
 use layout::{Fonts, Layout};
+use navigation::Visit;
 
 pub const DEMO_URL: &str = "about:varco";
 
@@ -211,11 +216,6 @@ impl Drop for Browser {
     }
 }
 
-struct Visit {
-    url: String,
-    scroll: f32,
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Target {
     Link(usize),
@@ -252,7 +252,7 @@ impl Page {
             runtime: None,
             find: find::Find::default(),
             input: input::Input::default(), field: None, reflow: false,
-            history: vec![Visit { url, scroll: 0.0 }], at: 0, pressed: None, hovered: None,
+            history: vec![Visit::new(url)], at: 0, pressed: None, hovered: None,
             pending: None, doc: None, layout: None, size: (0, 0), scale: 1.0, zoom: 1.0,
             shown: true, waiting: false, dirty: false, last: Picture::default(),
         }
@@ -265,7 +265,17 @@ impl Page {
                 self.scale = scale;
                 self.navigate(tab, url, sources, out);
             }
-            Command::Navigate { url, .. } => self.navigate(tab, url, sources, out),
+            Command::Navigate { url, .. } => {
+                let url = if url.starts_with('#') {
+                    input::link(&self.history[self.at].url, &url).unwrap_or(url)
+                } else { url };
+                if self.jump(tab, &url, out) {
+                    // The view marks address-bar navigations loading immediately.
+                    out(Incoming::Event(Event::Load { tab, state: LoadState::Complete }));
+                } else {
+                    self.navigate(tab, url, sources, out);
+                }
+            }
             Command::Reload { .. } => self.load(tab, sources, out),
             Command::Stop { .. } if self.pending.is_some() => self.finish(tab, Err("Loading stopped.".into()), false, out),
             Command::Back { .. } => self.go(tab, -1, sources, out),
@@ -292,7 +302,7 @@ impl Page {
                         let pressed = self.pressed.take();
                         if button == MouseButton::Left && pressed == hit {
                             if let Some(url) = self.destination(hit) {
-                                self.navigate(tab, url, sources, out);
+                                if !self.jump(tab, &url, out) { self.navigate(tab, url, sources, out) }
                             } else if let Some(Target::Control(index)) = hit {
                                 let node = &self.layout.as_ref().unwrap().controls[index].node;
                                 self.input.focus(Some(node));
@@ -318,7 +328,7 @@ impl Page {
                         self.input.tab(layout, modifiers.shift);
                         self.redraw_input(tab, out);
                     }
-                } else if plain && (key == "Enter" || (key == " " && !self.input.editing())) {
+                } else if plain && (key == "Enter" || (key == " " && self.input.focused() && !self.input.editing())) {
                     if !repeat {
                         self.activate(tab, sources, out);
                     }
@@ -332,6 +342,8 @@ impl Page {
                         self.script_event(tab, &node, "input", out);
                     }
                     self.redraw_input(tab, out);
+                } else if plain && !self.input.editing() {
+                    self.scroll_key(tab, &key, modifiers.shift, out);
                 }
             }
             Command::Compose { text, done: true, .. } if self.shown && self.input.insert(&text) => {
@@ -478,21 +490,9 @@ impl Page {
     fn navigate(&mut self, tab: TabId, url: String, sources: &Sources<'_>, out: &impl Fn(Incoming)) {
         if self.history[self.at].url != url {
             self.history.truncate(self.at + 1);
-            self.history.push(Visit { url, scroll: 0.0 });
+            self.history.push(Visit::new(url));
             self.at += 1;
             self.last = Picture::default();
-        }
-        self.load(tab, sources, out);
-    }
-
-    fn go(&mut self, tab: TabId, delta: i32, sources: &Sources<'_>, out: &impl Fn(Incoming)) {
-        // Match the default backend: zero reloads, a large step stops at either end.
-        let at = self.at.saturating_add_signed(delta as isize).min(self.history.len() - 1);
-        if at != self.at {
-            self.at = at;
-            self.last = Picture::default();
-        } else if delta != 0 {
-            return;
         }
         self.load(tab, sources, out);
     }
@@ -509,7 +509,8 @@ impl Page {
         #[cfg(feature = "scripting")]
         { self.runtime = None; }
         self.dirty = false;
-        let url = self.history[self.at].url.clone();
+        // Fragment identifiers are client-side and never leave for the loader.
+        let url = self.history[self.at].resource().to_owned();
         let result = if let Some(document) = (sources.resolve)(&url) {
             Ok(LoadedDocument::from((url, document)))
         } else if let Some(jobs) = &sources.jobs {
@@ -530,10 +531,10 @@ impl Page {
         let say = |event| out(Incoming::Event(event));
         match result {
             Ok(LoadedDocument { url, html, images }) => {
-                if self.history[self.at].url != url {
-                    self.history[self.at] = Visit { url: url.clone(), scroll: 0.0 };
-                    self.last = Picture::default();
-                }
+                let visit = &mut self.history[self.at];
+                if visit.resource() != url { self.last = Picture::default() }
+                visit.arrived(url);
+                let url = visit.url.clone();
                 let mut doc = Document::parse(html);
                 doc.images = images;
                 let doc = std::rc::Rc::new(doc);
@@ -582,10 +583,10 @@ impl Page {
             self.find.clear_marks();
         }
         let layout = self.layout.get_or_insert_with(|| Layout::new(doc, fonts, width as f32 / scale));
-        let scroll = &mut self.history[self.at].scroll;
-        *scroll = scroll.clamp(0.0, (layout.height - height as f32 / scale).max(0.0));
+        let visit = &mut self.history[self.at];
+        visit.position(layout, height as f32 / scale);
         self.find.highlight(layout, fonts);
-        let frame = layout.draw((fonts, &doc.images), tab, self.size, scale, *scroll, &mut self.last);
+        let frame = layout.draw((fonts, &doc.images), tab, self.size, scale, visit.scroll, &mut self.last);
         self.find.restore(layout);
         self.report_field(tab, out);
         if !frame.tiles.is_empty() {

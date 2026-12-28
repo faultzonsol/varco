@@ -1,7 +1,8 @@
 //! Rebuild a limited set of author rules from validated names and values.
-//! Page rules are scoped to content. No at-rules, URL values or generated content.
+//! Page rules are scoped to content. Only width-based media queries can wrap
+//! them. No imports, URL values or generated content.
 use std::fmt::Write as _;
-use cssparser::{AtRuleParser, ParseError, Parser, ParserState, QualifiedRuleParser, StyleSheetParser};
+use cssparser::{AtRuleParser, CowRcStr, ParseError, Parser, ParserState, QualifiedRuleParser, StyleSheetParser};
 
 const MAX_RULES: usize = 192;
 const MAX_OUTPUT: usize = 32 * 1024;
@@ -14,11 +15,40 @@ pub(super) struct Styles {
 
 impl Styles {
     pub fn add(&mut self, css: &str) {
+        self.add_rules(css, 0);
+    }
+
+    pub fn conditional(&mut self, css: &str, query: &str) {
+        if query.is_empty() { self.add(css) }
+        else if crate::native::supported_media(query) { self.media(query, css, 0) }
+    }
+
+    fn media(&mut self, query: &str, body: &str, depth: usize) {
+        if depth == 2 || self.css.len() + query.len() + 9 > MAX_OUTPUT - depth { return }
+        let start = self.css.len();
+        let before = self.rules;
+        write!(self.css, "@media {query}{{").unwrap();
+        self.add_rules(body, depth + 1);
+        if self.rules == before { self.css.truncate(start) } else { self.css.push('}') }
+    }
+
+    fn add_rules(&mut self, css: &str, depth: usize) {
         let mut input = Parser::new(css);
-        for (head, declarations) in StyleSheetParser::new(&mut input, &mut Rules).flatten() {
+        // Reserve space for closing each enclosing block. A stylesheet cut
+        // short at either limit must never absorb the template's next rule.
+        let limit = MAX_OUTPUT - depth;
+        for rule in StyleSheetParser::new(&mut input, &mut Rules).flatten() {
+            if self.rules == MAX_RULES { return }
+            let (head, declarations) = match rule {
+                Rule::Style(head, declarations) => (head, declarations),
+                Rule::Media(query, body) => {
+                    self.media(query, body, depth);
+                    continue;
+                }
+            };
             if declarations.is_empty() { continue }
             for selector in head.split(',').filter_map(selector) {
-                if self.rules == MAX_RULES || self.css.len() + selector.len() + declarations.len() + 2 > MAX_OUTPUT {
+                if self.rules == MAX_RULES || self.css.len() + selector.len() + declarations.len() + 2 > limit {
                     return;
                 }
                 write!(self.css, "{selector}{{{declarations}}}").unwrap();
@@ -30,10 +60,28 @@ impl Styles {
 
 struct Rules;
 
+enum Rule<'i> {
+    Style(&'i str, String),
+    Media(&'i str, &'i str),
+}
+
 impl<'i> AtRuleParser<'i> for Rules {
-    type Prelude = ();
-    type AtRule = (&'i str, String);
+    type Prelude = &'i str;
+    type AtRule = Rule<'i>;
     type Error = ();
+
+    fn parse_prelude(&mut self, name: CowRcStr<'i>, input: &mut Parser<'i>)
+        -> Result<Self::Prelude, ParseError<()>> {
+        if !name.eq_ignore_ascii_case("media") { return Err(ParseError::custom(())) }
+        let query = source(input).trim();
+        if !crate::native::supported_media(query) { return Err(ParseError::custom(())) }
+        Ok(query)
+    }
+
+    fn parse_block(&mut self, query: Self::Prelude, _: &ParserState, input: &mut Parser<'i>)
+        -> Result<Self::AtRule, ParseError<()>> {
+        Ok(Rule::Media(query, source(input)))
+    }
 }
 
 fn source<'i>(input: &mut Parser<'i>) -> &'i str {
@@ -44,7 +92,7 @@ fn source<'i>(input: &mut Parser<'i>) -> &'i str {
 
 impl<'i> QualifiedRuleParser<'i> for Rules {
     type Prelude = &'i str;
-    type QualifiedRule = (&'i str, String);
+    type QualifiedRule = Rule<'i>;
     type Error = ();
 
     fn parse_prelude(&mut self, input: &mut Parser<'i>) -> Result<Self::Prelude, ParseError<()>> {
@@ -53,7 +101,7 @@ impl<'i> QualifiedRuleParser<'i> for Rules {
 
     fn parse_block(&mut self, head: Self::Prelude, _: &ParserState, input: &mut Parser<'i>)
         -> Result<Self::QualifiedRule, ParseError<()>> {
-        Ok((head, inline(source(input))))
+        Ok(Rule::Style(head, inline(source(input))))
     }
 }
 
@@ -96,10 +144,17 @@ fn value(name: &str, val: &str) -> Option<String> {
             }
         }
         "font-size" => return pixels(val, 12., 56.),
+        "line-height" => {
+            if val == "normal" { return Some(val.to_owned()) }
+            let ratio = val.parse::<f32>().ok()?;
+            return (1.0..=2.5).contains(&ratio).then(|| ratio.to_string());
+        }
         "font-weight" => matches!(val, "bold" | "normal" | "400" | "500" | "600" | "700" | "800" | "900"),
         "text-align" => matches!(val, "left" | "right" | "center" | "start" | "end"),
         "padding" | "margin" => {
-            let edges = val.split_ascii_whitespace().take(5).map(|p| pixels(p, 0., 48.)).collect::<Option<Vec<_>>>()?;
+            let edges = val.split_ascii_whitespace().take(5).map(|p| {
+                if p == "auto" && name == "margin" { Some(p.to_owned()) } else { pixels(p, 0., 48.) }
+            }).collect::<Option<Vec<_>>>()?;
             return (1..=4).contains(&edges.len()).then(|| edges.join(" "));
         }
         "overflow-wrap" => matches!(val, "break-word" | "anywhere"),
@@ -126,6 +181,33 @@ pub(super) fn inline(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_rules_cannot_bypass_scoping_or_the_page_budget() {
+        let mut styles = Styles::default();
+        styles.add(r#"@media screen and (min-width: 40em) {
+            @import "tracking.css";
+            body {margin: 0 auto; line-height: 1.5}
+            p {background:url(pic);color:red}
+            varco-origin {color:green}
+            @media (max-width: 860px) {.card { padding: 8px }}
+        }
+        @media (min-width:1px)/**/ {body {padding: 4px}}
+        @media screen</style> {h1 {color:red}}
+        @supports (display:grid) {p {color:blue}}
+        p {color:black}"#);
+        assert_eq!(styles.css, concat!(
+            "@media screen and (min-width: 40em){varco-page{margin:0px auto;line-height:1.5;}",
+            "varco-page p{color:red;}@media (max-width: 860px){varco-page .card{padding:8px;}}}",
+            "varco-page p{color:black;}"
+        ));
+        let mut styles = Styles::default();
+        let rule = format!("p {{{}}}", "padding: 10px 12px 18px;".repeat(25));
+        styles.add(&format!("@media screen {{ @media (min-width: 1px) {{ {} }} }}", rule.repeat(90)));
+        assert!(styles.css.len() <= MAX_OUTPUT);
+        assert!(styles.css.ends_with("}}}"));
+        assert_eq!(styles.css.matches('{').count(), styles.css.matches('}').count());
+    }
 
     #[test]
     fn only_reconstructed_rules_can_enter_the_template() {

@@ -26,6 +26,7 @@ struct State {
 
 struct Dom {
     doc: Rc<Document>,
+    url: RefCell<String>,
     title: RefCell<Option<String>>,
     width: Cell<f32>,
     scroll: Cell<f32>,
@@ -104,13 +105,14 @@ impl Runtime {
         cx.runtime_limits_mut().set_recursion_limit(128);
         cx.insert_data(State {
             dom: Dom {
-                title: RefCell::new(doc.title.clone()), doc: doc.clone(), width: Cell::new(width),
+                url: RefCell::new(url.to_owned()), title: RefCell::new(doc.title.clone()),
+                doc: doc.clone(), width: Cell::new(width),
                 scroll: Cell::default(), layout: RefCell::default(), nodes: RefCell::default(), changed: Cell::new(false),
             },
             wrappers: GcRefCell::default(), listeners: GcRefCell::default(),
         });
         let root = std::iter::successors(Some(doc.body.clone()), parent).last().unwrap();
-        let document = bindings::install(&root, url, &mut cx)?;
+        let document = bindings::install(&root, &mut cx)?;
         let scripts = walk(&root).filter(|node| input::tag(node) == "script" && !input::has(node, "src")
             && matches!(attribute(node, "type").trim().to_ascii_lowercase().as_str(),
                 "" | "text/javascript" | "application/javascript"))
@@ -129,6 +131,10 @@ impl Runtime {
 
     pub fn reset_pointer(&mut self) {
         self.pressed = None;
+    }
+
+    pub fn set_url(&self, url: &str) {
+        url.clone_into(&mut state(&self.cx).dom.url.borrow_mut());
     }
 
     pub fn title(&self) -> Option<String> {

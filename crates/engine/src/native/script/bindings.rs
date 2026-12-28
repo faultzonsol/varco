@@ -293,9 +293,10 @@ fn create(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> 
     Ok(wrap(&node, cx).into())
 }
 
-pub(super) fn install(root: &Handle, url: &str, cx: &mut Context) -> JsResult<JsObject> {
+pub(super) fn install(root: &Handle, cx: &mut Context) -> JsResult<JsObject> {
     let body = state(cx).dom.doc.body.clone();
     let body = wrap(&body, cx);
+    let url = function(cx, |_, _, cx| Ok(string(&*state(cx).dom.url.borrow())));
     let title = function(cx, |_, _, cx| Ok(string(state(cx).dom.title.borrow().as_deref().unwrap_or(""))));
     let set_title = function(cx, |_, args, cx| {
         let title = arg(args, 0, cx)?;
@@ -304,7 +305,7 @@ pub(super) fn install(root: &Handle, url: &str, cx: &mut Context) -> JsResult<Js
     });
     let mut document = ObjectInitializer::new(cx);
     document.property(js_string!("body"), body, Attribute::READONLY)
-        .property(js_string!("URL"), string(url), Attribute::READONLY)
+        .accessor(js_string!("URL"), Some(url), None, Attribute::READONLY)
         .accessor(js_string!("title"), Some(title), Some(set_title), Attribute::all())
         .function(NativeFunction::from_fn_ptr(create), js_string!("createElement"), 1)
         .function(NativeFunction::from_fn_ptr(listen), js_string!("addEventListener"), 2);

@@ -1,8 +1,11 @@
 //! HTML, author rules and inherited text properties for the native renderer.
 
+mod media;
 mod selectors;
+mod sheet;
 mod values;
 
+use std::cell::Cell;
 use std::rc::Rc;
 use html5ever::{parse_document, tendril::TendrilSink};
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
@@ -39,23 +42,25 @@ fn declarations(text: &str) -> Vec<Declaration> {
 struct Rule {
     selector: Selector,
     declarations: Rc<Vec<Declaration>>,
+    media: Option<Rc<media::Media>>,
 }
 
-fn stylesheet(mut css: &str, rules: &mut Vec<Rule>) {
-    let mut cleaned = String::new();
-    while let Some((before, comment)) = css.split_once("/*") {
-        cleaned.push_str(before);
-        css = comment.split_once("*/").map_or("", |(_, after)| after);
-    }
-    cleaned.push_str(css);
-    for rule in cleaned.split('}') {
-        let Some((selectors, properties)) = rule.split_once('{') else { continue };
-        if selectors.trim_start().starts_with('@') { continue }
-        let declarations = Rc::new(declarations(properties));
-        for selector in selectors.split(',').filter_map(Selector::parse) {
-            rules.push(Rule { selector, declarations: declarations.clone() });
+/// Only the reader copies query text into a new stylesheet. It requires every
+/// alternative to be supported, and cannot use CSS recovery for missing ')'.
+#[cfg(any(test, all(feature = "reader", target_os = "linux")))]
+pub(crate) fn supported_media(query: &str) -> bool {
+    if query.len() > 512 { return false }
+    let mut open = false;
+    for byte in query.bytes() {
+        match byte {
+            b'(' if !open => open = true,
+            b')' if open => open = false,
+            b'-' | b'.' | b':' | b',' => {}
+            b if b.is_ascii_alphanumeric() || b.is_ascii_whitespace() => {}
+            _ => return false,
         }
     }
+    !open && cssparser::Parser::new(query).parse_comma_separated(media::query).is_ok()
 }
 
 pub(super) struct Document {
@@ -65,6 +70,7 @@ pub(super) struct Document {
     pub body: Handle,
     pub images: Vec<super::Raster>,
     rules: Vec<Rule>,
+    viewport_width: Cell<f32>,
 }
 
 impl Document {
@@ -83,20 +89,27 @@ impl Document {
                 match &*name.local {
                     "title" if title.is_none() => title = Some(text().split_whitespace().collect::<Vec<_>>().join(" ")),
                     "body" => body = Some(node.clone()),
-                    "style" => stylesheet(&text(), &mut rules),
+                    "style" => sheet::stylesheet(&text(), &attribute(&node, "media"), &mut rules),
                     _ => {}
                 }
             }
             pending.extend(node.children.borrow().iter().rev().cloned());
         }
         rules.sort_by_key(|rule| rule.selector.specificity());
-        Self { title, body: body.unwrap_or_else(|| dom.document.clone()), _root: dom.document, rules, images: Vec::new() }
+        Self {
+            title, body: body.unwrap_or_else(|| dom.document.clone()), _root: dom.document,
+            rules, viewport_width: Cell::new(0.), images: Vec::new(),
+        }
     }
 
     pub fn image(&self, node: &Handle) -> Option<(usize, &super::Raster)> {
         let index = attribute(node, "data-varco-image").parse::<usize>().ok()?;
         let image = self.images.get(index)?;
         image.valid().then_some((index, image))
+    }
+
+    pub fn set_viewport_width(&self, width: f32) {
+        self.viewport_width.set(width);
     }
 
     pub fn root_style(&self) -> Style {
@@ -110,7 +123,10 @@ impl Document {
             style.width = Length::html_dimension(&attribute(node, "width"));
             style.height = Length::html_dimension(&attribute(node, "height"));
         }
-        let rules: Vec<_> = self.rules.iter().filter(|rule| rule.selector.matches(node)).collect();
+        let width = self.viewport_width.get();
+        let rules: Vec<_> = self.rules.iter().filter(|rule| {
+            rule.media.as_ref().is_none_or(|media| media.matches(width)) && rule.selector.matches(node)
+        }).collect();
         let inline = declarations(&attribute(node, "style"));
         // Specificity and source order are stable inside each importance level.
         for important in [false, true] {
