@@ -11,20 +11,20 @@ installer and update coordinator. Reuse maintained system infrastructure where i
 hardware support, compatibility or a tested privilege boundary. This is a Rust product on Linux,
 not a claim that every dependency is Rust. Rust alone does not establish safety or performance.
 
-These are implementation decisions. Today only the launcher and the development-session inputs
-exist. The [roadmap](ROADMAP.md) describes the work; the [release requirements](RELEASE.md) define
+The [development disk](ROADMAP.md#boot-the-development-disk) starts a temporary session in QEMU.
+The [roadmap](ROADMAP.md) describes the work. The [release requirements](RELEASE.md) define
 when an installed system can be called ready for everyday use.
 
 ## Component ownership
 
 | Layer | Decision | Current implementation |
 | --- | --- | --- |
-| Kernel, drivers and firmware | Use maintained Linux and redistributable firmware. Record versions and security updates in each image. | Supplied by the host during development; no Varco image yet. |
-| System base | Use Debian 13 packages from a recorded snapshot for the initial image. Keep package resolution in the image build. | `prepare` stages files for Debian live-build. The [session manifest](ROADMAP.md#record-the-debian-session-packages) records the package selection. Base assembly is pending. |
-| Boot and service management | Reuse a maintained UEFI bootloader, systemd, udev and D-Bus. Do not write a Rust PID 1 or bootloader for language uniformity. | Provided by the development host; image integration is pending. |
+| Kernel, drivers and firmware | Use maintained Linux and redistributable firmware. Record versions and security updates in each image. | Debian amd64 kernel and modules in the live disk. OVMF runs outside the disk. |
+| System base | Use Debian 13 packages from a recorded snapshot for the initial image. Keep package resolution in the image build. | `prepare` stages files for Debian live-build. The VM builder assembles a RAM root from verified packages. |
+| Boot and service management | Reuse a maintained UEFI bootloader, systemd, udev and D-Bus. Do not write a Rust PID 1 or bootloader for language uniformity. | systemd-boot, systemd, udev and D-Bus run inside the guest. |
 | Device and session services | Integrate NetworkManager, BlueZ, PipeWire/WirePlumber, UPower, logind and polkit through their supported interfaces. | Not integrated into the launcher yet. |
 | Display server | Build a Rust Wayland compositor with Smithay. Keep Sway as the development and comparison session until the replacement qualifies. | Sway owns windows, input and outputs. |
-| Desktop and applications | Use Rust and shared Varco UI for the shell, panel, notifications, Files, Settings and terminal. Keep each application's lifetime independent. | A Rust launcher; Files and Terminal open host programs. |
+| Desktop and applications | Use Rust and shared Varco UI for the shell, panel, notifications, Files, Settings and terminal. Keep each application's lifetime independent. | The Rust launcher opens Thunar and Foot in the VM. |
 | Installation and updates | Build Rust tools around complete, versioned system images, atomic activation and a recoverable previous deployment. | Not implemented. |
 | Application distribution | Keep application installation separate from the OS deployment. Integrate Flatpak and desktop entries; build host system packages into the OS image. | No application-distribution integration yet. |
 | Browser and engine | Keep independent release and process boundaries. A browser failure must not end the desktop session. | Rust applications using Servo, SpiderMonkey, FFmpeg and other non-Rust dependencies. |
@@ -37,6 +37,21 @@ compatibility and recovery requirements. A library binding does not make its imp
 Debian is an initial implementation choice, not Varco's product identity. Replacing it requires a
 separate base-system decision with working builds, security maintenance and migration evidence.
 Do not remove the Debian references from scripts while they still depend on Debian live-build.
+
+## Development disk
+
+The VM disk uses GPT with one FAT32 EFI System Partition. OVMF finds systemd-boot at the
+removable-media path. The boot entry loads the Debian kernel and a compressed initramfs that
+holds the whole live system. systemd runs as PID 1, creates the user and home, and starts
+udev, D-Bus, the desktop cache setup and seatd. The [session service](live/varco-live.service)
+starts Sway as user `varco`. seatd manages access to the guest display and input devices for
+the video group. The launcher, Sway, Foot and Thunar run without root privileges.
+
+The [VM packages](live.list) and [desktop packages](varco.list.chroot) come from the same
+Debian main and security snapshots. Advance those indexes and rebuild to change package
+versions. This development recipe has no signed Varco release, Secure Boot qualification,
+login prompt or persistent storage. The boot test exercises a disposable guest. The
+installed-system layout remains a separate decision.
 
 ## System image and state
 
