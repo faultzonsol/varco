@@ -275,9 +275,14 @@ impl WebViewRenderer {
             to_page = to_page.then_translate(rect.min.to_vector()).then(&step);
             pipeline_id = parent_id;
         }
+        // Unlike the iframe rectangles above, scroll clips are relative to their reference
+        // frame. Inverting the hit-test transform includes that frame's origin.
         let place = |node: Option<ScrollTreeNodeId>, rect: &LayoutRect| {
             let transform = match node {
-                Some(node) => tree.cumulative_node_to_root_transform(node).then(&to_page),
+                Some(node) => tree
+                    .cumulative_root_to_node_transform(node)?
+                    .inverse()?
+                    .then(&to_page),
                 None => to_page,
             };
             transform.to_transform().outer_transformed_box2d(rect)
