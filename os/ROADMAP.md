@@ -35,6 +35,7 @@ driver installed, run the same checks as [desktop CI](../.github/workflows/deskt
 ```sh
 cargo test --locked -p varco-ui -p varco-shell
 cargo build --locked -p varco-shell
+python3 -B os/test_packages.py
 os/prepare target/debug/varco-shell
 dbus-run-session -- os/test-session
 ```
@@ -48,6 +49,32 @@ A bootable system also needs a base image, a login path and boot configuration.
 [os/test-session](test-session) checks the session entry and Sway configuration and waits for a
 Wayland surface with the launcher's app ID on a headless output. This exercises the staged
 binary on the host. The live image needs a separate boot test.
+
+### Record the Debian session packages
+
+[resolve_packages.py](resolve_packages.py) reads the same [package list](varco.list.chroot)
+as `prepare`. Run it as an ordinary user with Python 3, APT, CA certificates and a Debian
+archive keyring containing the Debian 13 keys. Pass `--keyring PATH` if the keyring is outside
+`/usr/share/keyrings/debian-archive-keyring.gpg`. The two runs below fetch indexes from
+[Debian Snapshot](https://snapshot.debian.org/) in separate temporary directories.
+
+```sh
+mkdir -p target/varco-live &&
+os/resolve_packages.py > target/varco-live/session-packages.json &&
+os/resolve_packages.py > target/varco-live/rebuild.json &&
+cmp target/varco-live/session-packages.json target/varco-live/rebuild.json
+```
+
+APT starts with no installed packages and resolves amd64 dependencies without recommendations.
+It checks the signatures of the archived `trixie` and `trixie-security` indexes. Only these
+historical sources allow expired metadata. When advancing the snapshot, verify both signed
+`InRelease` files and update their SHA-256 digests with the timestamp in the script. Review
+changes to package versions and sources before using the new manifest.
+
+The JSON records the requested packages, dependency versions, architectures, download URLs,
+sizes and expected SHA-256 digests. The resolver downloads no package payloads and installs
+nothing. This covers the session only. A complete image build must also record the boot and
+base packages, verify downloaded files and compare the actual installed versions.
 
 ## Delivery order
 

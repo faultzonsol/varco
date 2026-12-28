@@ -20,7 +20,7 @@ when an installed system can be called ready for everyday use.
 | Layer | Decision | Current implementation |
 | --- | --- | --- |
 | Kernel, drivers and firmware | Use maintained Linux and redistributable firmware. Record versions and security updates in each image. | Supplied by the host during development; no Varco image yet. |
-| System base | Use Debian 13 packages from a recorded snapshot for the initial image. Keep package resolution in the image build. | `prepare` stages files for Debian live-build; it does not assemble the base. |
+| System base | Use Debian 13 packages from a recorded snapshot for the initial image. Keep package resolution in the image build. | `prepare` stages files for Debian live-build. The [session manifest](ROADMAP.md#record-the-debian-session-packages) records the package selection. Base assembly is pending. |
 | Boot and service management | Reuse a maintained UEFI bootloader, systemd, udev and D-Bus. Do not write a Rust PID 1 or bootloader for language uniformity. | Provided by the development host; image integration is pending. |
 | Device and session services | Integrate NetworkManager, BlueZ, PipeWire/WirePlumber, UPower, logind and polkit through their supported interfaces. | Not integrated into the launcher yet. |
 | Display server | Build a Rust Wayland compositor with Smithay. Keep Sway as the development and comparison session until the replacement qualifies. | Sway owns windows, input and outputs. |
