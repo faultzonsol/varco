@@ -14,7 +14,7 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
-from vm_home import exclusive, home_disk, verify_home
+from vm_home import data_directory, exclusive, home_disk, verify_home
 
 OUTPUT = Path(__file__).resolve().parents[1] / "target/varco-vm"
 
@@ -28,9 +28,12 @@ def check(vm, log, browser):
         marker = f"Varco OS: {app} mapped on Wayland as uid 1000"
         deadline = time.monotonic() + 180
         while vm.poll() is None and time.monotonic() < deadline:
-            if marker in log.read_text(errors="replace"):
+            text = log.read_text(errors="replace")
+            if marker in text:
                 print(marker, flush=True)
                 return
+            if f"Varco OS: timed out waiting for {app}" in text:
+                break
             time.sleep(0.2)
         sys.exit(f"Did not see {app}. Check {log}")
 
@@ -53,15 +56,16 @@ def check(vm, log, browser):
         time.sleep(2)
     send("sendkey meta_l-ret")
     wait_for("foot")
-    # Keep the terminal and first launcher on screen. Launch Files from
-    # another launcher using the same keyboard path available to a user.
+    # Find the installed file manager by its desktop entry, not the Files shortcut.
     time.sleep(0.5)
     send("sendkey u-n-a-m-e-spc-minus-r-ret")
     time.sleep(0.5)
     send("sendkey meta_l-spc")
     time.sleep(2)
-    send("sendkey down")
-    time.sleep(0.3)
+    for key in "thunar":
+        send(f"sendkey {key} 40")
+        time.sleep(0.12)
+    capture("search")
     send("sendkey ret")
     wait_for("thunar")
     capture("desktop")
@@ -117,14 +121,19 @@ def boot(args, image):
         # The standard adapter avoids a virtio-gpu warning during ACPI poweroff.
         display = "std" if args.test_home or args.persistent else "virtio"
         cmd = ["qemu-system-x86_64", "-machine", "q35", "-m", "4096", "-smp", "4", "-nic", "none",
-               "-vga", display, "-no-reboot",
+               "-vga", display, "-device", "qemu-xhci", "-device", "usb-tablet", "-no-reboot",
                "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={args.ovmf.resolve()}/OVMF_CODE_4M.fd",
                "-drive", f"if=pflash,unit=1,format=raw,file={variables}",
                "-drive", "if=none,id=os,format=raw,file=varco.img,snapshot=on",
                "-device", "virtio-blk-pci,drive=os,bootindex=1", "-boot", "strict=on"]
         cmd += ["-accel", "kvm", "-cpu", "host"] if os.access("/dev/kvm", os.R_OK | os.W_OK) else ["-accel", "tcg", "-cpu", "max"]
         if args.persistent:
-            return boot_home(cmd, OUTPUT, "VarcoHome")
+            directory = data_directory()
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            # Two independent checkouts can share the same persistent home.
+            with exclusive(directory):
+                print(f"Guest home: {directory / 'home.img'}", flush=True)
+                return boot_home(cmd, directory, "VarcoHome")
         if args.test_home:
             written = boot_home(cmd, work, "VarcoHomeWrite", headless=True)
             shutil.copyfile(args.ovmf / "OVMF_VARS_4M.fd", variables)
@@ -136,7 +145,7 @@ def boot(args, image):
         cmd += ["-serial", "file:serial.log"]
         if not args.test:
             sys.exit(subprocess.call(cmd, cwd=OUTPUT))
-        for name in ("launcher.png", "browser.png", "desktop.png"):
+        for name in ("launcher.png", "browser.png", "search.png", "desktop.png"):
             (OUTPUT / name).unlink(missing_ok=True)
         log = OUTPUT / "serial.log"
         log.write_text("")

@@ -14,6 +14,14 @@ LABEL = "VarcoHome"
 UUID = "75e01e15-593b-4ce8-92d3-03695b347bd0"
 
 
+def data_directory():
+    # Keep user files outside the build tree so cargo clean cannot erase them.
+    base = Path(os.environ.get("XDG_DATA_HOME", ""))
+    if not base.is_absolute():
+        base = Path.home() / ".local/share"
+    return base / "varco-os" / "development"
+
+
 @contextmanager
 def exclusive(directory):
     lock = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)

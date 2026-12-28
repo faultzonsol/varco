@@ -14,11 +14,14 @@ The [browser and engine](../ROADMAP.md) continue to ship independently.
 The [launcher](../desktop/shell/src/main.rs) uses [Varco UI](../crates/ui) and starts a program on
 request. The browser command is `varco`, Files opens the home folder with `xdg-open`, and Terminal
 uses Debian's `x-terminal-emulator`. A missing executable leaves the launcher open with an error.
-Use the arrow keys and Enter, click a row or press Escape to close the launcher.
+On Linux, type to filter applications from XDG desktop entries. Select a row with the
+arrow keys and Enter or click it. GIO opens the selected desktop entry. Install
+`libglib2.0-bin` on Debian to use this feature outside the VM.
 
-The [session](sway.conf) starts the launcher under Sway. Super+Space opens it again, Super+Enter
+The [session](sway.conf) starts the launcher under Sway. Super+Space shows or closes it, Super+Enter
 starts a terminal and Super+Shift+E offers to end the session. Sway owns the windows, input and
-outputs. The VM also runs a Sway bar with the clock and shortcuts.
+outputs. The [status command](../desktop/shell/src/status.rs) provides buttons for Apps,
+Files, Terminal and End session in Swaybar, alongside the clock and the guest home mode.
 
 A development disk boots in QEMU from UEFI to this session. By default, all changes disappear
 at shutdown. You can [keep the guest home](#keep-the-guest-home-between-boots) on a separate
@@ -65,9 +68,9 @@ Select Varco Browser in the launcher to open the offline `about:varco` demo.
 With this option the boot test also opens the browser and captures `browser.png`.
 
 To check the guest without a visible VM window, run `os/run-live --test`. It waits for the
-launcher, opens the terminal with Super+Enter, reopens the launcher and selects Files with
-the keyboard. A [guest probe](live/check-session) reports windows observed by Sway under
-user ID 1000. Inspect `launcher.png`, `desktop.png` and `serial.log` in `target/varco-vm` after
+launcher, opens the terminal with Super+Enter, then searches for Thunar and opens its
+desktop entry. A [guest probe](live/check-session) reports windows observed by Sway under
+user ID 1000. Inspect `launcher.png`, `search.png`, `desktop.png` and `serial.log` in `target/varco-vm` after
 the run. Each test replaces these files. The test stops QEMU after capturing the desktop.
 It does not check graceful shutdown.
 
@@ -81,8 +84,9 @@ builder's tools can still affect the bytes.
 
 Run `os/run-live --persistent` to keep files in `/home/varco`. This works with either build of
 the development disk. Rebuild an older disk with `os/build-live` first. The runner needs
-`e2fsprogs` on the host. On first use it creates `target/varco-vm/home.img`, a private 1 GiB
-ext4 filesystem. Only the guest mounts it. The OS still runs from RAM. Starting `os/run-live`
+`e2fsprogs` on the host. The first run creates a private 1 GiB ext4 disk at
+`~/.local/share/varco-os/development/home.img`. An absolute `XDG_DATA_HOME` replaces
+`~/.local/share`. Only the guest mounts it. The OS still runs from RAM. Starting `os/run-live`
 without options leaves the data disk detached.
 
 **To shut down, use Super+Shift+E and select Log out.** Wait for the VM to power off.
@@ -92,8 +96,8 @@ repairs or reformats an existing file.
 
 A new `os/build-live` replaces the system disk and manifest and leaves `home.img` in place.
 Stop the VM before rebuilding. Only one runner can use the output directory at a time.
-**Back up the file outside the repository before cleaning the build tree.** In particular,
-`cargo clean` can delete it. The guest logs in automatically and this file is unencrypted.
+All checkouts share this home by default. Back it up while the VM is off.
+The guest logs in automatically and this file is unencrypted.
 Use it for development data only. There is no migration or rollback of application profiles.
 
 To verify persistence without using any existing home data, run these checks.
@@ -200,8 +204,8 @@ Build the compositor with Smithay, nested first and then on DRM/KMS. Keep Sway f
 development until the replacement passes the same workloads. Record its focus, latency, idle CPU,
 memory and frame-time baseline before switching the default.
 
-Add installed-application discovery, a persistent panel, notifications, Files, Settings and a
-terminal in Rust. Honor desktop-entry visibility, locale and activation rules. Verify GPUI's
+Extend application discovery and build a persistent panel, notifications, Files, Settings and a
+terminal in Rust. Verify desktop-entry visibility, locale and activation with Flatpak. Verify GPUI's
 layer-shell support before relying on it for a panel. Use PipeWire/WirePlumber, NetworkManager,
 BlueZ and UPower through their service interfaces. Share adapters only when two programs need them.
 

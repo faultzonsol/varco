@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from vm_home import SIZE, exclusive, home_disk
+from vm_home import SIZE, data_directory, exclusive, home_disk
 
 
 class HomeDisk(unittest.TestCase):
@@ -23,6 +23,12 @@ class HomeDisk(unittest.TestCase):
                 self.fail("obtained a second lock")
         with exclusive(self.root):
             self.assertFalse(self.path.exists())
+
+    def test_persistent_data_is_independent_of_the_build_tree(self):
+        with patch.dict(os.environ, HOME=str(self.root), XDG_DATA_HOME="relative"):
+            self.assertEqual(data_directory(), self.root / ".local/share/varco-os/development")
+            os.environ["XDG_DATA_HOME"] = str(self.root / "custom")
+            self.assertEqual(data_directory(), self.root / "custom/varco-os/development")
 
     def test_new_disk_is_private_and_never_reformatted(self):
         with home_disk(self.root) as fd:

@@ -24,10 +24,10 @@ when an installed system can be called ready for everyday use.
 | Boot and service management | Reuse a maintained UEFI bootloader, systemd, udev and D-Bus. Do not write a Rust PID 1 or bootloader for language uniformity. | systemd-boot, systemd, udev and D-Bus run inside the guest. |
 | Device and session services | Integrate NetworkManager, BlueZ, PipeWire/WirePlumber, UPower, logind and polkit through their supported interfaces. | Not integrated into the launcher yet. |
 | Display server | Build a Rust Wayland compositor with Smithay. Keep Sway as the development and comparison session until the replacement qualifies. | Sway owns windows, input and outputs. |
-| Desktop and applications | Use Rust and shared Varco UI for the shell, panel, notifications, Files, Settings and terminal. Keep each application's lifetime independent. | The Rust launcher opens Thunar and Foot in the VM. |
+| Desktop and applications | Use Rust and shared Varco UI for the shell, panel, notifications, Files, Settings and terminal. Keep each application's lifetime independent. | The Rust launcher opens desktop entries through GIO. Swaybar displays the controls from the Rust shell. |
 | Installation and updates | Build Rust tools around complete, versioned system images, atomic activation and a recoverable previous deployment. | Not implemented. |
 | Application distribution | Keep application installation separate from the OS deployment. Integrate Flatpak and desktop entries; build host system packages into the OS image. | No application-distribution integration yet. |
-| Browser and engine | Keep independent release and process boundaries. A browser failure must not end the desktop session. | Rust applications using Servo, SpiderMonkey, FFmpeg and other non-Rust dependencies. |
+| Browser and engine | Keep independent release and process boundaries. A browser failure must not end the desktop session. | The default browser uses Servo. The optional native preview can navigate between trusted pages in memory. |
 
 Keep retained components visible in the image manifest, with versions, licenses and an update
 source. Existing C media helpers and build scripts are not converted merely to change the language
