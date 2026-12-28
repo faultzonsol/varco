@@ -16,23 +16,29 @@ cargo run --locked -p varco-example --no-default-features --features native
 cargo run --locked -p varco-browser --no-default-features --features native
 ```
 
-Both programs open [the demo](src/native/demo.html) at `about:varco`. Resize the window
-to reflow the text. The example also accepts one trusted UTF-8 HTML file after `--`.
-The browser accepts only the built-in page and keeps its files in the `native-preview`
-subdirectory of the profile. Keep both Cargo flags. With the default features enabled,
-the programs choose Servo at build time. There is no runtime fallback.
+Both programs open [the demo](src/native/demo.html) at `about:varco`. Click **How pages work**
+to open [Inside the page](src/native/inside.html) at `about:layout`. In the browser, try
+Back and Forward. Each tab keeps its own history and restores its scroll position.
+The browser accepts only these two built-in documents and keeps its files in the
+`native-preview` subdirectory of the profile. The example also accepts one trusted UTF-8
+HTML file after `--`, replacing the demo for that run.
 
-To embed a page, pass a resolver and an event callback to `native::Browser::start` as
+Keep both Cargo flags. With the default features enabled, the programs choose Servo at
+build time. There is no runtime fallback.
+
+To embed pages, pass a resolver and an event callback to `native::Browser::start` as
 in the [example](../example/src/main.rs). The worker calls the resolver on open,
-navigation and reload. Return trusted HTML from memory or `None` to reject the address.
-Scripts, network access, subresources, history and page process isolation are absent.
-Never route untrusted documents to this backend.
+navigation, history traversal and reload. A left click on an `<a href="…">` requests
+the exact address in the attribute. Return trusted HTML from memory or `None` to
+reject the address. Rejected destinations report `Event::Failed` and the user can go
+back. Links never trigger file or network requests by the engine. Scripts, subresources
+and page process isolation are absent. Never route untrusted documents to this backend.
 
 The renderer supports block flow, wrapping at spaces and one tag, class or ID per CSS
 selector. Use `<style>` rules or inline styles. Supported values include six-digit hex
 colors and backgrounds, pixel widths, heights, uniform padding, font sizes and
 `font-weight: bold`. The [tests](tests/native_page.rs) cover page changes, box inspection,
-scrolling, scale, changed tiles and frame acknowledgement.
+scrolling, scale, link hit testing, per-tab history, changed tiles and frame acknowledgement.
 
 The parser uses `html5ever` and `markup5ever_rcdom` together to build an HTML tree.
 `ab_glyph` supplies font metrics and coverage for the shared [Inter fonts](../ui/assets/fonts).

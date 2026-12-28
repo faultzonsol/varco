@@ -1,5 +1,7 @@
 //! Flow blocks and lines in CSS pixels. Device scale only affects rasterization.
 
+use std::ops::Range;
+
 use ab_glyph::{Font, FontRef, ScaleFont};
 use markup5ever_rcdom::{Handle, NodeData};
 
@@ -28,7 +30,14 @@ pub(super) enum Paint {
     Text { x: f32, baseline: f32, text: String, style: Style },
 }
 
+pub(super) struct Link {
+    // All the items of the anchor and its descendants share a click target.
+    items: Range<usize>,
+    pub url: String,
+}
+
 pub(super) struct Layout {
+    pub links: Vec<Link>,
     pub items: Vec<Paint>,
     pub background: Color,
     pub height: f32,
@@ -36,18 +45,28 @@ pub(super) struct Layout {
 
 impl Layout {
     pub fn new(doc: &Document, fonts: &Fonts, width: f32) -> Self {
-        let mut layout = Self { items: Vec::new(), background: [255; 3], height: 0.0 };
+        let mut layout = Self { items: Vec::new(), links: Vec::new(), background: [255; 3], height: 0.0 };
         layout.block(doc, &doc.body, fonts, Style::default(), (0.0, 0.0), width);
         layout
     }
 
-    pub fn inspect(&self, x: f32, y: f32, scroll: f32) -> Option<Element> {
-        self.items.iter().rev().find_map(|item| {
+    fn hit(&self, x: f32, y: f32, scroll: f32) -> Option<(usize, &Element)> {
+        self.items.iter().enumerate().rev().find_map(|(index, item)| {
             let Paint::Block { bounds, .. } = item else { return None };
             let top = bounds.y - scroll;
             (x >= bounds.x && x < bounds.x + bounds.width && y >= top && y < top + bounds.height)
-                .then(|| Element { y: top, ..bounds.clone() })
+                .then_some((index, bounds))
         })
+    }
+
+    pub fn inspect(&self, x: f32, y: f32, scroll: f32) -> Option<Element> {
+        let (_, bounds) = self.hit(x, y, scroll)?;
+        Some(Element { y: bounds.y - scroll, ..bounds.clone() })
+    }
+
+    pub fn link_at(&self, x: f32, y: f32, scroll: f32) -> Option<usize> {
+        let (index, _) = self.hit(x, y, scroll)?;
+        self.links.iter().position(|link| link.items.contains(&index))
     }
 
     fn block(&mut self, doc: &Document, node: &Handle, fonts: &Fonts, parent: Style, (x, y): (f32, f32), available: f32) -> f32 {
@@ -85,6 +104,12 @@ impl Layout {
         let height = style.height.unwrap_or(next - y - padding) + 2.0 * padding;
         if let Paint::Block { bounds, .. } = &mut self.items[start] {
             bounds.height = height;
+        }
+        if tag == "a" {
+            let href = attribute(node, "href");
+            if !href.trim().is_empty() {
+                self.links.push(Link { items: start..self.items.len(), url: href.trim().to_owned() });
+            }
         }
         self.height = self.height.max(y + height);
         height

@@ -10,7 +10,9 @@
   main { padding: 32px; background: #ffffff }
   h2 { font-size: 21px; font-weight: bold; color: #245ac6 }
   .gap { height: 16px }
+  .space { height: 24px }
   article { font-size: 18px }
+  a { width: 176px; padding: 14px; background: #87e2c3; color: #122541; font-weight: bold }
 </style>
 <body>
   <header>
@@ -18,10 +20,12 @@
     <div class="gap"></div>
     <h1>Varco Engine</h1>
     <p>A local page drawn in Rust</p>
+    <div class="space"></div>
+    <a href="about:layout">How pages work  →</a>
   </header>
   <main>
     <h2>Resize the window</h2>
     <div class="gap"></div>
-    <article>Watch this paragraph wrap as the page gets narrower. The browser sends the new dimensions to Varco, which lays out the text again and draws the page in tiles.</article>
+    <article>Watch this paragraph wrap as the page gets narrower. Varco measures the words again and moves the ones that no longer fit to the next line.</article>
   </main>
 </body>

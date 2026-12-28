@@ -9,15 +9,19 @@ use std::collections::HashMap;
 use std::sync::mpsc;
 use std::thread;
 
-use crate::{Command, Event, Incoming, LoadState, Picture, TabId};
+use crate::{Command, Event, Incoming, LoadState, MouseAction, MouseButton, Picture, TabId};
 use document::Document;
 use layout::{Fonts, Layout};
 
 pub const DEMO_URL: &str = "about:varco";
 
-/// The same in-memory page for the GPUI example and the browser.
+/// Only these two documents are available in the offline preview.
 pub fn demo(url: &str) -> Option<String> {
-    (url == DEMO_URL).then(|| include_str!("demo.html").to_owned())
+    match url {
+        DEMO_URL => Some(include_str!("demo.html").to_owned()),
+        "about:layout" => Some(include_str!("inside.html").to_owned()),
+        _ => None,
+    }
 }
 
 pub struct Browser {
@@ -43,7 +47,7 @@ impl Browser {
                         tabs.remove(&tab);
                         continue;
                     }
-                    Command::Open { .. } => tabs.entry(tab).or_insert_with(Page::new),
+                    Command::Open { ref url, .. } => tabs.entry(tab).or_insert_with(|| Page::new(url.clone())),
                     _ => {
                         let Some(page) = tabs.get_mut(&tab) else { continue };
                         page
@@ -61,14 +65,21 @@ impl Browser {
     }
 }
 
-struct Page {
+struct Visit {
     url: String,
+    scroll: f32,
+}
+
+struct Page {
+    history: Vec<Visit>,
+    at: usize,
+    pressed: Option<usize>,
+    hovered: Option<usize>,
     doc: Option<Document>,
     layout: Option<Layout>,
     size: (u32, u32),
     scale: f32,
     zoom: f32,
-    scroll: f32,
     shown: bool,
     waiting: bool,
     dirty: bool,
@@ -76,10 +87,11 @@ struct Page {
 }
 
 impl Page {
-    fn new() -> Self {
+    fn new(url: String) -> Self {
         Self {
-            url: String::new(), doc: None, layout: None, size: (0, 0), scale: 1.0, zoom: 1.0,
-            scroll: 0.0, shown: true, waiting: false, dirty: false, last: Picture::default(),
+            history: vec![Visit { url, scroll: 0.0 }], at: 0, pressed: None, hovered: None,
+            doc: None, layout: None, size: (0, 0), scale: 1.0, zoom: 1.0,
+            shown: true, waiting: false, dirty: false, last: Picture::default(),
         }
     }
 
@@ -91,30 +103,55 @@ impl Page {
                 self.navigate(tab, url, resolve, out);
             }
             Command::Navigate { url, .. } => self.navigate(tab, url, resolve, out),
-            Command::Reload { .. } => self.navigate(tab, self.url.clone(), resolve, out),
+            Command::Reload { .. } => self.load(tab, resolve, out),
+            Command::Back { .. } => self.go(tab, -1, resolve, out),
+            Command::Forward { .. } => self.go(tab, 1, resolve, out),
+            Command::Go { delta, .. } => self.go(tab, delta, resolve, out),
+            Command::Mouse { action, button, x, y, .. } => {
+                let hit = self.link_at(x, y);
+                match action {
+                    MouseAction::Move => self.hover(tab, hit, out),
+                    MouseAction::Down => self.pressed = if button == MouseButton::Left { hit } else { None },
+                    MouseAction::Up => {
+                        let pressed = self.pressed.take();
+                        if button == MouseButton::Left && pressed == hit && let Some(url) = self.destination(hit) {
+                            self.navigate(tab, url, resolve, out);
+                        }
+                    }
+                }
+            }
+            Command::MouseLeave { .. } => self.reset_pointer(tab, out),
             Command::Resize { width, height, scale, .. } => {
+                self.reset_pointer(tab, out);
                 self.size = (width, height);
                 self.scale = scale;
                 self.layout = None;
                 self.dirty = true;
             }
             Command::Zoom { factor, .. } => {
+                self.reset_pointer(tab, out);
                 self.zoom = factor;
                 self.layout = None;
                 self.dirty = true;
             }
             Command::Wheel { dy, .. } if dy.is_finite() => {
-                self.scroll -= dy as f32 / self.factor();
+                self.reset_pointer(tab, out);
+                self.history[self.at].scroll -= dy as f32 / self.factor();
                 self.dirty = true;
             }
-            Command::Show { shown, .. } => self.shown = shown,
+            Command::Show { shown, .. } => {
+                self.shown = shown;
+                if !shown {
+                    self.reset_pointer(tab, out);
+                }
+            }
             Command::FrameShown { .. } => self.waiting = false,
             Command::Look { .. } => {
                 self.last = Picture::default();
                 self.dirty = true;
             }
             Command::Inspect { x, y, pick, .. } => {
-                let element = self.layout.as_ref().and_then(|l| l.inspect(x, y, self.scroll));
+                let element = self.layout.as_ref().and_then(|l| l.inspect(x, y, self.history[self.at].scroll));
                 out(Incoming::Event(Event::Inspected { tab, pick, element }));
             }
             _ => {}
@@ -125,17 +162,62 @@ impl Page {
         self.scale * self.zoom
     }
 
+    fn link_at(&self, x: f32, y: f32) -> Option<usize> {
+        // Ignore clicks while a pending resize or scroll has made the last frame stale.
+        if !self.shown || self.dirty || !(0.0..self.size.0 as f32).contains(&x) || !(0.0..self.size.1 as f32).contains(&y) {
+            return None;
+        }
+        let scale = self.factor();
+        self.layout.as_ref()?.link_at(x / scale, y / scale, self.history[self.at].scroll)
+    }
+
+    fn destination(&self, link: Option<usize>) -> Option<String> {
+        Some(self.layout.as_ref()?.links.get(link?)?.url.clone())
+    }
+
+    fn hover(&mut self, tab: TabId, link: Option<usize>, out: &impl Fn(Incoming)) {
+        if self.hovered == link {
+            return;
+        }
+        self.hovered = link;
+        let cursor = if link.is_some() { "pointer" } else { "default" };
+        out(Incoming::Event(Event::Cursor { tab, cursor: cursor.into() }));
+        out(Incoming::Event(Event::Hover { tab, url: self.destination(link) }));
+    }
+
+    fn reset_pointer(&mut self, tab: TabId, out: &impl Fn(Incoming)) {
+        self.pressed = None;
+        self.hover(tab, None, out);
+    }
+
     fn navigate(&mut self, tab: TabId, url: String, resolve: &impl Fn(&str) -> Option<String>, out: &impl Fn(Incoming)) {
-        let say = |event| out(Incoming::Event(event));
-        say(Event::Load { tab, state: LoadState::Started });
-        // The view covers the old site until the new one delivers a frame, even
-        // when both addresses happen to produce identical pixels.
-        if self.url != url {
+        if self.history[self.at].url != url {
+            self.history.truncate(self.at + 1);
+            self.history.push(Visit { url, scroll: 0.0 });
+            self.at += 1;
             self.last = Picture::default();
         }
-        self.url = url.clone();
+        self.load(tab, resolve, out);
+    }
+
+    fn go(&mut self, tab: TabId, delta: i32, resolve: &impl Fn(&str) -> Option<String>, out: &impl Fn(Incoming)) {
+        // Match the default backend: zero reloads, a large step stops at either end.
+        let at = self.at.saturating_add_signed(delta as isize).min(self.history.len() - 1);
+        if at != self.at {
+            self.at = at;
+            self.last = Picture::default();
+        } else if delta != 0 {
+            return;
+        }
+        self.load(tab, resolve, out);
+    }
+
+    fn load(&mut self, tab: TabId, resolve: &impl Fn(&str) -> Option<String>, out: &impl Fn(Incoming)) {
+        self.reset_pointer(tab, out);
+        let say = |event| out(Incoming::Event(event));
+        say(Event::Load { tab, state: LoadState::Started });
         self.layout = None;
-        self.scroll = 0.0;
+        let url = self.history[self.at].url.clone();
         self.doc = resolve(&url).map(Document::parse);
         self.dirty = self.doc.is_some();
         if let Some(doc) = &self.doc {
@@ -144,6 +226,7 @@ impl Page {
         } else {
             say(Event::Failed { tab, url, reason: "This build can only open local pages supplied by the app.".into() });
         }
+        say(Event::History { tab, back: self.at > 0, forward: self.at + 1 < self.history.len() });
         say(Event::Load { tab, state: LoadState::Complete });
     }
 
@@ -159,12 +242,13 @@ impl Page {
         }
         self.dirty = false;
         if u64::from(width) * u64::from(height) > 16_777_216 || !(0.1..=16.0).contains(&scale) {
-            out(Incoming::Event(Event::Failed { tab, url: self.url.clone(), reason: "Unsupported page size or scale.".into() }));
+            out(Incoming::Event(Event::Failed { tab, url: self.history[self.at].url.clone(), reason: "Unsupported page size or scale.".into() }));
             return;
         }
         let layout = self.layout.get_or_insert_with(|| Layout::new(doc, fonts, width as f32 / scale));
-        self.scroll = self.scroll.clamp(0.0, (layout.height - height as f32 / scale).max(0.0));
-        let frame = layout.draw(fonts, tab, self.size, scale, self.scroll, &mut self.last);
+        let scroll = &mut self.history[self.at].scroll;
+        *scroll = scroll.clamp(0.0, (layout.height - height as f32 / scale).max(0.0));
+        let frame = layout.draw(fonts, tab, self.size, scale, *scroll, &mut self.last);
         if !frame.tiles.is_empty() {
             self.waiting = true;
             out(Incoming::Frame(frame));

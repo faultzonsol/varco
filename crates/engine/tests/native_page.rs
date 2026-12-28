@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use varco_engine::native::{Browser, DEMO_URL, demo};
-use varco_engine::{Command, Element, Event, Frame, Incoming, LoadState, Picture, TILE, TabId};
+use varco_engine::{Command, Element, Event, Frame, Incoming, LoadState, MouseAction, MouseButton, Picture, TILE, TabId};
 
 struct Host {
     browser: Browser,
@@ -44,10 +44,38 @@ impl Host {
     }
 
     fn loaded(&self, tab: TabId, title: &str) {
+        self.visit(tab, DEMO_URL, title, false, false);
+    }
+
+    fn visit(&self, tab: TabId, url: &str, title: &str, back: bool, forward: bool) {
         self.expect(Event::Load { tab, state: LoadState::Started });
-        self.expect(Event::Url { tab, url: DEMO_URL.into() });
+        self.expect(Event::Url { tab, url: url.into() });
         self.expect(Event::Title { tab, title: Some(title.into()) });
+        self.expect(Event::History { tab, back, forward });
         self.expect(Event::Load { tab, state: LoadState::Complete });
+    }
+
+    fn rejected(&self, tab: TabId, url: &str) {
+        self.expect(Event::Load { tab, state: LoadState::Started });
+        assert!(matches!(self.next(), Incoming::Event(Event::Failed { tab: id, url: failed, .. }) if id == tab && failed == url));
+        self.expect(Event::History { tab, back: true, forward: false });
+        self.expect(Event::Load { tab, state: LoadState::Complete });
+    }
+
+    fn mouse(&self, tab: TabId, action: MouseAction, button: MouseButton, x: f32, y: f32) {
+        self.browser.send(Command::Mouse { tab, action, button, x, y, at: None });
+    }
+
+    fn click(&self, tab: TabId, x: f32, y: f32) {
+        self.mouse(tab, MouseAction::Down, MouseButton::Left, x, y);
+        self.mouse(tab, MouseAction::Up, MouseButton::Left, x, y);
+    }
+
+    fn show(&self, tab: TabId) -> Picture {
+        let mut picture = Picture::default();
+        self.frame(tab, &mut picture);
+        self.browser.send(Command::FrameShown { tab });
+        picture
     }
 
     fn inspect(&self, tab: TabId, x: f32, y: f32) -> Element {
@@ -163,7 +191,7 @@ fn only_visible_tabs_paint_and_each_waits_for_its_own_acknowledgement() {
 }
 
 #[test]
-fn the_demo_rejects_addresses_outside_its_document() {
+fn the_demo_rejects_addresses_outside_its_documents() {
     let host = Host::new(demo);
     host.browser.send(open(1, 100, 100, 1.0));
     host.loaded(1, "Varco Engine");
@@ -171,9 +199,7 @@ fn the_demo_rejects_addresses_outside_its_document() {
     host.browser.send(Command::FrameShown { tab: 1 });
     for url in ["https://example.org/", "file:///tmp/document.html", "data:text/html,test"] {
         host.browser.send(Command::Navigate { tab: 1, url: url.into() });
-        host.expect(Event::Load { tab: 1, state: LoadState::Started });
-        assert!(matches!(host.next(), Incoming::Event(Event::Failed { tab: 1, url: failed, .. }) if failed == url));
-        host.expect(Event::Load { tab: 1, state: LoadState::Complete });
+        host.rejected(1, url);
     }
 }
 
@@ -187,14 +213,122 @@ fn visiting_the_same_content_at_a_new_address_replaces_the_old_frame() {
     host.browser.send(Command::FrameShown { tab: 1 });
     let url = "about:second".to_owned();
     host.browser.send(Command::Navigate { tab: 1, url: url.clone() });
-    host.expect(Event::Load { tab: 1, state: LoadState::Started });
-    host.expect(Event::Url { tab: 1, url });
-    host.expect(Event::Title { tab: 1, title: Some("Document".into()) });
-    host.expect(Event::Load { tab: 1, state: LoadState::Complete });
+    host.visit(1, &url, "Document", true, false);
     assert_eq!(host.frame(1, &mut picture).tiles.len(), 1);
     host.browser.send(Command::FrameShown { tab: 1 });
     host.browser.send(Command::Zoom { tab: 1, factor: 2.0 });
     host.frame(1, &mut picture);
     assert_eq!(pixel(&picture, 1, 99), [48, 32, 16, 255]);
     assert_eq!(pixel(&picture, 1, 100), [255; 4]);
+}
+
+#[test]
+fn the_two_preview_pages_link_to_each_other_and_keep_history_per_tab() {
+    let host = Host::new(demo);
+    for tab in [1, 2] {
+        host.browser.send(open(tab, 660, 480, 1.0));
+        host.loaded(tab, "Varco Engine");
+        assert_eq!(pixel(&host.show(tab), 65, 195), [195, 226, 135, 255]);
+    }
+    host.mouse(1, MouseAction::Move, MouseButton::Left, 115.0, 215.0);
+    host.expect(Event::Cursor { tab: 1, cursor: "pointer".into() });
+    host.expect(Event::Hover { tab: 1, url: Some("about:layout".into()) });
+    host.click(1, 115.0, 215.0);
+    host.expect(Event::Cursor { tab: 1, cursor: "default".into() });
+    host.expect(Event::Hover { tab: 1, url: None });
+    host.visit(1, "about:layout", "Inside the page", true, false);
+    assert_eq!(pixel(&host.show(1), 65, 195), [143, 209, 255, 255]);
+
+    host.browser.send(Command::Back { tab: 2 });
+    host.browser.send(Command::Reload { tab: 2 });
+    host.loaded(2, "Varco Engine");
+    host.browser.send(Command::Back { tab: 1 });
+    host.visit(1, DEMO_URL, "Varco Engine", false, true);
+    host.show(1);
+    host.browser.send(Command::Forward { tab: 1 });
+    host.visit(1, "about:layout", "Inside the page", true, false);
+    host.show(1);
+    host.click(1, 115.0, 215.0);
+    host.visit(1, DEMO_URL, "Varco Engine", true, false);
+    host.show(1);
+
+    // Skip two steps to the start, then branch to a new address.
+    host.browser.send(Command::Go { tab: 1, delta: i32::MIN });
+    host.visit(1, DEMO_URL, "Varco Engine", false, true);
+    host.show(1);
+    host.browser.send(Command::Go { tab: 1, delta: 0 });
+    host.visit(1, DEMO_URL, "Varco Engine", false, true);
+    host.browser.send(Command::Navigate { tab: 1, url: "about:missing".into() });
+    host.rejected(1, "about:missing");
+    host.browser.send(Command::Back { tab: 1 });
+    host.visit(1, DEMO_URL, "Varco Engine", false, true);
+    host.show(1);
+    host.click(1, 115.0, 215.0);
+    host.visit(1, "about:layout", "Inside the page", true, false);
+    host.show(1);
+    host.browser.send(Command::Go { tab: 1, delta: i32::MAX });
+    assert_eq!(host.inspect(1, 65.0, 195.0).tag, "a");
+}
+
+#[test]
+fn nested_links_follow_the_scrolled_resized_and_zoomed_boxes() {
+    let host = Host::new(|url| match url {
+        DEMO_URL => Some("<title>Scrolled</title><body style='padding:10px'><div style='height:120px'></div>
+            <a href='about:next' style='padding:4px;background:#336699'><span style='height:32px'>Next</span></a>
+            <div style='height:300px'></div>".into()),
+        "about:next" => Some("<title>Next</title>".into()),
+        _ => None,
+    });
+    host.browser.send(open(1, 640, 480, 1.0));
+    host.visit(1, DEMO_URL, "Scrolled", false, false);
+    host.show(1);
+
+    host.browser.send(Command::Resize { tab: 1, width: 300, height: 300, scale: 1.5 });
+    host.show(1);
+    host.browser.send(Command::Zoom { tab: 1, factor: 2.0 });
+    host.show(1);
+    host.browser.send(Command::Wheel { tab: 1, dx: 0.0, dy: -300.0, x: 120.0, y: 120.0 });
+    let scrolled = host.show(1);
+    // The link is 10..90 by 30..70 in CSS pixels. Device coordinates are triple.
+    assert_eq!(pixel(&scrolled, 31, 91), [153, 102, 51, 255]);
+    assert_eq!(host.inspect(1, 40.0, 50.0).tag, "span");
+    for (x, y) in [(29.0, 135.0), (270.0, 135.0), (100.0, 89.0), (100.0, 210.0)] {
+        host.click(1, x, y);
+    }
+    host.click(1, 120.0, 150.0);
+    host.visit(1, "about:next", "Next", true, false);
+    host.show(1);
+    host.browser.send(Command::Back { tab: 1 });
+    host.visit(1, DEMO_URL, "Scrolled", false, true);
+    assert_eq!(host.show(1).bgra, scrolled.bgra);
+}
+
+#[test]
+fn only_a_left_click_on_the_same_anchor_can_request_a_document() {
+    use MouseAction::{Down, Up};
+    use MouseButton::{Left, Right};
+    let host = Host::new(|url| (url == DEMO_URL).then(|| "<title>Links</title>
+        <style>a{height:30px}</style>
+        <a href='file:///missing'>One</a><a href='file:///missing'>Two</a>
+        <a href='https://example.org'>Three</a><a>Four</a>".into()));
+    host.browser.send(open(1, 200, 200, 1.0));
+    host.loaded(1, "Links");
+    host.show(1);
+    host.mouse(1, Up, Left, 5.0, 5.0);
+    host.mouse(1, Down, Right, 5.0, 5.0);
+    host.mouse(1, Up, Right, 5.0, 5.0);
+    host.mouse(1, Down, Left, 5.0, 5.0);
+    host.mouse(1, Up, Left, 5.0, 35.0);
+    host.mouse(1, Down, Left, 5.0, 5.0);
+    host.browser.send(Command::MouseLeave { tab: 1 });
+    host.mouse(1, Up, Left, 5.0, 5.0);
+    host.click(1, 5.0, 95.0);
+    assert_eq!(host.inspect(1, 5.0, 95.0).tag, "a");
+    host.click(1, 5.0, 5.0);
+    host.rejected(1, "file:///missing");
+    host.browser.send(Command::Back { tab: 1 });
+    host.visit(1, DEMO_URL, "Links", false, true);
+    host.show(1);
+    host.click(1, 5.0, 65.0);
+    host.rejected(1, "https://example.org");
 }
