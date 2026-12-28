@@ -18,6 +18,14 @@ Fixes go into the latest version only.
 Varco is young. It is fine for trying out and for reading the web; we do not recommend it yet for your bank or your
 main accounts.
 
+The experimental `native` backend renders trusted local documents inside the app. The Linux
+`reader` build used in the development VM limits HTTPS responses to 2 MiB. It tokenizes remote
+HTML in a child under the [Linux filter](crates/closed/src/linux.rs). The browser validates
+the resulting blocks and escapes text into a fixed template. Networking, plain text handling
+and rendering run in the browser process. The reader does not run scripts.
+
+The following applies to the default Servo build.
+
 - **Pages run in closed processes, on Linux and Windows.** Each site of a tab has a process of its own. A bug in the
   engine that lets a page run code gives it that process, which can open none of your files, reach no network, start no
   program, and touch no other process: for all it needs it asks the browser. On Linux that is a filter on the calls to

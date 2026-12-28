@@ -34,6 +34,14 @@ reject the address. Rejected destinations report `Event::Failed` and the user ca
 back. Links never trigger file or network requests by the engine. Scripts, subresources
 and page process isolation are absent. Never route untrusted documents to this backend.
 
+For asynchronous documents, `native::Browser::start_with_loader` accepts a second callback.
+When the local resolver returns `None`, one of four workers asks this callback for a final
+URL and trusted HTML or a displayable error. A new navigation, Stop or closing the tab discards
+a late result. The host must set timeouts because an active callback runs to completion.
+The [Linux reader](../../browser/src/reader) fetches HTTPS in the browser, tokenizes remote
+HTML in a separate restricted process and inserts escaped text and validated links into a
+local template. Only the template reaches the renderer.
+
 The renderer supports block flow, wrapping at spaces and one tag, class or ID per CSS
 selector. Use `<style>` rules or inline styles. Supported values include six-digit hex
 colors and backgrounds, pixel widths, heights, uniform padding, font sizes and

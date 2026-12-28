@@ -17,6 +17,7 @@ Rust applications. The [Sway session](sway.conf) uses the same applications with
 | Program | Try it |
 | --- | --- |
 | [Launcher](../desktop/shell) | Click **Varco OS** or press Super+Space. Search by name and press Enter. XDG desktop entries use GIO. |
+| [Browser](../browser/src/reader) | With `--with-native-browser`, use Ctrl+L to enter an HTTPS address and Alt+Left to go back. |
 | [Files](../desktop/files) | Super+E opens the home folder. Ctrl+L edits the path, Ctrl+H toggles hidden files, Ctrl+Shift+N creates a folder. Enter opens a folder or previews the first 64 KiB of a UTF-8 text file. |
 | [Terminal](../desktop/terminal) | Super+Enter starts Bash on a pseudoterminal using [Alacritty's Rust terminal library](https://github.com/alacritty/alacritty/tree/master/alacritty_terminal). Drag to select and use Ctrl+Shift+C or Ctrl+Shift+V to copy or paste. |
 | [Settings](../desktop/settings) | Super+Comma opens the wallpaper, panel, clock and notification controls. Preferences are saved in `$XDG_CONFIG_HOME/varco/desktop.json` or `~/.config/varco/desktop.json`. |
@@ -70,13 +71,26 @@ without running maintainer scripts and creates the partition and FAT filesystem 
 file without mounting anything. The disk is for VM development only.
 
 [run-live](run-live) boots `target/varco-vm/varco.img` with QEMU and OVMF, four virtual CPUs,
-4 GiB of RAM, a virtual display and no network adapter. It uses KVM when available and otherwise
+4 GiB of RAM, a virtual display and a virtio network adapter. It uses KVM when available and otherwise
 requests software emulation. Pass `--ovmf DIRECTORY` if `OVMF_CODE_4M.fd` and `OVMF_VARS_4M.fd`
 are outside `/usr/share/OVMF`. Each boot uses a fresh variable store and a temporary disk overlay.
 
-With the [native engine preview](../README.md#try-the-native-engine), select Varco Browser,
-then **How pages work** to visit the second offline page. The preview has no network access
-or JavaScript. The builder includes its binary and licenses in the guest.
+Interactive boots, including `--persistent`, use QEMU user networking with IPv4 NAT and
+no forwarded ports. The guest uses systemd-networkd for DHCP, the virtual DNS server at
+`10.0.2.3` and the Debian CA bundle for TLS. Use `--offline` to remove the virtual adapter.
+The desktop starts without waiting for connectivity. The guest terminal includes `ip`,
+`getent` and `curl` for checking routes, name resolution and HTTPS.
+
+Open Varco Browser and press **Ctrl+L**, type `example.com` and press **Enter**.
+The [Linux reader](../browser/src/reader) displays text and HTTPS links. Images, forms,
+JavaScript and sites that need interactive verification are unsupported. **How pages work**
+opens an offline page. The builder includes the browser binary and its licenses in the guest.
+
+Run `os/run-live --test-network` for a headless test that contacts `https://example.com/`.
+It verifies the DHCP route, DNS and HTTPS as user 1000. With the browser installed it also
+types the domain into the address bar, checks the resulting window title and captures
+`target/varco-vm/network.png`. Check `target/varco-vm/serial.log` for guest diagnostics.
+The `--test` and `--test-home` modes always boot offline.
 
 ![Varco Terminal and Files showing the same guest home](../docs/varco-session.png)
 
@@ -87,7 +101,7 @@ guest home and, under niri, the panel layer. Inspect `launcher.png`, `browser.pn
 included), `search.png`, `desktop.png`, `settings.png` and `serial.log` in `target/varco-vm`.
 Each test replaces these files and stops QEMU after capturing the desktop. For VirGL,
 a [host-side Rust helper](capture) reads QEMU's display over a Unix socket in the test's
-private temporary directory. This socket exists only for `--test`. No TCP listener is used.
+private temporary directory. Only the display tests create this socket. No TCP listener is used.
 The [two-boot test](#keep-the-guest-home-between-boots) also checks graceful shutdown.
 
 The adjacent `manifest.json` records the source revision, recipe and lockfile hashes, package

@@ -62,8 +62,10 @@ sudo apt install build-essential pkg-config libfontconfig1-dev libfreetype-dev \
 ### Native desktop and OS
 
 Follow the [disk build instructions](os/ROADMAP.md#boot-the-development-disk) to include
-the Rust compositor and local browser preview with `os/build-live --with-niri --with-native-browser`.
+the Rust compositor and HTTPS text reader with `os/build-live --with-niri --with-native-browser`.
 Then run `os/run-live` to boot Varco OS. Use `os/run-live --persistent` to save files in the guest home between boots.
+Both modes use IPv4 NAT. Pass `--offline` to disable networking or run `os/run-live --test-network`
+to check DHCP, DNS and HTTPS against `example.com`.
 This development VM logs in automatically and stores the home unencrypted. Select **End session**
 and **Log out** to shut it down cleanly.
 
@@ -101,6 +103,14 @@ resources are [future work](ROADMAP.md#moving-from-servo-to-varco-engine).
 cargo run --locked -p varco-example --no-default-features --features native
 cargo run --locked -p varco-browser --no-default-features --features native
 cargo test --locked -p varco-engine --no-default-features --features native
+```
+
+On Linux, use the same [HTTPS reader](browser/src/reader) as the VM with the command below.
+Press **Ctrl+L** and type a domain or HTTPS URL. The reader shows text and links from HTML
+and plain text up to 2 MiB. It skips scripts, forms, images and external styles.
+
+```sh
+cargo run --locked -p varco-browser --no-default-features --features reader
 ```
 
 ## Use it in your app
