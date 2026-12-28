@@ -18,10 +18,58 @@ Use the arrow keys and Enter, click a row or press Escape to close the launcher.
 
 The [session](sway.conf) starts the launcher under Sway. Super+Space opens it again, Super+Enter
 starts a terminal and Super+Shift+E offers to end the session. Sway owns the windows, input and
-outputs. There is no custom compositor or persistent panel yet.
+outputs. The VM also runs a Sway bar with the clock and shortcuts.
 
-There is no bootable Varco image, installer, atomic updater or qualified hardware matrix yet.
-The current scripts exercise a development session; passing them does not qualify an installed OS.
+A development disk boots in QEMU from UEFI to this session. The live user has a temporary
+home directory. All changes disappear at shutdown. Login, installation, persistent storage,
+updates, recovery and hardware qualification remain open.
+
+## Boot the development disk
+
+Use an x86-64 Linux builder with the [native build dependencies](../README.md#build).
+On Debian 13, the additional build and VM tools are available from the following packages.
+
+```sh
+sudo apt install python3 apt ca-certificates debian-archive-keyring curl dpkg kmod cpio zstd \
+  fdisk mtools qemu-system-x86 ovmf
+```
+
+As an ordinary user, run these commands at the repository root. Start with a clean staging
+directory under `target/varco-live`. The builder includes its entire `config/includes.chroot` tree.
+Use a release build to keep the boot image small.
+
+```sh
+cargo build --locked --release -p varco-shell
+os/prepare
+os/build-live
+os/run-live
+```
+
+[build-live](build-live) resolves the session and [boot packages](live.list) together using
+the [pinned Debian indexes](#record-the-debian-session-packages). It needs Python 3.11 or newer
+and network access. The same `--keyring PATH` option applies here. Each downloaded package must
+match its recorded SHA-256 digest. The cache is in `target/debs`. The builder extracts packages
+without running maintainer scripts and creates the partition and FAT filesystem in a regular
+file without mounting anything. The disk is for VM development only.
+
+[run-live](run-live) boots `target/varco-vm/varco.img` with QEMU and OVMF, four virtual CPUs,
+4 GiB of RAM, a virtual display and no network adapter. It uses KVM when available and otherwise
+requests software emulation. Pass `--ovmf DIRECTORY` if `OVMF_CODE_4M.fd` and `OVMF_VARS_4M.fd`
+are outside `/usr/share/OVMF`. Each boot uses a fresh variable store and a temporary disk overlay.
+The default build omits the browser. Files opens Thunar and Terminal opens Foot.
+
+To check the guest without a visible VM window, run `os/run-live --test`. It waits for the
+launcher, opens the terminal with Super+Enter, reopens the launcher and selects Files with
+the keyboard. A [guest probe](live/check-session) reports windows observed by Sway under
+user ID 1000. Inspect `launcher.png`, `desktop.png` and `serial.log` in `target/varco-vm` after
+the run. Each test replaces these files. The test stops QEMU after capturing the desktop.
+It does not check graceful shutdown.
+
+The adjacent `manifest.json` records the source revision, recipe and lockfile hashes, package
+versions, payload digests, staged files and disk digest. The launcher can come from an earlier
+build, so its digest identifies the supplied binary independently of the recipe revision.
+Keep this manifest and the logs together with the disk. Disk IDs, file timestamps and the
+builder's tools can still affect the bytes.
 
 ## Run and verify
 
@@ -44,11 +92,11 @@ dbus-run-session -- os/test-session
 `target/varco-live/config/includes.chroot` and the [package list](varco.list.chroot) under
 `config/package-lists`. With no argument it expects a native release build. It writes only to the
 build tree. Run it on the target architecture. The package list covers the session and its tools.
-A bootable system also needs a base image, a login path and boot configuration.
+The [VM builder](#boot-the-development-disk) adds the kernel, system tools and boot configuration.
 
 [os/test-session](test-session) checks the session entry and Sway configuration and waits for a
 Wayland surface with the launcher's app ID on a headless output. This exercises the staged
-binary on the host. The live image needs a separate boot test.
+binary on the host. Use `os/run-live --test` for the separate guest boot test.
 
 ### Record the Debian session packages
 
@@ -85,8 +133,8 @@ to the foundation, rather than being deferred until the desktop looks finished.
 
 ### 1. Recorded image and deployment layout
 
-Build a bootable x86_64 UEFI image from recorded Debian 13 package snapshots and locked Varco
-sources. Include login, an ordinary user, firmware policy, licenses and a package manifest.
+The development disk starts an ordinary user automatically. Extend it with an authenticated
+login, a firmware policy, independent rebuild evidence and a recovery boot path.
 Choose the root image format, bootloader integration and disk layout with two system deployments
 and persistent state, following the [image contract](ARCHITECTURE.md#system-image-and-state).
 Select exact physical qualification models; there are no supported models yet.
