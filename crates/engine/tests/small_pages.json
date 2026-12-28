@@ -85,7 +85,7 @@
   },
   {
     "name": "a list item inserted after layout sees the earlier counter reset",
-    "html": "<style>ol,b{display:inline-block}ol{padding:0;counter-reset:list-item 9999}li{list-style-position:inside}li::marker{content:counter(list-item)}</style><ol id=a></ol><b id=b>10000</b>",
+    "html": "<style>ol,span{display:inline-block}ol{padding:0;counter-reset:list-item 9999}li{list-style-position:inside}li::marker{content:counter(list-item)}</style><ol id=a></ol><span id=b>10000</span>",
     "script": "(()=>{a.textContent='';let initial=a.offsetWidth;a.append(document.createElement('li'));return [initial,a.offsetWidth==b.offsetWidth]})()",
     "firefox": [0, true]
   },
