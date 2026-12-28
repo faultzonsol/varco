@@ -226,6 +226,12 @@ dbus-run-session -- os/test-session
 `target/varco-live/config/includes.chroot` and the [package list](varco.list.chroot) under
 `config/package-lists`. With no argument it expects a native release build. It writes only to the
 build tree. Run it on the target architecture. The package list covers the session and its tools.
+To include the optional [Varco Chat preview](../desktop/chat/README.md), also build
+`cargo build --locked --release -p varco-chat` and stage with
+`os/prepare target/release/varco-shell --with-chat`. Start with a clean staging tree for each image.
+The live VM signs in automatically and stores the home directory without encryption.
+Keep personal accounts off this development image.
+
 The [VM builder](#boot-the-development-disk) adds the kernel, system tools and boot configuration.
 
 [os/test-session](test-session) checks the session entry and Sway configuration. It waits for

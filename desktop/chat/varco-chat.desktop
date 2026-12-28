@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Varco Chat
+GenericName=Telegram client
+GenericName[it]=Client per Telegram
+Comment=Independent Telegram API client for Varco
+Comment[it]=Client indipendente per Telegram
+Exec=varco-chat
+Icon=varco-chat
+Terminal=false
+Categories=Network;InstantMessaging;
+Keywords=Telegram;Chat;Messages;
+StartupWMClass=varco-chat

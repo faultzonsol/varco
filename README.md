@@ -28,6 +28,7 @@ on a separate virtual disk. Installation on physical hardware, atomic updates, r
 | --- | --- | --- |
 | [**Varco OS**](os) | An x86-64 UEFI disk boots Debian 13 into a Wayland session. Use [niri](os/compositor) with VirGL or Sway with software rendering. | [Boot in QEMU](os/ROADMAP.md#boot-the-development-disk) |
 | [**Varco Desktop**](desktop/shell) | Use the Start menu, taskbar and overlapping windows for [Files](desktop/files), [Terminal](desktop/terminal) and [Settings](desktop/settings). The panel shows notifications and controls the session. | [Desktop and shortcuts](os/ROADMAP.md#what-runs-now) |
+| [**Varco Chat**](desktop/chat) | Optional native GPUI preview for Telegram. Sign in with your own API credentials and browse recent text conversations. | [Setup, limits and local session storage](desktop/chat/README.md) |
 | [**Varco Browser**](browser) | A standalone browser with tabs, private windows and downloads. This source tree also includes AdBlock and local filter lists. | [Install and use the browser](browser/README.md) |
 | [**Varco Engine**](crates/engine) | The default backend uses [Servo](https://servo.org) with [local patches](vendor/README.md). The independent Rust backend handles local interactive pages and a Linux HTTPS reader. | [Embed a page in Rust](crates/engine/README.md) |
 | **Varco UI** | The browser and launcher share controls, light and dark palettes, icons and fonts. | [UI source](crates/ui/src) |

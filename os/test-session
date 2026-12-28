@@ -40,7 +40,12 @@ for _ in {1..200}; do
     if [[ -S "$socket" ]] && swaymsg -s "$socket" -rt get_outputs | grep -q '"active"'; then break; fi
     sleep 0.1
 done
-for app in varco-shell varco-files varco-terminal varco-settings; do
+apps=(varco-shell varco-files varco-terminal varco-settings)
+if [[ -x "$root/usr/bin/varco-chat" ]]; then
+    desktop-file-validate "$root/usr/share/applications/varco-chat.desktop"
+    apps+=(varco-chat)
+fi
+for app in "${apps[@]}"; do
     swaymsg -s "$socket" -q exec "$app"
     wait_for_app "$app"
 done

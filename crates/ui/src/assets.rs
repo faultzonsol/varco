@@ -22,6 +22,7 @@ icons!(
     "bookmark",
     "camera",
     "case-sensitive",
+    "chat",
     "check",
     "chevron-down",
     "chevron-left",

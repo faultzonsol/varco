@@ -42,7 +42,9 @@ fn discover(paths: impl Iterator<Item = PathBuf>, desktop: &str, locale: &str) -
             continue;
         }
         let Some(name) = localized(&app, "Name", &locales).filter(|s| !s.trim().is_empty()) else { continue };
-        let icon = app.desktop_entry("Categories").unwrap_or_default().split(';').find_map(category_icon).unwrap_or("app-window");
+        let categories = app.desktop_entry("Categories").unwrap_or_default();
+        let icon = if categories.split(';').any(|c| c == "InstantMessaging") { "chat" }
+            else { categories.split(';').find_map(category_icon).unwrap_or("app-window") };
         let keywords = format!("{} {} {}", app.id(), localized(&app, "GenericName", &locales).unwrap_or_default(),
             localized(&app, "Keywords", &locales).unwrap_or_default());
         apps.push(Entry::new(name, icon, &keywords, Target::Desktop(app.path.clone())));
@@ -94,6 +96,15 @@ mod tests {
         }
         let dirs = ["user", "system"].map(|dir| root.path().join(dir).join("applications"));
         discover(dirs.into_iter(), desktop, locale)
+    }
+
+    #[test]
+    fn chat_is_discoverable_by_service_name() {
+        let entries = apps(&[("user/applications/varco-chat.desktop",
+            include_str!("../../chat/varco-chat.desktop").trim_start_matches("[Desktop Entry]"))], "Varco", "it_IT");
+        assert_eq!(entries[0].label, "Varco Chat");
+        assert_eq!(entries[0].icon, "chat");
+        assert!(entries[0].search.contains("telegram"));
     }
 
     #[test]

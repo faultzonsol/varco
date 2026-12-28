@@ -1,0 +1,19 @@
+[package]
+name = "varco-chat"
+description = "Native Varco client for Telegram"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+varco-ui.workspace = true
+async-channel = "2"
+jiff = "0.2"
+grammers-client = { version = "0.12.0", default-features = false }
+grammers-session = "0.12.0"
+tokio = { version = "1", features = ["rt", "net", "time"] }
+
+[dev-dependencies]
+tempfile.workspace = true

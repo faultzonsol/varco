@@ -3,7 +3,7 @@ use super::{Action, Canvas};
 
 #[derive(Clone, Copy)]
 pub(super) enum Icon {
-    Logo, Browser, Files, Terminal, Settings, Window, Power(u32), Bell(u32, bool), Home(u32, bool),
+    Logo, Browser, Files, Terminal, Settings, Chat, Window, Power(u32), Bell(u32, bool), Home(u32, bool),
 }
 
 fn blend(a: u32, b: u32, t: f32) -> u32 {
@@ -34,6 +34,7 @@ impl Icon {
             "varco" | "varco-browser" => (Self::Browser, "Varco Browser"),
             "varco-files" => (Self::Files, "Files"),
             "varco-terminal" => (Self::Terminal, "Terminal"),
+            "varco-chat" => (Self::Chat, "Varco Chat"),
             "varco-settings" => (Self::Settings, "Settings"),
             _ => (Self::Window, "Varco"),
         }
@@ -79,6 +80,14 @@ impl Icon {
                 else if tile((1., 7., 30., 16.), 3.) || tile((1., 4., 13., 11.), 2.5) {
                     blend(0xffbd3d, 0xe8750c, (y - 4.) / 12.)
                 } else { return None }
+            }
+            Self::Chat => {
+                if !tile((1., 1., 30., 30.), 8.) { return None }
+                if tile((11., 12., 10., 1.6), 0.7) || tile((11., 16., 6., 1.6), 0.7) {
+                    0x3256de
+                } else if tile((7., 8., 18., 14.), 4.) || (x >= 9. && y > 20. && x + y < 35.) {
+                    0xffffff
+                } else { blend(0x43b9fc, 0x3256de, y / 32.) }
             }
             Self::Terminal => {
                 if !tile((1., 3., 30., 26.), 4.) { return None }
