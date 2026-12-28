@@ -11,9 +11,9 @@ SupplementaryGroups=video
 WorkingDirectory=/home/varco
 RuntimeDirectory=varco
 RuntimeDirectoryMode=0700
-Environment=XDG_RUNTIME_DIR=/run/varco XDG_CURRENT_DESKTOP=Varco:sway XDG_SESSION_TYPE=wayland
+Environment=XDG_RUNTIME_DIR=/run/varco XDG_CURRENT_DESKTOP=Varco:sway XDG_SESSION_TYPE=wayland VARCO_SESSION=1
 Environment=LIBSEAT_BACKEND=seatd WLR_RENDERER=pixman LIBGL_ALWAYS_SOFTWARE=1
-Environment=LANG=C.UTF-8
+Environment=LANG=C.UTF-8 XCURSOR_THEME=Adwaita
 TTYPath=/dev/tty1
 StandardInput=tty-force
 StandardOutput=journal+console

@@ -8,10 +8,28 @@ case "$mode" in
     *) exit 0 ;;
 esac
 test "$(id -u)" = 1000
-swaymsg -rt get_outputs | grep -Eq '"active" *: *true'
+if [ -x /usr/bin/niri ]; then
+    # niri disconnects standard output of the applications it spawns. systemd
+    # starts this probe in the same service, with its own serial log stream.
+    count=0
+    until [ -S "${NIRI_SOCKET:-}" ] && niri msg --json outputs | grep -Eq '"current_mode" *: *[0-9]+'; do
+        set -- "$XDG_RUNTIME_DIR"/niri.*.sock
+        export NIRI_SOCKET=$1
+        count=$((count + 1))
+        if [ "$count" -ge 100 ]; then
+            echo "Varco OS: timed out waiting for varco-shell"
+            exit 1
+        fi
+        sleep 0.3
+    done
+    windows() { niri msg --json windows; }
+else
+    swaymsg -rt get_outputs | grep -Eq '"active" *: *true'
+    windows() { swaymsg -rt get_tree; }
+fi
 wait_for_app() {
     count=0
-    until swaymsg -rt get_tree | grep -Eiq "\"app_id\" *: *\"$1\""; do
+    until windows | grep -Eiq "\"app_id\" *: *\"$1\""; do
         count=$((count + 1))
         if [ "$count" -ge 100 ]; then
             echo "Varco OS: timed out waiting for $1"
@@ -22,6 +40,18 @@ wait_for_app() {
     echo "Varco OS: $1 mapped on Wayland as uid $(id -u)"
 }
 wait_for_app varco-shell
+if [ -n "${NIRI_SOCKET:-}" ]; then
+    count=0
+    until niri msg --json layers | grep -Eq '"namespace" *: *"varco-panel"'; do
+        count=$((count + 1))
+        if [ "$count" -ge 100 ]; then
+            echo "Varco OS: timed out waiting for varco-panel"
+            exit 1
+        fi
+        sleep 0.3
+    done
+    echo "Varco OS: varco-panel mapped on Wayland as uid $(id -u)"
+fi
 if [ "$mode" != VarcoTest ]; then
     # The runner only sets these modes with a fresh temporary disk.
     grep -q ' /home/varco ext4 ' /proc/self/mounts
@@ -36,11 +66,19 @@ if [ "$mode" != VarcoTest ]; then
         test "$previous" != "$(cat /proc/sys/kernel/random/boot_id)"
     fi
     echo "Varco OS: $mode $previous"
-    swaymsg exit
+    if [ -n "${NIRI_SOCKET:-}" ]; then
+        # niri may close IPC before replying. The host checks for a clean poweroff.
+        niri msg action quit --skip-confirmation 2>/dev/null || true
+    else
+        swaymsg exit
+    fi
     exit 0
 fi
 if [ -x /usr/bin/varco ]; then
     wait_for_app varco
 fi
-wait_for_app foot
-wait_for_app thunar
+wait_for_app varco-terminal
+wait_for_app varco-files
+test -f "$HOME/notes.txt"
+echo "Varco OS: terminal created a file in the guest home"
+wait_for_app varco-settings

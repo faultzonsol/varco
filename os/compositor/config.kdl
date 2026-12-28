@@ -1,0 +1,50 @@
+// Varco live session. The panel draws the wallpaper and reserves its top edge.
+spawn-at-startup "varco-panel"
+spawn-at-startup "varco-shell"
+
+xwayland-satellite { off; }
+cursor { xcursor-theme "Adwaita"; }
+hotkey-overlay { skip-at-startup; }
+animations { off; }
+
+layout {
+    gaps 10
+    default-column-width { proportion 0.5; }
+    focus-ring {
+        width 2
+        active-color "#8aa7ff"
+        inactive-color "#30394f"
+    }
+}
+
+// Let the launcher and preferences choose their size. New floating windows open in the center.
+window-rule {
+    match app-id="^varco-shell$"
+    match app-id="^varco-settings$"
+    open-floating true
+    default-column-width {}
+    focus-ring { off; }
+}
+
+window-rule {
+    match app-id="^varco$"
+    default-column-width { proportion 0.75; }
+}
+
+binds {
+    Super+Space repeat=false { spawn "varco-shell" "--toggle"; }
+    Super+Return repeat=false { spawn "varco-terminal"; }
+    Super+E repeat=false { spawn "varco-files"; }
+    Super+Comma repeat=false { spawn "varco-settings"; }
+
+    Super+Left { focus-column-left; }
+    Super+Right { focus-column-right; }
+    Super+F repeat=false { maximize-column; }
+    Super+Shift+F repeat=false { fullscreen-window; }
+    Super+V repeat=false { toggle-window-floating; }
+    Super+O repeat=false { toggle-overview; }
+    Super+Shift+Slash { show-hotkey-overlay; }
+
+    Super+Shift+Q repeat=false { close-window; }
+    Super+Shift+E repeat=false allow-inhibiting=false { quit; }
+}

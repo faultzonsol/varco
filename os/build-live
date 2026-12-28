@@ -63,7 +63,7 @@ def assemble(root, manifest):
     # This RAM root uses the package payloads directly. No package scripts run
     # on the builder. Supply the required alternatives and the live account.
     for name, target in [("init", "usr/lib/systemd/systemd"),
-                         ("usr/bin/awk", "mawk"), ("usr/bin/x-terminal-emulator", "foot")]:
+                         ("usr/bin/awk", "mawk"), ("usr/bin/x-terminal-emulator", "varco-terminal")]:
         (root / name).symlink_to(target)
     for name in ("dev", "proc", "sys", "run", "tmp", "home", "etc/sysusers.d", "etc/tmpfiles.d",
                  "usr/lib/varco", "usr/share/doc/varco-shell"):
@@ -90,6 +90,22 @@ def assemble(root, manifest):
     return kernel
 
 
+def add_niri(root):
+    # Keep the optional compositor outside the browser workspace and include its license.
+    files = [
+        (TARGET / "rust-compositor/bin/niri", "usr/bin/niri"),
+        (TARGET / "rust-compositor/niri/LICENSE", "usr/share/doc/niri/LICENSE"),
+        (HERE / "compositor/config.kdl", "etc/varco/config.kdl"),
+        (HERE / "compositor/varco.desktop", "usr/share/wayland-sessions/varco.desktop"),
+        (HERE / "live/niri.conf", "etc/systemd/system/varco-live.service.d/niri.conf"),
+    ]
+    for source, name in files:
+        dest = root / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(source, dest)
+        yield dest
+
+
 def add_native_browser(root):
     # Keep this preview separate from the user's default browser build.
     target = TARGET / "native-preview"
@@ -111,10 +127,13 @@ def make_disk(work, root, kernel):
     shutil.copyfile(root / "usr/lib/systemd/boot/efi/systemd-bootx64.efi", esp / "EFI/BOOT/BOOTX64.EFI")
     kernel.rename(esp / "vmlinuz")
     (esp / "loader/loader.conf").write_text("default varco.conf\ntimeout 0\neditor no\n")
-    (esp / "loader/entries/varco.conf").write_text("""title Varco OS (development)
+    # KMS presents the desktop directly. A second fbcon damage worker can
+    # issue updates after the virtio queue has been stopped during shutdown.
+    video = " drm_kms_helper.fbdev_emulation=0" if (root / "usr/bin/niri").exists() else ""
+    (esp / "loader/entries/varco.conf").write_text(f"""title Varco OS (development)
 linux /vmlinuz
 initrd /initrd.zst
-options console=tty0 console=ttyS0,115200 systemd.unit=varco-live.service
+options console=tty0 console=ttyS0,115200 systemd.unit=varco-live.service{video}
 """)
     # The kernel unpacks this root entirely in guest RAM under uid 0,
     # regardless of the user who built the disk.
@@ -138,16 +157,24 @@ options console=tty0 console=ttyS0,115200 systemd.unit=varco-live.service
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--with-niri", action="store_true", help="use the Rust compositor built by os/compositor/build")
     parser.add_argument("--with-native-browser", action="store_true", help="build and include the offline Varco Engine preview")
     parser.add_argument("--keyring", type=Path, default=Path("/usr/share/keyrings/debian-archive-keyring.gpg"))
     args = parser.parse_args()
     if os.geteuid() == 0:
         sys.exit("Run the image builder as an ordinary user")
-    if not os.access(STAGE / "usr/bin/varco-shell", os.X_OK):
-        sys.exit("Stage a release launcher with os/prepare first")
+    for app in ("shell", "panel", "settings", "terminal", "files"):
+        if not os.access(STAGE / f"usr/bin/varco-{app}", os.X_OK):
+            sys.exit("Stage the Rust desktop with os/prepare first")
+    if args.with_niri and not os.access(TARGET / "rust-compositor/bin/niri", os.X_OK):
+        sys.exit("Build the Rust compositor with os/compositor/build first")
+    if args.with_niri:
+        run("cargo", "build", "--locked", "-p", "varco-vm-capture", "--target-dir", TARGET / "native-preview",
+            cwd=HERE.parent, env={**os.environ, "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_INCREMENTAL": "0"})
     OUTPUT.mkdir(parents=True, exist_ok=True)
     CACHE.mkdir(exist_ok=True)
     names = requested_packages((HERE / "varco.list.chroot").read_text() + "\n" + (HERE / "live.list").read_text())
+    names += requested_packages((HERE / "compositor/niri.list").read_text()) if args.with_niri else ["sway"]
     with tempfile.TemporaryDirectory() as state:
         manifest = resolve(Path(state), args.keyring, names)
     with tempfile.TemporaryDirectory(dir=OUTPUT) as temp:
@@ -161,12 +188,15 @@ def main():
             "cargo_lock_sha256": digest(HERE.parent / "Cargo.lock"),
             "files_sha256": {p.relative_to(HERE.parent).as_posix(): digest(p) for p in [
                 HERE / "build-live", HERE / "vm_home.py", HERE / "resolve_packages.py", HERE / "varco.list.chroot",
-                HERE / "live.list", *sorted((HERE / "live").glob("*"))] if p.is_file()},
+                HERE / "live.list", *sorted((HERE / "compositor").glob("*")), *sorted((HERE / "live").glob("*"))] if p.is_file()},
         }
         manifest["staged_files_sha256"] = {
             p.relative_to(STAGE).as_posix(): digest(root / p.relative_to(STAGE))
             for p in sorted(STAGE.rglob("*")) if p.is_file()
         }
+        if args.with_niri:
+            for path in add_niri(root):
+                manifest["staged_files_sha256"][path.relative_to(root).as_posix()] = digest(path)
         if args.with_native_browser:
             for path in add_native_browser(root):
                 manifest["staged_files_sha256"][path.relative_to(root).as_posix()] = digest(path)

@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# Run the staged launcher in an isolated Wayland session with no physical outputs.
+# Run the staged Rust desktop in an isolated Wayland session with no physical outputs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD/target/varco-live/config/includes.chroot
 desktop-file-validate "$root/usr/share/wayland-sessions/varco.desktop"
 export PATH="$root/usr/bin:$PATH"
 test -x "$root/usr/bin/varco-shell"
-unset DISPLAY WAYLAND_DISPLAY SWAYSOCK
+unset DISPLAY WAYLAND_DISPLAY SWAYSOCK NIRI_SOCKET
 runtime=$(mktemp -d)
 export XDG_RUNTIME_DIR="$runtime" WLR_BACKENDS=headless WLR_RENDERER=pixman
-export LIBGL_ALWAYS_SOFTWARE=1
+export LIBGL_ALWAYS_SOFTWARE=1 VARCO_SESSION=1
+export HOME=$runtime XDG_CONFIG_HOME=$runtime/config XDG_DATA_HOME=$runtime/data XDG_CACHE_HOME=$runtime/cache
 sway --validate --config "$root/etc/varco/sway.conf"
 sway --config "$root/etc/varco/sway.conf" >"$runtime/log" 2>&1 &
 session=$!
@@ -21,14 +22,28 @@ cleanup() {
     rm -r "$runtime"
 }
 trap cleanup EXIT
-for _ in {1..150}; do
-    kill -0 "$session" || exit 1
-    socket="$runtime/sway-ipc.$UID.$session.sock"
-    if [[ -S "$socket" ]] && swaymsg -s "$socket" -rt get_tree | grep -E '"app_id" *: *"varco-shell"' >/dev/null; then
-        echo 'Wayland mapped the Varco launcher'
-        exit 0
-    fi
-    sleep 0.1
+socket="$runtime/sway-ipc.$UID.$session.sock"
+wait_for_app() {
+    local app=$1
+    for _ in {1..200}; do
+        kill -0 "$session" || exit 1
+        if [[ -S "$socket" ]] && swaymsg -s "$socket" -rt get_tree | grep -E "\"app_id\" *: *\"$app\"" >/dev/null; then
+            echo "Wayland mapped $app"
+            return
+        fi
+        sleep 0.1
+    done
+    echo "$app did not appear" >&2
+    exit 1
+}
+wait_for_app varco-shell
+for app in varco-files varco-terminal varco-settings; do
+    swaymsg -s "$socket" -q exec "$app"
+    wait_for_app "$app"
 done
-echo 'The launcher did not appear' >&2
-exit 1
+
+# A separate session bus keeps this check away from the host notification daemon.
+gdbus call --session --dest org.freedesktop.Notifications --object-path /org/freedesktop/Notifications \
+    --method org.freedesktop.Notifications.GetServerInformation | grep "Varco Panel"
+gdbus call --session --dest org.freedesktop.Notifications --object-path /org/freedesktop/Notifications \
+    --method org.freedesktop.Notifications.Notify Varco 0 "" "Wayland test" "Ready" '[]' '{}' 1000 | grep "uint32"

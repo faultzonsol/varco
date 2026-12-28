@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Build the pinned upstream compositor outside Varco's Cargo workspace.
+set -euo pipefail
+
+cd "$(dirname "$0")/../.."
+work=$PWD/target/rust-compositor
+config=$PWD/os/compositor/config.kdl
+tag=v26.04
+revision=8ed0da44d974c32c6877d2f4630c314da0717ecb
+
+case "${1:-}" in
+    "") profile=dev; output=debug ;;
+    --release) profile=release; output=release ;;
+    *) echo "Usage: os/compositor/build [--release]" >&2; exit 2 ;;
+esac
+mkdir -p "$work/bin"
+if [[ ! -e "$work/niri" ]]; then
+    git clone --depth 1 --branch "$tag" https://github.com/niri-wm/niri.git "$work/niri"
+fi
+cd "$work/niri"
+if [[ $(git rev-parse HEAD) != "$revision" || -n $(git status --porcelain) ]]; then
+    echo "Expected a clean checkout of niri $revision in $PWD" >&2
+    exit 1
+fi
+
+export CARGO_TARGET_DIR="$work/build"
+export CARGO_INCREMENTAL=0
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=symbols
+export CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=symbols
+cargo build --locked --no-default-features --profile "$profile" --bin niri
+binary=$CARGO_TARGET_DIR/$output/niri
+"$binary" --version
+"$binary" validate -c "$config"
+install -m755 "$binary" "$work/bin/niri"
+echo "Built $work/bin/niri"

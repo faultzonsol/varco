@@ -1,0 +1,10 @@
+libseat1
+libgbm1
+libinput10
+libdrm2
+libdisplay-info2
+libegl1
+libegl-mesa0
+libgles2
+libpangocairo-1.0-0
+libwayland-server0

@@ -57,7 +57,7 @@ fn localized<'a>(app: &'a DesktopEntry, key: &str, locales: &[String]) -> Option
     Some(locales.iter().find_map(|locale| translations.get(locale)).unwrap_or(fallback))
 }
 
-fn executable(name: &str) -> bool {
+pub(super) fn executable(name: &str) -> bool {
     let check = |path: &Path| path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
     if name.contains('/') {
         return Path::new(name).is_absolute() && check(Path::new(name));

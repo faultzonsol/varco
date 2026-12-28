@@ -15,7 +15,11 @@ class SessionPackages(unittest.TestCase):
 
     def test_package_list(self):
         names = packages.requested_packages((packages.HERE / "varco.list.chroot").read_text())
-        self.assertIn("sway", names)
+        self.assertIn("libwayland-client0", names)
+        self.assertTrue({"foot", "thunar", "swaybar", "swaybg"}.isdisjoint(names))
+        niri = packages.requested_packages((packages.HERE / "compositor/niri.list").read_text())
+        self.assertIn("libinput10", niri)
+        self.assertNotIn("sway", names + niri)
         for text in ("", "sway --reinstall", "./local.deb", "foot:arm64"):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 packages.requested_packages(text)

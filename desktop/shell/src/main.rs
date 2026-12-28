@@ -2,7 +2,7 @@
 
 #[cfg(target_os = "linux")]
 mod apps;
-mod status;
+mod session;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -57,12 +57,18 @@ impl Entry {
     }
 }
 
-fn shortcuts() -> Vec<Entry> {
-    vec![
+fn shortcuts(session: bool) -> Vec<Entry> {
+    let mut shortcuts = vec![
         Entry::new("Varco Browser", "globe", "web", Target::Program("varco")),
-        Entry::new("Files", "folder", "home folder", Target::Home),
-        Entry::new("Terminal", "app-window", "console shell", Target::Program("x-terminal-emulator")),
-    ]
+        Entry::new("Files", "folder", "home folder varco-files",
+            if session { Target::Program("varco-files") } else { Target::Home }),
+        Entry::new("Terminal", "app-window", "console shell varco-terminal",
+            Target::Program(if session { "varco-terminal" } else { "x-terminal-emulator" })),
+    ];
+    if session {
+        shortcuts.push(Entry::new("Settings", "settings", "varco-settings desktop preferences panel clock", Target::Program("varco-settings")));
+    }
+    shortcuts
 }
 
 fn matches(apps: &[Entry], query: &str) -> Vec<usize> {
@@ -122,7 +128,14 @@ impl Launcher {
             }).detach();
         }
 
-        let apps = shortcuts();
+        let session = std::env::var_os("VARCO_SESSION").is_some();
+        let apps = shortcuts(session);
+        #[cfg(target_os = "linux")]
+        let apps = if session && !apps::executable("varco") {
+            apps.into_iter().filter(|entry| !matches!(entry.target, Target::Program("varco"))).collect()
+        } else {
+            apps
+        };
         Self {
             search, results: matches(&apps, ""), apps, selected: 0, scroll: UniformListScrollHandle::new(),
             opening: false, error: None,
@@ -274,13 +287,12 @@ impl Render for Launcher {
 }
 
 fn main() {
-    match std::env::args_os().nth(1).as_deref().and_then(|arg| arg.to_str()) {
-        Some("--status") => return status::run(),
-        Some("--toggle") => return status::toggle_launcher(),
-        _ => {}
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--toggle") {
+        return session::toggle_launcher();
     }
     varco_ui::run(|cx| {
-        let bounds = Bounds::centered(None, size(px(500.0), px(472.0)), cx);
+        let height = if std::env::var_os("VARCO_SESSION").is_some() { 400.0 } else { 472.0 };
+        let bounds = Bounds::centered(None, size(px(500.0), px(height)), cx);
         let options = WindowOptions {
             app_id: Some("varco-shell".into()),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -330,8 +342,16 @@ mod tests {
     }
 
     #[test]
+    fn live_shortcuts_use_the_rust_apps() {
+        let apps = shortcuts(true);
+        for (i, app) in ["varco", "varco-files", "varco-terminal", "varco-settings"].iter().enumerate() {
+            assert_eq!(apps[i].target.command(None).unwrap().get_program(), *app);
+        }
+    }
+
+    #[test]
     fn search_prefers_name_over_keywords_and_preserves_shortcut_order() {
-        let mut apps = shortcuts();
+        let mut apps = shortcuts(false);
         apps.push(Entry::new("Console", "monitor", "terminal réseau", Target::Program("console")));
         assert_eq!(matches(&apps, ""), [0, 1, 2, 3]);
         assert_eq!(matches(&apps, "  console "), [3, 2]);

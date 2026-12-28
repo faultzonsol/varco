@@ -19,7 +19,7 @@ from vm_home import data_directory, exclusive, home_disk, verify_home
 OUTPUT = Path(__file__).resolve().parents[1] / "target/varco-vm"
 
 
-def check(vm, log, browser):
+def check(vm, log, browser, display_socket):
     def send(command):
         vm.stdin.write(command + "\n")
         vm.stdin.flush()
@@ -39,12 +39,18 @@ def check(vm, log, browser):
 
     def capture(name):
         time.sleep(1)
-        send(f"screendump {name}.png -f png")
-        time.sleep(0.5)
+        if display_socket:
+            capture_tool = OUTPUT.parent / "native-preview/debug/varco-vm-capture"
+            subprocess.run([capture_tool, display_socket, f"{name}.png"], cwd=OUTPUT, check=True, timeout=12)
+        else:
+            send(f"screendump {name}.png -f png")
+            time.sleep(0.5)
         if not (OUTPUT / f"{name}.png").is_file():
             sys.exit(f"QEMU did not capture {name}.png")
 
     wait_for("varco-shell")
+    if display_socket:
+        wait_for("varco-panel")
     if "EFI stub: Loaded initrd" not in log.read_text(errors="replace"):
         sys.exit(f"Missing EFI boot evidence in {log}")
     capture("launcher")
@@ -52,23 +58,35 @@ def check(vm, log, browser):
         send("sendkey ret")
         wait_for("varco")
         capture("browser")
-        send("sendkey meta_l-spc")
-        time.sleep(2)
+    else:
+        send("sendkey esc")
+        time.sleep(0.5)
+
+    def type_keys(keys):
+        for key in keys:
+            send(f"sendkey {key} 40")
+            time.sleep(0.12)
+
     send("sendkey meta_l-ret")
-    wait_for("foot")
-    # Find the installed file manager by its desktop entry, not the Files shortcut.
-    time.sleep(0.5)
-    send("sendkey u-n-a-m-e-spc-minus-r-ret")
+    wait_for("varco-terminal")
+    time.sleep(1)
+    type_keys([*"mkdir", "spc", *"projects", "ret"])
+    type_keys([*"touch", "spc", *"notes", "dot", *"txt", "ret"])
+    type_keys([*"ls", "ret"])
+    type_keys([*"uname", "spc", "minus", "r", "ret"])
     time.sleep(0.5)
     send("sendkey meta_l-spc")
     time.sleep(2)
-    for key in "thunar":
-        send(f"sendkey {key} 40")
-        time.sleep(0.12)
+    type_keys("files")
     capture("search")
     send("sendkey ret")
-    wait_for("thunar")
+    wait_for("varco-files")
     capture("desktop")
+    if "Varco OS: terminal created a file in the guest home" not in log.read_text(errors="replace"):
+        sys.exit("The guest shell did not create its test file")
+    send("sendkey meta_l-comma")
+    wait_for("varco-settings")
+    capture("settings")
 
 
 def boot_home(cmd, directory, mode, *, headless=False):
@@ -78,7 +96,7 @@ def boot_home(cmd, directory, mode, *, headless=False):
                "-device", "virtio-blk-pci,drive=home,serial=varco-home"]
         if headless:
             log = Path(directory) / f"{mode}.log"
-            cmd += ["-display", "none", "-serial", f"file:{log.relative_to(OUTPUT)}"]
+            cmd += ["-serial", f"file:{log.relative_to(OUTPUT)}"]
         else:
             cmd += ["-serial", "none"]
         subprocess.run(cmd, cwd=OUTPUT, pass_fds=(fd,), check=True, timeout=180 if headless else None)
@@ -115,11 +133,11 @@ def boot(args, image):
             sys.exit("Disk does not match manifest.json")
     if (args.persistent or args.test_home) and "os/live/varco-home.service" not in manifest["recipe"]["files_sha256"]:
         sys.exit("Rebuild with os/build-live to enable the optional home disk")
+    niri = "usr/bin/niri" in manifest["staged_files_sha256"]
     with tempfile.TemporaryDirectory(dir=OUTPUT) as work:
         variables = Path(work) / "vars.fd"
         shutil.copyfile(args.ovmf / "OVMF_VARS_4M.fd", variables)
-        # The standard adapter avoids a virtio-gpu warning during ACPI poweroff.
-        display = "std" if args.test_home or args.persistent else "virtio"
+        display = "none" if niri else ("std" if args.test_home or args.persistent else "virtio")
         cmd = ["qemu-system-x86_64", "-machine", "q35", "-m", "4096", "-smp", "4", "-nic", "none",
                "-vga", display, "-device", "qemu-xhci", "-device", "usb-tablet", "-no-reboot",
                "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={args.ovmf.resolve()}/OVMF_CODE_4M.fd",
@@ -127,6 +145,12 @@ def boot(args, image):
                "-drive", "if=none,id=os,format=raw,file=varco.img,snapshot=on",
                "-device", "virtio-blk-pci,drive=os,bootindex=1", "-boot", "strict=on"]
         cmd += ["-accel", "kvm", "-cpu", "host"] if os.access("/dev/kvm", os.R_OK | os.W_OK) else ["-accel", "tcg", "-cpu", "max"]
+        headless = args.test or args.test_home
+        if niri:
+            # niri uses KMS and needs a real render node via virgl.
+            cmd += ["-device", "virtio-vga-gl", "-display", "egl-headless" if headless else "gtk,gl=on"]
+        elif headless:
+            cmd += ["-display", "none"]
         if args.persistent:
             directory = data_directory()
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -145,14 +169,19 @@ def boot(args, image):
         cmd += ["-serial", "file:serial.log"]
         if not args.test:
             sys.exit(subprocess.call(cmd, cwd=OUTPUT))
-        for name in ("launcher.png", "browser.png", "search.png", "desktop.png"):
+        for name in ("launcher.png", "browser.png", "search.png", "desktop.png", "settings.png"):
             (OUTPUT / name).unlink(missing_ok=True)
         log = OUTPUT / "serial.log"
         log.write_text("")
-        cmd += ["-display", "none", "-monitor", "stdio", "-smbios", "type=1,product=VarcoTest"]
+        display_socket = None
+        if niri:
+            # Expose frames only in the private test directory, never over TCP.
+            display_socket = Path(work).relative_to(OUTPUT) / "display.sock"
+            cmd += ["-vnc", f"unix:{display_socket}"]
+        cmd += ["-monitor", "stdio", "-smbios", "type=1,product=VarcoTest"]
         with subprocess.Popen(cmd, cwd=OUTPUT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True) as vm:
             try:
-                check(vm, log, "usr/bin/varco" in manifest["staged_files_sha256"])
+                check(vm, log, "usr/bin/varco" in manifest["staged_files_sha256"], display_socket)
             finally:
                 vm.terminate()
 

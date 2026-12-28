@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["browser", "crates/*", "desktop/shell"]
+members = ["browser", "crates/*", "desktop/*", "os/capture"]
 # Servo's crates with our changes. They find each other by path, so an app that depends on varco-engine gets these
 # and needs no `[patch]` of its own: vendor/README.md.
 exclude = ["vendor"]
