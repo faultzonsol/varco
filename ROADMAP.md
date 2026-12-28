@@ -33,9 +33,9 @@ Varco's product components are written in Rust. A working session alone does not
 | --- | --- | --- |
 | Browser | The [browser](browser) owns tabs, history, private mode, extensions and browser settings. | Run the packaged browser independently of Varco Desktop on each supported platform. |
 | Engine | The [native preview](crates/engine/README.md#render-a-local-page-without-servo) follows links between trusted local pages and restores scroll position when revisiting a page. | Compare more [page fixtures](crates/engine/tests/small_pages.json) with both backends and isolate pages before accepting untrusted content. |
-| Shared UI | [Varco UI](crates/ui) supplies GPUI controls, palettes, typography and icons to both applications. | Test shared controls in the browser and launcher, including appearance changes. Keep private window styling in the browser. |
-| Desktop | [The launcher](desktop/shell) searches installed applications and opens their XDG desktop entries through GIO. The live session adds clickable Swaybar controls. | Check Flatpak activation and build the Rust desktop against the [session requirements](os/RELEASE.md#desktop-and-applications), including focus, locking and recovery. |
-| Varco OS | The [development disk](os/ROADMAP.md#boot-the-development-disk) boots in QEMU via UEFI with an optional persistent home. | Add login, a deployment layout and recovery, then test on candidate hardware through the [ordered milestones](os/ROADMAP.md#delivery-order). |
+| Shared UI | [Varco UI](crates/ui) supplies GPUI controls, palettes, typography and icons to the browser and desktop apps. | Test shared controls in the browser and launcher, including appearance changes. Keep private window styling in the browser. |
+| Desktop | [The launcher](desktop/shell) searches installed applications and opens their XDG desktop entries through GIO. The [Rust panel](desktop/panel) handles app shortcuts, settings, notifications and logout. | Check Flatpak activation and build the Rust desktop against the [session requirements](os/RELEASE.md#desktop-and-applications), including focus, locking and recovery. |
+| Varco OS | The [development disk](os/ROADMAP.md#boot-the-development-disk) boots in QEMU via UEFI with an optional persistent home and a [niri session](os/compositor) for VirGL hosts. | Add login, a deployment layout and recovery, then test on candidate hardware through the [ordered milestones](os/ROADMAP.md#delivery-order). |
 
 ## Moving from Servo to Varco Engine
 

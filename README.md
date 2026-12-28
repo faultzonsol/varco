@@ -6,8 +6,9 @@ Varco's desktop, applications and system tools written in Rust. Linux supplies t
 drivers; Debian 13 supplies the initial system base. See the [OS architecture](os/ARCHITECTURE.md)
 for the boundary between Varco's code and the system components we reuse.
 
-The browser and launcher share native GPUI controls and run as separate programs. You can use
-the browser on another desktop or build the launcher without a web engine.
+The browser, launcher, file manager, terminal and settings window share native GPUI controls
+and run as separate programs. The [Rust panel](desktop/panel) draws directly on Wayland.
+You can run the browser on another desktop or build the whole desktop without a web engine.
 
 The [development disk](os/ROADMAP.md#boot-the-development-disk) boots a live desktop
 in QEMU. You can [keep your home folder](os/ROADMAP.md#keep-the-guest-home-between-boots)
@@ -25,8 +26,8 @@ on a separate virtual disk. Installation on physical hardware, atomic updates, r
 
 | Component | Current state | Start here |
 | --- | --- | --- |
-| [**Varco OS**](os) | An x86-64 UEFI disk boots Debian 13 into a live Sway session. The home folder is temporary by default. | [Boot in QEMU](os/ROADMAP.md#boot-the-development-disk) |
-| [**Varco Desktop**](desktop/shell) | Search installed Linux apps in the launcher. Use the top bar to open files, start a terminal or end the session. | [Launcher and shortcuts](os/ROADMAP.md#what-runs-now) |
+| [**Varco OS**](os) | An x86-64 UEFI disk boots Debian 13 into a Wayland session. Use [niri](os/compositor) with VirGL or Sway with software rendering. | [Boot in QEMU](os/ROADMAP.md#boot-the-development-disk) |
+| [**Varco Desktop**](desktop/shell) | Use the Rust launcher, [Files](desktop/files), [Terminal](desktop/terminal) and [Settings](desktop/settings). The panel shows notifications and controls the session. | [Launcher and shortcuts](os/ROADMAP.md#what-runs-now) |
 | [**Varco Browser**](browser) | A standalone browser with tabs, private windows and downloads. This source tree also includes AdBlock and local filter lists. | [Install and use the browser](browser/README.md) |
 | [**Varco Engine**](crates/engine) | The default backend uses [Servo](https://servo.org) with [local patches](vendor/README.md). The experimental Rust backend draws trusted local HTML and a subset of CSS without Servo. | [Embed a page in Rust](crates/engine/README.md) |
 | **Varco UI** | The browser and launcher share controls, light and dark palettes, icons and fonts. | [UI source](crates/ui/src) |
@@ -60,16 +61,19 @@ sudo apt install build-essential pkg-config libfontconfig1-dev libfreetype-dev \
 
 ### Native desktop and OS
 
-After [building the disk](os/ROADMAP.md#boot-the-development-disk), run `os/run-live` to boot
-Varco OS. Use `os/run-live --persistent` to save files in the guest home between boots.
+Follow the [disk build instructions](os/ROADMAP.md#boot-the-development-disk) to include
+the Rust compositor and local browser preview with `os/build-live --with-niri --with-native-browser`.
+Then run `os/run-live` to boot Varco OS. Use `os/run-live --persistent` to save files in the guest home between boots.
 This development VM logs in automatically and stores the home unencrypted. Select **End session**
 and **Log out** to shut it down cleanly.
 
-The command below opens just the launcher on your current Linux desktop.
+The commands below start individual applications on your current Linux desktop.
 The [Wayland session test](os/ROADMAP.md#run-and-verify) runs separately without replacing your desktop.
 
 ```sh
 cargo run --locked -p varco-shell
+cargo run --locked -p varco-files
+cargo run --locked -p varco-terminal
 ```
 
 ### Browser

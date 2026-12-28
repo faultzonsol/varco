@@ -11,18 +11,23 @@ The [browser and engine](../ROADMAP.md) continue to ship independently.
 
 ## What runs now
 
-The [launcher](../desktop/shell/src/main.rs) uses [Varco UI](../crates/ui) and starts a program on
-request. The browser command is `varco`, Files opens the home folder with `xdg-open`, and Terminal
-uses Debian's `x-terminal-emulator`. A missing executable leaves the launcher open with an error.
-On Linux, type to filter applications from XDG desktop entries. Select a row with the
-arrow keys and Enter or click it. GIO opens the selected desktop entry. Install
-`libglib2.0-bin` on Debian to use this feature outside the VM.
+The [niri session](compositor/README.md) runs a Rust Wayland compositor and the following
+Rust applications. The [Sway session](sway.conf) uses the same applications with software rendering.
 
-The [session](sway.conf) starts the launcher under Sway. Super+Space shows or closes it, Super+Enter
-starts a terminal and Super+Shift+E offers to end the session. Sway owns the windows, input and
-outputs. The [status command](../desktop/shell/src/status.rs) provides buttons for Apps,
-Files, Terminal and End session in Swaybar, alongside the clock and the guest home mode.
-The [live desktop](../docs/varco-live.png) uses the [Arches wallpaper](../docs/arches.md).
+| Program | Try it |
+| --- | --- |
+| [Launcher](../desktop/shell) | Click **Varco OS** or press Super+Space. Search by name and press Enter. XDG desktop entries use GIO. |
+| [Files](../desktop/files) | Super+E opens the home folder. Ctrl+L edits the path, Ctrl+H toggles hidden files, Ctrl+Shift+N creates a folder. Enter opens a folder or previews the first 64 KiB of a UTF-8 text file. |
+| [Terminal](../desktop/terminal) | Super+Enter starts Bash on a pseudoterminal using [Alacritty's Rust terminal library](https://github.com/alacritty/alacritty/tree/master/alacritty_terminal). Drag to select and use Ctrl+Shift+C or Ctrl+Shift+V to copy or paste. |
+| [Settings](../desktop/settings) | Super+Comma opens the wallpaper, panel, clock and notification controls. Preferences are saved in `$XDG_CONFIG_HOME/varco/desktop.json` or `~/.config/varco/desktop.json`. |
+| [Panel](../desktop/panel) | Open apps, see the home mode and clock, or select **End session**. It uses [Smithay Client Toolkit](https://github.com/Smithay/client-toolkit) for the bar and [wallpaper](../docs/arches.md). |
+
+Files offers read-only text previews. Copying, moving and deleting files remain open.
+The terminal handles local selection and scrolling. Terminal programs do not receive mouse events.
+The panel targets one display and shows one short plain-text D-Bus notification at a time.
+It does not keep a history, display action buttons or provide a full notification server.
+
+![Varco Settings over Terminal and Files on niri](../docs/varco-settings.png)
 
 A development disk boots in QEMU from UEFI to this session. By default, all changes disappear
 at shutdown. You can [keep the guest home](#keep-the-guest-home-between-boots) on a separate
@@ -31,11 +36,13 @@ virtual disk. Login, installation, updates, recovery and hardware qualification 
 ## Boot the development disk
 
 Use an x86-64 Linux builder with the [native build dependencies](../README.md#build).
-On Debian 13, the additional build and VM tools are available from the following packages.
+For niri, install the [compositor build dependencies](compositor/README.md#build) and use a
+host with a working GPU render node, VirGL and QEMU OpenGL support. On Debian 13 install the
+following VM tools as well.
 
 ```sh
 sudo apt install python3 apt ca-certificates debian-archive-keyring curl dpkg kmod cpio zstd \
-  fdisk mtools qemu-system-x86 ovmf e2fsprogs
+  fdisk mtools qemu-system-x86 qemu-system-gui ovmf e2fsprogs
 ```
 
 As an ordinary user, run these commands at the repository root. Start with a clean staging
@@ -43,11 +50,17 @@ directory under `target/varco-live`. The builder includes its entire `config/inc
 Use a release build to keep the boot image small.
 
 ```sh
-cargo build --locked --release -p varco-shell
+cargo build --locked --release -p varco-shell -p varco-panel -p varco-files -p varco-terminal -p varco-settings
 os/prepare
-os/build-live
+os/compositor/build
+os/build-live --with-niri --with-native-browser
 os/run-live
 ```
+
+On a host without VirGL, omit `os/compositor/build` and remove `--with-niri`. This selects
+Sway. Remove `--with-native-browser` to build a desktop without a browser. The two options
+are independent. The Rust compositor comes from a pinned GitHub revision and builds in its
+own Cargo workspace under `target/rust-compositor`.
 
 [build-live](build-live) resolves the session and [boot packages](live.list) together using
 the [pinned Debian indexes](#record-the-debian-session-packages). It needs Python 3.11 or newer
@@ -60,22 +73,22 @@ file without mounting anything. The disk is for VM development only.
 4 GiB of RAM, a virtual display and no network adapter. It uses KVM when available and otherwise
 requests software emulation. Pass `--ovmf DIRECTORY` if `OVMF_CODE_4M.fd` and `OVMF_VARS_4M.fd`
 are outside `/usr/share/OVMF`. Each boot uses a fresh variable store and a temporary disk overlay.
-The default build omits the browser. Files opens Thunar and Terminal opens Foot.
 
-To try the [native engine preview](../README.md#try-the-native-engine) inside the VM,
-run `os/build-live --with-native-browser` in place of `os/build-live`. This builds the
-preview in `target/native-preview` and includes its binary and licenses in the guest.
-Select Varco Browser in the launcher to open the offline `about:varco` demo.
-With this option the boot test also opens the browser and captures `browser.png`.
+With the [native engine preview](../README.md#try-the-native-engine), select Varco Browser,
+then **How pages work** to visit the second offline page. The preview has no network access
+or JavaScript. The builder includes its binary and licenses in the guest.
 
-![Native browser, Foot terminal and Thunar side by side in the live VM](../docs/varco-session.png)
+![Varco Terminal and Files showing the same guest home](../docs/varco-session.png)
 
-To check the guest without a visible VM window, run `os/run-live --test`. It waits for the
-launcher, opens the terminal with Super+Enter, then searches for Thunar and opens its
-desktop entry. A [guest probe](live/check-session) reports windows observed by Sway under
-user ID 1000. Inspect `launcher.png`, `search.png`, `desktop.png` and `serial.log` in `target/varco-vm` after
-the run. Each test replaces these files. The test stops QEMU after capturing the desktop.
-It does not check graceful shutdown.
+Run `os/run-live --test` for a headless boot. The test opens the optional browser, uses the
+terminal to create a folder and a file, searches for Files, then opens Settings.
+A [guest probe](live/check-session) checks mapped windows as user 1000, the file in the
+guest home and, under niri, the panel layer. Inspect `launcher.png`, `browser.png` (when
+included), `search.png`, `desktop.png`, `settings.png` and `serial.log` in `target/varco-vm`.
+Each test replaces these files and stops QEMU after capturing the desktop. For VirGL,
+a [host-side Rust helper](capture) reads QEMU's display over a Unix socket in the test's
+private temporary directory. This socket exists only for `--test`. No TCP listener is used.
+The [two-boot test](#keep-the-guest-home-between-boots) also checks graceful shutdown.
 
 The adjacent `manifest.json` records the source revision, recipe and lockfile hashes, package
 versions, payload digests, staged files and disk digest. The launcher can come from an earlier
@@ -92,7 +105,8 @@ the development disk. Rebuild an older disk with `os/build-live` first. The runn
 `~/.local/share`. Only the guest mounts it. The OS still runs from RAM. Starting `os/run-live`
 without options leaves the data disk detached.
 
-**To shut down, click End session or press Super+Shift+E, then select Log out.** Wait for the VM to power off.
+**To shut down, click End session and then Log out.** You can also press Super+Shift+E and
+confirm with Enter on niri or **Log out** on Sway. Wait for the VM to power off.
 Closing QEMU directly can interrupt writes. If the file is unclean, damaged or unexpected,
 the runner refuses to boot with it. Keep a copy and inspect it offline. The runner never
 repairs or reformats an existing file.
@@ -123,26 +137,26 @@ Use the [Linux build dependencies](../README.md#build). To run only the launcher
 desktop, use `cargo run --locked -p varco-shell`. For the browser action, put an installed Varco on
 `PATH`. No browser is required to build the shell or check the session.
 
-From the repository root, with Sway, swaybg, dbus-run-session, desktop-file-utils and a Mesa Vulkan
+From the repository root, with Sway, dbus-run-session, gdbus, desktop-file-utils and a Mesa Vulkan
 driver installed, run the same checks as [desktop CI](../.github/workflows/desktop.yml).
 
 ```sh
-cargo test --locked -p varco-ui -p varco-shell
-cargo build --locked -p varco-shell
+cargo test --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-ui
+cargo build --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-ui
 python3 -B os/test_packages.py
 os/prepare target/debug/varco-shell
 dbus-run-session -- os/test-session
 ```
 
-[os/prepare](prepare) stages the launcher, licenses, session entry and Sway configuration in
+[os/prepare](prepare) stages all five Rust desktop binaries, licenses, session entry and Sway configuration in
 `target/varco-live/config/includes.chroot` and the [package list](varco.list.chroot) under
 `config/package-lists`. With no argument it expects a native release build. It writes only to the
 build tree. Run it on the target architecture. The package list covers the session and its tools.
 The [VM builder](#boot-the-development-disk) adds the kernel, system tools and boot configuration.
 
-[os/test-session](test-session) checks the session entry and Sway configuration and waits for a
-Wayland surface with the launcher's app ID on a headless output. This exercises the staged
-binary on the host. Use `os/run-live --test` for the separate guest boot test.
+[os/test-session](test-session) checks the session entry and Sway configuration. It waits for
+the launcher, Files, Terminal and Settings to map on a headless output and sends a D-Bus
+notification to Varco Panel. Use `os/run-live --test` for the separate guest boot test.
 
 ### Record the Debian session packages
 
@@ -203,13 +217,12 @@ after a successful update. Verify state compatibility and user files. Pass the
 
 ### 3. Rust compositor, desktop and native applications
 
-Build the compositor with Smithay, nested first and then on DRM/KMS. Keep Sway for reference and
+Qualify the Smithay-based niri session on physical DRM/KMS hardware. Keep Sway for reference and
 development until the replacement passes the same workloads. Record its focus, latency, idle CPU,
 memory and frame-time baseline before switching the default.
 
-Extend application discovery and build a persistent panel, notifications, Files, Settings and a
-terminal in Rust. Verify desktop-entry visibility, locale and activation with Flatpak. Verify GPUI's
-layer-shell support before relying on it for a panel. Use PipeWire/WirePlumber, NetworkManager,
+Extend file operations, notification handling and multiple-display support.
+Verify desktop-entry visibility, locale and activation with Flatpak. Use PipeWire/WirePlumber, NetworkManager,
 BlueZ and UPower through their service interfaces. Share adapters only when two programs need them.
 
 **Acceptance:** the [desktop and applications gates](RELEASE.md#desktop-and-applications) pass with

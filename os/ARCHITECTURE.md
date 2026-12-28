@@ -23,8 +23,8 @@ when an installed system can be called ready for everyday use.
 | System base | Use Debian 13 packages from a recorded snapshot for the initial image. Keep package resolution in the image build. | `prepare` stages files for Debian live-build. The VM builder assembles a RAM root from verified packages. |
 | Boot and service management | Reuse a maintained UEFI bootloader, systemd, udev and D-Bus. Do not write a Rust PID 1 or bootloader for language uniformity. | systemd-boot, systemd, udev and D-Bus run inside the guest. |
 | Device and session services | Integrate NetworkManager, BlueZ, PipeWire/WirePlumber, UPower, logind and polkit through their supported interfaces. | Not integrated into the launcher yet. |
-| Display server | Build a Rust Wayland compositor with Smithay. Keep Sway as the development and comparison session until the replacement qualifies. | Sway owns windows, input and outputs. |
-| Desktop and applications | Use Rust and shared Varco UI for the shell, panel, notifications, Files, Settings and terminal. Keep each application's lifetime independent. | The Rust launcher opens desktop entries through GIO. Swaybar displays the controls from the Rust shell. |
+| Display server | Build a Rust Wayland compositor with Smithay. Keep Sway as the development and comparison session until the replacement qualifies. | The [niri build](compositor) uses Smithay on DRM/KMS through VirGL. Sway remains available for software rendering. |
+| Desktop and applications | Use Rust and shared Varco UI for the shell, panel, notifications, Files, Settings and terminal. Keep each application's lifetime independent. | The Rust launcher, Files, Terminal and Settings use GPUI. The Rust panel uses Smithay Client Toolkit and zbus. |
 | Installation and updates | Build Rust tools around complete, versioned system images, atomic activation and a recoverable previous deployment. | Not implemented. |
 | Application distribution | Keep application installation separate from the OS deployment. Integrate Flatpak and desktop entries; build host system packages into the OS image. | No application-distribution integration yet. |
 | Browser and engine | Keep independent release and process boundaries. A browser failure must not end the desktop session. | The default browser uses Servo. The optional native preview can navigate between trusted pages in memory. |
@@ -43,9 +43,11 @@ Do not remove the Debian references from scripts while they still depend on Debi
 The VM disk uses GPT with one FAT32 EFI System Partition. OVMF finds systemd-boot at the
 removable-media path. The boot entry loads the Debian kernel and a compressed initramfs that
 holds the whole live system. systemd runs as PID 1, creates the user and home, and starts
-udev, D-Bus, the desktop cache setup and seatd. The [session service](live/varco-live.service)
-starts Sway as user `varco`. seatd manages access to the guest display and input devices for
-the video group. The launcher, Sway, Foot and Thunar run without root privileges.
+udev, D-Bus, the GLib schema cache and seatd. The [session service](live/varco-live.service)
+runs the desktop as user `varco`. seatd manages access to the guest display and input devices for
+the video group. The [niri override](live/niri.conf) selects the Rust compositor and enables
+accelerated rendering. The software-rendered Sway session uses the same Rust applications.
+Both configurations keep the launcher, panel and browser in separate processes.
 
 The [VM packages](live.list) and [desktop packages](varco.list.chroot) come from the same
 Debian main and security snapshots. Advance those indexes and rebuild to change package
@@ -56,7 +58,7 @@ The optional [persistent VM home](ROADMAP.md#keep-the-guest-home-between-boots) 
 virtio disk. The host creates a new file using e2fsprogs and checks its ownership, format and
 filesystem before attaching it. The same open file descriptor identifies it throughout
 validation and QEMU startup. Firmware boots only the OS image. The [guest mount service](live/varco-home.service)
-uses the data disk serial to mount it at `/home/varco` with `nosuid,nodev` before Sway starts.
+uses the data disk serial to mount it at `/home/varco` with `nosuid,nodev` before the compositor starts.
 A failed mount blocks that session. The default VM starts without the data disk.
 
 ## System image and state
