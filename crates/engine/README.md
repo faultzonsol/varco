@@ -27,8 +27,11 @@ Keep both Cargo flags. With the default features enabled, the programs choose Se
 build time. There is no runtime fallback.
 
 To embed pages, pass a resolver and an event callback to `native::Browser::start` as
-in the [example](../example/src/main.rs). The worker calls the resolver on open,
-navigation, history traversal and reload. Links resolve relative to the final document URL.
+in the [example](../example/src/main.rs). The worker calls the resolver when it needs a
+document, including on reload. It strips the fragment before calling a resolver or loader.
+Links resolve relative to the final document URL. Following a fragment link or moving
+between history entries for the same document keeps the DOM, form values and script context.
+The [navigation code](src/native/navigation.rs) keeps a separate scroll position per entry.
 Return trusted HTML from memory or `None` to reject the address. Rejected destinations
 report `Event::Failed` and the user can go back.
 
@@ -41,6 +44,9 @@ Both constructors disable scripts. Never return untrusted HTML through either ca
 The renderer implements block and inline layout, single-line flex, wrapping, percentage
 sizes, margins, padding, borders and a subset of the CSS cascade. It accepts compound,
 descendant and child selectors and simple, non-nested `:has()`. Layout stops at depth 64.
+The [media query parser](src/native/document/media.rs) supports `screen`, `all`,
+`width`, `min-width` and `max-width` in px, em and rem. Resizing or zooming reevaluates
+conditions against the viewport in CSS pixels. Height and orientation queries remain open.
 The [page tests](tests/native_page.rs) exercise frames, history, text search, links,
 keyboard input, text fields and manual HTTPS GET submission.
 
@@ -60,8 +66,11 @@ at the very start of the executable, then `reader::start(out)` to use the same p
 trust roots, at most five redirects and a 2 MiB limit for HTML or text after gzip decoding.
 Restricted child processes tokenize HTML and decode PNG, JPEG and WebP images. The parent
 validates the blocks, escapes text and reconstructs links and simple GET forms in a fixed
-template. The [CSS filter](src/reader/styles.rs) scopes rules to the content and accepts
-selected colors, typography, spacing and alignment. Remote scripts, POST, SVG, CSS imports,
+template. A sentence keeps its inline links. A fragment target inside a paragraph scrolls
+to that paragraph. The [CSS filter](src/reader/styles.rs) scopes rules to the content and
+accepts selected colors, typography, spacing and alignment. It preserves up to two levels
+of supported width conditions from `@media` and stylesheet `media` attributes.
+Remote scripts, POST, SVG, CSS imports,
 cross-origin subresources and cookies are unsupported.
 
 `reader::start` loads up to eight images and two stylesheets per page from the final HTTPS

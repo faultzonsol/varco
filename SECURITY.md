@@ -34,7 +34,8 @@ GET forms and sends visible text fields in the URL on manual submission. Avoid s
 
 The optional `native::Browser::start_scripted` entry point executes inline JavaScript from
 the synchronous resolver in the app process. This API requires trusted application code.
-Each navigation discards the old JavaScript context. The reader enables the same capability
+Loading a new document discards the old JavaScript context. Following a fragment link
+within that document keeps its context alive. The reader enables the same capability
 for built-in documents through `native::Browser::start_with_resources` with `script_local`
 enabled. Asynchronous loader results never receive a script context.
 

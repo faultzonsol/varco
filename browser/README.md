@@ -77,9 +77,10 @@ The [Linux reader](../crates/engine/src/reader) used by the development VM has a
 It requests the HTTPS address you open, follows up to five HTTPS redirects and uses the
 system trust store. It can also request up to eight images and two stylesheets from the
 final HTTPS origin. These requests can tell a site which resources you viewed. Launch with
-`VARCO_TEXT_ONLY=1` to skip them and ignore page styles. Returning to a page can fetch it
-again. The reader sends search terms
-to your selected search provider and uses the HTML endpoint for DuckDuckGo. Some providers
+`VARCO_TEXT_ONLY=1` to skip them and ignore page styles. The browser handles links to a
+section of the current page locally. Returning from a different page can fetch the document
+again. The reader sends search terms to your selected search provider and uses the HTML
+endpoint for DuckDuckGo. Some providers
 require scripts for verification. The reader has no cookie jar, remote scripting,
 extension filtering or update checks. It shows the destination of supported GET forms.
 Pressing Enter or selecting Submit sends the visible fields in the URL. This can put their

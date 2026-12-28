@@ -108,7 +108,10 @@ cargo test --locked -p varco-engine --no-default-features --features native
 On Linux, use the same [HTTPS reader](crates/engine/src/reader) as the VM.
 Press **Ctrl+L** and type a domain or HTTPS URL. The reader accepts HTML and plain text
 up to 2 MiB. It shows links, simple GET forms, PNG, JPEG and WebP images and a subset of
-page styles. Images and stylesheets must share the page's HTTPS origin. Set
+page styles, including rules that respond to window width. Links within a paragraph
+stay in the sentence. Following a link to a section of the current page keeps the
+document open. Use **Alt+Left** and **Alt+Right** to revisit earlier positions.
+Images and stylesheets must share the page's HTTPS origin. Set
 `VARCO_TEXT_ONLY=1` before launch to skip these requests and ignore page styles.
 Remote scripts remain [future work](ROADMAP.md#moving-from-servo-to-varco-engine).
 To try the local JavaScript runtime, open `about:interactive` and click **Count a click** twice.

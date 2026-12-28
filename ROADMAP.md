@@ -57,8 +57,10 @@ inspect boxes and reconstruct the BGRA tiles at two scales. A [browser test](cra
 follows both demo links and checks Back and Forward in an X11 window. The default remains Servo.
 On Linux, the optional [reader](crates/engine/src/reader) uses background workers to fetch HTTPS
 documents. Restricted children extract HTML blocks and decode PNG, JPEG and WebP images.
-The renderer receives a local template with validated links, simple GET forms, scoped styles
-and page-local pixels. Automatic image and stylesheet requests stay on the page's HTTPS
+The renderer receives a local template with validated inline links, simple GET forms, scoped
+styles and page-local pixels. The [CSS parser](crates/engine/src/native/document/sheet.rs)
+keeps width conditions for later layout passes. Resizing or following a section link reuses
+the current document. Automatic image and stylesheet requests stay on the page's HTTPS
 origin. The engine uses standalone Rust libraries such as html5ever and cssparser from the
 Servo project for parsing. Trusted local documents
 can use [Boa](https://github.com/boa-dev/boa) through the [Rust DOM bindings](crates/engine/src/native/script).
