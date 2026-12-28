@@ -27,7 +27,7 @@ currently stages a launcher and a development session, and does not yet produce 
 | [**Varco OS**](os) | The build scripts prepare a launcher and a Sway session for Debian live-build. A bootable ISO and installer are still planned. | [Stage and test the session](os/ROADMAP.md#run-and-verify) |
 | [**Varco Desktop**](desktop/shell) | A native Linux launcher opens the browser, your home folder and a terminal. Sway manages windows in the test session. | [Launcher and shortcuts](os/ROADMAP.md#what-runs-now) |
 | [**Varco Browser**](browser) | A standalone browser with tabs, private windows and downloads. This source tree also includes AdBlock and local filter lists. | [Install and use the browser](browser/README.md) |
-| [**Varco Engine**](crates/engine) | The current backend uses [Servo](https://servo.org) with [local patches](vendor/README.md). The in-house replacement is a [roadmap goal](ROADMAP.md#moving-from-servo-to-varco-engine). | [Embed a page in Rust](crates/engine/README.md) |
+| [**Varco Engine**](crates/engine) | The default backend uses [Servo](https://servo.org) with [local patches](vendor/README.md). The experimental Rust backend draws trusted local HTML and a subset of CSS without Servo. | [Embed a page in Rust](crates/engine/README.md) |
 | **Varco UI** | The browser and launcher share controls, light and dark palettes, icons and fonts. | [UI source](crates/ui/src) |
 
 ## Install
@@ -78,6 +78,19 @@ cargo run --locked --release -p varco-browser
 Cargo builds the [browser package](browser/Cargo.toml) as `target/release/varco`. To launch that
 build from the desktop, run `PATH="$PWD/target/release:$PATH" cargo run --locked -p varco-shell`.
 See [browser build notes](browser/README.md#build) for Windows, macOS and hardware video decoding.
+
+### Try the native engine
+
+The browser and example can open the same local `about:varco` page. Resize the window to
+see the text wrap. The example also accepts a trusted HTML file after `--`. The browser
+uses a separate preview profile. Network requests from pages, JavaScript and external
+resources are [future work](ROADMAP.md#moving-from-servo-to-varco-engine).
+
+```sh
+cargo run --locked -p varco-example --no-default-features --features native
+cargo run --locked -p varco-browser --no-default-features --features native
+cargo test --locked -p varco-engine --no-default-features --features native
+```
 
 ## Use it in your app
 

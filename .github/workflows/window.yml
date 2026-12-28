@@ -4,7 +4,7 @@ name: window
 on:
   push:
     branches: [main]
-    paths: ["browser/**", "crates/ui/**", "crates/view/**", "crates/api/**", "Cargo.*", ".github/workflows/window.yml"]
+    paths: ["browser/**", "crates/ui/**", "crates/view/**", "crates/api/**", "crates/engine/**", "crates/example/**", "Cargo.*", ".github/workflows/window.yml"]
   pull_request:
     paths-ignore: ["desktop/**", "os/**", ".github/workflows/desktop.yml"]
   workflow_dispatch:
@@ -49,6 +49,21 @@ jobs:
         run: |
           cargo test --locked -p varco-view -p varco-browser --no-default-features 2>&1 | tee log
           cargo build --locked -p varco-browser --no-default-features 2>&1 | tee -a log
+      - name: Build and test the native engine without Servo
+        run: |
+          native=(--locked --no-default-features --features native)
+          for package in varco-engine varco-example varco-browser; do
+            cargo tree "${native[@]}" -p "$package" -e normal,build --prefix none --format '{p}' |
+              awk -v package="$package" '
+                /^varco-engine / {engine=1}
+                /^servo[- ]/ {print package " pulls in " $0; servo=1}
+                END {
+                  if (!engine) print package " has no varco-engine"
+                  exit (!engine || servo)
+                }'
+          done
+          cargo test "${native[@]}" -p varco-engine 2>&1 | tee log
+          cargo build "${native[@]}" -p varco-engine -p varco-example -p varco-browser 2>&1 | tee -a log
       - name: what went wrong
         if: failure()
         run: |
