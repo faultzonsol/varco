@@ -1,0 +1,19 @@
+#!/bin/sh
+# Record actual Wayland windows, never just a running process. Stop polling
+# even if the person using the live desktop leaves the terminal closed.
+set -eu
+[ "$(cat /sys/class/dmi/id/product_name)" = VarcoTest ] || exit 0
+test "$(id -u)" = 1000
+swaymsg -rt get_outputs | grep -Eq '"active" *: *true'
+wait_for_app() {
+    count=0
+    until swaymsg -rt get_tree | grep -Eiq "\"app_id\" *: *\"$1\""; do
+        count=$((count + 1))
+        test "$count" -lt 100 || exit 1
+        sleep 0.3
+    done
+    echo "Varco OS: $1 mapped on Wayland as uid $(id -u)"
+}
+wait_for_app varco-shell
+wait_for_app foot
+wait_for_app thunar

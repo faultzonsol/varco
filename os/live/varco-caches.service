@@ -1,0 +1,10 @@
+[Unit]
+Description=Build desktop caches in the live filesystem
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/glib-compile-schemas /usr/share/glib-2.0/schemas
+ExecStart=/usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders --update-cache
+ExecStart=/usr/bin/update-mime-database /usr/share/mime
+ExecStart=/usr/bin/update-desktop-database /usr/share/applications
+RemainAfterExit=yes
