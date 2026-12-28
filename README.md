@@ -18,7 +18,7 @@ on a separate virtual disk. Installation on physical hardware, atomic updates, r
 [Download Varco Browser](https://github.com/faultzonsol/varco/releases/latest) ·
 [Run from source](#build) · [Varco OS roadmap](os/ROADMAP.md) · [Engine roadmap](ROADMAP.md#moving-from-servo-to-varco-engine)
 
-![Varco OS running in QEMU with application search and desktop controls](docs/varco-live.png)
+![Varco OS running in QEMU with the Start menu and taskbar](docs/varco-live.png)
 
 <a id="the-parts"></a>
 
@@ -27,7 +27,7 @@ on a separate virtual disk. Installation on physical hardware, atomic updates, r
 | Component | Current state | Start here |
 | --- | --- | --- |
 | [**Varco OS**](os) | An x86-64 UEFI disk boots Debian 13 into a Wayland session. Use [niri](os/compositor) with VirGL or Sway with software rendering. | [Boot in QEMU](os/ROADMAP.md#boot-the-development-disk) |
-| [**Varco Desktop**](desktop/shell) | Use the Rust launcher, [Files](desktop/files), [Terminal](desktop/terminal) and [Settings](desktop/settings). The panel shows notifications and controls the session. | [Launcher and shortcuts](os/ROADMAP.md#what-runs-now) |
+| [**Varco Desktop**](desktop/shell) | Use the Start menu, taskbar and overlapping windows for [Files](desktop/files), [Terminal](desktop/terminal) and [Settings](desktop/settings). The panel shows notifications and controls the session. | [Desktop and shortcuts](os/ROADMAP.md#what-runs-now) |
 | [**Varco Browser**](browser) | A standalone browser with tabs, private windows and downloads. This source tree also includes AdBlock and local filter lists. | [Install and use the browser](browser/README.md) |
 | [**Varco Engine**](crates/engine) | The default backend uses [Servo](https://servo.org) with [local patches](vendor/README.md). The independent Rust backend handles local interactive pages and a Linux HTTPS reader. | [Embed a page in Rust](crates/engine/README.md) |
 | **Varco UI** | The browser and launcher share controls, light and dark palettes, icons and fonts. | [UI source](crates/ui/src) |
@@ -66,7 +66,7 @@ the Rust compositor and HTTPS reader with `os/build-live --with-niri --with-nati
 Then run `os/run-live` to boot Varco OS. Use `os/run-live --persistent` to save files in the guest home between boots.
 Both modes use IPv4 NAT. Pass `--offline` to disable networking or run `os/run-live --test-network`
 to check DHCP, DNS and HTTPS against `example.com`.
-This development VM logs in automatically and stores the home unencrypted. Select **End session**
+This development VM logs in automatically and stores the home unencrypted. Select the power icon on the taskbar
 and **Log out** to shut it down cleanly.
 
 The commands below start individual applications on your current Linux desktop.

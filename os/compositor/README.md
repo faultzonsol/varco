@@ -3,7 +3,8 @@
 The VM runs [niri v26.04](https://github.com/niri-wm/niri/releases/tag/v26.04),
 a Rust Wayland compositor built on Smithay. It owns the DRM/KMS display and
 input devices through libseat. The Varco panel uses layer-shell for the bar
-and wallpaper. The launcher is a floating Wayland window.
+and wallpaper. Applications open as overlapping Wayland windows. The Start menu opens
+above the lower left corner on demand.
 
 ## Build
 
@@ -44,7 +45,7 @@ QEMU OpenGL support. Leave `LIBGL_ALWAYS_SOFTWARE` unset in the guest.
 This niri version skips software EGL devices in its DRM backend.
 
 Launch `niri -c /etc/varco/config.kdl` on the guest seat. The config starts
-the Varco panel and launcher. The systemd service runs the VM session check. Inside that session, the
+the Varco panel on an empty desktop. The systemd service runs the VM session check. Inside that session, the
 following commands use the inherited `NIRI_SOCKET`.
 
 ```sh
@@ -54,21 +55,29 @@ niri msg --json windows
 ```
 
 Look for a non-null `current_mode` on an output, the panel surfaces in
-`layers`, and `app_id` equal to `varco-shell` with `is_floating` set in
+`layers`, and, after pressing Super+Space, a floating `varco-shell` entry in
 `windows`. The latter lists mapped windows. For an automated shutdown,
 `niri msg action quit --skip-confirmation` ends the compositor immediately.
 
+Each task button represents one mapped window. The [window controls](../../desktop/windows)
+use niri IPC to focus a window by ID or park it on the named `Minimized` workspace
+without switching away from `Desktop`. The process keeps running. The taskbar
+uses workspace membership to distinguish minimized windows after a restart.
+Alt+Tab cycles through visible windows. Show desktop hides all visible windows,
+then brings back all minimized windows when used on an empty desktop.
+
 | Shortcut | Action |
 | --- | --- |
-| Super+Space | Toggle the launcher |
+| Super+Space or Ctrl+Esc | Toggle Start |
 | Super+Return | Open the terminal |
 | Super+E | Open Files |
-| Super+Comma | Open Settings |
+| Super+I or Super+Comma | Open Settings |
 | Super+Tab or Alt+Tab | Switch windows |
-| Super+Left or Super+Right | Focus an adjacent column |
-| Super+F or Super+Shift+F | Maximize the column or toggle fullscreen |
-| Super+V | Toggle floating mode |
-| Super+O | Toggle overview |
+| Super+Left or Super+Right | Fit the window to half of the desktop |
+| Super+Up or Super+F | Maximize or restore |
+| Super+Down | Minimize |
+| Super+D | Show desktop or restore windows |
+| Super+Shift+F | Toggle fullscreen |
 | Super+Shift+/ | Show shortcuts |
-| Super+Shift+Q | Close the focused window |
+| Alt+F4 or Super+Shift+Q | Close the focused window |
 | Super+Shift+E, then Enter | End the session |

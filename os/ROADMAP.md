@@ -14,14 +14,21 @@ The [browser and engine](../ROADMAP.md) continue to ship independently.
 The [niri session](compositor/README.md) runs a Rust Wayland compositor and the following
 Rust applications. The [Sway session](sway.conf) uses the same applications with software rendering.
 
+The VM starts on a desktop with a taskbar along the bottom. Double-click a desktop shortcut
+or click its pinned icon once to open an app. Drag a title bar to move the window, drag a border
+to resize it and double-click the title bar to maximize or restore it. Click a running window's
+button on the taskbar to focus it, minimize it or bring it back. Use Alt+Tab to switch windows,
+Super+Left and Super+Right to put two windows side by side, and Super+D or the strip beside the
+power button to show the desktop. See the [complete shortcut list](compositor/README.md#run-and-inspect-the-session).
+
 | Program | Try it |
 | --- | --- |
-| [Launcher](../desktop/shell) | Click **Varco OS** or press Super+Space. Search by name and press Enter. XDG desktop entries use GIO. |
+| [Start](../desktop/shell) | Click **Start** or press Super+Space or Ctrl+Esc. Search by name and press Enter. XDG desktop entries use GIO. |
 | [Browser](../crates/engine/src/reader) | With `--with-native-browser`, use Ctrl+L to enter an HTTPS address and Alt+Left to go back. |
 | [Files](../desktop/files) | Super+E opens the home folder. Ctrl+L edits the path, Ctrl+H toggles hidden files, Ctrl+Shift+N creates a folder. Enter opens a folder or previews the first 64 KiB of a UTF-8 text file. |
 | [Terminal](../desktop/terminal) | Super+Enter starts Bash on a pseudoterminal using [Alacritty's Rust terminal library](https://github.com/alacritty/alacritty/tree/master/alacritty_terminal). Drag to select and use Ctrl+Shift+C or Ctrl+Shift+V to copy or paste. |
 | [Settings](../desktop/settings) | Super+Comma opens the wallpaper, panel, clock and notification controls. Preferences are saved in `$XDG_CONFIG_HOME/varco/desktop.json` or `~/.config/varco/desktop.json`. |
-| [Panel](../desktop/panel) | Open apps, see the home mode and clock, or select **End session**. It uses [Smithay Client Toolkit](https://github.com/Smithay/client-toolkit) for the bar and [wallpaper](../docs/arches.md). |
+| [Panel](../desktop/panel) | Switch windows, check the home mode and clock, or use the power button. It uses [Smithay Client Toolkit](https://github.com/Smithay/client-toolkit) for the bar and [wallpaper](../docs/arches.md). |
 
 Files offers read-only text previews. Copying, moving and deleting files remain open.
 The terminal handles local selection and scrolling. Terminal programs do not receive mouse events.
@@ -102,8 +109,8 @@ The `--test` and `--test-home` modes always boot offline.
 Run `os/run-live --test` for a headless boot. The test opens the optional browser, uses the
 terminal to create a folder and a file, searches for Files, then opens Settings.
 A [guest probe](live/check-session) checks mapped windows as user 1000, the file in the
-guest home and, under niri, the panel layer. Inspect `launcher.png`, `browser.png` (when
-included), `search.png`, `desktop.png`, `settings.png` and `serial.log` in `target/varco-vm`.
+guest home and, under niri, the panel layer and the Show desktop cycle. Inspect `workspace.png`, `launcher.png`, `browser.png` (when
+included), `search.png`, `desktop.png`, `settings.png`, `minimized.png`, `restored.png` and `serial.log` in `target/varco-vm`.
 Each test replaces these files and stops QEMU after capturing the desktop. For VirGL,
 a [host-side Rust helper](capture) reads QEMU's display over a Unix socket in the test's
 private temporary directory. Only the display tests create this socket. No TCP listener is used.
@@ -124,7 +131,7 @@ the development disk. Rebuild an older disk with `os/build-live` first. The runn
 `~/.local/share`. Only the guest mounts it. The OS still runs from RAM. Starting `os/run-live`
 without options leaves the data disk detached.
 
-**To shut down, click End session and then Log out.** You can also press Super+Shift+E and
+**To shut down, click the power icon and then Log out.** You can also press Super+Shift+E and
 confirm with Enter on niri or **Log out** on Sway. Wait for the VM to power off.
 Closing QEMU directly can interrupt writes. If the file is unclean, damaged or unexpected,
 the runner refuses to boot with it. Keep a copy and inspect it offline. The runner never
@@ -143,7 +150,7 @@ python3 -B os/test_vm_home.py
 os/run-live --test-home
 ```
 
-The boot check creates a fresh temporary data disk. It opens the launcher as user 1000,
+The boot check creates a fresh temporary data disk. It starts the desktop as user 1000,
 writes the first boot ID to a file in the mounted home and exits the session. A second boot
 with fresh UEFI variables must read that same file and have a different boot ID. Both guests
 must power off. The host checks the filesystem read-only before and after each boot.
@@ -160,8 +167,8 @@ From the repository root, with Sway, dbus-run-session, gdbus, desktop-file-utils
 driver installed, run the same checks as [desktop CI](../.github/workflows/desktop.yml).
 
 ```sh
-cargo test --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-ui
-cargo build --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-ui
+cargo test --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui
+cargo build --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui
 python3 -B os/test_packages.py
 os/prepare target/debug/varco-shell
 dbus-run-session -- os/test-session
