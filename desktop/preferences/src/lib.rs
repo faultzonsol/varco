@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::{env, fs, io, path::{Path, PathBuf}};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     pub bottom: bool,
@@ -11,6 +11,12 @@ pub struct Preferences {
     pub seconds: bool,
     pub plain_background: bool,
     pub quiet: bool,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self { bottom: true, light: false, twelve_hour: false, seconds: false, plain_background: false, quiet: false }
+    }
 }
 
 pub fn path() -> io::Result<PathBuf> {
@@ -48,10 +54,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("varco/desktop.json");
         assert_eq!(Preferences::load(&file).unwrap(), Preferences::default());
-        let mut prefs = Preferences { bottom: true, seconds: true, ..Default::default() };
+        assert!(Preferences::default().bottom);
+        let mut prefs = Preferences { bottom: false, seconds: true, ..Default::default() };
         prefs.save(&file).unwrap();
         assert_eq!(Preferences::load(&file).unwrap(), prefs);
-        prefs.bottom = false;
+        prefs.bottom = true;
         prefs.save(&file).unwrap();
         assert_eq!(Preferences::load(&file).unwrap(), prefs);
         fs::write(&file, r#"{"seconds": true}"#).unwrap();

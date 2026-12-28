@@ -11,6 +11,9 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use varco_ui::controls::{button, field, icon, small, tip, tool};
 use varco_ui::theme::{self, Palette};
+use varco_ui::titlebar;
+
+const TITLE: &str = "Varco Files";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Edit {
@@ -282,9 +285,7 @@ impl Files {
             ("File system", "monitor", PathBuf::from("/")),
         ];
         div().flex().flex_none().flex_col().w(px(166.)).p(px(12.)).gap(px(4.)).border_r_1().border_color(p.line)
-            .child(div().flex().items_center().gap(px(10.)).px(px(8.)).h(px(34.)).mb(px(20.))
-                .font_weight(FontWeight::SEMIBOLD).child(icon("mark", 20., p.accent)).child("Varco Files"))
-            .child(div().px(px(9.)).mb(px(4.)).text_size(px(12.)).text_color(p.muted).child("Places"))
+            .child(div().px(px(9.)).mt(px(8.)).mb(px(10.)).text_size(px(12.)).text_color(p.muted).child("Places"))
             .children(places.into_iter().map(|(name, symbol, path)| {
                 let active = path == self.folder.path;
                 div().id(name).flex().items_center().gap(px(10.)).rounded(px(8.)).h(px(35.)).px(px(10.)).cursor_pointer()
@@ -388,30 +389,35 @@ impl Render for Files {
             if self.edit.is_some() { self.input.update(cx, |input, cx| input.focus(window, cx)) }
             else { self.focus.focus(window, cx) }
         }
-        let width = window.viewport_size().width;
+        let width = titlebar::content_bounds(window).size.width;
         let wide = width >= px(740.);
-        div().id("files").track_focus(&self.focus).capture_key_down(cx.listener(Self::key))
-            .size_full().flex().bg(p.page).text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(14.))
+        let body = div().flex_1().min_h_0().flex()
             .when(wide, |root| root.child(self.sidebar(p, cx)))
             .child(div().flex_1().min_w_0().flex().flex_col()
                 .child(self.toolbar(wide, p, cx))
                 .child(self.content(width >= px(570.), p, cx))
-                .child(self.status(wide, p, cx)))
+                .child(self.status(wide, p, cx)));
+        div().id("files").track_focus(&self.focus).capture_key_down(cx.listener(Self::key))
+            .size_full().flex().flex_col().bg(p.page).text_color(p.text)
+            .font_family(varco_ui::assets::FONT).text_size(px(14.))
+            .when(titlebar::visible(window), |el| el.child(titlebar::bar(window, cx, &p, "folder", TITLE, None)))
+            .child(body)
+            .children(titlebar::resize_handles(window))
     }
 }
 
 fn main() {
     varco_ui::run(|cx| {
-        let bounds = Bounds::centered(None, size(px(920.), px(600.)), cx);
+        let bounds = Bounds::centered(None, size(px(920.), px(640.)), cx);
         let options = WindowOptions {
             app_id: Some("varco-files".into()),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(360.), px(250.))),
-            ..Default::default()
+            ..titlebar::options(TITLE)
         };
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         open_window(options, cx, |window, cx| {
-            window.set_window_title("Varco Files");
+            window.set_window_title(TITLE);
             cx.new(|cx| {
                 cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
                 Files::new(window, cx)

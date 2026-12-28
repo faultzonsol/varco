@@ -12,6 +12,7 @@ use smithay_client_toolkit::{
     shell::{WaylandSurface, wlr_layer::{Anchor, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure}},
     shm::{Shm, ShmHandler, slot::SlotPool},
 };
+use varco_windows::Session;
 use varco_preferences::{self as config, Preferences};
 use wayland_client::{Connection, QueueHandle, globals::registry_queue_init,
     protocol::{wl_output::WlOutput, wl_output::Transform, wl_pointer::WlPointer, wl_seat::WlSeat, wl_shm::Format, wl_surface::WlSurface}};
@@ -58,10 +59,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         outputs: OutputState::new(&globals, &handle),
         pool: SlotPool::new(1024 * 1024, &shm)?,
         compositor, shm, panel, background, pointer: None, width: 0, screen: (0, 0),
+        start_id: None, session: Session::current(), background_pixels: Vec::new(), desktop_hover: None, last_click: None,
         wallpaper: image::open("/usr/share/varco-arches.png").ok(),
         closed: false, children: Vec::new(), confirm: None,
         bar: Bar {
-            prefs, clock: paint::clock(prefs, Local::now()), hover: None, controls: Vec::new(), notice: String::new(),
+            tasks: Vec::new(), prefs, clock: paint::clock(prefs, Local::now()), hover: None, controls: Vec::new(), notice: String::new(),
             saved: fs::read_to_string("/proc/self/mountinfo").is_ok_and(|text| persistent(&text)),
         },
     };
@@ -78,12 +80,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let notice = notices.current(prefs.quiet);
         let expired = state.confirm.is_some_and(|until| Instant::now() >= until);
         if expired { state.confirm = None; }
-        if prefs != old || expired || state.bar.clock != clock || state.bar.notice != notice {
+        let tasks_changed = state.refresh_tasks();
+        if tasks_changed || prefs != old || expired || state.bar.clock != clock || state.bar.notice != notice {
             state.bar.prefs = prefs;
             state.bar.clock = clock;
             state.bar.notice = notice;
             if old.bottom != prefs.bottom { position(&state.panel, prefs); }
-            if old.plain_background != prefs.plain_background { state.draw_background(); }
+            if old.plain_background != prefs.plain_background { state.background_pixels.clear(); }
+            if old.plain_background != prefs.plain_background || old.bottom != prefs.bottom { state.draw_background(); }
             state.draw();
         }
     }
@@ -103,6 +107,11 @@ struct Desktop {
     width: u32,
     screen: (u32, u32),
     wallpaper: Option<DynamicImage>,
+    background_pixels: Vec<u8>,
+    desktop_hover: Option<Action>,
+    last_click: Option<(Action, Instant)>,
+    start_id: Option<u64>,
+    session: Option<Session>,
     closed: bool,
     children: Vec<Child>,
     confirm: Option<Instant>,
@@ -123,25 +132,53 @@ fn present(pool: &mut SlotPool, layer: &LayerSurface, width: u32, height: u32, d
 impl Desktop {
     fn draw(&mut self) {
         let width = self.width as i32;
-        self.bar.controls = paint::layout(width, self.confirm.is_some());
+        self.bar.controls = paint::layout(width, self.confirm.is_some(), &self.bar.tasks);
         present(&mut self.pool, &self.panel, self.width, HEIGHT, |pixels| self.bar.draw(pixels, width));
+    }
+
+    fn refresh_tasks(&mut self) -> bool {
+        if let Some(session) = self.session && let Ok((tasks, menu)) = session.desktop() {
+            if menu != self.start_id && let Some(id) = menu {
+                let _ = session.place_start(id, self.bar.prefs.bottom);
+            }
+            self.start_id = menu;
+            if tasks != self.bar.tasks {
+                self.bar.tasks = tasks;
+                return true;
+            }
+        }
+        false
     }
 
     fn draw_background(&mut self) {
         let (w, h) = self.screen;
-        present(&mut self.pool, &self.background, w, h, |pixels| {
-            if let Some(image) = &self.wallpaper && !self.bar.prefs.plain_background {
-                let rgba = image.resize_to_fill(w, h, FilterType::Triangle).into_rgba8();
-                pixels.copy_from_slice(&rgba);
-                for px in pixels.as_chunks_mut::<4>().0 { px.swap(0, 2); }
+        if w == 0 || h == 0 { return }
+        if self.background_pixels.is_empty() {
+            self.background_pixels = if let Some(image) = &self.wallpaper && !self.bar.prefs.plain_background {
+                let mut rgba = image.resize_to_fill(w, h, FilterType::Triangle).into_rgba8().into_raw();
+                for px in rgba.as_chunks_mut::<4>().0 { px.swap(0, 2); }
+                rgba
             } else {
-                for px in pixels.as_chunks_mut::<4>().0 { *px = [64, 39, 26, 255]; }
-            }
+                [64, 39, 26, 255].repeat(w as usize * h as usize)
+            };
+        }
+        present(&mut self.pool, &self.background, w, h, |pixels| {
+            pixels.copy_from_slice(&self.background_pixels);
+            paint::shortcuts(pixels, w, h, self.desktop_hover, self.bar.prefs.bottom);
         });
     }
 
     fn activate(&mut self, action: Action) {
         let mut command = match action {
+            Action::Task(_) | Action::ShowDesktop => {
+                if let Some(session) = self.session {
+                    let result = if let Action::Task(id) = action { session.activate(id) } else { session.show_desktop() };
+                    if let Err(e) = result { eprintln!("Window action failed: {e}"); }
+                    self.refresh_tasks();
+                }
+                return;
+            }
+            Action::Browser => Command::new("varco"),
             Action::Apps => { let mut cmd = Command::new("varco-shell"); cmd.arg("--toggle"); cmd }
             Action::Files => Command::new("varco-files"),
             Action::Terminal => Command::new("varco-terminal"),
@@ -174,16 +211,38 @@ impl Desktop {
 impl PointerHandler for Desktop {
     fn pointer_frame(&mut self, conn: &Connection, _: &QueueHandle<Self>, _: &WlPointer, events: &[PointerEvent]) {
         for event in events {
-            if &event.surface != self.panel.wl_surface() && &event.surface != self.background.wl_surface() { continue }
-            let over = if &event.surface == self.panel.wl_surface() && !matches!(event.kind, PointerEventKind::Leave { .. }) {
+            let desktop = &event.surface == self.background.wl_surface();
+            if !desktop && &event.surface != self.panel.wl_surface() { continue }
+            let over = if matches!(event.kind, PointerEventKind::Leave { .. }) {
+                None
+            } else if desktop {
+                paint::desktop_hit(self.screen.0, self.screen.1, event.position, self.bar.prefs.bottom)
+            } else {
                 paint::hit(&self.bar.controls, event.position)
-            } else { None };
+            };
             let clicked = matches!(event.kind, PointerEventKind::Press { button: BTN_LEFT, .. });
-            if over != self.bar.hover || matches!(event.kind, PointerEventKind::Enter { .. }) {
+            let previous = if desktop { self.desktop_hover } else { self.bar.hover };
+            if over != previous || matches!(event.kind, PointerEventKind::Enter { .. }) {
                 let icon = if over.is_some() { CursorIcon::Pointer } else { CursorIcon::Default };
                 if let Some(pointer) = &self.pointer { let _ = pointer.set_cursor(conn, icon); }
             }
-            if over != self.bar.hover || clicked {
+            if desktop {
+                if clicked {
+                    if let Some(session) = self.session { let _ = session.dismiss_start(); }
+                    let last = self.last_click.take();
+                    if let Some(action) = over {
+                        if last.is_some_and(|(prev, time)| prev == action && time.elapsed() < Duration::from_millis(500)) {
+                            self.activate(action);
+                        } else {
+                            self.last_click = Some((action, Instant::now()));
+                        }
+                    }
+                }
+                if previous != over {
+                    self.desktop_hover = over;
+                    self.draw_background();
+                }
+            } else if over != previous || clicked {
                 self.bar.hover = over;
                 if clicked && let Some(action) = over { self.activate(action); }
                 self.draw();
@@ -200,6 +259,7 @@ impl LayerShellHandler for Desktop {
             self.width = config.new_size.0;
             self.draw();
         } else {
+            if self.screen != config.new_size { self.background_pixels.clear(); }
             self.screen = config.new_size;
             self.draw_background();
         }

@@ -13574,6 +13574,7 @@ dependencies = [
  "image",
  "smithay-client-toolkit",
  "varco-preferences",
+ "varco-windows",
  "wayland-client",
  "zbus",
 ]
@@ -13604,6 +13605,7 @@ dependencies = [
  "gpui-kit",
  "serde_json",
  "tempfile",
+ "varco-preferences",
  "varco-ui",
 ]
 
@@ -13622,6 +13624,7 @@ name = "varco-ui"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "varco-windows",
 ]
 
 [[package]]
@@ -13641,6 +13644,13 @@ name = "varco-vm-capture"
 version = "0.1.0"
 dependencies = [
  "png 0.18.1",
+]
+
+[[package]]
+name = "varco-windows"
+version = "0.4.1"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

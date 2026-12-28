@@ -1,12 +1,33 @@
-//! Paint into Wayland's little-endian ARGB8888 buffer. The same layout drives hit testing.
-use ab_glyph::{Font, FontRef, ScaleFont, point};
+//! The taskbar and desktop share an icon set and use the same bounds for painting and hit testing.
+mod canvas;
+mod desktop;
+mod icons;
+#[cfg(test)]
+mod tests;
+
+use std::sync::LazyLock;
 use chrono::{DateTime, Local};
 use varco_preferences::Preferences;
+pub use varco_windows::Task;
 
-pub const HEIGHT: u32 = 42;
+use canvas::Canvas;
+pub use desktop::{desktop_hit, shortcuts};
+use icons::Icon;
+
+pub const HEIGHT: u32 = 52;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Action { Apps, Files, Terminal, Settings, Exit, Cancel, Confirm }
+pub enum Action { Apps, Browser, Files, Terminal, Settings, Task(u64), ShowDesktop, Exit, Cancel, Confirm }
+
+static HAS_BROWSER: LazyLock<bool> = LazyLock::new(|| {
+    std::env::var_os("VARCO_SESSION").is_none() || std::path::Path::new("/usr/bin/varco").is_file()
+});
+
+fn apps() -> impl Iterator<Item = (Action, &'static str)> {
+    [(Action::Browser, "Varco Browser"), (Action::Files, "Files"),
+     (Action::Terminal, "Terminal"), (Action::Settings, "Settings")]
+        .into_iter().filter(|(action, _)| *action != Action::Browser || *HAS_BROWSER)
+}
 
 #[derive(Clone, Debug)]
 pub struct Control {
@@ -16,26 +37,60 @@ pub struct Control {
     pub action: Action,
 }
 
-pub fn layout(width: i32, confirm: bool) -> Vec<Control> {
+fn tray_width(width: i32) -> i32 {
+    match width {
+        1080.. => 332,
+        760.. => 216,
+        540.. => 162,
+        240.. => 138,
+        _ => 66,
+    }
+}
+
+pub fn layout(width: i32, confirm: bool, tasks: &[Task]) -> Vec<Control> {
     let mut controls = Vec::new();
     let mut add = |left, width, label, action| controls.push(Control { left, width, label, action });
+    if width < 40 { return controls }
     if confirm {
-        add(width - 210, 100, "Log out", Action::Confirm);
-        add(width - 104, 96, "Cancel", Action::Cancel);
-    } else {
-        add(8, 92, "Varco OS", Action::Apps);
-        if width >= 536 {
-            add(108, 60, "Files", Action::Files);
-            add(172, 87, "Terminal", Action::Terminal);
-            add(263, 84, "Settings", Action::Settings);
-        }
-        add(width - 120, 112, "End session", Action::Exit);
+        let w = 98.min((width - 24) / 2);
+        add(width - 2 * w - 16, w, "Log out", Action::Confirm);
+        add(width - w - 8, w, "Cancel", Action::Cancel);
+        return controls;
     }
+    let (start, mut next, pitch) = match width {
+        760.. => (94, 110, 48),
+        540.. => (78, 92, 38),
+        360.. => (42, 56, 32),
+        _ => (42, 56, 0),
+    };
+    add(8, start.min(width - 12), "Start", Action::Apps);
+    if width < 120 { return controls }
+    if pitch > 0 {
+        for (app, label) in apps() {
+            add(next, pitch - 4, label, app);
+            next += pitch;
+        }
+        next += if width >= 760 { 16 } else { 6 };
+    }
+    // Compress titles, then collapse to icons. If even those do not fit,
+    // keep the focused window in the visible range.
+    let room = (width - tray_width(width) - next - 6).max(0);
+    let count = tasks.len().min((room / 26) as usize);
+    if count > 0 {
+        let first = tasks.iter().position(|t| t.focused).map_or(0, |i| (i + 1).saturating_sub(count));
+        let stride = (room / count as i32).min(188);
+        for task in &tasks[first..first + count] {
+            add(next, stride - 4, "", Action::Task(task.id));
+            next += stride;
+        }
+    }
+    add(width - 60, 38, "End session", Action::Exit);
+    add(width - 15, 15, "Show desktop", Action::ShowDesktop);
     controls
 }
 
 pub fn hit(controls: &[Control], (x, y): (f64, f64)) -> Option<Action> {
-    if !(6.0..HEIGHT as f64 - 6.0).contains(&y) { return None }
+    if !(0.0..HEIGHT as f64).contains(&y) { return None }
     controls.iter().find(|c| x >= c.left as f64 && x < (c.left + c.width) as f64).map(|c| c.action)
 }
 
@@ -56,119 +111,129 @@ pub struct Bar {
     pub controls: Vec<Control>,
     pub clock: String,
     pub notice: String,
+    pub tasks: Vec<Task>,
 }
 
-struct Canvas<'a> {
-    pixels: &'a mut [u8],
-    width: i32,
-    font: FontRef<'static>,
+struct Theme {
+    background: u32, text: u32, muted: u32, line: u32,
+    tile: u32, hover: u32, active: u32, accent: u32,
 }
 
-fn color(rgb: u32) -> [u8; 4] {
-    (rgb | 0xff000000).to_le_bytes()
-}
-
-impl Canvas<'_> {
-    fn pixel(&mut self, x: i32, y: i32, ink: u32, opacity: f32) {
-        if !(0..self.width).contains(&x) || !(0..HEIGHT as i32).contains(&y) { return }
-        let offset = 4 * (y * self.width + x) as usize;
-        for (c, src) in self.pixels[offset..offset+3].iter_mut().zip(color(ink)) {
-            *c = (*c as f32 * (1. - opacity) + src as f32 * opacity).round() as u8;
-        }
-    }
-
-    fn plate(&mut self, control: &Control, ink: u32) {
-        let w = control.width;
-        for x in 0..w {
-            for y in 0..30 {
-                let dx = x - x.clamp(7, w - 8);
-                let dy = y - y.clamp(7, 22);
-                self.pixel(x + control.left, y + 6, ink, (7.5 - ((dx*dx + dy*dy) as f32).sqrt()).clamp(0., 1.));
-            }
-        }
-    }
-
-    fn label(&mut self, text: &str, center: i32, available: i32, ink: u32) {
-        if available < 20 { return }
-        let font = self.font.clone();
-        let scaled = font.as_scaled(16.);
-        let mut glyphs = Vec::new();
-        let mut width = 0.;
-        for c in text.chars() {
-            let id = scaled.glyph_id(c);
-            if width + scaled.h_advance(id) > available as f32 { break }
-            glyphs.push((id, width));
-            width += scaled.h_advance(id);
-        }
-        let left = center as f32 - width * 0.5;
-        let baseline = (HEIGHT as f32 + scaled.ascent() + scaled.descent()) * 0.5;
-        for (id, x) in glyphs {
-            let glyph = id.with_scale_and_position(16., point(left + x, baseline.round()));
-            if let Some(outline) = font.outline_glyph(glyph) {
-                let bounds = outline.px_bounds();
-                outline.draw(|x, y, a| self.pixel(bounds.min.x as i32 + x as i32, bounds.min.y as i32 + y as i32, ink, a));
-            }
+impl Theme {
+    fn new(light: bool) -> Self {
+        if light {
+            Self { background: 0xf0f4fc, text: 0x15213c, muted: 0x455679, line: 0xc3cee2,
+                tile: 0xe4eaf6, hover: 0xd4e1f6, active: 0xffffff, accent: 0x395be0 }
+        } else {
+            Self { background: 0x121a2d, text: 0xf5f8ff, muted: 0xb9c6e2, line: 0x36435f,
+                tile: 0x1d2940, hover: 0x304366, active: 0x304672, accent: 0x86b9ff }
         }
     }
 }
 
 impl Bar {
     pub fn draw(&self, pixels: &mut [u8], width: i32) {
-        let (bg, text, muted, tile, hover) = if self.prefs.light {
-            (0xf9faff, 0x18223d, 0x495574, 0xe9edfa, 0xd8dff7)
-        } else {
-            (0x131b30, 0xf6f7ff, 0xbec9e4, 0x202c47, 0x394b72)
-        };
-        for px in pixels.chunks_mut(4) { px.copy_from_slice(&color(bg)); }
-        let font = FontRef::try_from_slice(include_bytes!("../../../crates/ui/assets/fonts/Inter-Medium.ttf")).unwrap();
-        let mut canvas = Canvas { pixels, width, font };
-        for c in &self.controls {
-            let hot = self.hover == Some(c.action);
-            let (fill, ink) = match c.action {
-                Action::Apps => (if hot {0x416aff} else {0x3659c9}, 0xffffff),
-                Action::Confirm => (0xad344b, 0xffffff),
-                _ => (if hot { hover } else { tile }, text),
-            };
-            canvas.plate(c, fill);
-            canvas.label(c.label, c.left + c.width / 2, c.width - 6, ink);
+        let theme = Theme::new(self.prefs.light);
+        for px in pixels.as_chunks_mut::<4>().0 { *px = canvas::color(theme.background); }
+        let mut canvas = Canvas::new(pixels, width, HEIGHT as i32);
+        let edge = if self.prefs.bottom { 0 } else { HEIGHT as i32 - 1 };
+        canvas.rect(0, edge, width, 1, 0, theme.line);
+        if self.controls.is_empty() { return }
+        let mut last = 0;
+        for control in &self.controls {
+            let Control { left, width: w, action, label } = *control;
+            let center = left + w / 2;
+            let hot = self.hover == Some(action);
+            match action {
+                Action::Apps => {
+                    canvas.rect(left, 6, w, 40, 9, if hot { 0x476cec } else { 0x3157d7 });
+                    let wide = w > 60;
+                    canvas.icon(Icon::Logo, if wide { left + 21 } else { center }, 26, 27);
+                    if wide { canvas.label(label, center + 12, 26, w - 38, 17., 0xffffff); }
+                }
+                Action::Exit => {
+                    if hot { canvas.rect(left, 6, w, 40, 8, 0xad344b); }
+                    canvas.icon(Icon::Power(if hot { 0xffffff } else { theme.text }), center, 26, 23);
+                }
+                Action::ShowDesktop => {
+                    if hot { canvas.rect(left, 1, w, 50, 0, theme.hover); }
+                    canvas.rect(left, 9, 1, 34, 0, theme.muted);
+                }
+                Action::Cancel | Action::Confirm => {
+                    let confirm = action == Action::Confirm;
+                    let ink = if confirm { 0xffffff } else { theme.text };
+                    let fill = match (confirm, hot) {
+                        (true, true) => 0xc63851, (true, false) => 0xa6223f,
+                        (false, true) => theme.hover, (false, false) => theme.tile,
+                    };
+                    canvas.rect(left, 7, w, 38, 8, fill);
+                    canvas.label(label, center, 26, w - 8, 16., ink);
+                    if confirm { canvas.label("End the Varco session?", left / 2, 26, left - 12, 17., theme.text); }
+                }
+                Action::Task(id) => {
+                    if let Some(task) = self.tasks.iter().find(|t| t.id == id) {
+                        if last < left - 6 && width >= 760 {
+                            canvas.rect(left - 12, 12, 1, 28, 0, theme.line);
+                        }
+                        self.window(&mut canvas, &theme, control, task);
+                    }
+                }
+                _ => {
+                    if hot { canvas.rect(left, 6, w, 40, 8, theme.hover); }
+                    canvas.icon(Icon::app(action), center, 26, 29.min(w - 2));
+                }
+            }
+            if !matches!(action, Action::Exit | Action::ShowDesktop) { last = left + w; }
         }
-        if self.controls.iter().any(|c| c.action == Action::Confirm) {
-            canvas.label("End the Varco session?", (width - 210) / 2, width - 224, text);
-            return;
-        }
-        let start = if width >= 536 { 360 } else { 110 };
-        let end = width - 132;
-        if !self.notice.is_empty() {
-            canvas.label(&self.notice, (start + end) / 2, end - start, text);
-            return;
-        }
-        if width >= 915 {
-            let mode = if self.saved { "Persistent home" } else { "Temporary home" };
-            canvas.label(mode, end - 64, 128, muted);
-            let when = format!("{}     {}", Local::now().format("%a %d %b"), self.clock);
-            canvas.label(&when, width / 2, width - 2 * start, text);
-            if self.prefs.quiet && width >= 1080 { canvas.label("Muted", end - 174, 76, muted); }
-        } else {
-            canvas.label(&self.clock, (start + end) / 2, end - start, text);
+        if width >= 240 && self.controls[0].action != Action::Confirm {
+            self.tray(&mut canvas, &theme, width, last);
         }
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn click_targets_follow_bar_width_and_confirmation_moves_the_destructive_action() {
-        for width in [360, 540, 860, 1280] {
-            let idle = layout(width, false);
-            let confirm = layout(width, true);
-            assert_eq!(hit(&idle, (40., 20.)), Some(Action::Apps));
-            assert_eq!(hit(&idle, (40., 4.)), None);
-            let end = (width as f64 - 55., 20.);
-            assert_eq!(hit(&idle, end), Some(Action::Exit));
-            assert_eq!(hit(&confirm, end), Some(Action::Cancel));
-            assert_eq!(hit(&confirm, (end.0 - 100., 20.)), Some(Action::Confirm));
-            for pair in idle.windows(2) { assert!(pair[0].left + pair[0].width < pair[1].left); }
+    fn window(&self, canvas: &mut Canvas, theme: &Theme, control: &Control, task: &Task) {
+        let (x, w) = (control.left, control.width);
+        let center = x + w / 2;
+        let active = task.focused && !task.minimized;
+        let fill = if self.hover == Some(control.action) { theme.hover } else if active { theme.active } else { theme.tile };
+        canvas.rect(x, 6, w, 40, 8, fill);
+        let (icon, fallback) = Icon::window(&task.app);
+        let title = if task.title.is_empty() { fallback } else { task.title.as_str() };
+        let wide = w >= 74;
+        canvas.icon(icon, if wide { x + 20 } else { center }, 25, 23.min(w - 4));
+        if wide {
+            let ink = if task.minimized { theme.muted } else { theme.text };
+            canvas.left_label(title, x + 38, 25, w - 45, 15.5, ink);
         }
+        let length = if active { 26.min(w - 6) } else if task.minimized { 6 } else { 12 };
+        canvas.rect(center - length / 2, if self.prefs.bottom { 43 } else { 6 }, length, 3, 1,
+            if active { theme.accent } else { theme.muted });
+    }
+
+    fn tray(&self, canvas: &mut Canvas, theme: &Theme, width: i32, last: i32) {
+        let start = width - tray_width(width);
+        let end = width - 63;
+        let clock = if width >= 540 { 98 } else { 72 };
+        let center = end - clock / 2;
+        let notice = !self.prefs.quiet && !self.notice.is_empty();
+        let notice_end = if width >= 760 { end - clock - 4 } else { end };
+        if notice {
+            let x = (last + 10).max(notice_end - 350);
+            canvas.icon(Icon::Bell(theme.accent, false), x + 10, 26, 22);
+            canvas.message(&self.notice, x + 26, notice_end - x - 30, theme.text);
+            if width < 760 { return }
+        } else if width >= 760 {
+            canvas.rect(start, 13, 1, 26, 0, theme.line);
+            let ink = if self.saved { if self.prefs.light { 0x007d62 } else { 0x68e4c2 } } else { theme.muted };
+            canvas.icon(Icon::Home(ink, self.saved), start + 16, 26, 20);
+            if width >= 1080 {
+                let mode = if self.saved { "Persistent home" } else { "Temporary home" };
+                canvas.left_label(mode, start + 31, 26, 110, 14., theme.muted);
+            }
+            canvas.icon(Icon::Bell(theme.muted, self.prefs.quiet), end - clock - 12, 26, 21);
+        }
+        let timestamp = Local::now().format("%d %b %Y").to_string();
+        let small = width < 540;
+        canvas.label(&self.clock, center, 17, clock, if small { 12.5 } else { 15.5 }, theme.text);
+        canvas.label(&timestamp, center, 35, clock, if small { 12.5 } else { 13.5 }, theme.muted);
     }
 }

@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "linux")]
 mod apps;
+mod menu;
 mod session;
 
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -23,6 +24,7 @@ struct Entry {
 enum Target {
     Program(&'static str),
     Home,
+    Place(Option<&'static str>),
     #[cfg(target_os = "linux")]
     Desktop(PathBuf),
 }
@@ -31,6 +33,15 @@ impl Target {
     fn command(&self, home: Option<PathBuf>) -> Result<Command, &'static str> {
         match self {
             Self::Program(name) => Ok(Command::new(name)),
+            Self::Place(path) => {
+                let mut command = Command::new("varco-files");
+                if let Some(path) = path {
+                    command.arg(path);
+                } else {
+                    command.arg(home.ok_or("Home directory unavailable")?);
+                }
+                Ok(command)
+            }
             Self::Home => {
                 let mut command = Command::new("xdg-open");
                 command.arg(home.ok_or("Home directory unavailable")?);
@@ -47,7 +58,7 @@ impl Target {
     }
 
     fn shortcut(&self) -> bool {
-        matches!(self, Self::Program(_) | Self::Home)
+        matches!(self, Self::Program(_) | Self::Home | Self::Place(_))
     }
 }
 
@@ -85,6 +96,7 @@ fn matches(apps: &[Entry], query: &str) -> Vec<usize> {
 }
 
 struct Launcher {
+    menu: Option<menu::Menu>,
     search: Entity<InputState>,
     apps: Vec<Entry>,
     results: Vec<usize>,
@@ -95,8 +107,9 @@ struct Launcher {
 }
 
 impl Launcher {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search applications"));
+    fn new(session: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let prompt = if session { "Search apps and places" } else { "Search applications" };
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(prompt));
         search.update(cx, |input, cx| input.focus(window, cx));
         cx.subscribe_in(&search, window, |this, _, event: &InputEvent, _, cx| {
             match event {
@@ -112,38 +125,76 @@ impl Launcher {
 
         #[cfg(target_os = "linux")]
         {
-            // The three shortcuts are already usable while scanning installed applications.
+            // Pinned apps are already usable while scanning installed applications.
             let scan = cx.background_executor().spawn(async { apps::installed() });
             cx.spawn(async move |this, cx| {
                 let installed = scan.await;
                 let _ = this.update(cx, |this, cx| {
                     // Preserve the user's selection if the scan completes between ↓ and Enter.
                     let chosen = this.results.get(this.selected).copied();
-                    this.apps.extend(installed);
-                    this.results = matches(&this.apps, &this.search.read(cx).value());
+                    if this.menu.is_some() {
+                        this.apps.extend(installed.into_iter().filter(menu::not_builtin));
+                    } else {
+                        this.apps.extend(installed);
+                    }
+                    this.refresh(cx);
                     this.selected = chosen.and_then(|id| this.results.iter().position(|&i| i == id)).unwrap_or(0);
-                    this.scroll.scroll_to_item(this.selected, ScrollStrategy::Nearest);
+                    this.reveal();
                     cx.notify();
                 });
             }).detach();
         }
 
-        let session = std::env::var_os("VARCO_SESSION").is_some();
-        let apps = shortcuts(session);
+        let mut apps = shortcuts(session);
         #[cfg(target_os = "linux")]
-        let apps = if session && !apps::executable("varco") {
-            apps.into_iter().filter(|entry| !matches!(entry.target, Target::Program("varco"))).collect()
-        } else {
-            apps
-        };
+        if session && !apps::executable("varco") {
+            apps.retain(|entry| !matches!(entry.target, Target::Program("varco")));
+        }
+        let menu = session.then(|| {
+            // The initial Wayland configure can arrive before keyboard focus.
+            let mut active = window.is_window_active();
+            cx.observe_window_activation(window, move |_, window, cx| {
+                if active && !window.is_window_active() {
+                    cx.quit();
+                }
+                active = window.is_window_active();
+            }).detach();
+            menu::Menu::new(&mut apps)
+        });
         Self {
-            search, results: matches(&apps, ""), apps, selected: 0, scroll: UniformListScrollHandle::new(),
+            menu, search, results: matches(&apps, ""), apps, selected: 0, scroll: UniformListScrollHandle::new(),
             opening: false, error: None,
         }
     }
 
+    fn refresh(&mut self, cx: &App) {
+        let query = self.search.read(cx).value();
+        self.results = match &mut self.menu {
+            Some(menu) => menu.results(&self.apps, &query),
+            None => matches(&self.apps, &query),
+        };
+    }
+
+    fn reveal(&self) {
+        let first = self.menu.as_ref().map_or(0, menu::Menu::grid_len);
+        if self.selected < first {
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        } else {
+            self.scroll.scroll_to_item(self.selected - first, ScrollStrategy::Nearest);
+        }
+    }
+
+    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+        // set_value is programmatic and does not send InputEvent::Change.
+        self.filter(cx);
+    }
+
     fn filter(&mut self, cx: &mut Context<Self>) {
-        self.results = matches(&self.apps, &self.search.read(cx).value());
+        self.refresh(cx);
         self.selected = 0;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.error = None;
@@ -190,9 +241,22 @@ impl Launcher {
 
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let count = self.results.len();
-        match event.keystroke.key.as_str() {
-            "escape" => cx.quit(),
-            "up" | "down" if count > 0 => {
+        match (event.keystroke.key.as_str(), &mut self.menu) {
+            ("escape", _) => cx.quit(),
+            (key, Some(menu)) => {
+                let mods = event.keystroke.modifiers;
+                if mods.alt && matches!(key, "a" | "left") {
+                    self.switch_view(key == "a", cx);
+                } else if let Some(index) = menu.step(key, mods, self.selected, count) {
+                    self.selected = index;
+                    self.reveal();
+                    self.error = None;
+                    cx.notify();
+                } else {
+                    return;
+                }
+            }
+            ("up" | "down", None) if count > 0 => {
                 let step = if event.keystroke.key == "up" { count - 1 } else { 1 };
                 self.selected = (self.selected + step) % count;
                 self.scroll.scroll_to_item(self.selected, ScrollStrategy::Nearest);
@@ -225,11 +289,14 @@ impl Launcher {
 
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::system(window.appearance());
-        theme::apply(&p, cx);
         if window.focused(cx).is_none() {
             self.search.update(cx, |input, cx| input.focus(window, cx));
         }
+        if let Some(menu) = &self.menu {
+            return self.start_menu(menu, window, cx).into_any_element();
+        }
+        let p = Palette::system(window.appearance());
+        theme::apply(&p, cx);
         let count = self.results.len();
         let filtering = !self.search.read(cx).value().is_empty();
         let hint = if self.opening { "Opening…" } else { "↑ ↓  Select      Enter  Open      Esc  Close" };
@@ -257,12 +324,7 @@ impl Render for Launcher {
             .child(
                 field(&self.search, Some("search"), true, &p).flex_none().h(px(40.0)).pr(px(6.0))
                     .when(filtering, |el| el.child(small("clear", "circle-x", "Clear search", &p)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.search.update(cx, |input, cx| {
-                                input.set_value("", window, cx);
-                                input.focus(window, cx);
-                            });
-                        })))),
+                        .on_click(cx.listener(|this, _, window, cx| this.clear_search(window, cx))))),
             )
             .child(
                 div().flex_1().min_h_0().p(px(6.0)).rounded(px(12.0)).border_1().border_color(p.line).bg(p.card)
@@ -282,7 +344,7 @@ impl Render for Launcher {
                         .when(self.error.is_some(), |el| el.text_color(p.danger))
                         .child(self.error.clone().unwrap_or_else(|| hint.into())))
                     .when(count > 0, |el| el.child(format!("{} / {}", self.selected + 1, count))),
-            )
+            ).into_any_element()
     }
 }
 
@@ -291,23 +353,35 @@ fn main() {
         return session::toggle_launcher();
     }
     varco_ui::run(|cx| {
-        let height = if std::env::var_os("VARCO_SESSION").is_some() { 400.0 } else { 472.0 };
-        let bounds = Bounds::centered(None, size(px(500.0), px(height)), cx);
-        let options = WindowOptions {
+        let session = std::env::var_os("VARCO_SESSION").is_some();
+        let dimensions = if session { size(px(468.), px(424.)) } else { size(px(500.), px(472.)) };
+        let bounds = Bounds::centered(None, dimensions, cx);
+        let mut options = WindowOptions {
             app_id: Some("varco-shell".into()),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(380.0), px(302.0))),
+            window_min_size: Some(size(px(380.), px(302.))),
             ..Default::default()
         };
         cx.on_window_closed(|cx, _| cx.quit()).detach();
-        open_window(options, cx, |window, cx| {
-            window.set_window_title("Varco Desktop");
+        let build = move |window: &mut Window, cx: &mut App| {
+            window.set_window_title(if session { "Start" } else { "Varco Desktop" });
             cx.new(|cx| {
                 cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
-                Launcher::new(window, cx)
+                Launcher::new(session, window, cx)
             })
-        })
-        .expect("open the launcher");
+        };
+        if session {
+            options.titlebar = None;
+            options.window_decorations = Some(WindowDecorations::Client);
+            options.window_background = WindowBackgroundAppearance::Transparent;
+            options.is_resizable = false;
+            options.is_movable = false;
+            options.is_minimizable = false;
+            // Keep the transparent corners. The standard kit root paints a square background.
+            cx.open_window(options, build).expect("open Start");
+        } else {
+            open_window(options, cx, build).expect("open the launcher");
+        }
         cx.activate(true);
     });
 }

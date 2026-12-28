@@ -5,9 +5,9 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::{COUNT, Colors};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 use gpui_kit::*;
+use varco_ui::titlebar::HEIGHT as BAR;
 
-pub const BAR: f32 = 44.0;
-pub const PAD: f32 = 14.0;
+const PAD: f32 = 14.0;
 const ANSI: [u32; 16] = [
     0x24272f, 0xf57c87, 0x67d3a1, 0xf2c66e, 0x82a6ff, 0xd59af2, 0x64ceda, 0xcad1de,
     0x798398, 0xff9a9f, 0x98e7b5, 0xffdf8f, 0xa2bdff, 0xe9b7ff, 0x8fe6ed, 0xffffff,

@@ -47,7 +47,9 @@ impl Render for Frame {
         if matches!(window.window_decorations(), Decorations::Client { .. }) {
             window.set_client_inset(px(SHADOW));
         }
-        let Some(free) = free(window) else { return div().size_full().child(self.shell.clone()) };
+        let Some(free) = free(window) else {
+            return div().relative().size_full().child(self.shell.clone()).children(varco_ui::titlebar::resize_handles(window));
+        };
         let (corners, dark) = (corners(window), self.shell.read(cx).palette.dark);
         let whole = free.top && free.left && free.right && free.bottom;
         let strength = if window.is_window_active() { 1.0 } else { 0.6 };

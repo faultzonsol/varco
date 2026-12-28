@@ -1,6 +1,7 @@
-// Varco live session. The panel draws the wallpaper and reserves its top edge.
+// The taskbar owns the wallpaper, desktop shortcuts and Start button.
 spawn-at-startup "varco-panel"
-spawn-at-startup "varco-shell"
+workspace "Desktop"
+workspace "Minimized"
 
 xwayland-satellite { off; }
 cursor { xcursor-theme "Adwaita"; }
@@ -8,43 +9,63 @@ hotkey-overlay { skip-at-startup; }
 animations { off; }
 
 layout {
-    gaps 10
-    default-column-width { proportion 0.5; }
-    focus-ring {
-        width 2
-        active-color "#8aa7ff"
-        inactive-color "#30394f"
-    }
-}
-
-// Let the launcher and preferences choose their size. New floating windows open in the center.
-window-rule {
-    match app-id="^varco-shell$"
-    match app-id="^varco-settings$"
-    open-floating true
-    default-column-width {}
+    gaps 0
     focus-ring { off; }
 }
 
+// Let clients choose their own size and draw their own title bars.
 window-rule {
-    match app-id="^varco$"
-    default-column-width { proportion 0.75; }
+    open-floating true
+    default-column-width {}
+    default-window-height {}
+}
+
+window-rule {
+    match app-id="^varco-shell$"
+    default-floating-position x=8 y=8 relative-to="bottom-left"
+}
+
+window-rule {
+    match app-id="^varco-terminal$"
+    default-floating-position x=48 y=42 relative-to="top-right"
+}
+
+window-rule {
+    match app-id="^varco-files$"
+    default-floating-position x=134 y=32 relative-to="bottom-left"
+}
+
+// Keep cycling local to the desktop so Alt+Tab can't enter the parking workspace.
+recent-windows {
+    binds {
+        Alt+Tab { next-window scope="workspace"; }
+        Alt+Shift+Tab { previous-window scope="workspace"; }
+        Mod+Tab { next-window scope="workspace"; }
+        Mod+Shift+Tab { previous-window scope="workspace"; }
+        Alt+grave { next-window scope="workspace" filter="app-id"; }
+        Alt+Shift+grave { previous-window scope="workspace" filter="app-id"; }
+        Mod+grave { next-window scope="workspace" filter="app-id"; }
+        Mod+Shift+grave { previous-window scope="workspace" filter="app-id"; }
+    }
 }
 
 binds {
     Super+Space repeat=false { spawn "varco-shell" "--toggle"; }
+    Ctrl+Escape repeat=false { spawn "varco-shell" "--toggle"; }
     Super+Return repeat=false { spawn "varco-terminal"; }
     Super+E repeat=false { spawn "varco-files"; }
     Super+Comma repeat=false { spawn "varco-settings"; }
-
-    Super+Left { focus-column-left; }
-    Super+Right { focus-column-right; }
-    Super+F repeat=false { maximize-column; }
+    Super+I repeat=false { spawn "varco-settings"; }
+    Super+D repeat=false { spawn "varco-panel" "--show-desktop"; }
+    Super+Left repeat=false { spawn "varco-panel" "--snap-left"; }
+    Super+Right repeat=false { spawn "varco-panel" "--snap-right"; }
+    Super+Down repeat=false { spawn "varco-panel" "--minimize"; }
+    Super+Up repeat=false { maximize-window-to-edges; }
+    Super+F repeat=false { maximize-window-to-edges; }
     Super+Shift+F repeat=false { fullscreen-window; }
-    Super+V repeat=false { toggle-window-floating; }
-    Super+O repeat=false { toggle-overview; }
     Super+Shift+Slash { show-hotkey-overlay; }
 
+    Alt+F4 repeat=false { close-window; }
     Super+Shift+Q repeat=false { close-window; }
     Super+Shift+E repeat=false allow-inhibiting=false { quit; }
 }

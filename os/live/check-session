@@ -39,7 +39,6 @@ wait_for_app() {
     done
     echo "Varco OS: $1 mapped on Wayland as uid $(id -u)"
 }
-wait_for_app varco-shell
 if [ -n "${NIRI_SOCKET:-}" ]; then
     count=0
     until niri msg --json layers | grep -Eq '"namespace" *: *"varco-panel"'; do
@@ -51,6 +50,10 @@ if [ -n "${NIRI_SOCKET:-}" ]; then
         sleep 0.3
     done
     echo "Varco OS: varco-panel mapped on Wayland as uid $(id -u)"
+fi
+echo "Varco OS: desktop ready"
+if [ "$mode" = VarcoTest ] || [ "$mode" = VarcoNetwork ]; then
+    wait_for_app varco-shell
 fi
 if [ "$mode" = VarcoNetwork ]; then
     fail() {
@@ -118,3 +121,22 @@ wait_for_app varco-files
 test -f "$HOME/notes.txt"
 echo "Varco OS: terminal created a file in the guest home"
 wait_for_app varco-settings
+
+if [ -n "${NIRI_SOCKET:-}" ]; then
+    # Ensure Show desktop actually moves live windows away and brings them back.
+    for name in Minimized Desktop; do
+        other=Desktop
+        if [ "$name" = Desktop ]; then other=Minimized; fi
+        count=0
+        until niri msg --json workspaces | grep -Eq "\"name\" *: *\"$name\"[^}]*\"active_window_id\" *: *[0-9]+" &&
+              niri msg --json workspaces | grep -Eq "\"name\" *: *\"$other\"[^}]*\"active_window_id\" *: *null"; do
+            count=$((count + 1))
+            if [ "$count" -ge 60 ]; then
+                echo "Varco OS: timed out waiting for $name"
+                exit 1
+            fi
+            sleep 0.3
+        done
+        echo "Varco OS: windows on $name"
+    done
+fi

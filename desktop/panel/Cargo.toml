@@ -14,3 +14,4 @@ smithay-client-toolkit = { version = "0.19", default-features = false, features 
 varco-preferences = { path = "../preferences" }
 wayland-client = "0.31"
 zbus = "5"
+varco-windows = { path = "../windows" }

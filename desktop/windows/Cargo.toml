@@ -1,0 +1,10 @@
+[package]
+name = "varco-windows"
+description = "Window and taskbar controls for the Varco Wayland session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true

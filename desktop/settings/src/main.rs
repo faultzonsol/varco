@@ -1,7 +1,10 @@
 //! Settings are saved in the guest home and picked up by the running panel.
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use varco_preferences::{self as config, Preferences};
-use varco_ui::{controls::{button, icon, small}, theme::{self, Palette}};
+use varco_ui::{controls::{button, icon}, theme::{self, Palette}, titlebar};
+
+const TITLE: &str = "Varco Settings";
 
 struct Settings {
     prefs: Preferences,
@@ -52,33 +55,33 @@ impl Render for Settings {
                             .on_click(cx.listener(move |this, _, _, cx| if !active { this.set(next, cx); }))
                     }))
             }));
-        div().size_full().flex().flex_col().font_family(varco_ui::assets::FONT).text_size(px(14.))
-            .bg(p.page).text_color(p.text).p(px(20.)).gap(px(14.))
-            .child(div().flex().items_center().flex_none().gap(px(10.))
-                .child(icon("settings", 22., p.accent))
-                .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).text_size(px(18.)).child("Desktop settings"))
-                .child(small("close", "x", "Close", &p).on_click(|_, _, cx| cx.quit())))
+        let body = div().flex_1().min_h_0().flex().flex_col().p(px(20.)).gap(px(14.))
             .child(div().id("options").flex_1().min_h_0().overflow_y_scroll().child(card))
             .child(div().flex_none().flex().items_center().gap(px(8.))
                 .child(div().flex_1().text_size(px(12.)).text_color(if self.error.is_some() {p.danger} else {p.muted})
                     .child(self.error.clone().unwrap_or_else(|| "Changes apply to Varco Panel automatically.".into())))
                 .child(button("reset", "Reset defaults", false, &p)
-                    .on_click(cx.listener(|this, _, _, cx| this.set(Preferences::default(), cx)))))
+                    .on_click(cx.listener(|this, _, _, cx| this.set(Preferences::default(), cx)))));
+        div().size_full().flex().flex_col().font_family(varco_ui::assets::FONT).text_size(px(14.))
+            .bg(p.page).text_color(p.text)
+            .when(titlebar::visible(window), |el| el.child(titlebar::bar(window, cx, &p, "settings", TITLE, None)))
+            .child(body)
+            .children(titlebar::resize_handles(window))
     }
 }
 
 fn main() {
     varco_ui::run(|cx| {
-        let bounds = Bounds::centered(None, size(px(500.), px(524.)), cx);
+        let bounds = Bounds::centered(None, size(px(540.), px(524.)), cx);
         let options = WindowOptions {
             app_id: Some("varco-settings".into()),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(420.), px(280.))),
-            ..Default::default()
+            ..titlebar::options(TITLE)
         };
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         open_window(options, cx, |window, cx| {
-            window.set_window_title("Varco Settings");
+            window.set_window_title(TITLE);
             cx.new(|cx| {
                 cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
                 Settings::new()

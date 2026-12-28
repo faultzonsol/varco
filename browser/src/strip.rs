@@ -303,7 +303,7 @@ pub fn drag_area() -> Stateful<Div> {
                 window.start_window_move();
             } else if cfg!(target_os = "macos") {
                 window.titlebar_double_click();
-            } else {
+            } else if !varco_ui::wm::maximize() {
                 window.zoom_window();
             }
         })
@@ -335,7 +335,7 @@ pub fn has_traffic_lights(window: &Window) -> bool {
 }
 
 pub fn has_captions(window: &Window) -> bool {
-    matches!(window.window_decorations(), Decorations::Client { .. }) || cfg!(windows)
+    varco_ui::titlebar::visible(window) || cfg!(windows)
 }
 
 pub fn captions_width() -> Pixels {
@@ -367,7 +367,7 @@ pub fn captions(window: &Window, p: &Palette, height: f32) -> impl IntoElement {
     div()
         .flex()
         .flex_none()
-        .child(button("window-min", "minus", "Minimize", WindowControlArea::Min, 15.0).on_click(|_, window, _| window.minimize_window()))
-        .child(button("window-max", max, if window.is_maximized() { "Restore" } else { "Maximize" }, WindowControlArea::Max, 12.0).on_click(|_, window, _| window.zoom_window()))
+        .child(button("window-min", "minus", "Minimize", WindowControlArea::Min, 15.0).on_click(|_, window, _| if !varco_ui::wm::minimize() { window.minimize_window() }))
+        .child(button("window-max", max, if window.is_maximized() { "Restore" } else { "Maximize" }, WindowControlArea::Max, 12.0).on_click(|_, window, _| if !varco_ui::wm::maximize() { window.zoom_window() }))
         .child(button("window-close", "x", "Close", WindowControlArea::Close, 16.0).on_click(|_, window, _| window.remove_window()))
 }

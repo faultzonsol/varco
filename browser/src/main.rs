@@ -215,7 +215,8 @@ fn ffmpeg() -> Option<std::path::PathBuf> {
 }
 
 pub fn open_window(private: bool, session: Session, cx: &mut App) {
-    let (width, height) = session.size.unwrap_or((1360.0, 880.0));
+    let default_size = if std::env::var_os("VARCO_SESSION").is_some() { (980., 628.) } else { (1360., 880.) };
+    let (width, height) = session.size.unwrap_or(default_size);
     let bounds = Bounds::centered(None, size(px(width.max(LEAST.0)), px(height.max(LEAST.1))), cx);
     let options = WindowOptions {
         window_bounds: Some(if session.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }),

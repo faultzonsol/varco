@@ -36,8 +36,11 @@ wait_for_app() {
     echo "$app did not appear" >&2
     exit 1
 }
-wait_for_app varco-shell
-for app in varco-files varco-terminal varco-settings; do
+for _ in {1..200}; do
+    if [[ -S "$socket" ]] && swaymsg -s "$socket" -rt get_outputs | grep -q '"active"'; then break; fi
+    sleep 0.1
+done
+for app in varco-shell varco-files varco-terminal varco-settings; do
     swaymsg -s "$socket" -q exec "$app"
     wait_for_app "$app"
 done

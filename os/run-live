@@ -61,11 +61,16 @@ def check(vm, log, browser, display_socket, *, network=False):
         if not (OUTPUT / f"{name}.png").is_file():
             sys.exit(f"QEMU did not capture {name}.png")
 
-    wait_for("varco-shell")
+    wait_for_marker("Varco OS: desktop ready")
     if display_socket:
         wait_for("varco-panel")
     if "EFI stub: Loaded initrd" not in log.read_text(errors="replace"):
         sys.exit(f"Missing EFI boot evidence in {log}")
+    if not network:
+        capture("workspace")
+    send("sendkey meta_l-spc")
+    wait_for("varco-shell")
+    time.sleep(0.5)
     if network:
         wait_for_marker("Varco OS: verified https://example.com/ as uid 1000")
         if browser:
@@ -105,6 +110,13 @@ def check(vm, log, browser, display_socket, *, network=False):
     send("sendkey meta_l-comma")
     wait_for("varco-settings")
     capture("settings")
+    if display_socket:
+        send("sendkey meta_l-d")
+        wait_for_marker("Varco OS: windows on Minimized")
+        capture("minimized")
+        send("sendkey meta_l-d")
+        wait_for_marker("Varco OS: windows on Desktop")
+        capture("restored")
 
 
 def boot_home(cmd, directory, mode, *, headless=False):
@@ -167,7 +179,7 @@ def boot(args, image):
         variables = Path(work) / "vars.fd"
         shutil.copyfile(args.ovmf / "OVMF_VARS_4M.fd", variables)
         display = "none" if niri else ("std" if args.test_home or args.persistent else "virtio")
-        cmd = ["qemu-system-x86_64", "-machine", "q35", "-m", "4096", "-smp", "4",
+        cmd = ["qemu-system-x86_64", "-name", "Varco OS", "-machine", "q35", "-m", "4096", "-smp", "4",
                *network_options(args),
                "-vga", display, "-device", "qemu-xhci", "-device", "usb-tablet", "-no-reboot",
                "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={args.ovmf.resolve()}/OVMF_CODE_4M.fd",
@@ -199,7 +211,7 @@ def boot(args, image):
         cmd += ["-serial", "file:serial.log"]
         if not headless:
             sys.exit(subprocess.call(cmd, cwd=OUTPUT))
-        captures = ("network.png",) if args.test_network else ("launcher.png", "browser.png", "search.png", "desktop.png", "settings.png")
+        captures = ("network.png",) if args.test_network else ("workspace.png", "launcher.png", "browser.png", "search.png", "desktop.png", "settings.png", "minimized.png", "restored.png")
         for name in captures:
             (OUTPUT / name).unlink(missing_ok=True)
         log = OUTPUT / "serial.log"

@@ -3,6 +3,8 @@
 pub mod assets;
 pub mod controls;
 pub mod theme;
+pub mod titlebar;
+pub mod wm;
 
 use gpui_kit::{App, application, init};
 

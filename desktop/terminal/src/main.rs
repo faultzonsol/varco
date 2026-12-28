@@ -9,11 +9,14 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::Rgb;
 use display::Frame;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use session::{GridSize, Session};
-use varco_ui::controls::{icon, small};
+use varco_ui::controls::small;
 use varco_ui::theme::{self, Palette};
+use varco_ui::titlebar;
 
+const TITLE: &str = "Varco Terminal";
 const FONT_SIZE: u16 = 15;
 
 struct Terminal {
@@ -110,7 +113,7 @@ impl Terminal {
     fn select(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         let mut term = self.shell.term.lock();
-        let (point, side) = self.shell.size.hit(event.position, term.grid().display_offset());
+        let (point, side) = self.shell.size.hit(event.position - titlebar::content_bounds(window).origin, term.grid().display_offset());
         let kind = match event.click_count {
             1 => SelectionType::Simple,
             2 => SelectionType::Semantic,
@@ -120,10 +123,10 @@ impl Terminal {
         cx.notify();
     }
 
-    fn drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn drag(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.pressed_button == Some(MouseButton::Left) {
             let mut term = self.shell.term.lock();
-            let (point, side) = self.shell.size.hit(event.position, term.grid().display_offset());
+            let (point, side) = self.shell.size.hit(event.position - titlebar::content_bounds(window).origin, term.grid().display_offset());
             if let Some(selection) = &mut term.selection {
                 selection.update(point, side);
                 cx.notify();
@@ -136,7 +139,8 @@ impl Render for Terminal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::dark();
         theme::apply(&p, cx);
-        let grid = GridSize::fit(window.viewport_size(), self.font_size);
+        let view = titlebar::content_bounds(window).size;
+        let grid = GridSize::fit(view, self.font_size);
         self.shell.resize(grid);
         let frame = Frame::read(self.shell.term.lock().renderable_content());
         let status = if frame.offset == 0 {
@@ -144,6 +148,17 @@ impl Render for Terminal {
         } else {
             format!("↑ {} lines", frame.offset)
         };
+        let tools = div().flex().flex_none().items_center().gap(px(8.)).pr(px(10.))
+            .when(view.width >= px(500.), |el| el
+                .child(div().text_size(px(12.)).text_color(p.muted).child(status))
+                .child(div().h(px(16.)).w(px(1.)).bg(p.line)))
+            .child(small("copy", "copy", "Copy selection (Ctrl+Shift+C)", &p)
+                .on_click(cx.listener(|this, _, _, cx| this.copy(cx))))
+            .child(small("paste", "clipboard", "Paste (Ctrl+Shift+V)", &p)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.paste(cx);
+                    cx.notify();
+                })));
         div()
             .id("terminal")
             .track_focus(&self.focus)
@@ -152,23 +167,7 @@ impl Render for Terminal {
             .font_family(varco_ui::assets::FONT)
             .text_size(px(14.)).text_color(p.text)
             .bg(rgb(frame.background))
-            .child(
-                div()
-                    .flex().flex_none().h(px(display::BAR)).items_center()
-                    .px(px(display::PAD)).gap(px(10.)).bg(p.bar).border_b_1().border_color(p.line)
-                    .child(icon("mark", 20., p.accent))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Varco Terminal"))
-                    .child(div().flex_1().text_size(px(13.)).text_color(p.muted).child("bash"))
-                    .child(div().text_size(px(12.)).text_color(p.muted).child(status))
-                    .child(div().h(px(16.)).w(px(1.)).bg(p.line))
-                    .child(small("copy", "copy", "Copy selection (Ctrl+Shift+C)", &p)
-                        .on_click(cx.listener(|this, _, _, cx| this.copy(cx))))
-                    .child(small("paste", "clipboard", "Paste (Ctrl+Shift+V)", &p)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.paste(cx);
-                            cx.notify();
-                        }))),
-            )
+            .child(titlebar::bar(window, cx, &p, "app-window", TITLE, Some(tools.into_any_element())))
             .child(
                 div()
                     .flex_1().min_h_0().cursor_text().overflow_hidden()
@@ -179,6 +178,7 @@ impl Render for Terminal {
                         frame.paint(bounds, grid, window, cx);
                     }).size_full()),
             )
+            .children(titlebar::resize_handles(window))
     }
 }
 
@@ -198,11 +198,11 @@ fn main() {
             app_id: Some("varco-terminal".into()),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(400.), px(250.))),
-            ..Default::default()
+            ..titlebar::options(TITLE)
         };
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         open_window(options, cx, move |window, cx| {
-            window.set_window_title("Varco Terminal");
+            window.set_window_title(TITLE);
             cx.new(|cx| Terminal::new(shell, events, window, cx))
         })
         .expect("open Varco Terminal");
