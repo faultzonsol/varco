@@ -13125,7 +13125,9 @@ dependencies = [
 name = "varco-shell"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "gpui-kit",
+ "serde_json",
  "varco-ui",
 ]
 

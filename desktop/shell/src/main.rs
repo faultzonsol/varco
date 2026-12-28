@@ -1,5 +1,7 @@
 //! A launcher that also runs in a window on an existing Linux desktop.
 
+mod status;
+
 use gpui_kit::*;
 use std::process::Command;
 use varco_ui::controls::{icon, menu_row, small};
@@ -131,6 +133,11 @@ impl Render for Launcher {
 }
 
 fn main() {
+    match std::env::args_os().nth(1).as_deref().and_then(|arg| arg.to_str()) {
+        Some("--status") => return status::run(),
+        Some("--toggle") => return status::toggle_launcher(),
+        _ => {}
+    }
     varco_ui::run(|cx| {
         let bounds = Bounds::centered(None, size(px(400.0), px(244.0)), cx);
         let options = WindowOptions {
