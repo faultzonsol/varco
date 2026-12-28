@@ -8,7 +8,9 @@ publish.workspace = true
 
 [features]
 default = ["servo"]
-native = ["dep:ab_glyph", "dep:html5ever", "dep:markup5ever_rcdom"]
+native = ["dep:ab_glyph", "dep:html5ever", "dep:markup5ever_rcdom", "dep:url"]
+reader = ["scripting", "dep:ureq", "dep:varco-closed", "dep:serde", "dep:serde_json"]
+scripting = ["native", "dep:boa_engine", "dep:boa_gc", "dep:serde_json"]
 servo = [
     "dep:varco-closed", "dep:serde_json", "dep:tracing", "dep:cpal",
     "dep:servo", "dep:servo-script", "dep:servo-net", "dep:dpi",
@@ -20,6 +22,10 @@ servo = [
 ]
 
 [dependencies]
+boa_engine = { version = "0.20", default-features = false, optional = true }
+boa_gc = { version = "0.20", optional = true }
+ureq = { version = "3", default-features = false, features = ["platform-verifier", "rustls", "gzip"], optional = true }
+serde = { workspace = true, optional = true }
 ab_glyph = { version = "0.2", optional = true }
 html5ever = { version = "0.27", optional = true }
 markup5ever_rcdom = { version = "0.3", optional = true }
@@ -97,6 +103,7 @@ windows-sys = { optional = true, version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+serde_json.workspace = true
 # The probe example saves a frame as PNG.
 image = { version = "0.25", default-features = false, features = ["png"] }
 # The pages of tests/local_page.rs.
@@ -119,3 +126,7 @@ required-features = ["servo"]
 [[test]]
 name = "native_page"
 required-features = ["native"]
+
+[[test]]
+name = "native_script"
+required-features = ["scripting"]

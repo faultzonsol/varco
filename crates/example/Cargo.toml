@@ -10,6 +10,7 @@ publish.workspace = true
 default = ["servo"]
 servo = ["varco-engine/servo"]
 native = ["varco-engine/native"]
+reader = ["native", "varco-engine/reader"]
 
 [dependencies]
 varco-engine.workspace = true

@@ -1,5 +1,6 @@
 //! Read a single token stream. No DOM, tree walk, scripts or subresource requests.
 
+use super::form::{Form, Forms};
 use html5ever::LocalName;
 use html5ever::tokenizer::states::{Rawtext, Rcdata, ScriptData};
 use html5ever::tokenizer::{BufferQueue, StartTag, Tag, Token, TokenSink, TokenSinkResult, Tokenizer};
@@ -18,6 +19,7 @@ pub(super) enum Block {
     Heading(String),
     Text(String),
     Link { label: String, url: String },
+    Form(Form),
 }
 
 impl Block {
@@ -25,6 +27,7 @@ impl Block {
         match self {
             Self::Title(s) | Self::Heading(s) | Self::Text(s) => s.len(),
             Self::Link { label, url } => label.len() + url.len(),
+            Self::Form(form) => form.bytes(),
         }
     }
 }
@@ -36,7 +39,7 @@ pub(super) fn extract(html: &str, base: &Url) -> Vec<Block> {
     let mut tokenizer = Tokenizer::new(Reader {
         base, blocks: Vec::new(), bytes: 0, skip: None, in_head: false,
         kind: Kind::Text, text: String::new(), outside_link: false,
-        anchor: None, links: Vec::new(), link_count: 0,
+        anchor: None, links: Vec::new(), link_count: 0, forms: Forms::default(),
     }, Default::default());
     let _ = tokenizer.feed(&mut input);
     tokenizer.end();
@@ -68,14 +71,16 @@ struct Reader<'a> {
     anchor: Option<Anchor>,
     links: Vec<Block>,
     link_count: usize,
+    forms: Forms,
 }
 
-fn attr<'a>(tag: &'a Tag, name: &str) -> Option<&'a str> {
+pub(super) fn attr<'a>(tag: &'a Tag, name: &str) -> Option<&'a str> {
     tag.attrs.iter().find(|a| &*a.name.local == name).map(|a| &*a.value)
 }
 
 fn hidden(tag: &Tag) -> bool {
-    attr(tag, "hidden").is_some()
+    attr(tag, "hidden").is_some() || attr(tag, "inert").is_some()
+        || (&*tag.name == "fieldset" && attr(tag, "disabled").is_some())
         || attr(tag, "aria-hidden").is_some_and(|s| s.trim().eq_ignore_ascii_case("true"))
         || attr(tag, "style").is_some_and(|style| style.split(';').any(|rule| {
             let Some((key, value)) = rule.split_once(':') else { return false };
@@ -86,7 +91,7 @@ fn hidden(tag: &Tag) -> bool {
 }
 
 // Character references and inline markup can split a word across tokenizer calls.
-fn append(text: &mut String, input: &str, limit: usize) {
+pub(super) fn append(text: &mut String, input: &str, limit: usize) {
     for mut ch in input.chars() {
         if ch.is_whitespace() {
             if text.is_empty() || text.ends_with(' ') { continue }
@@ -190,6 +195,16 @@ impl Reader<'_> {
         }
 
         match name {
+            "form" => {
+                self.finish_link();
+                self.flush();
+                if start {
+                    self.forms.start(&tag, self.base);
+                } else if let Some(form) = self.forms.finish() {
+                    self.push(Block::Form(form));
+                }
+            }
+            "input" | "button" => self.forms.control(&tag),
             "a" => {
                 self.finish_link();
                 if start && self.link_count < MAX_LINKS {
@@ -224,6 +239,7 @@ impl TokenSink for Reader<'_> {
         match token {
             Token::TagToken(tag) => return self.tag(tag),
             Token::CharacterTokens(data) if self.skip.is_none() && (!self.in_head || matches!(self.kind, Kind::Title)) => {
+                if self.forms.button_text(&data) { return TokenSinkResult::Continue }
                 let limit = if matches!(self.kind, Kind::Text) { MAX_TEXT } else { MAX_LABEL };
                 append(&mut self.text, &data, limit);
                 if let Some(link) = &mut self.anchor {

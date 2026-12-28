@@ -1,7 +1,8 @@
-//! Linux text reader. The engine only receives a local template with escaped
+//! Linux text reader. The renderer only receives a local template with escaped
 //! fields. The process that parses remote HTML has no file or network access.
 
 mod extract;
+mod form;
 
 use std::fmt::Write as _;
 use std::io::{self, Read, Write};
@@ -11,16 +12,32 @@ use url::Url;
 
 use extract::{Block, MAX_BLOCKS, MAX_BYTES, MAX_LABEL, MAX_LINKS, MAX_TEXT, MAX_URL};
 
-pub const EXTRACT: &str = "--varco-extract-html";
+/// Call before connecting to a display or opening a profile. Only the helper
+/// invocation reads HTML from stdin and exits.
+pub fn page_process() {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == EXTRACT) {
+        extract_process();
+        std::process::exit(0);
+    }
+}
+
+/// Start the Servo-independent Linux backend. The embedding program must
+/// dispatch [`page_process`] at startup so the reader can spawn its parser.
+pub fn start(out: impl Fn(crate::Incoming) + Send + 'static) -> io::Result<crate::native::Browser> {
+    crate::native::Browser::start_scripted(local, load, out)
+}
+
+const EXTRACT: &str = "--varco-extract-html";
 const BODY_LIMIT: usize = 2 * 1024 * 1024;
 const ADDRESS_ERROR: &str = "Enter an HTTPS address without a username or password.";
 const PARSE_ERROR: &str = "The reader could not extract text from this page.";
 
+/// Resolve built-in pages without network access.
 pub fn local(url: &str) -> Option<String> {
-    if url == varco_engine::native::DEMO_URL {
+    if url == crate::native::DEMO_URL {
         Some(include_str!("home.html").to_owned())
     } else {
-        varco_engine::native::demo(url)
+        crate::native::demo(url)
     }
 }
 
@@ -36,6 +53,8 @@ fn redirect(base: &Url, location: &str) -> Result<Url, &'static str> {
     checked(base.join(location).map_err(|_| ADDRESS_ERROR)?)
 }
 
+/// Fetch a user-selected HTTPS page and turn its readable parts into local markup.
+/// The executable must handle [`EXTRACT`] to parse HTML in a closed child process.
 pub fn load(address: &str) -> Result<(String, String), String> {
     let mut url = checked(Url::parse(address).map_err(|_| ADDRESS_ERROR)?)?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -68,6 +87,7 @@ pub fn load(address: &str) -> Result<(String, String), String> {
             "text/plain" => false,
             _ => return Err("The reader can only open HTML and plain text.".into()),
         };
+        // ureq applies this limit after transparent gzip decompression.
         let body = response.body_mut().with_config().limit(BODY_LIMIT as u64).read_to_vec()
             .map_err(|err| format!("Could not read the page (2 MiB limit). {err}"))?;
         let blocks = if html {
@@ -116,7 +136,8 @@ fn parse(url: &Url, body: &[u8]) -> io::Result<Vec<Block>> {
     result
 }
 
-pub fn extract_process() {
+/// Child entry point. Close access to external resources before reading stdin.
+fn extract_process() {
     varco_closed::let_go();
     // Bound the time spent tokenizing even for pathological documents.
     // close() applies to both threads before we read the first byte.
@@ -158,6 +179,7 @@ fn render(url: &Url, blocks: &[Block]) -> Result<String, &'static str> {
     let mut title = None;
     let mut content = String::new();
     let mut links = 0;
+    let mut forms = 0;
     for block in blocks {
         match block {
             Block::Title(s) if s.len() <= MAX_LABEL => { title.get_or_insert(s.as_str()); }
@@ -168,6 +190,10 @@ fn render(url: &Url, blocks: &[Block]) -> Result<String, &'static str> {
                 links += 1;
                 write!(content, "<a href=\"{}\">{}  ·  {}</a>", escape(target.as_str()),
                     escape(label), escape(target.host_str().unwrap())).unwrap();
+            }
+            Block::Form(form) if forms < form::MAX_FORMS => {
+                forms += 1;
+                form.render(&mut content)?;
             }
             _ => return Err(PARSE_ERROR),
         }

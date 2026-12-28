@@ -1,7 +1,12 @@
 //! Experimental backend for trusted, host-supplied documents. All content runs in
-//! the embedding process. No network, file loading, external resources or scripts.
+//! the embedding process. With scripting, only the synchronous resolver can
+//! supply executable documents. Background loader results always remain inert.
 
 mod document;
+mod input;
+mod find;
+#[cfg(feature = "scripting")]
+mod script;
 mod layout;
 mod paint;
 
@@ -9,16 +14,18 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread;
 
-use crate::{Command, Event, Incoming, LoadState, MouseAction, MouseButton, Picture, TabId};
+use crate::{Command, EditAction, Event, Incoming, LoadState, MouseAction, MouseButton, Picture, TabId};
 use document::Document;
 use layout::{Fonts, Layout};
 
 pub const DEMO_URL: &str = "about:varco";
 
-/// Only these two documents are available in the offline preview.
+/// Built-in documents available without network access.
 pub fn demo(url: &str) -> Option<String> {
     match url {
         DEMO_URL => Some(include_str!("demo.html").to_owned()),
+        #[cfg(feature = "scripting")]
+        "about:interactive" => Some(include_str!("interactive.html").to_owned()),
         "about:layout" => Some(include_str!("inside.html").to_owned()),
         _ => None,
     }
@@ -41,6 +48,7 @@ enum Message {
 struct Sources<'a> {
     resolve: &'a dyn Fn(&str) -> Option<String>,
     jobs: Option<mpsc::Sender<Weak<Request>>>,
+    script_local: bool,
 }
 
 // Only the tab keeps a queued request alive. Navigating away or closing the
@@ -69,16 +77,16 @@ pub struct Browser {
 }
 
 impl Browser {
-    /// Resolve addresses only from trusted documents supplied by the app. A reload
+    /// Resolve trusted documents supplied by the app with scripts disabled. A reload
     /// calls the resolver again. Returning None reports a failed navigation.
     pub fn start(
         resolve: impl Fn(&str) -> Option<String> + Send + 'static,
         out: impl Fn(Incoming) + Send + 'static,
     ) -> std::io::Result<Self> {
-        Self::run(resolve, None, out)
+        Self::run(resolve, None, false, out)
     }
 
-    /// Try the local resolver first. For unknown addresses, up to four workers
+    /// Leave scripts disabled and try the local resolver first. For unknown addresses, up to four workers
     /// ask the host for a final URL and trusted document, or a displayable error.
     /// The host controls access, resource limits and timeouts. Leaving the page
     /// discards a late result but cannot interrupt a callback already running.
@@ -87,18 +95,32 @@ impl Browser {
         load: impl Fn(&str) -> Result<(String, String), String> + Send + Sync + 'static,
         out: impl Fn(Incoming) + Send + 'static,
     ) -> std::io::Result<Self> {
-        Self::run(resolve, Some(Arc::new(load)), out)
+        Self::run(resolve, Some(Arc::new(load)), false, out)
+    }
+
+    /// Allow classic inline scripts and host evaluation only on documents
+    /// returned by `resolve`. These scripts run inside the embedding process.
+    /// Only use this for code shipped with the application or trusted fixtures.
+    /// The loader must still supply trusted templates. It cannot enable scripts.
+    #[cfg(feature = "scripting")]
+    pub fn start_scripted(
+        resolve: impl Fn(&str) -> Option<String> + Send + 'static,
+        load: impl Fn(&str) -> Result<(String, String), String> + Send + Sync + 'static,
+        out: impl Fn(Incoming) + Send + 'static,
+    ) -> std::io::Result<Self> {
+        Self::run(resolve, Some(Arc::new(load)), true, out)
     }
 
     fn run(
         resolve: impl Fn(&str) -> Option<String> + Send + 'static,
         load: Option<Arc<Loader>>,
+        script_local: bool,
         out: impl Fn(Incoming) + Send + 'static,
     ) -> std::io::Result<Self> {
         let (sender, commands) = mpsc::channel();
         let jobs = load.map(|load| workers(load, &sender)).transpose()?;
         thread::Builder::new().name("Varco layout".into()).spawn(move || {
-            let sources = Sources { resolve: &resolve, jobs };
+            let sources = Sources { resolve: &resolve, jobs, script_local };
             let mut tabs = HashMap::<TabId, Page>::new();
             let fonts = Fonts::new();
             out(Incoming::Event(Event::Ready));
@@ -110,7 +132,7 @@ impl Browser {
                         if let Some(page) = tabs.get_mut(&tab)
                             && page.pending.as_ref().is_some_and(|active| Arc::ptr_eq(active, &request))
                         {
-                            page.finish(tab, result, &out);
+                            page.finish(tab, result, false, &out);
                             page.paint(tab, &fonts, &out);
                         }
                         continue;
@@ -153,13 +175,25 @@ struct Visit {
     scroll: f32,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Target {
+    Link(usize),
+    Control(usize),
+}
+
 struct Page {
+    #[cfg(feature = "scripting")]
+    runtime: Option<script::Runtime>,
+    input: input::Input,
+    find: find::Find,
+    field: Option<(i32, i32, i32, i32)>,
+    reflow: bool,
     history: Vec<Visit>,
     at: usize,
-    pressed: Option<usize>,
-    hovered: Option<usize>,
+    pressed: Option<Target>,
+    hovered: Option<Target>,
     pending: Option<Arc<Request>>,
-    doc: Option<Document>,
+    doc: Option<std::rc::Rc<Document>>,
     layout: Option<Layout>,
     size: (u32, u32),
     scale: f32,
@@ -173,6 +207,10 @@ struct Page {
 impl Page {
     fn new(url: String) -> Self {
         Self {
+            #[cfg(feature = "scripting")]
+            runtime: None,
+            find: find::Find::default(),
+            input: input::Input::default(), field: None, reflow: false,
             history: vec![Visit { url, scroll: 0.0 }], at: 0, pressed: None, hovered: None,
             pending: None, doc: None, layout: None, size: (0, 0), scale: 1.0, zoom: 1.0,
             shown: true, waiting: false, dirty: false, last: Picture::default(),
@@ -188,24 +226,85 @@ impl Page {
             }
             Command::Navigate { url, .. } => self.navigate(tab, url, sources, out),
             Command::Reload { .. } => self.load(tab, sources, out),
-            Command::Stop { .. } if self.pending.is_some() => self.finish(tab, Err("Loading stopped.".into()), out),
+            Command::Stop { .. } if self.pending.is_some() => self.finish(tab, Err("Loading stopped.".into()), false, out),
             Command::Back { .. } => self.go(tab, -1, sources, out),
             Command::Forward { .. } => self.go(tab, 1, sources, out),
             Command::Go { delta, .. } => self.go(tab, delta, sources, out),
+            #[cfg(feature = "scripting")]
+            Command::Eval { id, script, .. } => self.evaluate(tab, id, &script, out),
+            #[cfg(not(feature = "scripting"))]
+            Command::Eval { id, .. } => out(Incoming::Event(Event::Evaluated {
+                tab, id, result: Err("Scripting is disabled in this build.".into()),
+            })),
             Command::Mouse { action, button, x, y, .. } => {
-                let hit = self.link_at(x, y);
+                #[cfg(feature = "scripting")]
+                if button == MouseButton::Left && matches!(action, MouseAction::Down | MouseAction::Up)
+                    && self.script_pointer(tab, action == MouseAction::Down, x, y, out) {
+                    self.pressed = None;
+                    return;
+                }
+                let hit = self.target_at(x, y);
                 match action {
                     MouseAction::Move => self.hover(tab, hit, out),
                     MouseAction::Down => self.pressed = if button == MouseButton::Left { hit } else { None },
                     MouseAction::Up => {
                         let pressed = self.pressed.take();
-                        if button == MouseButton::Left && pressed == hit && let Some(url) = self.destination(hit) {
-                            self.navigate(tab, url, sources, out);
+                        if button == MouseButton::Left && pressed == hit {
+                            if let Some(url) = self.destination(hit) {
+                                self.navigate(tab, url, sources, out);
+                            } else if let Some(Target::Control(index)) = hit {
+                                let node = &self.layout.as_ref().unwrap().controls[index].node;
+                                self.input.focus(Some(node));
+                                if !self.input.editing() && self.activate(tab, sources, out) {
+                                    return;
+                                }
+                                self.redraw_input(tab, out);
+                            } else if self.input.focused() {
+                                self.input.clear();
+                                self.redraw_input(tab, out);
+                            }
                         }
                     }
                 }
             }
             Command::MouseLeave { .. } => self.reset_pointer(tab, out),
+            Command::Key { key, down: true, modifiers, repeat, .. } if self.shown => {
+                #[cfg(feature = "scripting")]
+                let before = self.input.active().map(|n| document::attribute(&n, "value"));
+                let plain = !modifiers.ctrl && !modifiers.meta && !modifiers.alt;
+                if plain && key == "Tab" {
+                    if let Some(layout) = &self.layout {
+                        self.input.tab(layout, modifiers.shift);
+                        self.redraw_input(tab, out);
+                    }
+                } else if plain && (key == "Enter" || (key == " " && !self.input.editing())) {
+                    if !repeat {
+                        self.activate(tab, sources, out);
+                    }
+                } else if key == "Escape" && self.input.focused() {
+                    self.input.clear();
+                    self.redraw_input(tab, out);
+                } else if self.input.key(&key, modifiers) {
+                    #[cfg(feature = "scripting")]
+                    if let Some(node) = self.input.active()
+                        && before.as_deref() != Some(&document::attribute(&node, "value")) {
+                        self.script_event(tab, &node, "input", out);
+                    }
+                    self.redraw_input(tab, out);
+                }
+            }
+            Command::Compose { text, done: true, .. } if self.shown && self.input.insert(&text) => {
+                #[cfg(feature = "scripting")]
+                if let Some(node) = self.input.active() {
+                    self.script_event(tab, &node, "input", out);
+                }
+                self.redraw_input(tab, out);
+            }
+            Command::Edit { action: EditAction::SelectAll, .. } if self.shown => {
+                if self.input.key("a", crate::Modifiers { ctrl: true, ..Default::default() }) {
+                    self.redraw_input(tab, out);
+                }
+            }
             Command::Resize { width, height, scale, .. } => {
                 self.reset_pointer(tab, out);
                 self.size = (width, height);
@@ -235,6 +334,18 @@ impl Page {
                 self.last = Picture::default();
                 self.dirty = true;
             }
+            Command::Find { text, forward, again, match_case, .. } => {
+                if let Some(y) = self.find.search(self.layout.as_ref(), text, match_case, forward, again) {
+                    let height = self.size.1 as f32 / self.factor();
+                    let scroll = &mut self.history[self.at].scroll;
+                    if y < *scroll + 16.0 || y > *scroll + height - 8.0 {
+                        *scroll = (y - height / 2.0).max(0.0);
+                    }
+                }
+                self.reset_pointer(tab, out);
+                self.dirty = true;
+                out(Incoming::Event(Event::Found { tab, current: self.find.current, total: self.find.total }));
+            }
             Command::Inspect { x, y, pick, .. } => {
                 let element = self.layout.as_ref().and_then(|l| l.inspect(x, y, self.history[self.at].scroll));
                 out(Incoming::Event(Event::Inspected { tab, pick, element }));
@@ -247,30 +358,78 @@ impl Page {
         self.scale * self.zoom
     }
 
-    fn link_at(&self, x: f32, y: f32) -> Option<usize> {
+    fn activate(&mut self, tab: TabId, sources: &Sources<'_>, out: &impl Fn(Incoming)) -> bool {
+        let Some(layout) = &self.layout else { return false };
+        let Some(url) = self.input.submit(layout, &self.history[self.at].url) else { return false };
+        #[cfg(feature = "scripting")]
+        if let Some(form) = self.input.active().as_ref().and_then(input::form)
+            && self.script_event(tab, &form, "submit", out) {
+            self.redraw_input(tab, out);
+            return true;
+        }
+        self.navigate(tab, url, sources, out);
+        true
+    }
+
+    fn redraw_input(&mut self, tab: TabId, out: &impl Fn(Incoming)) {
+        if let Some(bounds) = self.layout.as_ref().and_then(|layout| self.input.bounds(layout)) {
+            let height = self.size.1 as f32 / self.factor();
+            let scroll = &mut self.history[self.at].scroll;
+            *scroll = scroll.max(bounds.y + bounds.height - height).min(bounds.y).max(0.0);
+        }
+        self.report_field(tab, out);
+        // Keep the previous geometry until paint. Several keystrokes, including
+        // Enter, may arrive before FrameShown releases the next frame.
+        self.reflow = true;
+        self.dirty = true;
+    }
+
+    fn report_field(&mut self, tab: TabId, out: &impl Fn(Incoming)) {
+        let pixels = |n: f32| (n * self.factor()).round() as i32;
+        let field = self.layout.as_ref().filter(|_| self.input.editing())
+            .and_then(|layout| self.input.bounds(layout))
+            .map(|b| (pixels(b.x), pixels(b.y - self.history[self.at].scroll), pixels(b.width), pixels(b.height)));
+        if self.field != field {
+            self.field = field;
+            out(Incoming::Event(Event::Editing { tab, field }));
+        }
+    }
+
+    fn target_at(&self, x: f32, y: f32) -> Option<Target> {
         // Ignore clicks while a pending resize or scroll has made the last frame stale.
         if !self.shown || self.dirty || !(0.0..self.size.0 as f32).contains(&x) || !(0.0..self.size.1 as f32).contains(&y) {
             return None;
         }
         let scale = self.factor();
-        self.layout.as_ref()?.link_at(x / scale, y / scale, self.history[self.at].scroll)
+        let layout = self.layout.as_ref()?;
+        let (x, y, scroll) = (x / scale, y / scale, self.history[self.at].scroll);
+        layout.control_at(x, y, scroll).map(Target::Control)
+            .or_else(|| layout.link_at(x, y, scroll).map(Target::Link))
     }
 
-    fn destination(&self, link: Option<usize>) -> Option<String> {
-        Some(self.layout.as_ref()?.links.get(link?)?.url.clone())
+    fn destination(&self, hit: Option<Target>) -> Option<String> {
+        let Target::Link(index) = hit? else { return None };
+        let href = &self.layout.as_ref()?.links.get(index)?.url;
+        input::link(&self.history[self.at].url, href)
     }
 
-    fn hover(&mut self, tab: TabId, link: Option<usize>, out: &impl Fn(Incoming)) {
-        if self.hovered == link {
+    fn hover(&mut self, tab: TabId, hit: Option<Target>, out: &impl Fn(Incoming)) {
+        if self.hovered == hit {
             return;
         }
-        self.hovered = link;
-        let cursor = if link.is_some() { "pointer" } else { "default" };
+        self.hovered = hit;
+        let cursor = match hit {
+            Some(Target::Control(i)) if self.layout.as_ref().is_some_and(|l| input::editable(&l.controls[i].node)) => "text",
+            Some(_) => "pointer",
+            None => "default",
+        };
         out(Incoming::Event(Event::Cursor { tab, cursor: cursor.into() }));
-        out(Incoming::Event(Event::Hover { tab, url: self.destination(link) }));
+        out(Incoming::Event(Event::Hover { tab, url: self.destination(hit) }));
     }
 
     fn reset_pointer(&mut self, tab: TabId, out: &impl Fn(Incoming)) {
+        #[cfg(feature = "scripting")]
+        if let Some(js) = &mut self.runtime { js.reset_pointer() }
         self.pressed = None;
         self.hover(tab, None, out);
     }
@@ -299,10 +458,15 @@ impl Page {
 
     fn load(&mut self, tab: TabId, sources: &Sources<'_>, out: &impl Fn(Incoming)) {
         self.reset_pointer(tab, out);
+        self.input.clear();
+        self.find = find::Find::default();
+        self.report_field(tab, out);
         out(Incoming::Event(Event::Load { tab, state: LoadState::Started }));
         self.pending = None;
         self.layout = None;
         self.doc = None;
+        #[cfg(feature = "scripting")]
+        { self.runtime = None; }
         self.dirty = false;
         let url = self.history[self.at].url.clone();
         let result = if let Some(document) = (sources.resolve)(&url) {
@@ -317,10 +481,10 @@ impl Page {
         } else {
             Err("This build can only open local pages supplied by the app.".into())
         };
-        self.finish(tab, result, out);
+        self.finish(tab, result, sources.script_local, out);
     }
 
-    fn finish(&mut self, tab: TabId, result: Loaded, out: &impl Fn(Incoming)) {
+    fn finish(&mut self, tab: TabId, result: Loaded, _scripted: bool, out: &impl Fn(Incoming)) {
         self.pending = None;
         let say = |event| out(Incoming::Event(event));
         match result {
@@ -329,9 +493,18 @@ impl Page {
                     self.history[self.at] = Visit { url: url.clone(), scroll: 0.0 };
                     self.last = Picture::default();
                 }
-                let doc = Document::parse(document);
+                let doc = std::rc::Rc::new(Document::parse(document));
+                let title = doc.title.clone();
+                #[cfg(feature = "scripting")]
+                let title = if _scripted {
+                    let width = self.size.0 as f32 / self.factor();
+                    self.runtime = script::Runtime::new(doc.clone(), width, &url).ok();
+                    self.runtime.as_ref().map_or(title, script::Runtime::title)
+                } else {
+                    title
+                };
                 say(Event::Url { tab, url });
-                say(Event::Title { tab, title: doc.title.clone() });
+                say(Event::Title { tab, title });
                 self.doc = Some(doc);
                 self.dirty = true;
             }
@@ -359,10 +532,19 @@ impl Page {
             out(Incoming::Event(Event::Failed { tab, url: self.history[self.at].url.clone(), reason: "Unsupported page size or scale.".into() }));
             return;
         }
+        if std::mem::take(&mut self.reflow) {
+            self.layout = None;
+        }
+        if self.layout.is_none() {
+            self.find.clear_marks();
+        }
         let layout = self.layout.get_or_insert_with(|| Layout::new(doc, fonts, width as f32 / scale));
         let scroll = &mut self.history[self.at].scroll;
         *scroll = scroll.clamp(0.0, (layout.height - height as f32 / scale).max(0.0));
+        self.find.highlight(layout, fonts);
         let frame = layout.draw(fonts, tab, self.size, scale, *scroll, &mut self.last);
+        self.find.restore(layout);
+        self.report_field(tab, out);
         if !frame.tiles.is_empty() {
             self.waiting = true;
             out(Incoming::Frame(frame));

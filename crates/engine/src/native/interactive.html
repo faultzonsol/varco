@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Interactive demo</title>
+<style>
+  body { background: #eef2f8; padding: 32px; color: #172241 }
+  main { background: #ffffff; padding: 32px }
+  h1 { font-size: 32px; font-weight: bold }
+  p { padding: 14px; font-size: 18px }
+  button { background: #245ac6; color: #ffffff; padding: 12px; width: 180px; font-weight: bold }
+  a { display: block; padding: 16px; color: #245ac6 }
+  .done { color: #16614e; font-weight: bold }
+</style>
+<body>
+  <main>
+    <h1>Interactive demo</h1>
+    <p id="count">Waiting for the local script</p>
+    <button id="add" type="button">Count a click</button>
+    <a href="about:varco">Back to Varco</a>
+  </main>
+  <script>
+    let clicks = 0;
+    const label = document.getElementById('count');
+    label.textContent = 'Click the button to update this page.';
+    document.querySelector('#add').addEventListener('click', () => {
+      clicks++;
+      label.className = 'done';
+      document.title = label.textContent = clicks + (clicks === 1 ? ' click' : ' clicks');
+    });
+  </script>
+</body>

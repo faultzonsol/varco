@@ -24,6 +24,9 @@ pub use varco_api::*;
 #[cfg(feature = "native")]
 pub mod native;
 
+#[cfg(all(feature = "reader", target_os = "linux"))]
+pub mod reader;
+
 #[cfg(feature = "servo")]
 mod apart;
 #[cfg(all(feature = "servo", target_os = "linux"))]

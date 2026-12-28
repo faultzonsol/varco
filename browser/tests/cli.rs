@@ -30,11 +30,19 @@ fn the_reader_extracts_html_in_a_separate_process_without_a_display() {
         .arg("--varco-extract-html").env_clear()
         .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(
-        b"https://example.org/a/\n<title>Test</title><script>hidden</script><a href='b'>Link</a>"
+        b"https://example.org/a/\n<title>Test</title><script>hidden</script><a href='b'>Link</a>\
+          <form action='../search'><input type='search' name='q' placeholder='Query' required>\
+          <input type='hidden' name='id' value='omitted'><button>Go</button></form>\
+          <form method='post'><input name='omitted'></form>"
     ).unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
     assert_eq!(serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(), serde_json::json!([
-        {"Title":"Test"}, {"Link":{"label":"Link","url":"https://example.org/a/b"}}
+        {"Title":"Test"}, {"Link":{"label":"Link","url":"https://example.org/a/b"}},
+        {"Form":{
+            "action":"https://example.org/search",
+            "fields":[{"name":"q","search":true,"value":"","placeholder":"Query","required":true}],
+            "buttons":[{"name":"","value":"","label":"Go"}]
+        }}
     ]));
 }

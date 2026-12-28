@@ -43,7 +43,17 @@ fn main() -> std::io::Result<()> {
         varco_engine::page_process();
         std::env::args().nth(1).unwrap_or_else(|| "https://servo.org".to_owned())
     };
-    #[cfg(all(feature = "native", not(feature = "servo")))]
+    #[cfg(all(feature = "reader", target_os = "linux", not(feature = "servo")))]
+    let (url, engine) = {
+        varco_engine::reader::page_process();
+        let url = std::env::args().nth(1).unwrap_or_else(|| varco_engine::native::DEMO_URL.into());
+        let engine = |out: Incomings| -> std::io::Result<Commands> {
+            let browser = varco_engine::reader::start(out)?;
+            Ok(Box::new(move |command| browser.send(command)))
+        };
+        (url, engine)
+    };
+    #[cfg(all(feature = "native", not(feature = "servo"), not(all(feature = "reader", target_os = "linux"))))]
     let (url, engine) = {
         use varco_engine::native::{Browser, DEMO_URL, demo};
 

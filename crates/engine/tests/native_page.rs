@@ -467,3 +467,154 @@ fn dropping_the_browser_disconnects_the_view_without_waiting_for_a_callback() {
     assert_eq!(host.events.recv_timeout(Duration::from_secs(5)), Err(mpsc::RecvTimeoutError::Disconnected));
     release.send(()).unwrap();
 }
+
+const FORM_URL: &str = "https://example.org/docs/form.html";
+
+impl Host {
+    fn form(html: impl Into<String>) -> Self {
+        let html = format!("<title>Form</title>{}", html.into());
+        let host = Host::new(move |url| Some(if url == FORM_URL {
+            html.clone()
+        } else {
+            "<title>Result</title>".into()
+        }));
+        host.browser.send(Command::Open {
+            tab: 1, width: 460, height: 300, scale: 1.0, private: false, url: FORM_URL.into(),
+        });
+        host.visit(1, FORM_URL, "Form", false, false);
+        host
+    }
+
+    fn key(&self, key: &str) {
+        self.browser.send(Command::Key {
+            tab: 1, key: key.into(), code: String::new(), down: true, repeat: false, modifiers: Default::default(),
+        });
+    }
+
+    fn field(&self) -> (i32, i32, i32, i32) {
+        let Incoming::Event(Event::Editing { tab: 1, field: Some(bounds) }) = self.next()
+            else { panic!("expected the device coordinates of the active field") };
+        bounds
+    }
+}
+
+#[test]
+fn the_focused_field_renders_unicode_edits_and_enter_submits_escaped_get_pairs() {
+    let host = Host::form(r#"<form method="get" action="../search?old=query">
+        <input type="search" name="q" placeholder="Search">
+        <input type="hidden" name="hidden" value="skip">
+        <input disabled name="ignore" value="skip">
+        <input style="display:none" name="invisible" value="skip">
+        <fieldset disabled><input name="also-ignore" value="skip"></fieldset>
+        <input type="text" name="part" value="a">
+        <button type="submit" name="go" value="yes">Go</button>
+    </form>"#);
+    let mut picture = host.show(1);
+    host.click(1, 15.0, 15.0);
+    let first = host.field();
+    assert!(first.2 > 15 && first.3 > 15);
+    host.frame(1, &mut picture);
+    let focus = picture.bgra.clone();
+    host.key("à");
+    host.browser.send(Command::FrameShown { tab: 1 });
+    host.frame(1, &mut picture);
+    assert_ne!(picture.bgra, focus);
+    // Keep a frame in flight to exercise key repeat and submit before a repaint.
+    for key in [" ", "x", "Backspace", "é", "ArrowLeft", "&", "End", "Tab"] {
+        host.key(key);
+    }
+    assert!(host.field().1 > first.1);
+    host.browser.send(Command::Compose { tab: 1, text: "preedit".into(), done: false });
+    host.browser.send(Command::Compose { tab: 1, text: "日".into(), done: true });
+    host.key("Enter");
+    host.expect(Event::Editing { tab: 1, field: None });
+    host.visit(1, "https://example.org/search?q=%C3%A0+%26%C3%A9&part=a%E6%97%A5&go=yes", "Result", true, false);
+    host.browser.send(Command::FrameShown { tab: 1 });
+    host.show(1);
+}
+
+#[test]
+fn tab_and_explicit_submit_only_send_the_clicked_buttons_value() {
+    let host = Host::form(r#"<form action="find">
+        <input name="q" value="old">
+        <button name="button" value="first">First</button>
+        <input type="submit" name="button" value="second">
+    </form>"#);
+    host.show(1);
+    host.key("Tab");
+    host.field();
+    host.show(1);
+    host.browser.send(Command::Edit { tab: 1, action: varco_engine::EditAction::SelectAll });
+    host.frame(1, &mut Picture::default());
+    host.key("n");
+    host.browser.send(Command::FrameShown { tab: 1 });
+    host.show(1);
+    let y = (0..225).step_by(5).find(|y| {
+        let element = host.inspect(1, 12.0, *y as f32);
+        element.tag == "input" && element.y > 0.0
+    }).expect("second submit control");
+    host.click(1, 12.0, y as f32 + 3.0);
+    host.expect(Event::Editing { tab: 1, field: None });
+    host.visit(1, "https://example.org/docs/find?q=n&button=second", "Result", true, false);
+}
+
+#[test]
+fn unsafe_actions_are_never_downgraded_to_an_ordinary_search() {
+    let long = format!("<form action='/query'><input name=q value='{}'>", "è".repeat(350));
+    for form in [
+        &long,
+        "<form method=post action='/post'><input name=q>",
+        "<form action='http://example.org/'><input name=q>",
+        "<form action='https://name@example.org/'><input name=q>",
+        "<form action='/query'><input name=q><input type=password name=pin value=secret>",
+        "<form action='/query'><input name=q><button formmethod=post>Post</button>",
+        "<form action='/query'><input name=q required>",
+    ] {
+        let host = Host::form(form);
+        host.show(1);
+        host.key("Tab");
+        host.field();
+        host.show(1);
+        host.key("Enter");
+        assert_eq!(host.inspect(1, 12.0, 12.0).tag, "input");
+    }
+}
+
+#[test]
+fn a_relative_link_shows_and_follows_the_address_of_its_document() {
+    let host = Host::form("<a href='../learn?one=1&amp;two=2' style='height:40px'>Learn</a>");
+    host.show(1);
+    let url = "https://example.org/learn?one=1&two=2";
+    host.mouse(1, MouseAction::Move, MouseButton::Left, 5.0, 5.0);
+    host.expect(Event::Cursor { tab: 1, cursor: "pointer".into() });
+    host.expect(Event::Hover { tab: 1, url: Some(url.into()) });
+    host.click(1, 5.0, 5.0);
+    host.expect(Event::Cursor { tab: 1, cursor: "default".into() });
+    host.expect(Event::Hover { tab: 1, url: None });
+    host.visit(1, url, "Result", true, false);
+}
+
+#[test]
+fn find_wraps_case_sensitive_matches_and_ignores_field_values() {
+    let host = Host::form("<div>Caffè verde</div><input value='caffè verde'>
+        <div style='height:400px'></div><div>caffè verde</div>");
+    let mut picture = host.show(1);
+    let initial = picture.bgra.clone();
+    let find = |forward, again, match_case, current, total| {
+        host.browser.send(Command::Find { tab: 1, text: "caffè verde".into(), forward, again, match_case });
+        host.expect(Event::Found { tab: 1, current, total });
+    };
+    find(true, false, false, 1, 2);
+    host.frame(1, &mut picture);
+    assert_ne!(picture.bgra, initial);
+    assert!(picture.bgra.as_chunks::<4>().0.contains(&[104, 221, 255, 255]));
+    host.browser.send(Command::FrameShown { tab: 1 });
+    find(true, true, false, 2, 2);
+    host.frame(1, &mut picture);
+    assert!(picture.bgra.as_chunks::<{ 460 * 4 }>().0.iter().skip(240).any(|line| line.as_chunks::<4>().0.contains(&[104, 221, 255, 255])));
+    find(true, true, false, 1, 2);
+    find(false, true, false, 2, 2);
+    find(true, false, true, 1, 1);
+    host.browser.send(Command::Find { tab: 1, text: String::new(), forward: true, again: false, match_case: false });
+    host.expect(Event::Found { tab: 1, current: 0, total: 0 });
+}
