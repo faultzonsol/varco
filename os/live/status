@@ -1,0 +1,5 @@
+#!/bin/sh
+while :; do
+    date '+Varco OS   •   Development session     |     Super+Space  Launcher     Super+Enter  Terminal     |     %H:%M   '
+    sleep 10
+done

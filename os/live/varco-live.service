@@ -1,0 +1,23 @@
+[Unit]
+Description=Varco OS development session
+Requires=seatd.service varco-caches.service
+After=seatd.service varco-caches.service systemd-udev-trigger.service
+Wants=dbus.service
+SuccessAction=poweroff
+
+[Service]
+User=varco
+SupplementaryGroups=video
+WorkingDirectory=/home/varco
+RuntimeDirectory=varco
+RuntimeDirectoryMode=0700
+Environment=XDG_RUNTIME_DIR=/run/varco XDG_CURRENT_DESKTOP=Varco:sway XDG_SESSION_TYPE=wayland
+Environment=LIBSEAT_BACKEND=seatd WLR_RENDERER=pixman LIBGL_ALWAYS_SOFTWARE=1
+Environment=LANG=C.UTF-8
+TTYPath=/dev/tty1
+StandardInput=tty-force
+StandardOutput=journal+console
+StandardError=journal+console
+NoNewPrivileges=yes
+ExecStartPre=/usr/bin/udevadm settle --timeout=20
+ExecStart=/usr/bin/dbus-run-session -- /usr/bin/sway --config /etc/varco/live.conf
