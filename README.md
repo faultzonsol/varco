@@ -1,10 +1,17 @@
 # Varco
 
 Varco brings a **Linux desktop**, a **web browser** and an **embeddable web engine** together in
-one Rust workspace. **Varco OS** is the Debian-based system we're building around them.
+one Rust workspace. **Varco OS** is the Linux system we're building for everyday use, with
+Varco's desktop, applications and system tools written in Rust. Linux supplies the kernel and
+drivers; Debian 13 supplies the initial system base. See the [OS architecture](os/ARCHITECTURE.md)
+for the boundary between Varco's code and the system components we reuse.
 
 The browser and launcher share native GPUI controls and run as separate programs. You can use
 the browser on another desktop or build the launcher without a web engine.
+
+The OS target includes installation on supported hardware, atomic updates, rollback and recovery.
+Those are [release requirements](os/RELEASE.md), not features available today: the repository
+currently stages a launcher and a development session, and does not yet produce an installable OS.
 
 [Download Varco Browser](https://github.com/faultzonsol/varco/releases/latest) ·
 [Run from source](#build) · [Varco OS roadmap](os/ROADMAP.md) · [Engine roadmap](ROADMAP.md#moving-from-servo-to-varco-engine)

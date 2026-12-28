@@ -47,6 +47,13 @@ and fonts live once under `crates/ui/assets`, with their licenses. The distribut
 license collector as the browser. A new system control starts as a module in the desktop. Extract an
 adapter when another program needs it. Prefer the system service's own protocol when one exists.
 
+For OS work, follow the [architecture](os/ARCHITECTURE.md), [delivery order](os/ROADMAP.md#delivery-order)
+and [release requirements](os/RELEASE.md). New Varco desktop applications and installed system tools
+are written in Rust; the Linux kernel, drivers and retained services have their own implementations.
+Build scripts are tooling, not a claim that the installed system is entirely Rust. Describe any new
+retained system dependency, its update source and privilege boundary in the architecture document.
+Keep development-session checks separate from image, installation and hardware qualification evidence.
+
 ## The rules that hold
 
 - **Varco says its name.** `Varco/` is in every request. No code makes the browser pass for another one, answers a site's

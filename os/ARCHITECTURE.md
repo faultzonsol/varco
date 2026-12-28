@@ -1,0 +1,121 @@
+# Varco OS architecture
+
+## Decision and scope
+
+Varco OS targets a complete Linux desktop for everyday use on declared hardware: install it,
+connect devices, run applications, suspend, update and recover without losing user files.
+The Linux kernel runs directly on the hardware. A custom kernel is outside this architecture.
+
+Write new Varco product components in Rust: compositor, shell, native applications, settings,
+installer and update coordinator. Reuse maintained system infrastructure where it provides
+hardware support, compatibility or a tested privilege boundary. This is a Rust product on Linux,
+not a claim that every dependency is Rust. Rust alone does not establish safety or performance.
+
+These are implementation decisions. Today only the launcher and the development-session inputs
+exist. The [roadmap](ROADMAP.md) describes the work; the [release requirements](RELEASE.md) define
+when an installed system can be called ready for everyday use.
+
+## Component ownership
+
+| Layer | Decision | Current implementation |
+| --- | --- | --- |
+| Kernel, drivers and firmware | Use maintained Linux and redistributable firmware. Record versions and security updates in each image. | Supplied by the host during development; no Varco image yet. |
+| System base | Use Debian 13 packages from a recorded snapshot for the initial image. Keep package resolution in the image build. | `prepare` stages files for Debian live-build; it does not assemble the base. |
+| Boot and service management | Reuse a maintained UEFI bootloader, systemd, udev and D-Bus. Do not write a Rust PID 1 or bootloader for language uniformity. | Provided by the development host; image integration is pending. |
+| Device and session services | Integrate NetworkManager, BlueZ, PipeWire/WirePlumber, UPower, logind and polkit through their supported interfaces. | Not integrated into the launcher yet. |
+| Display server | Build a Rust Wayland compositor with Smithay. Keep Sway as the development and comparison session until the replacement qualifies. | Sway owns windows, input and outputs. |
+| Desktop and applications | Use Rust and shared Varco UI for the shell, panel, notifications, Files, Settings and terminal. Keep each application's lifetime independent. | A Rust launcher; Files and Terminal open host programs. |
+| Installation and updates | Build Rust tools around complete, versioned system images, atomic activation and a recoverable previous deployment. | Not implemented. |
+| Application distribution | Keep application installation separate from the OS deployment. Integrate Flatpak and desktop entries; build host system packages into the OS image. | No application-distribution integration yet. |
+| Browser and engine | Keep independent release and process boundaries. A browser failure must not end the desktop session. | Rust applications using Servo, SpiderMonkey, FFmpeg and other non-Rust dependencies. |
+
+Keep retained components visible in the image manifest, with versions, licenses and an update
+source. Existing C media helpers and build scripts are not converted merely to change the language
+count. Replace a retained component only after its Rust replacement meets the same functional,
+compatibility and recovery requirements. A library binding does not make its implementation Rust.
+
+Debian is an initial implementation choice, not Varco's product identity. Replacing it requires a
+separate base-system decision with working builds, security maintenance and migration evidence.
+Do not remove the Debian references from scripts while they still depend on Debian live-build.
+
+## System image and state
+
+The installed system uses a read-only, versioned system deployment. A deployment identifies the
+matching kernel, initramfs, root filesystem and Varco system programs as one release. Users do not
+run package upgrades against the active root. Debian's package manager is used to assemble images;
+application updates follow their own supported installation path.
+
+Keep user files, secrets and machine configuration outside the replaceable system image. Define
+the persistent paths, ownership and migration rules before implementing the installer. Separate
+machine identity, system service data and application profiles; not all of `/var` can be assumed
+safe to share between two system versions.
+
+Use two bootable system deployments, current and candidate, with a retained known working
+deployment after activation. Reserve enough disk space for both and for interrupted downloads.
+The image milestone must choose and document the on-disk layout, root image format and bootloader
+integration before installation work depends on them. A live-build tree alone does not implement
+these deployment semantics.
+
+State migrations must either remain readable by the previous deployment or have a recoverable
+snapshot/backup restored with it. Never call switching the root image a successful rollback if the
+previous version can no longer read its state. Application profile migrations have the same rule.
+
+## Update and recovery contract
+
+1. Download a complete candidate or verified delta into inactive storage. Verify its authenticated
+   release metadata, target architecture, compatibility and payload integrity before activation.
+   Use established signing libraries; a checksum beside a download is not release authentication.
+2. Stage the matching boot files and root image without changing the running deployment. Recover
+   safely from insufficient space, network loss and interruption during staging or boot-file writes.
+3. Atomically select the candidate for a bounded boot attempt. Keep the known working deployment
+   selectable locally, with no network or graphical session required.
+4. Confirm the candidate only after required mounts, services, login and desktop startup succeed.
+   Opening the launcher is not a sufficient health check. An unconfirmed or failed candidate must
+   return to the known working deployment through the bootloader's documented retry policy.
+5. Retain the previous deployment after confirmation for manual rollback. Never erase user files
+   as part of automatic recovery. Recovery is not a substitute for a backup of those files.
+
+The privileged helper accepts a fixed set of installation/update operations and validated inputs.
+Desktop applications remain unprivileged; use polkit for authorization. Do not expose arbitrary
+shell commands through a root service. Document the boot-attempt limit, health checks, deadlines,
+state migration and recovery procedures before implementing automatic activation.
+
+Release signing keys, rotation, offline recovery and the boot trust chain must be documented and
+tested before release. Signed update metadata and UEFI Secure Boot are separate protections; state
+exactly which is supported. Include disk encryption and recovery-key handling in the installer plan.
+
+## Desktop boundary
+
+The Rust compositor owns outputs, input routing, focus, window placement and the session-lock
+protocol. The shell owns launcher, panel and desktop interactions; system services own device
+state. Shared UI code owns neither browser profiles nor privileged system state.
+
+Develop the compositor nested, then qualify it on DRM/KMS hardware. Smithay is a foundation, not a
+finished desktop. Before it becomes the default, verify clipboard, input methods, accessibility,
+mixed-scale displays, hotplug, screen sharing/portals, application compatibility, locking and
+suspend/resume. Include native Wayland clients and an explicit XWayland compatibility policy.
+
+Sway remains a useful reference and recovery option during development. The everyday-use Varco
+release requires the Rust compositor and native core applications to meet the release gates;
+shipping the current launcher on Sway does not close that milestone. Retain Mesa, libinput and
+other required system dependencies even when accessed through Rust.
+
+## Supported hardware and delivery boundary
+
+Start qualification with x86_64 UEFI, QEMU/OVMF and a small set of physical Intel/AMD integrated-GPU
+machines supported by Mesa. This is a target, not a support claim. Select exact models and record
+GPU, Wi-Fi, Bluetooth, audio, storage and firmware versions before declaring hardware support.
+QEMU results cannot qualify physical GPU behavior, battery use or suspend/resume.
+
+No physical model is qualified yet. Additional architectures, legacy BIOS and discrete-GPU
+configurations need their own evidence before entering the supported matrix. The installer must
+detect unsupported conditions and explain them before changing a disk.
+
+The OS, desktop applications and browser can have separate source versions. A system release pins
+the versions it integrates and qualifies them together. Browser availability and default selection
+must respect the existing [browser security limitations](../SECURITY.md). A usable OS must still
+provide a maintained browser while Varco Browser is being qualified.
+
+An everyday-use release requires the complete [release record](RELEASE.md), including installation,
+updates, recovery and physical hardware results. Development images are useful engineering
+artifacts, but never evidence by themselves that the installed product is ready.

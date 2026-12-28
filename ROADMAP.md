@@ -5,7 +5,7 @@ the result to demonstrate. The numbered phases describe the browser's release cr
 [contributor guide](CONTRIBUTING.md) covers builds, tests, Servo patches and releases.
 
 - [Parallel work across Varco](#parallel-work-across-varco)
-- [Varco OS and the Wayland session](os/ROADMAP.md)
+- [Varco OS delivery plan](os/ROADMAP.md) and [OS release requirements](os/RELEASE.md)
 - [Moving from Servo to Varco Engine](#moving-from-servo-to-varco-engine)
 - [The goal, in things one can measure](#the-goal-in-things-one-can-measure)
 - [Where Varco is](#where-varco-is)
@@ -25,15 +25,17 @@ the result to demonstrate. The numbered phases describe the browser's release cr
 
 Use one Cargo workspace and lockfile. Build each product by name. Keep the browser usable on other desktops
 and keep the desktop usable with the browser closed or absent. The [OS roadmap](os/ROADMAP.md) tracks the
-session, native applications, Linux services, image, installation and recovery.
+session, native applications, Linux services, image, installation and recovery. The
+[OS architecture](os/ARCHITECTURE.md) keeps the Linux kernel and mature system services while
+Varco's product components are written in Rust. A working session alone does not qualify as an OS release.
 
 | Product | What exists | Next acceptance check |
 | --- | --- | --- |
 | Browser | The [browser](browser) owns tabs, history, private mode, extensions and browser settings. | Run the packaged browser independently of Varco Desktop on each supported platform. |
 | Engine | The [replacement work](#moving-from-servo-to-varco-engine) can proceed alongside the browser phases. | A second build renders the same local page through the existing view without loading Servo. |
 | Shared UI | [Varco UI](crates/ui) supplies GPUI controls, palettes, typography and icons to both applications. | Test shared controls in the browser and launcher, including appearance changes. Keep private window styling in the browser. |
-| Desktop | [The launcher](desktop/shell) runs as a native window and starts other applications in their own processes. | Discover installed applications and prototype a panel that reserves space and returns keyboard focus on Wayland. |
-| Varco OS | [The live-build inputs](os/ROADMAP.md#run-and-verify) stage the shell, licenses, packages and a Sway session. | Boot a Debian live image in QEMU and from USB. Verify login, use without a browser and recovery. |
+| Desktop | [The launcher](desktop/shell) runs as a native window and starts other applications in their own processes. | Discover installed applications and build the Rust desktop against the [session requirements](os/RELEASE.md#desktop-and-applications), including focus, locking and recovery. |
+| Varco OS | [The live-build inputs](os/ROADMAP.md#run-and-verify) stage the shell, licenses, packages and a development Sway session. | Build the recorded system image, then qualify installation, atomic updates and recovery through the [ordered milestones](os/ROADMAP.md#delivery-order). No everyday-use release before all [OS gates](os/RELEASE.md) pass. |
 
 ## Moving from Servo to Varco Engine
 
