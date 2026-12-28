@@ -19,23 +19,36 @@ from vm_home import data_directory, exclusive, home_disk, verify_home
 OUTPUT = Path(__file__).resolve().parents[1] / "target/varco-vm"
 
 
-def check(vm, log, browser, display_socket):
+def network_options(args):
+    if args.offline or args.test or args.test_home:
+        return ["-nic", "none"]
+    return ["-nic", "user,model=virtio-net-pci,ipv4=on,ipv6=off"]
+
+
+def check(vm, log, browser, display_socket, *, network=False):
     def send(command):
         vm.stdin.write(command + "\n")
         vm.stdin.flush()
 
-    def wait_for(app):
-        marker = f"Varco OS: {app} mapped on Wayland as uid 1000"
+    def wait_for_marker(marker):
         deadline = time.monotonic() + 180
         while vm.poll() is None and time.monotonic() < deadline:
             text = log.read_text(errors="replace")
             if marker in text:
                 print(marker, flush=True)
                 return
-            if f"Varco OS: timed out waiting for {app}" in text:
+            if "Varco OS: timed out waiting for " in text or "Varco OS: network test failed" in text:
                 break
             time.sleep(0.2)
-        sys.exit(f"Did not see {app}. Check {log}")
+        sys.exit(f"Did not see {marker}. Check {log}")
+
+    def wait_for(app):
+        wait_for_marker(f"Varco OS: {app} mapped on Wayland as uid 1000")
+
+    def type_keys(keys):
+        for key in keys:
+            send(f"sendkey {key} 40")
+            time.sleep(0.12)
 
     def capture(name):
         time.sleep(1)
@@ -53,6 +66,16 @@ def check(vm, log, browser, display_socket):
         wait_for("varco-panel")
     if "EFI stub: Loaded initrd" not in log.read_text(errors="replace"):
         sys.exit(f"Missing EFI boot evidence in {log}")
+    if network:
+        wait_for_marker("Varco OS: verified https://example.com/ as uid 1000")
+        if browser:
+            send("sendkey ret")
+            wait_for("varco")
+            time.sleep(1)
+            type_keys(["ctrl-l", *"example", "dot", *"com", "ret"])
+            wait_for_marker("Varco OS: Example Domain loaded in Varco")
+            capture("network")
+        return
     capture("launcher")
     if browser:
         send("sendkey ret")
@@ -61,11 +84,6 @@ def check(vm, log, browser, display_socket):
     else:
         send("sendkey esc")
         time.sleep(0.5)
-
-    def type_keys(keys):
-        for key in keys:
-            send(f"sendkey {key} 40")
-            time.sleep(0.12)
 
     send("sendkey meta_l-ret")
     wait_for("varco-terminal")
@@ -111,14 +129,23 @@ def boot_home(cmd, directory, mode, *, headless=False):
             return marker[1]
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--persistent", action="store_true", help="keep the guest home in a separate disk across boots")
     modes.add_argument("--test-home", action="store_true", help="verify two boots with temporary home data")
     modes.add_argument("--test", action="store_true", help="test keyboard input and capture the guest display")
+    modes.add_argument("--test-network", action="store_true", help="verify guest DHCP, DNS and HTTPS against example.com")
+    parser.add_argument("--offline", action="store_true", help="disable the virtual network adapter")
     parser.add_argument("--ovmf", type=Path, default=Path("/usr/share/OVMF"))
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.offline and args.test_network:
+        parser.error("--offline cannot be used with --test-network")
+    return args
+
+
+def main():
+    args = parse_args()
     image = OUTPUT / "varco.img"
     if not image.is_file():
         sys.exit("Build the development disk with os/build-live first")
@@ -133,19 +160,22 @@ def boot(args, image):
             sys.exit("Disk does not match manifest.json")
     if (args.persistent or args.test_home) and "os/live/varco-home.service" not in manifest["recipe"]["files_sha256"]:
         sys.exit("Rebuild with os/build-live to enable the optional home disk")
+    if args.test_network and "os/live/10-varco.network" not in manifest["recipe"]["files_sha256"]:
+        sys.exit("Rebuild with os/build-live to test guest networking")
     niri = "usr/bin/niri" in manifest["staged_files_sha256"]
     with tempfile.TemporaryDirectory(dir=OUTPUT) as work:
         variables = Path(work) / "vars.fd"
         shutil.copyfile(args.ovmf / "OVMF_VARS_4M.fd", variables)
         display = "none" if niri else ("std" if args.test_home or args.persistent else "virtio")
-        cmd = ["qemu-system-x86_64", "-machine", "q35", "-m", "4096", "-smp", "4", "-nic", "none",
+        cmd = ["qemu-system-x86_64", "-machine", "q35", "-m", "4096", "-smp", "4",
+               *network_options(args),
                "-vga", display, "-device", "qemu-xhci", "-device", "usb-tablet", "-no-reboot",
                "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={args.ovmf.resolve()}/OVMF_CODE_4M.fd",
                "-drive", f"if=pflash,unit=1,format=raw,file={variables}",
                "-drive", "if=none,id=os,format=raw,file=varco.img,snapshot=on",
                "-device", "virtio-blk-pci,drive=os,bootindex=1", "-boot", "strict=on"]
         cmd += ["-accel", "kvm", "-cpu", "host"] if os.access("/dev/kvm", os.R_OK | os.W_OK) else ["-accel", "tcg", "-cpu", "max"]
-        headless = args.test or args.test_home
+        headless = args.test or args.test_home or args.test_network
         if niri:
             # niri uses KMS and needs a real render node via virgl.
             cmd += ["-device", "virtio-vga-gl", "-display", "egl-headless" if headless else "gtk,gl=on"]
@@ -167,9 +197,10 @@ def boot(args, image):
             print("Guest home survived a clean shutdown and a second UEFI boot")
             return
         cmd += ["-serial", "file:serial.log"]
-        if not args.test:
+        if not headless:
             sys.exit(subprocess.call(cmd, cwd=OUTPUT))
-        for name in ("launcher.png", "browser.png", "search.png", "desktop.png", "settings.png"):
+        captures = ("network.png",) if args.test_network else ("launcher.png", "browser.png", "search.png", "desktop.png", "settings.png")
+        for name in captures:
             (OUTPUT / name).unlink(missing_ok=True)
         log = OUTPUT / "serial.log"
         log.write_text("")
@@ -178,10 +209,11 @@ def boot(args, image):
             # Expose frames only in the private test directory, never over TCP.
             display_socket = Path(work).relative_to(OUTPUT) / "display.sock"
             cmd += ["-vnc", f"unix:{display_socket}"]
-        cmd += ["-monitor", "stdio", "-smbios", "type=1,product=VarcoTest"]
+        mode = "VarcoNetwork" if args.test_network else "VarcoTest"
+        cmd += ["-monitor", "stdio", "-smbios", f"type=1,product={mode}"]
         with subprocess.Popen(cmd, cwd=OUTPUT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True) as vm:
             try:
-                check(vm, log, "usr/bin/varco" in manifest["staged_files_sha256"], display_socket)
+                check(vm, log, "usr/bin/varco" in manifest["staged_files_sha256"], display_socket, network=args.test_network)
             finally:
                 vm.terminate()
 

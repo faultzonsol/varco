@@ -1,0 +1,241 @@
+//! Linux text reader. The engine only receives a local template with escaped
+//! fields. The process that parses remote HTML has no file or network access.
+
+mod extract;
+
+use std::fmt::Write as _;
+use std::io::{self, Read, Write};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+use url::Url;
+
+use extract::{Block, MAX_BLOCKS, MAX_BYTES, MAX_LABEL, MAX_LINKS, MAX_TEXT, MAX_URL};
+
+pub const EXTRACT: &str = "--varco-extract-html";
+const BODY_LIMIT: usize = 2 * 1024 * 1024;
+const ADDRESS_ERROR: &str = "Enter an HTTPS address without a username or password.";
+const PARSE_ERROR: &str = "The reader could not extract text from this page.";
+
+pub fn local(url: &str) -> Option<String> {
+    if url == varco_engine::native::DEMO_URL {
+        Some(include_str!("home.html").to_owned())
+    } else {
+        varco_engine::native::demo(url)
+    }
+}
+
+fn checked(url: Url) -> Result<Url, &'static str> {
+    if url.scheme() != "https" || !url.has_host() || !url.username().is_empty()
+        || url.password().is_some() || url.as_str().len() > MAX_URL {
+        return Err(ADDRESS_ERROR);
+    }
+    Ok(url)
+}
+
+fn redirect(base: &Url, location: &str) -> Result<Url, &'static str> {
+    checked(base.join(location).map_err(|_| ADDRESS_ERROR)?)
+}
+
+pub fn load(address: &str) -> Result<(String, String), String> {
+    let mut url = checked(Url::parse(address).map_err(|_| ADDRESS_ERROR)?)?;
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .https_only(true)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .user_agent(concat!("Varco/", env!("CARGO_PKG_VERSION"), " (text reader)"))
+        .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
+        .build().into();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    for _ in 0..=5 {
+        let timeout = deadline.checked_duration_since(Instant::now()).ok_or("The site took too long to respond.")?;
+        let mut request = url.clone();
+        request.set_fragment(None);
+        let mut response = agent.get(request.as_str())
+            .header("Accept", "text/html, text/plain")
+            .config().timeout_global(Some(timeout)).build()
+            .call().map_err(|err| format!("HTTPS request failed. {err}"))?;
+        if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            let location = response.headers().get("location").and_then(|v| v.to_str().ok())
+                .ok_or("The site sent an invalid redirect.")?;
+            url = redirect(&url, location)?;
+            continue;
+        }
+        if !response.status().is_success() {
+            return Err(format!("The site returned HTTP {}.", response.status()));
+        }
+        let html = match response.body().mime_type().unwrap_or("").to_ascii_lowercase().as_str() {
+            "text/html" => true,
+            "text/plain" => false,
+            _ => return Err("The reader can only open HTML and plain text.".into()),
+        };
+        let body = response.body_mut().with_config().limit(BODY_LIMIT as u64).read_to_vec()
+            .map_err(|err| format!("Could not read the page (2 MiB limit). {err}"))?;
+        let blocks = if html {
+            parse(&url, &body).map_err(|_| PARSE_ERROR)?
+        } else {
+            plain(&String::from_utf8_lossy(&body))
+        };
+        let page = render(&url, &blocks)?;
+        return Ok((url.into(), page));
+    }
+    Err("Too many redirects.".into())
+}
+
+fn plain(text: &str) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    let mut remaining = MAX_BYTES;
+    for mut line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        while !line.is_empty() {
+            let n = line.floor_char_boundary(MAX_TEXT.min(remaining));
+            if n == 0 || blocks.len() == MAX_BLOCKS { return blocks }
+            blocks.push(Block::Text(line[..n].to_owned()));
+            remaining -= n;
+            line = &line[n..];
+        }
+    }
+    blocks
+}
+
+// Send the address privately along with the body. The child reads to EOF
+// before it writes, so neither end waits for space in the other's pipe.
+fn parse(url: &Url, body: &[u8]) -> io::Result<Vec<Block>> {
+    let mut child = Command::new(std::env::current_exe()?).arg(EXTRACT)
+        .env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let result = (|| {
+        let mut input = child.stdin.take().unwrap();
+        writeln!(input, "{url}")?;
+        input.write_all(body)?;
+        drop(input);
+        // Includes room for JSON escaping and block metadata.
+        let mut output = Vec::new();
+        child.stdout.take().unwrap().take(1024 * 1024).read_to_end(&mut output)?;
+        Ok(serde_json::from_slice(&output)?)
+    })();
+    if result.is_err() { let _ = child.kill(); }
+    if !child.wait()?.success() { return Err(io::Error::other(PARSE_ERROR)) }
+    result
+}
+
+pub fn extract_process() {
+    varco_closed::let_go();
+    // Bound the time spent tokenizing even for pathological documents.
+    // close() applies to both threads before we read the first byte.
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(8));
+        varco_closed::end();
+    });
+    if varco_closed::close().is_err() { std::process::exit(1) }
+    let mut bytes = Vec::new();
+    if io::stdin().take((BODY_LIMIT + MAX_URL + 2) as u64).read_to_end(&mut bytes).is_err() { return }
+    let Some(end) = bytes.iter().position(|&b| b == b'\n') else { return };
+    let Some(base) = std::str::from_utf8(&bytes[..end]).ok().and_then(|s| Url::parse(s).ok()) else { return };
+    let body = String::from_utf8_lossy(&bytes[end + 1..]);
+    let blocks = extract::extract(&body, &base);
+    let _ = serde_json::to_writer(io::stdout().lock(), &blocks);
+}
+
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => (),
+            c if c.is_control() => out.push(' '),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn render(url: &Url, blocks: &[Block]) -> Result<String, &'static str> {
+    if blocks.len() > MAX_BLOCKS || blocks.iter().map(Block::bytes).sum::<usize>() > MAX_BYTES {
+        return Err(PARSE_ERROR);
+    }
+    let mut title = None;
+    let mut content = String::new();
+    let mut links = 0;
+    for block in blocks {
+        match block {
+            Block::Title(s) if s.len() <= MAX_LABEL => { title.get_or_insert(s.as_str()); }
+            Block::Heading(s) if s.len() <= MAX_LABEL => write!(content, "<h1>{}</h1>", escape(s)).unwrap(),
+            Block::Text(s) if s.len() <= MAX_TEXT => write!(content, "<p>{}</p>", escape(s)).unwrap(),
+            Block::Link { label, url } if label.len() <= MAX_LABEL && links < MAX_LINKS => {
+                let target = checked(Url::parse(url).map_err(|_| ADDRESS_ERROR)?)?;
+                links += 1;
+                write!(content, "<a href=\"{}\">{}  ·  {}</a>", escape(target.as_str()),
+                    escape(label), escape(target.host_str().unwrap())).unwrap();
+            }
+            _ => return Err(PARSE_ERROR),
+        }
+    }
+    if content.is_empty() {
+        return Err("No readable text found. This site may require JavaScript.");
+    }
+    let host = url.host_str().unwrap();
+    let title = title.unwrap_or(host);
+    if !blocks.iter().any(|b| matches!(b, Block::Heading(s) if s == title)) {
+        content.insert_str(0, &format!("<h1>{}</h1>", escape(title)));
+    }
+    Ok(format!(r#"<!doctype html>
+<meta charset="utf-8"><title>{}</title>
+<style>
+  body {{ background: #eef2f8; color: #172241; padding: 28px }}
+  header {{ background: #182548; padding: 18px; color: #87e2c3; font-weight: bold }}
+  main {{ padding: 18px; background: #ffffff }}
+  h1 {{ font-size: 26px; font-weight: bold; padding: 10px }}
+  p {{ font-size: 18px; padding: 10px }}
+  a {{ font-size: 17px; color: #245ac6; font-weight: bold; padding: 10px }}
+</style>
+<body><header>Text preview  ·  {}</header><main>{content}</main></body>"#,
+        escape(title), escape(host)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base() -> Url {
+        Url::parse("https://example.com/a/b").unwrap()
+    }
+
+    #[test]
+    fn check_every_redirect_and_link() {
+        assert_eq!(redirect(&base(), "../other").unwrap().as_str(), "https://example.com/other");
+        for bad in ["http://example.org", "//u:p@example.org", "file:///etc/hosts", "javascript:void(0)", "data:text/html,test"] {
+            assert!(redirect(&base(), bad).is_err());
+            assert!(render(&base(), &[Block::Link { label: "go".into(), url: bad.into() }]).is_err());
+        }
+        assert!(redirect(&base(), &"a".repeat(MAX_URL)).is_err());
+    }
+
+    #[test]
+    fn untrusted_fields_cannot_supply_markup() {
+        let blocks = [
+            Block::Title("</title><style>body{}</style>".into()),
+            Block::Heading("<b>Heading</b>".into()),
+            Block::Text("<a href='about:layout'>\u{202e}".into()),
+            Block::Link { label: "A & B</a>".into(), url: "https://example.org/?a&b".into() },
+        ];
+        let page = render(&base(), &blocks).unwrap();
+        assert_eq!(page.matches("<style>").count(), 1);
+        assert_eq!(page.matches("<a ").count(), 1);
+        assert!(!page.contains('\u{202e}'));
+        assert!(page.contains("&lt;b&gt;Heading&lt;/b&gt;"));
+        assert!(page.contains("href=\"https://example.org/?a&amp;b\">A &amp; B&lt;/a&gt;"));
+    }
+
+    #[test]
+    fn reject_invalid_output_and_bound_plain_text_at_utf8_boundaries() {
+        assert!(render(&base(), &[Block::Title("no content".into())]).is_err());
+        assert!(render(&base(), &[Block::Text("x".repeat(MAX_TEXT + 1))]).is_err());
+        let blocks = plain(&"€".repeat(MAX_BYTES));
+        let size = blocks.iter().map(Block::bytes).sum::<usize>();
+        assert!((MAX_BYTES - 2..=MAX_BYTES).contains(&size));
+        assert!(render(&base(), &blocks).is_ok());
+        assert_eq!(plain(&"a\n".repeat(2000)).len(), MAX_BLOCKS);
+    }
+}

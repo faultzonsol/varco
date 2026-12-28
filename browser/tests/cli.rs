@@ -19,3 +19,22 @@ fn the_launcher_can_query_varco_without_opening_a_profile() {
     assert!(run("--help").starts_with("varco "));
     assert!(!profile.exists());
 }
+
+#[cfg(all(feature = "reader", not(feature = "engine"), target_os = "linux"))]
+#[test]
+fn the_reader_extracts_html_in_a_separate_process_without_a_display() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_varco"))
+        .arg("--varco-extract-html").env_clear()
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(
+        b"https://example.org/a/\n<title>Test</title><script>hidden</script><a href='b'>Link</a>"
+    ).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(), serde_json::json!([
+        {"Title":"Test"}, {"Link":{"label":"Link","url":"https://example.org/a/b"}}
+    ]));
+}

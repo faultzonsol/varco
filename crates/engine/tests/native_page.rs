@@ -20,6 +20,14 @@ impl Host {
         host
     }
 
+    fn with_loader(load: impl Fn(&str) -> Result<(String, String), String> + Send + Sync + 'static) -> Self {
+        let (sender, events) = mpsc::channel();
+        let browser = Browser::start_with_loader(demo, load, move |event| { let _ = sender.send(event); }).unwrap();
+        let host = Self { browser, events };
+        host.expect(Event::Ready);
+        host
+    }
+
     fn next(&self) -> Incoming {
         self.events.recv_timeout(Duration::from_secs(5)).unwrap()
     }
@@ -49,6 +57,10 @@ impl Host {
 
     fn visit(&self, tab: TabId, url: &str, title: &str, back: bool, forward: bool) {
         self.expect(Event::Load { tab, state: LoadState::Started });
+        self.arrived(tab, url, title, back, forward);
+    }
+
+    fn arrived(&self, tab: TabId, url: &str, title: &str, back: bool, forward: bool) {
         self.expect(Event::Url { tab, url: url.into() });
         self.expect(Event::Title { tab, title: Some(title.into()) });
         self.expect(Event::History { tab, back, forward });
@@ -331,4 +343,127 @@ fn only_a_left_click_on_the_same_anchor_can_request_a_document() {
     host.show(1);
     host.click(1, 5.0, 65.0);
     host.rejected(1, "https://example.org");
+}
+
+#[test]
+fn the_host_loader_resolves_redirects_and_reports_errors_in_the_same_history() {
+    let (asked, requests) = mpsc::channel();
+    let host = Host::with_loader(move |url| {
+        asked.send(url.to_owned()).unwrap();
+        match url {
+            "host:start" | "host:final" => Ok(("host:final".into(),
+                "<title>Reader</title><a href='host:missing' style='height:50px'>More</a>".into())),
+            _ => Err("The host could not open this document.".into()),
+        }
+    });
+    let tab = 1;
+    host.browser.send(open(tab, 400, 200, 1.0));
+    host.loaded(tab, "Varco Engine");
+    host.show(tab);
+    host.browser.send(Command::Navigate { tab, url: "host:start".into() });
+    host.visit(tab, "host:final", "Reader", true, false);
+    host.show(tab);
+    host.click(tab, 5.0, 5.0);
+    host.expect(Event::Load { tab, state: LoadState::Started });
+    host.expect(Event::Failed { tab, url: "host:missing".into(), reason: "The host could not open this document.".into() });
+    host.expect(Event::History { tab, back: true, forward: false });
+    host.expect(Event::Load { tab, state: LoadState::Complete });
+    host.browser.send(Command::Back { tab });
+    host.visit(tab, "host:final", "Reader", true, true);
+    host.show(tab);
+    host.browser.send(Command::Back { tab });
+    host.visit(tab, DEMO_URL, "Varco Engine", false, true);
+    host.show(tab);
+    host.browser.send(Command::Forward { tab });
+    host.visit(tab, "host:final", "Reader", true, true);
+    host.show(tab);
+    host.browser.send(Command::Reload { tab });
+    host.visit(tab, "host:final", "Reader", true, true);
+    assert_eq!(requests.try_iter().collect::<Vec<_>>(), ["host:start", "host:missing", "host:final", "host:final", "host:final"]);
+}
+
+fn open_remote(tab: TabId) -> Command {
+    Command::Open { tab, width: 250, height: 150, scale: 1.0, private: false, url: format!("host:{tab}") }
+}
+
+#[test]
+fn slow_documents_do_not_block_layout_or_replace_newer_pages() {
+    let (started, jobs) = mpsc::channel();
+    let host = Host::with_loader(move |url| {
+        let (release, wait) = mpsc::channel();
+        started.send((url.to_owned(), release)).unwrap();
+        wait.recv_timeout(Duration::from_secs(5)).unwrap()
+    });
+    let next = |tab| {
+        let (url, release) = jobs.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(url, format!("host:{tab}"));
+        release
+    };
+    let loading = |tab| host.expect(Event::Load { tab, state: LoadState::Started });
+
+    // Fill the worker pool. All requests are held by the test until released.
+    let mut running = Vec::new();
+    for tab in 1..=4 {
+        host.browser.send(open_remote(tab));
+        loading(tab);
+        running.push(next(tab));
+    }
+    host.browser.send(open_remote(5));
+    loading(5);
+    host.browser.send(Command::Close { tab: 5 });
+
+    // Even with all workers busy, local navigation, layout and stop must work.
+    host.browser.send(Command::Navigate { tab: 1, url: DEMO_URL.into() });
+    host.visit(1, DEMO_URL, "Varco Engine", true, false);
+    host.show(1);
+    host.browser.send(Command::Resize { tab: 1, width: 410, height: 260, scale: 1.0 });
+    assert_eq!(host.show(1).width, 410);
+    host.browser.send(Command::Close { tab: 2 });
+    host.browser.send(open_remote(2));
+    loading(2);
+    host.browser.send(Command::Stop { tab: 3 });
+    host.expect(Event::Failed { tab: 3, url: "host:3".into(), reason: "Loading stopped.".into() });
+    host.expect(Event::History { tab: 3, back: false, forward: false });
+    host.expect(Event::Load { tab: 3, state: LoadState::Complete });
+    host.browser.send(Command::Reload { tab: 4 });
+    loading(4);
+    host.browser.send(Command::Resize { tab: 4, width: 320, height: 190, scale: 1.0 });
+
+    // Release one worker at a time. Its next job can only start once the old
+    // response has gone to the layout thread. The queued closed tab is skipped.
+    for tab in [6, 7] {
+        host.browser.send(open_remote(tab));
+        loading(tab);
+    }
+    let mut fresh = Vec::new();
+    for (release, tab) in running.into_iter().zip([2, 4, 6, 7]) {
+        release.send(Err("late error".into())).unwrap();
+        fresh.push((tab, next(tab)));
+    }
+    for (tab, release) in fresh {
+        let url = format!("host:{tab}");
+        release.send(Ok((url.clone(), "<title>Fresh</title>".into()))).unwrap();
+        host.arrived(tab, &url, "Fresh", false, false);
+        let picture = host.show(tab);
+        if tab == 4 {
+            assert_eq!((picture.width, picture.height), (320, 190));
+        }
+    }
+}
+
+#[test]
+fn dropping_the_browser_disconnects_the_view_without_waiting_for_a_callback() {
+    let (started, jobs) = mpsc::channel();
+    let host = Host::with_loader(move |_| {
+        let (release, wait) = mpsc::channel();
+        started.send(release).unwrap();
+        wait.recv_timeout(Duration::from_secs(10)).unwrap();
+        Err("late".into())
+    });
+    host.browser.send(open_remote(1));
+    host.expect(Event::Load { tab: 1, state: LoadState::Started });
+    let release = jobs.recv_timeout(Duration::from_secs(5)).unwrap();
+    drop(host.browser);
+    assert_eq!(host.events.recv_timeout(Duration::from_secs(5)), Err(mpsc::RecvTimeoutError::Disconnected));
+    release.send(()).unwrap();
 }

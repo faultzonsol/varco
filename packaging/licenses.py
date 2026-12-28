@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The licenses of everything built into the program, in one text for the packages.
 
-    packaging/licenses.py <target triple> [<package> <output folder>] [--native-browser]
+    packaging/licenses.py <target triple> [<package> <output folder>] [--native-browser | --reader]
     With only a target, print the browser package licenses to stdout.
 
 Cargo downloads what it has not yet: also packages that only tests use.
@@ -20,16 +20,18 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("target")
 parser.add_argument("package", nargs="?")
 parser.add_argument("destination", nargs="?")
-parser.add_argument("--native-browser", action="store_true")
+browser = parser.add_mutually_exclusive_group()
+browser.add_argument("--native-browser", dest="feature", action="store_const", const="native")
+browser.add_argument("--reader", dest="feature", action="store_const", const="reader")
 args = parser.parse_args()
 if bool(args.package) != bool(args.destination):
     parser.error("Provide both a package and an output folder")
 target, product, destination = args.target, args.package or "varco-browser", args.destination
 run = ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target]
-if args.native_browser:
+if args.feature:
     if product != "varco-browser":
-        parser.error("--native-browser requires varco-browser")
-    run += ["--no-default-features", "--features", "varco-browser/native"]
+        parser.error("Selecting a browser feature requires varco-browser")
+    run += ["--no-default-features", "--features", f"varco-browser/{args.feature}"]
 data = json.loads(subprocess.run(run, check=True, stdout=subprocess.PIPE).stdout)
 packages = {package["id"]: package for package in data["packages"]}
 nodes = {node["id"]: node for node in data["resolve"]["nodes"]}

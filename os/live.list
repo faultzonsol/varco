@@ -19,3 +19,6 @@ libc-bin
 libbpf1
 at-spi2-core
 mawk
+iproute2
+ca-certificates
+curl

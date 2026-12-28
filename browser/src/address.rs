@@ -4,6 +4,9 @@ use url::Url;
 
 /// The engines one can search with: the name, and the address with `%s` for the words.
 pub const SEARCH: &[(&str, &str)] = &[
+    #[cfg(all(feature = "reader", not(feature = "engine"), target_os = "linux"))]
+    ("DuckDuckGo", "https://html.duckduckgo.com/html/?q=%s"),
+    #[cfg(not(all(feature = "reader", not(feature = "engine"), target_os = "linux")))]
     ("DuckDuckGo", "https://duckduckgo.com/?q=%s"),
     ("Google", "https://www.google.com/search?q=%s"),
     ("Bing", "https://www.bing.com/search?q=%s"),
@@ -145,7 +148,12 @@ mod tests {
         for words in ["rust", "what is servo.org", "3.14", "a.b.", "std::vec", "?servo.org", "", "note: this"] {
             assert_eq!(url(words), None, "{words}");
         }
-        assert_eq!(resolve("caffè & tè", "DuckDuckGo"), "https://duckduckgo.com/?q=caff%C3%A8+%26+t%C3%A8");
+        let search = if cfg!(all(feature = "reader", not(feature = "engine"), target_os = "linux")) {
+            "https://html.duckduckgo.com/html/"
+        } else {
+            "https://duckduckgo.com/"
+        };
+        assert_eq!(resolve("caffè & tè", "DuckDuckGo"), format!("{search}?q=caff%C3%A8+%26+t%C3%A8"));
         assert_eq!(resolve("?servo.org", "Google"), "https://www.google.com/search?q=servo.org");
     }
 

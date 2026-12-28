@@ -4,7 +4,7 @@
 set -eu
 mode=$(cat /sys/class/dmi/id/product_name)
 case "$mode" in
-    VarcoTest|VarcoHomeWrite|VarcoHomeRead) ;;
+    VarcoTest|VarcoNetwork|VarcoHomeWrite|VarcoHomeRead) ;;
     *) exit 0 ;;
 esac
 test "$(id -u)" = 1000
@@ -51,6 +51,42 @@ if [ -n "${NIRI_SOCKET:-}" ]; then
         sleep 0.3
     done
     echo "Varco OS: varco-panel mapped on Wayland as uid $(id -u)"
+fi
+if [ "$mode" = VarcoNetwork ]; then
+    fail() {
+        echo "Varco OS: network test failed at $1"
+        exit 1
+    }
+    count=0
+    until ip -4 route show default | grep -Eq '^default via 10\.0\.2\.2 '; do
+        count=$((count + 1))
+        if [ "$count" -ge 60 ]; then
+            ip -4 address
+            ip -4 route
+            fail DHCP
+        fi
+        sleep 0.5
+    done
+    echo "Varco OS: DHCP default route via 10.0.2.2"
+    getent ahostsv4 example.com >/dev/null || fail DNS
+    echo "Varco OS: resolved example.com"
+    page=$(curl -4fsS --connect-timeout 8 --max-time 25 --max-filesize 2097152 https://example.com/) || fail HTTPS
+    echo "$page" | grep -Fq '<title>Example Domain</title>' || fail response
+    echo "Varco OS: verified https://example.com/ as uid $(id -u)"
+
+    if [ -x /usr/bin/varco ]; then
+        wait_for_app varco
+        count=0
+        until windows | grep -Eq '"(title|name)" *: *"Example Domain - Varco"'; do
+            count=$((count + 1))
+            if [ "$count" -ge 120 ]; then
+                fail browser
+            fi
+            sleep 0.5
+        done
+        echo "Varco OS: Example Domain loaded in Varco"
+    fi
+    exit 0
 fi
 if [ "$mode" != VarcoTest ]; then
     # The runner only sets these modes with a fresh temporary disk.

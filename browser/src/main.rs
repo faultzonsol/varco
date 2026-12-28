@@ -26,6 +26,8 @@ mod import;
 mod notes;
 mod own;
 mod panels;
+#[cfg(all(feature = "reader", not(feature = "engine"), target_os = "linux"))]
+mod reader;
 mod shell;
 mod single;
 #[cfg(not(any(feature = "engine", feature = "native")))]
@@ -50,6 +52,10 @@ use crate::store::{Saved, Session, Store, store};
 const LEAST: (f32, f32) = (520.0, 360.0);
 
 fn main() {
+    #[cfg(all(feature = "reader", not(feature = "engine"), target_os = "linux"))]
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == reader::EXTRACT) {
+        return reader::extract_process();
+    }
     #[cfg(feature = "engine")]
     varco_engine::page_process();
     let mut urls = Vec::new();
@@ -179,6 +185,9 @@ fn engine(out: varco_view::Incomings, _: notes::Choices, _: extensions::AdStyle)
 
 #[cfg(all(feature = "native", not(feature = "engine")))]
 fn engine(out: varco_view::Incomings, _: notes::Choices, _: extensions::AdStyle) -> std::io::Result<varco_view::Commands> {
+    #[cfg(all(feature = "reader", target_os = "linux"))]
+    let browser = varco_engine::native::Browser::start_with_loader(reader::local, reader::load, out)?;
+    #[cfg(not(all(feature = "reader", target_os = "linux")))]
     let browser = varco_engine::native::Browser::start(varco_engine::native::demo, out)?;
     Ok(Box::new(move |command| browser.send(command)))
 }

@@ -6,7 +6,7 @@ mod layout;
 mod paint;
 
 use std::collections::HashMap;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread;
 
 use crate::{Command, Event, Incoming, LoadState, MouseAction, MouseButton, Picture, TabId};
@@ -24,8 +24,48 @@ pub fn demo(url: &str) -> Option<String> {
     }
 }
 
+type Loaded = Result<(String, String), String>;
+type Loader = dyn Fn(&str) -> Loaded + Send + Sync;
+
+struct Request {
+    tab: TabId,
+    url: String,
+}
+
+enum Message {
+    Command(Command),
+    Loaded(Arc<Request>, Loaded),
+    Shutdown,
+}
+
+struct Sources<'a> {
+    resolve: &'a dyn Fn(&str) -> Option<String>,
+    jobs: Option<mpsc::Sender<Weak<Request>>>,
+}
+
+// Only the tab keeps a queued request alive. Navigating away or closing the
+// tab skips work that hasn't started, even if the host reuses its TabId.
+fn workers(load: Arc<Loader>, reply: &mpsc::Sender<Message>) -> std::io::Result<mpsc::Sender<Weak<Request>>> {
+    let (jobs, queue) = mpsc::channel::<Weak<Request>>();
+    let queue = Arc::new(Mutex::new(queue));
+    for _ in 0..4 {
+        let (queue, load, reply) = (queue.clone(), load.clone(), reply.clone());
+        thread::Builder::new().name("Varco document".into()).spawn(move || loop {
+            let next = queue.lock().unwrap().recv();
+            let Ok(ticket) = next else { break };
+            let Some(request) = ticket.upgrade() else { continue };
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(&request.url)))
+                .unwrap_or_else(|_| Err("The document loader stopped unexpectedly.".into()));
+            if reply.send(Message::Loaded(request, result)).is_err() {
+                break;
+            }
+        })?;
+    }
+    Ok(jobs)
+}
+
 pub struct Browser {
-    sender: mpsc::Sender<Command>,
+    sender: mpsc::Sender<Message>,
 }
 
 impl Browser {
@@ -35,12 +75,48 @@ impl Browser {
         resolve: impl Fn(&str) -> Option<String> + Send + 'static,
         out: impl Fn(Incoming) + Send + 'static,
     ) -> std::io::Result<Self> {
-        let (sender, commands) = mpsc::channel::<Command>();
+        Self::run(resolve, None, out)
+    }
+
+    /// Try the local resolver first. For unknown addresses, up to four workers
+    /// ask the host for a final URL and trusted document, or a displayable error.
+    /// The host controls access, resource limits and timeouts. Leaving the page
+    /// discards a late result but cannot interrupt a callback already running.
+    pub fn start_with_loader(
+        resolve: impl Fn(&str) -> Option<String> + Send + 'static,
+        load: impl Fn(&str) -> Result<(String, String), String> + Send + Sync + 'static,
+        out: impl Fn(Incoming) + Send + 'static,
+    ) -> std::io::Result<Self> {
+        Self::run(resolve, Some(Arc::new(load)), out)
+    }
+
+    fn run(
+        resolve: impl Fn(&str) -> Option<String> + Send + 'static,
+        load: Option<Arc<Loader>>,
+        out: impl Fn(Incoming) + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let (sender, commands) = mpsc::channel();
+        let jobs = load.map(|load| workers(load, &sender)).transpose()?;
         thread::Builder::new().name("Varco layout".into()).spawn(move || {
-            let mut tabs = HashMap::new();
+            let sources = Sources { resolve: &resolve, jobs };
+            let mut tabs = HashMap::<TabId, Page>::new();
             let fonts = Fonts::new();
             out(Incoming::Event(Event::Ready));
-            for command in commands {
+            for message in commands {
+                let command = match message {
+                    Message::Shutdown => break,
+                    Message::Loaded(request, result) => {
+                        let tab = request.tab;
+                        if let Some(page) = tabs.get_mut(&tab)
+                            && page.pending.as_ref().is_some_and(|active| Arc::ptr_eq(active, &request))
+                        {
+                            page.finish(tab, result, &out);
+                            page.paint(tab, &fonts, &out);
+                        }
+                        continue;
+                    }
+                    Message::Command(command) => command,
+                };
                 let Some(tab) = command.tab() else { continue };
                 let page = match command {
                     Command::Close { .. } => {
@@ -53,7 +129,7 @@ impl Browser {
                         page
                     }
                 };
-                page.update(tab, command, &resolve, &out);
+                page.update(tab, command, &sources, &out);
                 page.paint(tab, &fonts, &out);
             }
         })?;
@@ -61,7 +137,14 @@ impl Browser {
     }
 
     pub fn send(&self, command: Command) {
-        let _ = self.sender.send(command);
+        let _ = self.sender.send(Message::Command(command));
+    }
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        // Workers hold reply senders, so the layout thread cannot wait for disconnect.
+        let _ = self.sender.send(Message::Shutdown);
     }
 }
 
@@ -75,6 +158,7 @@ struct Page {
     at: usize,
     pressed: Option<usize>,
     hovered: Option<usize>,
+    pending: Option<Arc<Request>>,
     doc: Option<Document>,
     layout: Option<Layout>,
     size: (u32, u32),
@@ -90,23 +174,24 @@ impl Page {
     fn new(url: String) -> Self {
         Self {
             history: vec![Visit { url, scroll: 0.0 }], at: 0, pressed: None, hovered: None,
-            doc: None, layout: None, size: (0, 0), scale: 1.0, zoom: 1.0,
+            pending: None, doc: None, layout: None, size: (0, 0), scale: 1.0, zoom: 1.0,
             shown: true, waiting: false, dirty: false, last: Picture::default(),
         }
     }
 
-    fn update(&mut self, tab: TabId, command: Command, resolve: &impl Fn(&str) -> Option<String>, out: &impl Fn(Incoming)) {
+    fn update(&mut self, tab: TabId, command: Command, sources: &Sources<'_>, out: &impl Fn(Incoming)) {
         match command {
             Command::Open { width, height, scale, url, .. } => {
                 self.size = (width, height);
                 self.scale = scale;
-                self.navigate(tab, url, resolve, out);
+                self.navigate(tab, url, sources, out);
             }
-            Command::Navigate { url, .. } => self.navigate(tab, url, resolve, out),
-            Command::Reload { .. } => self.load(tab, resolve, out),
-            Command::Back { .. } => self.go(tab, -1, resolve, out),
-            Command::Forward { .. } => self.go(tab, 1, resolve, out),
-            Command::Go { delta, .. } => self.go(tab, delta, resolve, out),
+            Command::Navigate { url, .. } => self.navigate(tab, url, sources, out),
+            Command::Reload { .. } => self.load(tab, sources, out),
+            Command::Stop { .. } if self.pending.is_some() => self.finish(tab, Err("Loading stopped.".into()), out),
+            Command::Back { .. } => self.go(tab, -1, sources, out),
+            Command::Forward { .. } => self.go(tab, 1, sources, out),
+            Command::Go { delta, .. } => self.go(tab, delta, sources, out),
             Command::Mouse { action, button, x, y, .. } => {
                 let hit = self.link_at(x, y);
                 match action {
@@ -115,7 +200,7 @@ impl Page {
                     MouseAction::Up => {
                         let pressed = self.pressed.take();
                         if button == MouseButton::Left && pressed == hit && let Some(url) = self.destination(hit) {
-                            self.navigate(tab, url, resolve, out);
+                            self.navigate(tab, url, sources, out);
                         }
                     }
                 }
@@ -190,17 +275,17 @@ impl Page {
         self.hover(tab, None, out);
     }
 
-    fn navigate(&mut self, tab: TabId, url: String, resolve: &impl Fn(&str) -> Option<String>, out: &impl Fn(Incoming)) {
+    fn navigate(&mut self, tab: TabId, url: String, sources: &Sources<'_>, out: &impl Fn(Incoming)) {
         if self.history[self.at].url != url {
             self.history.truncate(self.at + 1);
             self.history.push(Visit { url, scroll: 0.0 });
             self.at += 1;
             self.last = Picture::default();
         }
-        self.load(tab, resolve, out);
+        self.load(tab, sources, out);
     }
 
-    fn go(&mut self, tab: TabId, delta: i32, resolve: &impl Fn(&str) -> Option<String>, out: &impl Fn(Incoming)) {
+    fn go(&mut self, tab: TabId, delta: i32, sources: &Sources<'_>, out: &impl Fn(Incoming)) {
         // Match the default backend: zero reloads, a large step stops at either end.
         let at = self.at.saturating_add_signed(delta as isize).min(self.history.len() - 1);
         if at != self.at {
@@ -209,22 +294,51 @@ impl Page {
         } else if delta != 0 {
             return;
         }
-        self.load(tab, resolve, out);
+        self.load(tab, sources, out);
     }
 
-    fn load(&mut self, tab: TabId, resolve: &impl Fn(&str) -> Option<String>, out: &impl Fn(Incoming)) {
+    fn load(&mut self, tab: TabId, sources: &Sources<'_>, out: &impl Fn(Incoming)) {
         self.reset_pointer(tab, out);
-        let say = |event| out(Incoming::Event(event));
-        say(Event::Load { tab, state: LoadState::Started });
+        out(Incoming::Event(Event::Load { tab, state: LoadState::Started }));
+        self.pending = None;
         self.layout = None;
+        self.doc = None;
+        self.dirty = false;
         let url = self.history[self.at].url.clone();
-        self.doc = resolve(&url).map(Document::parse);
-        self.dirty = self.doc.is_some();
-        if let Some(doc) = &self.doc {
-            say(Event::Url { tab, url });
-            say(Event::Title { tab, title: doc.title.clone() });
+        let result = if let Some(document) = (sources.resolve)(&url) {
+            Ok((url, document))
+        } else if let Some(jobs) = &sources.jobs {
+            let request = Arc::new(Request { tab, url });
+            if jobs.send(Arc::downgrade(&request)).is_ok() {
+                self.pending = Some(request);
+                return;
+            }
+            Err("The document loader is unavailable.".into())
         } else {
-            say(Event::Failed { tab, url, reason: "This build can only open local pages supplied by the app.".into() });
+            Err("This build can only open local pages supplied by the app.".into())
+        };
+        self.finish(tab, result, out);
+    }
+
+    fn finish(&mut self, tab: TabId, result: Loaded, out: &impl Fn(Incoming)) {
+        self.pending = None;
+        let say = |event| out(Incoming::Event(event));
+        match result {
+            Ok((url, document)) => {
+                if self.history[self.at].url != url {
+                    self.history[self.at] = Visit { url: url.clone(), scroll: 0.0 };
+                    self.last = Picture::default();
+                }
+                let doc = Document::parse(document);
+                say(Event::Url { tab, url });
+                say(Event::Title { tab, title: doc.title.clone() });
+                self.doc = Some(doc);
+                self.dirty = true;
+            }
+            Err(reason) => {
+                let url = self.history[self.at].url.clone();
+                say(Event::Failed { tab, url, reason });
+            }
         }
         say(Event::History { tab, back: self.at > 0, forward: self.at + 1 < self.history.len() });
         say(Event::Load { tab, state: LoadState::Complete });

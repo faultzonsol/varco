@@ -15,6 +15,7 @@ default = ["engine"]
 # Without either feature the window uses the picture stand-in.
 engine = ["varco-engine/servo", "dep:ureq"]
 native = ["varco-engine/native"]
+reader = ["native", "dep:ureq", "dep:html5ever", "dep:varco-closed"]
 
 [dependencies]
 varco-extensions.workspace = true
@@ -31,6 +32,8 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 ureq = { version = "3", default-features = false, features = ["platform-verifier", "rustls"], optional = true }
+html5ever = { version = "0.27", optional = true }
+varco-closed = { workspace = true, optional = true }
 url = "2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
