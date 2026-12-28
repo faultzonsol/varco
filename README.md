@@ -62,7 +62,7 @@ sudo apt install build-essential pkg-config libfontconfig1-dev libfreetype-dev \
 ### Native desktop and OS
 
 Follow the [disk build instructions](os/ROADMAP.md#boot-the-development-disk) to include
-the Rust compositor and HTTPS text reader with `os/build-live --with-niri --with-native-browser`.
+the Rust compositor and HTTPS reader with `os/build-live --with-niri --with-native-browser`.
 Then run `os/run-live` to boot Varco OS. Use `os/run-live --persistent` to save files in the guest home between boots.
 Both modes use IPv4 NAT. Pass `--offline` to disable networking or run `os/run-live --test-network`
 to check DHCP, DNS and HTTPS against `example.com`.
@@ -106,10 +106,12 @@ cargo test --locked -p varco-engine --no-default-features --features native
 ```
 
 On Linux, use the same [HTTPS reader](crates/engine/src/reader) as the VM.
-Press **Ctrl+L** and type a domain or HTTPS URL. The reader shows text, links and simple
-GET forms. It accepts HTML and plain text up to 2 MiB. Remote scripts, images and external
-styles are [future work](ROADMAP.md#moving-from-servo-to-varco-engine). To exercise the
-local JavaScript runtime, open `about:interactive` and click **Count a click** twice.
+Press **Ctrl+L** and type a domain or HTTPS URL. The reader accepts HTML and plain text
+up to 2 MiB. It shows links, simple GET forms, PNG, JPEG and WebP images and a subset of
+page styles. Images and stylesheets must share the page's HTTPS origin. Set
+`VARCO_TEXT_ONLY=1` before launch to skip these requests and ignore page styles.
+Remote scripts remain [future work](ROADMAP.md#moving-from-servo-to-varco-engine).
+To try the local JavaScript runtime, open `about:interactive` and click **Count a click** twice.
 
 ```sh
 cargo run --locked -p varco-browser --no-default-features --features reader

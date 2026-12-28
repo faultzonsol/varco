@@ -19,17 +19,24 @@ Varco is young. It is fine for trying out and for reading the web; we do not rec
 main accounts.
 
 The experimental `native` backend renders trusted local documents inside the app. The Linux
-`reader` build used in the development VM limits HTTPS responses to 2 MiB. It tokenizes remote
-HTML in a child under the [Linux filter](crates/closed/src/linux.rs). The browser validates
-the resulting blocks and escapes text into a fixed template. Networking, plain text handling
-and rendering run in the browser process. The reader shows the destination of supported
+`reader` build used in the development VM limits HTML and text to 2 MiB. It tokenizes HTML
+and decodes images in separate children under the [Linux filter](crates/closed/src/linux.rs).
+The browser validates blocks and pixel buffers and escapes text into a fixed template.
+Networking, plain text handling, CSS filtering and rendering run in the browser process.
+
+The reader can request eight images (3 MiB each) and two stylesheets (256 KiB each).
+Each resource and redirect must match the final page's HTTPS origin. Resource bodies share
+an 8 MiB budget after gzip decoding. Decoded images in a page share a 24 MiB budget.
+The reader falls back to text when it detects a Content-Security-Policy header or meta tag.
+It does not implement individual policy directives. Set `VARCO_TEXT_ONLY=1` to disable
+automatic resource requests and site styling. The reader shows the destination of supported
 GET forms and sends visible text fields in the URL on manual submission. Avoid sensitive data.
 
 The optional `native::Browser::start_scripted` entry point executes inline JavaScript from
 the synchronous resolver in the app process. This API requires trusted application code.
-Each navigation discards the old JavaScript context. The reader uses this entry point for
-built-in documents only. Asynchronous loader results never receive a script context.
-The other native constructors keep scripting disabled even when Cargo enables the feature.
+Each navigation discards the old JavaScript context. The reader enables the same capability
+for built-in documents through `native::Browser::start_with_resources` with `script_local`
+enabled. Asynchronous loader results never receive a script context.
 
 The following applies to the default Servo build.
 

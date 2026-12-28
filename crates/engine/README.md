@@ -57,10 +57,19 @@ cases from the [shared Firefox fixtures](tests/small_pages.json).
 The Linux `reader` feature includes scripting for built-in pages. Call `reader::page_process()`
 at the very start of the executable, then `reader::start(out)` to use the same path as the
 [standalone example](../example/src/main.rs). The [reader](src/reader) uses HTTPS, system
-trust roots, at most five redirects and a 2 MiB limit after gzip decoding. A restricted
-child process tokenizes HTML. The parent validates the blocks, escapes text and reconstructs
-links and simple GET forms in a fixed template. Remote scripts, POST, images, external CSS
-and cookies are unsupported. The page template cannot execute scripts.
+trust roots, at most five redirects and a 2 MiB limit for HTML or text after gzip decoding.
+Restricted child processes tokenize HTML and decode PNG, JPEG and WebP images. The parent
+validates the blocks, escapes text and reconstructs links and simple GET forms in a fixed
+template. The [CSS filter](src/reader/styles.rs) scopes rules to the content and accepts
+selected colors, typography, spacing and alignment. Remote scripts, POST, SVG, CSS imports,
+cross-origin subresources and cookies are unsupported.
+
+`reader::start` loads up to eight images and two stylesheets per page from the final HTTPS
+origin. Set `VARCO_TEXT_ONLY=1` to skip page styles and resource requests. Embedders can
+choose `reader::load` for text or `reader::load_document` for the visual representation.
+Pass the latter to `native::Browser::start_with_resources` with a trusted local resolver.
+The loader returns a `LoadedDocument` with document-local `Raster` buffers indexed by
+`data-varco-image`. Only the synchronous resolver can opt into script execution.
 
 ```sh
 cargo test --locked -p varco-engine --no-default-features --features reader

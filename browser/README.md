@@ -73,11 +73,14 @@ builds, use the [performance runner](../perf/README.md).
 
 ## What it sends, and to whom
 
-The [Linux text reader](../crates/engine/src/reader) used by the development VM has a separate network path.
+The [Linux reader](../crates/engine/src/reader) used by the development VM has a separate network path.
 It requests the HTTPS address you open, follows up to five HTTPS redirects and uses the
-system trust store. Returning to a page can fetch it again. The reader sends search terms
+system trust store. It can also request up to eight images and two stylesheets from the
+final HTTPS origin. These requests can tell a site which resources you viewed. Launch with
+`VARCO_TEXT_ONLY=1` to skip them and ignore page styles. Returning to a page can fetch it
+again. The reader sends search terms
 to your selected search provider and uses the HTML endpoint for DuckDuckGo. Some providers
-require images or scripts for verification. The reader has no cookie jar, subresource loads,
+require scripts for verification. The reader has no cookie jar, remote scripting,
 extension filtering or update checks. It shows the destination of supported GET forms.
 Pressing Enter or selecting Submit sends the visible fields in the URL. This can put their
 values in browsing history. Do not enter sensitive information.

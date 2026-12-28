@@ -56,12 +56,15 @@ The [native tests](crates/engine/tests/native_page.rs) change the document and v
 inspect boxes and reconstruct the BGRA tiles at two scales. A [browser test](crates/engine/tests/native_window.py)
 follows both demo links and checks Back and Forward in an X11 window. The default remains Servo.
 On Linux, the optional [reader](crates/engine/src/reader) uses background workers to fetch HTTPS
-documents and a restricted child process to extract text and links from HTML. The renderer
-receives a local template with validated links and simple GET forms. Trusted local documents
+documents. Restricted children extract HTML blocks and decode PNG, JPEG and WebP images.
+The renderer receives a local template with validated links, simple GET forms, scoped styles
+and page-local pixels. Automatic image and stylesheet requests stay on the page's HTTPS
+origin. The engine uses standalone Rust libraries such as html5ever and cssparser from the
+Servo project for parsing. Trusted local documents
 can use [Boa](https://github.com/boa-dev/boa) through the [Rust DOM bindings](crates/engine/src/native/script).
 The [script tests](crates/engine/tests/native_script.rs) compare nine selected fixtures against
 the same Firefox results as the Servo tests. The rest of the corpus remains unqualified.
-Remote scripting, subresources, general page isolation, storage, media and extension support
+Remote scripting, full CSS layout, general page isolation, storage, audio, video and extensions
 remain open for the independent backend.
 
 ### Work that can start together

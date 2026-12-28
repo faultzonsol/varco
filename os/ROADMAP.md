@@ -82,9 +82,11 @@ The desktop starts without waiting for connectivity. The guest terminal includes
 `getent` and `curl` for checking routes, name resolution and HTTPS.
 
 Open Varco Browser and press **Ctrl+L**, type `example.com` and press **Enter**.
-The [Linux reader](../crates/engine/src/reader) displays text, HTTPS links and simple GET forms.
-Use Tab to focus a text field and Enter to submit. Ctrl+F searches the page. Remote scripts,
-images and interactive verification are unsupported. Open `about:interactive` to try the
+The [Linux reader](../crates/engine/src/reader) displays text, HTTPS links, simple GET forms,
+basic styles and same-origin PNG, JPEG and WebP images. Run `VARCO_TEXT_ONLY=1 varco` in
+the guest terminal to skip image and stylesheet requests. Use Tab to focus a text field
+and Enter to submit. Ctrl+F searches the page. Remote scripts and interactive verification
+are unsupported. Open `about:interactive` to try the
 built-in JavaScript demo offline. The guest includes the browser binary and its licenses.
 
 Run `os/run-live --test-network` for a headless test that contacts `https://example.com/`.

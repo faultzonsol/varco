@@ -27,7 +27,7 @@ when an installed system can be called ready for everyday use.
 | Desktop and applications | Use Rust and shared Varco UI for the shell, panel, notifications, Files, Settings and terminal. Keep each application's lifetime independent. | The Rust launcher, Files, Terminal and Settings use GPUI. The Rust panel uses Smithay Client Toolkit and zbus. |
 | Installation and updates | Build Rust tools around complete, versioned system images, atomic activation and a recoverable previous deployment. | Not implemented. |
 | Application distribution | Keep application installation separate from the OS deployment. Integrate Flatpak and desktop entries; build host system packages into the OS image. | No application-distribution integration yet. |
-| Browser and engine | Keep independent release and process boundaries. A browser failure must not end the desktop session. | The default browser uses Servo. The VM uses the Rust engine for built-in interactive pages and an isolated process to extract text, links and simple forms from HTTPS pages. |
+| Browser and engine | Keep independent release and process boundaries. A browser failure must not end the desktop session. | The default browser uses Servo. The VM uses the Rust engine for interactive built-in pages and an HTTPS reader with basic CSS. Restricted child processes extract HTML blocks and decode same-origin images. |
 
 Keep retained components visible in the image manifest, with versions, licenses and an update
 source. Existing C media helpers and build scripts are not converted merely to change the language
