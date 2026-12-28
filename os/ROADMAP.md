@@ -17,7 +17,7 @@ Rust applications. The [Sway session](sway.conf) uses the same applications with
 | Program | Try it |
 | --- | --- |
 | [Launcher](../desktop/shell) | Click **Varco OS** or press Super+Space. Search by name and press Enter. XDG desktop entries use GIO. |
-| [Browser](../browser/src/reader) | With `--with-native-browser`, use Ctrl+L to enter an HTTPS address and Alt+Left to go back. |
+| [Browser](../crates/engine/src/reader) | With `--with-native-browser`, use Ctrl+L to enter an HTTPS address and Alt+Left to go back. |
 | [Files](../desktop/files) | Super+E opens the home folder. Ctrl+L edits the path, Ctrl+H toggles hidden files, Ctrl+Shift+N creates a folder. Enter opens a folder or previews the first 64 KiB of a UTF-8 text file. |
 | [Terminal](../desktop/terminal) | Super+Enter starts Bash on a pseudoterminal using [Alacritty's Rust terminal library](https://github.com/alacritty/alacritty/tree/master/alacritty_terminal). Drag to select and use Ctrl+Shift+C or Ctrl+Shift+V to copy or paste. |
 | [Settings](../desktop/settings) | Super+Comma opens the wallpaper, panel, clock and notification controls. Preferences are saved in `$XDG_CONFIG_HOME/varco/desktop.json` or `~/.config/varco/desktop.json`. |
@@ -82,9 +82,10 @@ The desktop starts without waiting for connectivity. The guest terminal includes
 `getent` and `curl` for checking routes, name resolution and HTTPS.
 
 Open Varco Browser and press **Ctrl+L**, type `example.com` and press **Enter**.
-The [Linux reader](../browser/src/reader) displays text and HTTPS links. Images, forms,
-JavaScript and sites that need interactive verification are unsupported. **How pages work**
-opens an offline page. The builder includes the browser binary and its licenses in the guest.
+The [Linux reader](../crates/engine/src/reader) displays text, HTTPS links and simple GET forms.
+Use Tab to focus a text field and Enter to submit. Ctrl+F searches the page. Remote scripts,
+images and interactive verification are unsupported. Open `about:interactive` to try the
+built-in JavaScript demo offline. The guest includes the browser binary and its licenses.
 
 Run `os/run-live --test-network` for a headless test that contacts `https://example.com/`.
 It verifies the DHCP route, DNS and HTTPS as user 1000. With the browser installed it also

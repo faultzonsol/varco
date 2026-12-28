@@ -28,25 +28,45 @@ build time. There is no runtime fallback.
 
 To embed pages, pass a resolver and an event callback to `native::Browser::start` as
 in the [example](../example/src/main.rs). The worker calls the resolver on open,
-navigation, history traversal and reload. A left click on an `<a href="…">` requests
-the exact address in the attribute. Return trusted HTML from memory or `None` to
-reject the address. Rejected destinations report `Event::Failed` and the user can go
-back. Links never trigger file or network requests by the engine. Scripts, subresources
-and page process isolation are absent. Never route untrusted documents to this backend.
+navigation, history traversal and reload. Links resolve relative to the final document URL.
+Return trusted HTML from memory or `None` to reject the address. Rejected destinations
+report `Event::Failed` and the user can go back.
 
 For asynchronous documents, `native::Browser::start_with_loader` accepts a second callback.
 When the local resolver returns `None`, one of four workers asks this callback for a final
 URL and trusted HTML or a displayable error. A new navigation, Stop or closing the tab discards
 a late result. The host must set timeouts because an active callback runs to completion.
-The [Linux reader](../../browser/src/reader) fetches HTTPS in the browser, tokenizes remote
-HTML in a separate restricted process and inserts escaped text and validated links into a
-local template. Only the template reaches the renderer.
+Both constructors disable scripts. Never return untrusted HTML through either callback.
 
-The renderer supports block flow, wrapping at spaces and one tag, class or ID per CSS
-selector. Use `<style>` rules or inline styles. Supported values include six-digit hex
-colors and backgrounds, pixel widths, heights, uniform padding, font sizes and
-`font-weight: bold`. The [tests](tests/native_page.rs) cover page changes, box inspection,
-scrolling, scale, link hit testing, per-tab history, changed tiles and frame acknowledgement.
+The renderer implements block and inline layout, single-line flex, wrapping, percentage
+sizes, margins, padding, borders and a subset of the CSS cascade. It accepts compound,
+descendant and child selectors and simple, non-nested `:has()`. Layout stops at depth 64.
+The [page tests](tests/native_page.rs) exercise frames, history, text search, links,
+keyboard input, text fields and manual HTTPS GET submission.
+
+### Local scripting and the Linux reader
+
+The `scripting` feature adds `native::Browser::start_scripted`. Only the synchronous resolver
+can supply executable pages. It must return trusted application code. Each document gets
+its own [Boa](https://github.com/boa-dev/boa) context inside the app. The engine executes
+classic inline scripts after parsing. The [DOM bindings](src/native/script/bindings.rs)
+support a subset of selectors, mutations, style, geometry and events. Script changes affect
+the same nodes used for layout. The [script tests](tests/native_script.rs) include nine
+cases from the [shared Firefox fixtures](tests/small_pages.json).
+
+The Linux `reader` feature includes scripting for built-in pages. Call `reader::page_process()`
+at the very start of the executable, then `reader::start(out)` to use the same path as the
+[standalone example](../example/src/main.rs). The [reader](src/reader) uses HTTPS, system
+trust roots, at most five redirects and a 2 MiB limit after gzip decoding. A restricted
+child process tokenizes HTML. The parent validates the blocks, escapes text and reconstructs
+links and simple GET forms in a fixed template. Remote scripts, POST, images, external CSS
+and cookies are unsupported. The page template cannot execute scripts.
+
+```sh
+cargo test --locked -p varco-engine --no-default-features --features reader
+cargo run --locked -p varco-example --no-default-features --features reader -- about:interactive
+cargo run --locked -p varco-browser --no-default-features --features reader -- https://example.com/
+```
 
 The parser uses `html5ever` and `markup5ever_rcdom` together to build an HTML tree.
 `ab_glyph` supplies font metrics and coverage for the shared [Inter fonts](../ui/assets/fonts).

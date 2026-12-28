@@ -29,7 +29,7 @@ on a separate virtual disk. Installation on physical hardware, atomic updates, r
 | [**Varco OS**](os) | An x86-64 UEFI disk boots Debian 13 into a Wayland session. Use [niri](os/compositor) with VirGL or Sway with software rendering. | [Boot in QEMU](os/ROADMAP.md#boot-the-development-disk) |
 | [**Varco Desktop**](desktop/shell) | Use the Rust launcher, [Files](desktop/files), [Terminal](desktop/terminal) and [Settings](desktop/settings). The panel shows notifications and controls the session. | [Launcher and shortcuts](os/ROADMAP.md#what-runs-now) |
 | [**Varco Browser**](browser) | A standalone browser with tabs, private windows and downloads. This source tree also includes AdBlock and local filter lists. | [Install and use the browser](browser/README.md) |
-| [**Varco Engine**](crates/engine) | The default backend uses [Servo](https://servo.org) with [local patches](vendor/README.md). The experimental Rust backend draws trusted local HTML and a subset of CSS without Servo. | [Embed a page in Rust](crates/engine/README.md) |
+| [**Varco Engine**](crates/engine) | The default backend uses [Servo](https://servo.org) with [local patches](vendor/README.md). The independent Rust backend handles local interactive pages and a Linux HTTPS reader. | [Embed a page in Rust](crates/engine/README.md) |
 | **Varco UI** | The browser and launcher share controls, light and dark palettes, icons and fonts. | [UI source](crates/ui/src) |
 
 ## Install
@@ -96,8 +96,8 @@ See [browser build notes](browser/README.md#build) for Windows, macOS and hardwa
 The browser and example can open the same local `about:varco` page. Select **How pages work**
 to visit `about:layout`, then try Back and Forward in the browser. Resize the window to
 see the text wrap. The example also accepts a trusted HTML file after `--`. The browser
-uses a separate preview profile. Network requests from pages, JavaScript and external
-resources are [future work](ROADMAP.md#moving-from-servo-to-varco-engine).
+uses a separate preview profile. The `native` feature alone keeps these pages offline
+and disables scripts.
 
 ```sh
 cargo run --locked -p varco-example --no-default-features --features native
@@ -105,12 +105,16 @@ cargo run --locked -p varco-browser --no-default-features --features native
 cargo test --locked -p varco-engine --no-default-features --features native
 ```
 
-On Linux, use the same [HTTPS reader](browser/src/reader) as the VM with the command below.
-Press **Ctrl+L** and type a domain or HTTPS URL. The reader shows text and links from HTML
-and plain text up to 2 MiB. It skips scripts, forms, images and external styles.
+On Linux, use the same [HTTPS reader](crates/engine/src/reader) as the VM.
+Press **Ctrl+L** and type a domain or HTTPS URL. The reader shows text, links and simple
+GET forms. It accepts HTML and plain text up to 2 MiB. Remote scripts, images and external
+styles are [future work](ROADMAP.md#moving-from-servo-to-varco-engine). To exercise the
+local JavaScript runtime, open `about:interactive` and click **Count a click** twice.
 
 ```sh
 cargo run --locked -p varco-browser --no-default-features --features reader
+cargo run --locked -p varco-example --no-default-features --features reader -- https://example.com/
+cargo test --locked -p varco-engine --no-default-features --features reader
 ```
 
 ## Use it in your app

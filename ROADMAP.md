@@ -55,10 +55,14 @@ uses the existing GPUI view and a separate [Rust renderer](crates/engine/src/nat
 The [native tests](crates/engine/tests/native_page.rs) change the document and viewport,
 inspect boxes and reconstruct the BGRA tiles at two scales. A [browser test](crates/engine/tests/native_window.py)
 follows both demo links and checks Back and Forward in an X11 window. The default remains Servo.
-On Linux, the optional [reader](browser/src/reader) uses background workers to fetch HTTPS
+On Linux, the optional [reader](crates/engine/src/reader) uses background workers to fetch HTTPS
 documents and a restricted child process to extract text and links from HTML. The renderer
-receives a local template. Scripting, subresources, general page isolation and web compatibility
-are still pending.
+receives a local template with validated links and simple GET forms. Trusted local documents
+can use [Boa](https://github.com/boa-dev/boa) through the [Rust DOM bindings](crates/engine/src/native/script).
+The [script tests](crates/engine/tests/native_script.rs) compare nine selected fixtures against
+the same Firefox results as the Servo tests. The rest of the corpus remains unqualified.
+Remote scripting, subresources, general page isolation, storage, media and extension support
+remain open for the independent backend.
 
 ### Work that can start together
 
