@@ -18,6 +18,7 @@ use rustc_hash::FxHashMap;
 use script::layout_dom::{ServoLayoutElement, ServoLayoutNode};
 use smallvec::{SmallVec, smallvec};
 use style::Atom;
+use style::data::ElementStyles;
 use style::dom::{NodeInfo, TElement};
 use style::properties::ComputedValues;
 use style::selector_parser::{PseudoElement, RestyleDamage};
@@ -52,6 +53,26 @@ impl ShownCounters {
 
 fn list_item() -> Atom {
     Atom::from("list-item")
+}
+
+/// local patch: a reset or increment alone cannot affect boxes. Once a marker
+/// or generated text needs a value, count from the document root as usual,
+/// including resets and increments on elements styled in earlier traversals.
+pub(crate) fn reads_counters(styles: &ElementStyles) -> bool {
+    if styles.get_primary().is_some_and(|style| style.get_box().display.is_list_item()) {
+        return true;
+    }
+    styles.pseudos.as_optional_array().is_some_and(|pseudos| {
+        pseudos.iter().flatten().any(|style| {
+            if style.get_box().display.is_list_item() {
+                return true;
+            }
+            let Content::Items(items) = &style.get_counters().content else {
+                return false;
+            };
+            items.items.iter().any(|item| matches!(item, ContentItem::Counter(..) | ContentItem::Counters(..)))
+        })
+    })
 }
 
 /// The values of the counter `name` where the pseudo-element `node` is, never

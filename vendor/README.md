@@ -46,6 +46,8 @@ knows which site the process is for.
 
 ## servo-net 0.9.0
 
+- The app can cancel HTTP and HTTPS subresources by current URL, initiating origin and resource type before the load, including after redirects (request_interceptor.rs). Top-level documents are left alone.
+
 - With HTTP/2 response headers allowed up to 256 KiB (connector.rs): hyper's 16 KiB default reset the ~19 KiB of headers that some sites send.
 - Sec-Fetch-Site "none" and Sec-Fetch-User for an address the user opened, Upgrade-Insecure-Requests on navigations, the language's base in Accept-Language, image/webp in Accept (http_loader.rs, fetch/methods.rs); and at `RUST_LOG=browser::net=debug` a line for each request with its status and its cookies' names, never their values, which its own lines no longer print either (cookie.rs, cookie_storage.rs). With `BROWSER_SITE_LOG=example.com` only that site's, no tokens.
 - An SVG goes into its box with its `viewBox` and `preserveAspectRatio`, a small one drawn at once, and any at once for a canvas (image_cache.rs).
@@ -80,6 +82,8 @@ knows which site the process is for.
 - A picture may be on the graphics card, or in another process (video.rs, crates/gpu).
 
 ## servo-layout 0.9.0
+
+- Pages without list items or generated counter text skip a walk of the whole document when a script changes a box. As soon as a counter is read, it is computed from the root (traversal.rs, counters.rs, layout_impl.rs).
 
 - Painting CSS `mask-image` (display_list/mask.rs and the "local patch" notes in display_list/mod.rs and style_ext.rs): icons drawn as background-color + mask came out as solid squares. Without the UA rule `svg > * { display: none }` (stylesheets/servo.css), which left everything under an <svg>'s children unstyled.
 - Where a table cell whose contents a script changes keeps its `vertical-align` (formatting_contexts.rs).
@@ -202,6 +206,8 @@ knows which site the process is for.
 - The shapes that commas and brackets have in vertical text (font.rs, shapers/).
 
 ## servo-script 0.9.0
+
+- Changing counter-increment, counter-set or counter-reset triggers renumbering, so a later sibling’s generated text changes too (layout_dom/servo_dangerous_style_element.rs).
 
 - Who may read a sheet depends on that sheet alone, not on what it imports (css/stylesheet_loader.rs).
 - Where a page that starts or closes a MessagePort its global no longer tracks gets a warning (dom/globalscope/globalscope.rs, "local patch"): upstream panicked, and the page's script thread died with it. A page that goes is garbage collected at once (event_loop/script_thread.rs), and disentangles the ports it held from their partners in other pages, which otherwise kept sending into the void with a warning each (globalscope.rs). An inline SVG's copy for resvg takes the page's CSS: var() values, the color for currentColor, the blend mode, made again when <html> or <body> change theme (svg/svgsvgelement.rs, element/element.rs), and the fill, stroke and the like that CSS rules give its elements. A file it can't show (a PDF, a document) is handed to the app's viewers rather than "Unknown content type" (dom/servoparser/mod.rs), and the player's bar seeks (resources/media-controls.js).

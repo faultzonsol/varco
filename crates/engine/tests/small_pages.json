@@ -78,6 +78,18 @@
     "firefox": true
   },
   {
+    "name": "a counter first shown after layout changes with an earlier sibling",
+    "html": "<style>body{counter-reset:n 9999}b{display:inline-block}.show::after{content:counter(n)}.count{counter-increment:n}</style><i id=c></i><b id=a></b><b id=b>9999</b><b id=d>10000</b>",
+    "script": "(()=>{a.className=c.className='';let initial=a.offsetWidth;a.className='show';let first=a.offsetWidth==b.offsetWidth;c.className='count';return [initial,first,a.offsetWidth==d.offsetWidth]})()",
+    "firefox": [0, true, true]
+  },
+  {
+    "name": "a list item inserted after layout sees the earlier counter reset",
+    "html": "<style>ol,b{display:inline-block}ol{padding:0;counter-reset:list-item 9999}li{list-style-position:inside}li::marker{content:counter(list-item)}</style><ol id=a></ol><b id=b>10000</b>",
+    "script": "(()=>{a.textContent='';let initial=a.offsetWidth;a.append(document.createElement('li'));return [initial,a.offsetWidth==b.offsetWidth]})()",
+    "firefox": [0, true]
+  },
+  {
     "name": "a checkbox that the page draws",
     "html": "<style>input{appearance:none;margin:0;width:30px}input::before{content:'';display:block;height:9px}</style><input id=a type=checkbox>",
     "script": "[a.offsetWidth,a.offsetHeight]",

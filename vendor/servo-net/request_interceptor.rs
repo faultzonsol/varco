@@ -12,6 +12,45 @@ use net_traits::{NetworkError, ResourceFetchTimingContainer};
 
 use crate::embedder::NetToEmbedderMsg;
 
+// local patch: one optional, synchronous decision before Fetch can start a
+// network load. A redirect is another request, with a different current URL.
+pub type ResourceFilter = std::sync::Arc<dyn Fn(&str, &str, &str) -> bool + Send + Sync>;
+static FILTER: parking_lot::RwLock<Option<ResourceFilter>> = parking_lot::RwLock::new(None);
+
+/// Replace the application's filter. It receives the target URL, initiating
+/// origin (empty if unknown) and resource type. True cancels the load.
+pub fn set_resource_filter(filter: Option<ResourceFilter>) {
+    let old = std::mem::replace(&mut *FILTER.write(), filter);
+    drop(old);
+}
+
+fn blocked(request: &Request) -> bool {
+    use net_traits::request::Origin;
+    let Some(filter) = FILTER.read().clone() else { return false };
+    let url = request.current_url();
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    let kind = match request.destination {
+        Destination::Document => return false,
+        Destination::Image => "image",
+        Destination::Script | Destination::Worker | Destination::ServiceWorker |
+        Destination::SharedWorker | Destination::AudioWorklet | Destination::PaintWorklet => "script",
+        Destination::Font => "font",
+        Destination::Style | Destination::Xslt => "stylesheet",
+        Destination::IFrame | Destination::Frame => "subdocument",
+        Destination::Audio | Destination::Video | Destination::Track => "media",
+        Destination::Embed | Destination::Object => "object",
+        Destination::None => "xmlhttprequest",
+        _ => "other",
+    };
+    let origin = match &request.origin {
+        Origin::Origin(origin) if origin.is_tuple() => origin.ascii_serialization(),
+        _ => std::borrow::Cow::Borrowed(""),
+    };
+    filter(url.as_str(), &origin, kind)
+}
+
 #[derive(Clone)]
 pub struct RequestInterceptor {
     embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
@@ -28,6 +67,11 @@ impl RequestInterceptor {
         response: &mut Option<Response>,
         timing_info: &ResourceFetchTimingContainer,
     ) {
+        // local patch: keep existing errors and never send a blocked request to the embedder.
+        if response.is_none() && blocked(request) {
+            *response = Some(Response::network_error(NetworkError::LoadCancelled));
+            return;
+        }
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let is_for_main_frame = matches!(request.destination, Destination::Document);
         let web_resource_request = WebResourceRequest {

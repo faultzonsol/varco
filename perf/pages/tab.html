@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>VARCO_RUNNING</title>
+<style>
+  body { max-width: 720px; margin: auto; font: 16px/1.5 sans-serif }
+  article { padding: 8px; border-bottom: 1px solid #ccc }
+  h2 { font-size: 18px; margin: 0 }
+</style>
+<main></main>
+<script>
+// A fixed document per tab. Announce it only after the list has a layout.
+const list = document.querySelector("main");
+const id = location.hash.slice(1);
+for (let i = 0; i < 200; i++) {
+    const entry = document.createElement("article");
+    entry.innerHTML = "<h2>Entry " + i + "</h2><p>A local page for measuring memory with ten open tabs.</p>";
+    list.append(entry);
+}
+document.title = list.offsetHeight > 0 ? "VARCO_TAB_" + id : "VARCO_ERROR missing list";
+</script>

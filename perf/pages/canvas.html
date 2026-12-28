@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>VARCO_RUNNING</title>
+<canvas width="640" height="384"></canvas>
+<script>
+// Draw a grid of growing circles. Read a strip after each batch so the timer
+// includes rasterization, even when the canvas defers drawing until a read.
+function run(ctx, count) {
+    for (let step = 0; step < count; step++) {
+        ctx.clearRect(0, 0, 640, 384);
+        ctx.fillStyle = step % 2 ? "#f00" : "#00f";
+        for (let y = 16; y < 384; y += 32) {
+            for (let x = 16; x < 640; x += 32) {
+                ctx.beginPath();
+                ctx.arc(x, y, 5 + ((x + y + step) % 10), 0, 2 * Math.PI);
+                ctx.fill();
+            }
+        }
+        const pixels = ctx.getImageData(0, 16, 640, 1).data;
+        const expected = step % 2 ? "255,0,0,255" : "0,0,255,255";
+        const pixel = x => pixels.subarray(x * 4, x * 4 + 4).join();
+        if (pixels[3] !== 0 || pixel(16) !== expected || pixel(624) !== expected)
+            throw Error("wrong canvas pixels");
+    }
+}
+
+try {
+    const ctx = document.querySelector("canvas").getContext("2d");
+    if (!ctx) throw Error("missing canvas");
+    run(ctx, 40);
+    function timed() {
+        try {
+            const start = performance.now();
+            run(ctx, 800);
+            const ms = performance.now() - start;
+            if (!(ms > 0)) throw Error("invalid duration");
+            document.title = "VARCO_RESULT " + ms.toFixed(3);
+        } catch (error) {
+            document.title = "VARCO_ERROR " + error.message;
+        }
+    }
+    // Only the thread profiler pauses here to read CPU counters after warmup.
+    if (location.hash === "#profile") {
+        addEventListener("keydown", timed, { once: true });
+        document.title = "VARCO_READY";
+    } else {
+        timed();
+    }
+} catch (error) {
+    document.title = "VARCO_ERROR " + error.message;
+}
+</script>

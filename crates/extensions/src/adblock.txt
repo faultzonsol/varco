@@ -1,0 +1,51 @@
+! Varco AdBlock — built-in network rules. No remote subscriptions.
+! Advertising delivery and auctions
+||doubleclick.net^
+||googlesyndication.com^
+||googleadservices.com^$third-party
+||adservice.google.com^$third-party
+||amazon-adsystem.com^$third-party
+||ads-twitter.com^$third-party
+||ads.linkedin.com^$third-party
+||ads.yahoo.com^$third-party
+||adsrvr.org^$third-party
+||adnxs.com^$third-party
+||adform.net^$third-party
+||adroll.com^$third-party
+||adsafeprotected.com^$third-party
+||advertising.com^$third-party
+||bidswitch.net^$third-party
+||casalemedia.com^$third-party
+||contextweb.com^$third-party
+||criteo.com^$third-party
+||criteo.net^$third-party
+||demdex.net^$third-party
+||exelator.com^$third-party
+||indexww.com^$third-party
+||lijit.com^$third-party
+||media.net^$third-party
+||openx.net^$third-party
+||pubmatic.com^$third-party
+||rubiconproject.com^$third-party
+||smartadserver.com^$third-party
+||teads.tv^$third-party
+||yieldmo.com^$third-party
+||yieldlab.net^$third-party
+! Sponsored recommendations and video advertising
+||taboola.com^$third-party
+||outbrain.com^$third-party
+||revcontent.com^$third-party
+||mgid.com^$third-party
+||sharethrough.com^$third-party
+||imasdk.googleapis.com^$script
+||ads.youtube.com^
+||ads.tiktok.com^$third-party
+||ad-delivery.net^$third-party
+||spotxchange.com^$third-party
+||innovid.com^$third-party
+! Common ad loaders on publisher domains
+/adsbygoogle.js^$script
+/prebid.js^$script
+/adserver/adj.php^$script
+/adserver/afr.php^$subdocument
+/pagead/show_ads.js^$script

@@ -1,0 +1,11 @@
+/* Only the built-in extension supplies CSS. Never insert text from a local filter file. */
+ins.adsbygoogle,
+[id^="div-gpt-ad-"],
+iframe[id^="google_ads_iframe_"],
+iframe[src*="//googleads.g.doubleclick.net/"],
+iframe[src*="//tpc.googlesyndication.com/"],
+[data-ad-client^="ca-pub-"][data-ad-slot],
+.taboola-ad,
+.OUTBRAIN[data-widget-id] {
+    display: none !important;
+}

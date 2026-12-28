@@ -8,6 +8,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 
 use accesskit::{ActionRequest, Node};
@@ -184,6 +185,10 @@ pub struct LayoutThread {
 
     /// Is this the first reflow in this LayoutThread?
     have_ever_generated_display_list: Cell<bool>,
+
+    /// local patch: set by the first style traversal that finds a counter reader.
+    /// Keep it set even if that element disappears, so old values are cleared.
+    has_used_counters: AtomicBool,
 
     /// Whether the last display list we sent was effectively empty.
     last_display_list_was_empty: Cell<bool>,
@@ -1044,6 +1049,7 @@ impl LayoutThread {
             font_context: config.font_context,
             have_added_user_agent_stylesheets: false,
             have_ever_generated_display_list: Cell::new(false),
+            has_used_counters: AtomicBool::new(false),
             last_display_list_was_empty: Cell::new(true),
             device_has_changed: false,
             need_containing_block_calculation: Cell::new(false),
@@ -1566,7 +1572,7 @@ impl LayoutThread {
                     .dangerous_style_element()
             });
 
-            recalc_style_traversal = RecalcStyle::new(&layout_context);
+            recalc_style_traversal = RecalcStyle::new(&layout_context, &self.has_used_counters);
             let token = {
                 let shared = DomTraversal::<ServoDangerousStyleElement>::shared_context(
                     &recalc_style_traversal,
@@ -1585,7 +1591,8 @@ impl LayoutThread {
         let root_node = root_element.as_node();
         // local patch: lists are numbered before their boxes are built.
         let mut dirty_node = dirty_root.layout_node();
-        if counters::boxes_will_be_built(dirty_node) &&
+        if self.has_used_counters.load(Ordering::Relaxed) &&
+            counters::boxes_will_be_built(dirty_node) &&
             counters::update_counters(&layout_context, root_node)
         {
             if let Some(element) = dirty_root.as_element() {

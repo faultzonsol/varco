@@ -22,6 +22,7 @@ mod brand;
 mod bus;
 mod default;
 mod failure;
+mod extensions;
 mod frame;
 mod import;
 mod notes;
@@ -76,7 +77,8 @@ fn main() {
         actions::bind(cx);
         Store::open(dir.clone(), cx);
         let choices = store(cx).read(cx).choices.clone();
-        varco_view::set_engine(cx, move |out| engine(out, choices));
+        let style = store(cx).read(cx).ad_style.clone();
+        varco_view::set_engine(cx, move |out| engine(out, choices, style));
         // Windows knows by it whose a notification is.
         cx.set_app_identity(brand::ID, brand::NAME);
         notes::listen(cx);
@@ -170,14 +172,15 @@ fn answer(request: Request, cx: &mut App) {
 }
 
 #[cfg(not(feature = "engine"))]
-fn engine(out: varco_view::Incomings, _: notes::Choices) -> std::io::Result<varco_view::Commands> {
+fn engine(out: varco_view::Incomings, _: notes::Choices, _: extensions::AdStyle) -> std::io::Result<varco_view::Commands> {
     standin::start(out)
 }
 
 /// Servo, with its cookies and sites' data in the browser's folder.
 #[cfg(feature = "engine")]
-fn engine(out: varco_view::Incomings, choices: notes::Choices) -> std::io::Result<varco_view::Commands> {
+fn engine(out: varco_view::Incomings, choices: notes::Choices, style: extensions::AdStyle) -> std::io::Result<varco_view::Commands> {
     let browser = std::rc::Rc::new(varco_engine::Browser::start(Some(store::data_dir().join("sites")), ffmpeg(), out)?);
+    style.attach(&browser);
     let told = std::rc::Rc::downgrade(&browser);
     choices.tell(move |answers| {
         if let Some(browser) = told.upgrade() {

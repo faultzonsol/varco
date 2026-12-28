@@ -41,6 +41,10 @@ notifications, tabs that come back after a restart, and bookmarks and history br
 Chromium. It can be the browser that opens the links of other programs. We used it on Wikipedia, GitHub, MDN, docs.rs,
 the Guardian, OpenStreetMap, and YouTube, with sound and full screen.
 
+**AdBlock** is on by default in this source tree. It blocks some advertising requests and hides common ad slots.
+In **Settings → Extensions**, turn it off if a page breaks or [add a local filter list](crates/extensions/README.md).
+The built-in rules ship with Varco and make no update requests. The switches apply to private windows too.
+
 **Does not work yet:**
 
 - **Some sites behind Cloudflare's check** ("Verify you are human") may not let you in. npm, DexScreener, and pump.fun
@@ -48,7 +52,7 @@ the Guardian, OpenStreetMap, and YouTube, with sound and full screen.
   at each visit, and the stricter kind, which shows a box to everybody, has not opened for us yet. Varco shows the check
   and leaves it alone: its own name is in every request, and nothing in it tries to get around a check.
 - Some pages do not look right, or miss something that Chrome and Firefox have. Servo is not finished.
-- Calls with a camera or microphone, location, extensions, protected video (Netflix and the like), saved passwords,
+- Calls with a camera or microphone, location, Chrome or Firefox extensions, protected video (Netflix and the like), saved passwords,
   sync, and printing.
 - On Windows, WebGL is off because of a crash with some graphics drivers, and emoji are drawn in one color.
 - A page where something in view never stops moving, like the dot beside the bookmark on Wikipedia, takes about a quarter
@@ -115,6 +119,7 @@ when you close them, but a crash can leave them there.
 | Folder | What it is |
 | --- | --- |
 | `crates/window` | `varco-window`: the browser: tabs, address bar, history, bookmarks, downloads, and settings. |
+| `crates/extensions` | `varco-extensions` loads local network rules and supplies the built-in AdBlock filters. |
 | `crates/engine` | `varco-engine`: Servo on a thread of its own. Commands go in, events and pictures of the page come out; no GUI toolkit is needed. |
 | `crates/view` | `varco-view`: a page as a [GPUI](https://www.gpui.rs) view, for the window of any GPUI app. |
 | `crates/example` | `varco-example`: the smallest GPUI app with a page in it. |

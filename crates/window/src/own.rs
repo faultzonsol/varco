@@ -337,6 +337,44 @@ impl Shell {
                 .child(button("default", "Make default", false, &p).when(is_default.is_none(), |el| el.invisible()).on_click(cx.listener(|this, _, _, cx| this.make_default(cx)))),
         };
         let looks_for = switch("updates", settings.updates == Some(true), &p).on_click(change(|s| s.updates = Some(s.updates != Some(true))));
+        let mut extensions = card();
+        for (index, extension) in store(cx).read(cx).extensions.iter().enumerate() {
+            let id = extension.id.clone();
+            let on = varco_extensions::network::enabled(&settings.extensions, &id);
+            let description = if id == varco_extensions::ADBLOCK {
+                "Blocks ad requests and hides ad slots in all windows. Reload open pages after changing.".to_owned()
+            } else {
+                format!("Local list · {id} · Can filter network requests in all windows")
+            };
+            let control = switch(("extension", index), on, &p).on_click(cx.listener(move |_, _, _, cx| {
+                store(cx).update(cx, |store, cx| {
+                    store.toggle_extension(&id);
+                    cx.notify();
+                });
+            }));
+            extensions = extensions.when(index != 0, |el| el.child(split())).child(
+                div().flex().items_center().gap(px(16.0)).min_h(px(58.0)).py(px(10.0))
+                    .child(div().flex_1().min_w_0()
+                        .child(div().text_size(px(13.5)).truncate().child(extension.name.clone()))
+                        .child(div().pt(px(2.0)).text_size(px(12.5)).text_color(p.muted).child(description)))
+                    .child(control),
+            );
+        }
+        extensions = extensions.child(split()).child(
+            line("Local filter lists", "Add a folder with a manifest and rules, then reload the lists.")
+                .child(button("extensions-folder", "Open folder", false, &p).on_click(cx.listener(|_, _, _, cx| {
+                    let folder = crate::store::data_dir().join("extensions");
+                    if std::fs::create_dir_all(&folder).is_ok() {
+                        cx.open_with_system(&folder);
+                    }
+                })))
+                .child(button("extensions-reload", "Reload lists", false, &p).on_click(cx.listener(|_, _, _, cx| {
+                    store(cx).update(cx, |store, cx| {
+                        store.reload_extensions();
+                        cx.notify();
+                    });
+                }))),
+        );
         let newer = looked.newer().map(str::to_owned);
         let (state, words) = match looking {
             Looking::Failed => ("The latest version is not known", "GitHub did not answer"),
@@ -376,6 +414,8 @@ impl Shell {
             )
             .child(title("Search"))
             .child(card().child(line("Search engine", "What you type is sent only when you press Enter")).child(engines))
+            .child(title("Extensions"))
+            .child(extensions)
             .child(title("Tabs and downloads"))
             .child(
                 card()

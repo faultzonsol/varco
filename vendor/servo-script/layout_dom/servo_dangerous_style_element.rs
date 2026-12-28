@@ -610,7 +610,18 @@ impl<'dom> style::dom::TElement for ServoDangerousStyleElement<'dom> {
                 }
             }
 
-            if new.is_pseudo_style() && old.get_counters().content != new.get_counters().content {
+            // local patch: a counter changed here can change generated text in a
+            // later sibling. A fragment relayout alone misses the numbering pass.
+            let old_counters = old.get_counters();
+            let new_counters = new.get_counters();
+            if old_counters.counter_increment != new_counters.counter_increment ||
+                old_counters.counter_reset != new_counters.counter_reset ||
+                old_counters.counter_set != new_counters.counter_set
+            {
+                return true;
+            }
+
+            if new.is_pseudo_style() && old_counters.content != new_counters.content {
                 return true;
             }
 

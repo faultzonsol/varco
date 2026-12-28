@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use layout_api::{
     DangerousStyleElement, DangerousStyleNode, LayoutDamage, LayoutElement, LayoutNode,
@@ -20,11 +21,13 @@ use crate::layout_root::LayoutRoot;
 
 pub struct RecalcStyle<'a> {
     context: &'a LayoutContext<'a>,
+    // local patch: the workers share this flag and join before counters are read.
+    has_used_counters: &'a AtomicBool,
 }
 
 impl<'a> RecalcStyle<'a> {
-    pub(crate) fn new(context: &'a LayoutContext<'a>) -> Self {
-        RecalcStyle { context }
+    pub(crate) fn new(context: &'a LayoutContext<'a>, has_used_counters: &'a AtomicBool) -> Self {
+        RecalcStyle { context, has_used_counters }
     }
 
     pub(crate) fn context(&self) -> &LayoutContext<'a> {
@@ -66,6 +69,12 @@ where
             &mut element_data,
             note_child,
         );
+        // local patch: include styles reused from Stylo's sharing cache.
+        if !self.has_used_counters.load(Ordering::Relaxed) &&
+            crate::counters::reads_counters(&element_data.styles)
+        {
+            self.has_used_counters.store(true, Ordering::Relaxed);
+        }
     }
 
     #[inline]

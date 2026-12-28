@@ -42,6 +42,8 @@ pub enum TabLayout {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Choices keyed by extension ID, shared by all windows.
+    pub extensions: BTreeMap<String, bool>,
     pub appearance: Appearance,
     pub tab_layout: TabLayout,
     pub search: String,
@@ -60,6 +62,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            extensions: BTreeMap::new(),
             appearance: Appearance::System,
             tab_layout: TabLayout::default(),
             search: address::SEARCH[0].0.to_owned(),
@@ -181,6 +184,8 @@ pub struct Known {
 pub struct Store {
     dir: PathBuf,
     pub settings: Settings,
+    pub extensions: Vec<varco_extensions::Extension>,
+    pub ad_style: crate::extensions::AdStyle,
     pub bookmarks: Vec<Bookmark>,
     /// Oldest first.
     pub history: Vec<Visit>,
@@ -247,6 +252,7 @@ impl Store {
             }
         }
         let store = Store::load(dir);
+        store.apply_extensions();
         store.choices.set(&store.permissions);
         let store = cx.new(|_| store);
         cx.set_global(TheStore(store));
@@ -255,6 +261,8 @@ impl Store {
     fn load(dir: PathBuf) -> Self {
         let mut store = Store {
             settings: read(&dir.join("settings.json")),
+            extensions: varco_extensions::load(&dir, varco_extensions::network::RULES),
+            ad_style: crate::extensions::AdStyle::default(),
             bookmarks: read(&dir.join("bookmarks.json")),
             permissions: read(&dir.join("permissions.json")),
             choices: notes::Choices::default(),
@@ -298,6 +306,24 @@ impl Store {
 
     pub fn save_settings(&self) {
         self.write("settings.json", &self.settings);
+    }
+
+    fn apply_extensions(&self) {
+        self.ad_style.set(varco_extensions::network::enabled(&self.settings.extensions, varco_extensions::ADBLOCK));
+        #[cfg(feature = "engine")]
+        varco_engine::set_resource_filter(varco_extensions::network::compile(&self.extensions, &self.settings.extensions));
+    }
+
+    pub fn toggle_extension(&mut self, id: &str) {
+        let enabled = varco_extensions::network::enabled(&self.settings.extensions, id);
+        self.settings.extensions.insert(id.to_owned(), !enabled);
+        self.apply_extensions();
+        self.save_settings();
+    }
+
+    pub fn reload_extensions(&mut self) {
+        self.extensions = varco_extensions::load(&self.dir, varco_extensions::network::RULES);
+        self.apply_extensions();
     }
 
     pub fn save_looked(&self) {

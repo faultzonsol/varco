@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Keep the tab-switching keystrokes off the desktop. Use the same software
+# rendering path on a workstation as on the Linux runners.
+set -euo pipefail
+unset WAYLAND_DISPLAY
+export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
+export VK_LOADER_DRIVERS_SELECT='lvp*'
+script=compare.py
+if [[ ${1:-} == --threads ]]; then
+    script=threads.py
+    shift
+fi
+exec xvfb-run -a -s '-screen 0 1920x1080x24' python3 "$(dirname "$0")/$script" "$@"

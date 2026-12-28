@@ -39,6 +39,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub use apart::{page_process, page_program};
+pub use net::request_interceptor::{ResourceFilter, set_resource_filter};
 pub use varco_api::*;
 
 /// The running engine. Commands are cheap to send; dropping it shuts Servo
@@ -86,6 +87,11 @@ impl Browser {
     /// app hears [`Incoming::Exited`] for that).
     pub fn send(&self, command: Command) {
         self.inner.send(command);
+    }
+
+    /// Replace the app's user stylesheet for future page loads in every tab.
+    pub fn set_user_style(&self, css: Option<String>) {
+        self.inner.style(css);
     }
 
     /// The person's answers to the sites that asked to show notifications, by origin

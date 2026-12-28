@@ -16,6 +16,7 @@ default = ["engine"]
 engine = ["dep:varco-engine", "dep:ureq"]
 
 [dependencies]
+varco-extensions = { path = "../extensions" }
 varco-engine = { workspace = true, optional = true }
 varco-view = { workspace = true, features = ["card"] }
 async-channel = "2"

@@ -1,0 +1,62 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>VARCO_RUNNING</title>
+<style>
+  main { width: 640px; font: 14px/20px sans-serif }
+  article { display: flex; height: 24px }
+  span { width: 120px }
+  section { flex: 1 }
+  .selected { height: 48px }
+  .selected span { width: 200px }
+</style>
+<main></main>
+<script>
+// Toggle selections in a list. A small change affects one flex row and the
+// position of every row after it. Reading the sizes forces layout on each step.
+const list = document.querySelector("main");
+const rows = [];
+function run(count) {
+    let height = rows.length * 24;
+    for (let i = 0; i < count; i++) {
+        const row = rows[(i * 37) % rows.length];
+        const selected = i % (rows.length * 2) < rows.length;
+        row.classList.toggle("selected");
+        height += selected ? 24 : -24;
+        row.firstChild.textContent = selected ? "Selected " + i : "Item " + i;
+        const width = row.lastChild.offsetWidth;
+        if (width !== (selected ? 440 : 520)) throw Error("wrong row width");
+        if (list.offsetHeight !== height) throw Error("wrong list height");
+    }
+}
+
+try {
+    for (let i = 0; i < 256; i++) {
+        const row = document.createElement("article");
+        row.innerHTML = "<span>Item</span><section>List entry " + i + "</section>";
+        list.append(row);
+        rows.push(row);
+    }
+    // Two visits per row restore the initial geometry before the timed pass.
+    run(512);
+    function timed() {
+        try {
+            const start = performance.now();
+            run(1024);
+            const ms = performance.now() - start;
+            if (!(ms > 0)) throw Error("invalid duration");
+            document.title = "VARCO_RESULT " + ms.toFixed(3);
+        } catch (error) {
+            document.title = "VARCO_ERROR " + error.message;
+        }
+    }
+    // Only the thread profiler pauses here to read CPU counters after warmup.
+    if (location.hash === "#profile") {
+        addEventListener("keydown", timed, { once: true });
+        document.title = "VARCO_READY";
+    } else {
+        timed();
+    }
+} catch (error) {
+    document.title = "VARCO_ERROR " + error.message;
+}
+</script>

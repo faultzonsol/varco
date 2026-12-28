@@ -39,6 +39,12 @@ gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
 lto = "thin"
 strip = "symbols"
 
+# Keep release optimizations and enough information for a sampled call stack.
+[profile.profiling]
+inherits = "release"
+debug = 1
+strip = "none"
+
 [profile.dev.package."*"]
 opt-level = 2
 

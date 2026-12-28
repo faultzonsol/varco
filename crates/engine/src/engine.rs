@@ -68,6 +68,7 @@ pub(crate) enum Wake {
     Servo,
     /// A command from the app.
     Command(Command),
+    UserStyle(Option<String>),
     /// A tab's sound begins, or ends.
     Audible(WebViewId, bool),
     /// A tab has something to play, and there is no FFmpeg.
@@ -149,6 +150,10 @@ impl Handle {
 
     pub(crate) fn send(&self, command: Command) {
         let _ = self.proxy.send_event(Wake::Command(command));
+    }
+
+    pub(crate) fn style(&self, css: Option<String>) {
+        let _ = self.proxy.send_event(Wake::UserStyle(css));
     }
 }
 
@@ -285,6 +290,7 @@ impl App {
         };
         match wake {
             Wake::Command(command) => engine.handle(command),
+            Wake::UserStyle(css) => engine.set_user_style(css),
             Wake::Download(told) => engine.download(told),
             Wake::Audible(webview, on) => engine.audible(webview, on),
             Wake::NoPlayer(webview) => engine.no_player(webview),
@@ -323,6 +329,8 @@ pub(crate) struct Engine {
     /// The private tabs open: with the last one goes what they stored.
     private: HashSet<TabId>,
     popups: Rc<RefCell<Vec<WebView>>>,
+    contents: Rc<servo::UserContentManager>,
+    user_style: Option<Rc<servo::user_contents::UserStyleSheet>>,
     servo: Servo,
     gl: Rc<WindowRenderingContext>,
     out: Out,
@@ -539,6 +547,8 @@ impl Engine {
             downloads: HashMap::new(),
             private: HashSet::new(),
             popups: Rc::default(),
+            contents: Rc::new(servo::UserContentManager::new(&servo)),
+            user_style: None,
             servo,
             gl,
             out,
@@ -547,6 +557,17 @@ impl Engine {
             asked,
             proxy,
         })
+    }
+
+    fn set_user_style(&mut self, css: Option<String>) {
+        if let Some(old) = self.user_style.take() {
+            self.contents.remove_stylesheet(old);
+        }
+        if let Some(css) = css {
+            let sheet = Rc::new(servo::user_contents::UserStyleSheet::new(css, url::Url::parse("about:blank").unwrap()));
+            self.contents.add_stylesheet(sheet.clone());
+            self.user_style = Some(sheet);
+        }
     }
 
     fn handle(&mut self, command: Command) {
@@ -1260,6 +1281,7 @@ impl Engine {
             held: Cell::new(None),
         });
         let mut builder = WebViewBuilder::new(&self.servo, ctx.clone())
+            .user_content_manager(self.contents.clone())
             .hidpi_scale_factor(Scale::new(scale.max(0.5)))
             .private(self.private.contains(&tab))
             .delegate(Rc::new(TabDelegate(state.clone())));

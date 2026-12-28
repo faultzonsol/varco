@@ -171,7 +171,10 @@ through it, and says for each site whether it opens, looks as in Firefox and can
 
 **What you get.** A new version is not slower than the one before.
 
-**Now.** Nothing measures speed in a workflow. The numbers above were taken by hand.
+**Now.** The [performance workflow](.github/workflows/performance.yml) compares two Linux builds on the same
+machine. The [local tests](perf/README.md) cover time to the first window, memory with ten loaded tabs, changes
+to a list of flex rows and drawing to a canvas with readback. They use software rendering. The Speedometer and
+MotionMark numbers above were taken by hand.
 
 **Know first.** Runs of one browser on one computer differ by 10 to 15%, and more when something else runs. GitHub's
 machines differ from one another more than that and have no graphics card: there, compare two versions on the same machine
@@ -909,7 +912,9 @@ closed process.
 
 **What you get.** Your blocker, your password manager, dark pages.
 
-**Now.** Nothing.
+**Now.** [Declarative extensions](crates/extensions/README.md) can supply local network filter lists.
+AdBlock is built in, with network rules and a user stylesheet. Settings lists the extensions and remembers which
+are enabled. Running published WebExtensions and executing third-party scripts are still open work.
 
 **Know first.** The interface to have is the one Chrome, Firefox and Safari share, now written down as a standard
 (WebExtensions, Manifest V3), with the blocking of requests that Firefox kept. The first ten extensions by use tell which

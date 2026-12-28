@@ -1,0 +1,78 @@
+# Use the Linux packages already built by browser.yml. Both run on one machine.
+name: performance
+
+on:
+  pull_request:
+    paths: ["perf/**", ".github/workflows/performance.yml"]
+  push:
+    branches: [main]
+    paths: ["perf/**", ".github/workflows/performance.yml"]
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Baseline browser workflow run ID
+        required: true
+      candidate:
+        description: Candidate browser workflow run ID
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s perf
+
+  compare:
+    if: github.event_name == 'workflow_dispatch'
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get the two builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE: ${{ inputs.baseline }}
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          for id in "$BASELINE" "$CANDIDATE"; do
+            [[ "$id" =~ ^[0-9]+$ ]]
+            if [[ -d "$id" ]]; then continue; fi
+            workflow=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq '.path')
+            [[ "$workflow" == .github/workflows/browser.yml ]]
+            gh run download "$id" -n varco-linux -D "$id"
+            tar -C "$id" --strip-components=1 -xzf "$id"/varco-*-linux-x86_64.tar.gz
+          done
+      - name: Virtual display and software graphics
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xauth xdotool mesa-vulkan-drivers libgl1-mesa-dri libegl1 libgles2 \
+            libasound2t64 libxkbcommon-x11-0 fonts-dejavu fonts-liberation xdg-utils
+      - name: Alternate baseline and candidate
+        env:
+          BASELINE: ${{ inputs.baseline }}
+          CANDIDATE: ${{ inputs.candidate }}
+        shell: bash
+        run: |
+          perf/run "$BASELINE/varco" "$CANDIDATE/varco" --runs 9 --output samples.json | tee results.txt
+          {
+            echo '### Varco on Linux with software graphics'
+            echo '~~~'
+            cat results.txt
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: performance
+          path: |
+            results.txt
+            samples.json
