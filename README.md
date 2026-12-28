@@ -9,9 +9,9 @@ for the boundary between Varco's code and the system components we reuse.
 The browser and launcher share native GPUI controls and run as separate programs. You can use
 the browser on another desktop or build the launcher without a web engine.
 
-The OS target includes installation on supported hardware, atomic updates, rollback and recovery.
-Those are [release requirements](os/RELEASE.md), not features available today: the repository
-currently stages a launcher and a development session, and does not yet produce an installable OS.
+The [development disk](os/ROADMAP.md#boot-the-development-disk) boots a temporary desktop
+in QEMU. Installation on physical hardware, atomic updates, rollback and recovery remain
+[release requirements](os/RELEASE.md).
 
 [Download Varco Browser](https://github.com/faultzonsol/varco/releases/latest) ·
 [Run from source](#build) · [Varco OS roadmap](os/ROADMAP.md) · [Engine roadmap](ROADMAP.md#moving-from-servo-to-varco-engine)
@@ -24,7 +24,7 @@ currently stages a launcher and a development session, and does not yet produce 
 
 | Component | Current state | Start here |
 | --- | --- | --- |
-| [**Varco OS**](os) | The build scripts prepare a launcher and a Sway session for Debian live-build. A bootable ISO and installer are still planned. | [Stage and test the session](os/ROADMAP.md#run-and-verify) |
+| [**Varco OS**](os) | An x86-64 UEFI disk boots Debian 13 into a live Sway session with a launcher, terminal and file manager. Changes disappear at shutdown. | [Boot in QEMU](os/ROADMAP.md#boot-the-development-disk) |
 | [**Varco Desktop**](desktop/shell) | A native Linux launcher opens the browser, your home folder and a terminal. Sway manages windows in the test session. | [Launcher and shortcuts](os/ROADMAP.md#what-runs-now) |
 | [**Varco Browser**](browser) | A standalone browser with tabs, private windows and downloads. This source tree also includes AdBlock and local filter lists. | [Install and use the browser](browser/README.md) |
 | [**Varco Engine**](crates/engine) | The default backend uses [Servo](https://servo.org) with [local patches](vendor/README.md). The experimental Rust backend draws trusted local HTML and a subset of CSS without Servo. | [Embed a page in Rust](crates/engine/README.md) |
@@ -59,7 +59,8 @@ sudo apt install build-essential pkg-config libfontconfig1-dev libfreetype-dev \
 
 ### Native desktop and OS
 
-Try the launcher on your current Linux desktop. Use the arrow keys and Enter, or click an app.
+To boot Varco OS, follow the [QEMU instructions](os/ROADMAP.md#boot-the-development-disk).
+The command below opens just the launcher on your current Linux desktop.
 The [Wayland session test](os/ROADMAP.md#run-and-verify) runs separately without replacing your desktop.
 
 ```sh

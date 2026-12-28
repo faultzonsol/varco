@@ -88,6 +88,20 @@ def assemble(root, manifest):
     return kernel
 
 
+def add_native_browser(root):
+    # Keep this preview separate from the user's default browser build.
+    target = TARGET / "native-preview"
+    run("cargo", "build", "--locked", "-p", "varco-browser", "--no-default-features",
+        "--features", "native", "--target-dir", target, cwd=HERE.parent,
+        env={**os.environ, "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_INCREMENTAL": "0"})
+    binary = root / "usr/bin/varco"
+    shutil.copy(target / "debug/varco", binary)
+    licenses = root / "usr/share/doc/varco-browser"
+    run(sys.executable, "packaging/licenses.py", "x86_64-unknown-linux-gnu", "varco-browser",
+        licenses, "--native-browser", cwd=HERE.parent)
+    return [binary, *sorted(licenses.iterdir())]
+
+
 def make_disk(work, root, kernel):
     esp = work / "esp"
     (esp / "EFI/BOOT").mkdir(parents=True)
@@ -122,6 +136,7 @@ options console=tty0 console=ttyS0,115200 systemd.unit=varco-live.service
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--with-native-browser", action="store_true", help="build and include the offline Varco Engine preview")
     parser.add_argument("--keyring", type=Path, default=Path("/usr/share/keyrings/debian-archive-keyring.gpg"))
     args = parser.parse_args()
     if os.geteuid() == 0:
@@ -150,6 +165,9 @@ def main():
             p.relative_to(STAGE).as_posix(): digest(root / p.relative_to(STAGE))
             for p in sorted(STAGE.rglob("*")) if p.is_file()
         }
+        if args.with_native_browser:
+            for path in add_native_browser(root):
+                manifest["staged_files_sha256"][path.relative_to(root).as_posix()] = digest(path)
         image = make_disk(work, root, kernel)
         manifest["disk_sha256"] = digest(image)
         (work / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")

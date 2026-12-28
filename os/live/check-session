@@ -15,5 +15,8 @@ wait_for_app() {
     echo "Varco OS: $1 mapped on Wayland as uid $(id -u)"
 }
 wait_for_app varco-shell
+if [ -x /usr/bin/varco ]; then
+    wait_for_app varco
+fi
 wait_for_app foot
 wait_for_app thunar

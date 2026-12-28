@@ -15,7 +15,7 @@ import time
 OUTPUT = Path(__file__).resolve().parents[1] / "target/varco-vm"
 
 
-def check(vm, log):
+def check(vm, log, browser):
     def send(command):
         vm.stdin.write(command + "\n")
         vm.stdin.flush()
@@ -41,6 +41,12 @@ def check(vm, log):
     if "EFI stub: Loaded initrd" not in log.read_text(errors="replace"):
         sys.exit(f"Missing EFI boot evidence in {log}")
     capture("launcher")
+    if browser:
+        send("sendkey ret")
+        wait_for("varco")
+        capture("browser")
+        send("sendkey meta_l-spc")
+        time.sleep(2)
     send("sendkey meta_l-ret")
     wait_for("foot")
     # Keep the terminal and first launcher on screen. Launch Files from
@@ -65,8 +71,9 @@ def main():
     image = OUTPUT / "varco.img"
     if not image.is_file():
         sys.exit("Build the development disk with os/build-live first")
+    manifest = json.loads((OUTPUT / "manifest.json").read_text())
     with image.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != json.loads((OUTPUT / "manifest.json").read_text())["disk_sha256"]:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != manifest["disk_sha256"]:
             sys.exit("Disk does not match manifest.json")
     with tempfile.TemporaryDirectory(dir=OUTPUT) as work:
         variables = Path(work) / "vars.fd"
@@ -79,14 +86,14 @@ def main():
         cmd += ["-accel", "kvm", "-cpu", "host"] if os.access("/dev/kvm", os.R_OK | os.W_OK) else ["-accel", "tcg", "-cpu", "max"]
         if not args.test:
             sys.exit(subprocess.call(cmd, cwd=OUTPUT))
-        for name in ("launcher.png", "desktop.png"):
+        for name in ("launcher.png", "browser.png", "desktop.png"):
             (OUTPUT / name).unlink(missing_ok=True)
         log = OUTPUT / "serial.log"
         log.write_text("")
         cmd += ["-display", "none", "-monitor", "stdio", "-smbios", "type=1,product=VarcoTest"]
         with subprocess.Popen(cmd, cwd=OUTPUT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True) as vm:
             try:
-                check(vm, log)
+                check(vm, log, "usr/bin/varco" in manifest["staged_files_sha256"])
             finally:
                 vm.terminate()
 

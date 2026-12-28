@@ -58,6 +58,12 @@ requests software emulation. Pass `--ovmf DIRECTORY` if `OVMF_CODE_4M.fd` and `O
 are outside `/usr/share/OVMF`. Each boot uses a fresh variable store and a temporary disk overlay.
 The default build omits the browser. Files opens Thunar and Terminal opens Foot.
 
+To try the [native engine preview](../README.md#try-the-native-engine) inside the VM,
+run `os/build-live --with-native-browser` in place of `os/build-live`. This builds the
+preview in `target/native-preview` and includes its binary and licenses in the guest.
+Select Varco Browser in the launcher to open the offline `about:varco` demo.
+With this option the boot test also opens the browser and captures `browser.png`.
+
 To check the guest without a visible VM window, run `os/run-live --test`. It waits for the
 launcher, opens the terminal with Super+Enter, reopens the launcher and selects Files with
 the keyboard. A [guest probe](live/check-session) reports windows observed by Sway under

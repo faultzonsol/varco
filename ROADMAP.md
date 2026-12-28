@@ -35,7 +35,7 @@ Varco's product components are written in Rust. A working session alone does not
 | Engine | The [native preview](crates/engine/README.md#render-a-local-page-without-servo) renders a trusted local document in the example and browser. | Compare more [page fixtures](crates/engine/tests/small_pages.json) with both backends and isolate pages before accepting untrusted content. |
 | Shared UI | [Varco UI](crates/ui) supplies GPUI controls, palettes, typography and icons to both applications. | Test shared controls in the browser and launcher, including appearance changes. Keep private window styling in the browser. |
 | Desktop | [The launcher](desktop/shell) runs as a native window and starts other applications in their own processes. | Discover installed applications and build the Rust desktop against the [session requirements](os/RELEASE.md#desktop-and-applications), including focus, locking and recovery. |
-| Varco OS | [The live-build inputs](os/ROADMAP.md#run-and-verify) stage the shell, licenses, packages and a development Sway session. | Build the recorded system image, then qualify installation, atomic updates and recovery through the [ordered milestones](os/ROADMAP.md#delivery-order). No everyday-use release before all [OS gates](os/RELEASE.md) pass. |
+| Varco OS | The [development disk](os/ROADMAP.md#boot-the-development-disk) boots a temporary desktop in QEMU via UEFI. | Add login, a deployment layout and recovery, then test on candidate hardware through the [ordered milestones](os/ROADMAP.md#delivery-order). |
 
 ## Moving from Servo to Varco Engine
 
