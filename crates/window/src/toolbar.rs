@@ -6,15 +6,18 @@ use gpui_kit::*;
 
 use crate::shell::{ADDRESS_HINT, Panel, Place, Shell};
 use crate::store::store;
+use crate::strip::{captions, drag_area, has_captions, has_traffic_lights, private_badge};
 use crate::suggest::Suggestion;
 use crate::ui::{icon, marked, shadow, site_icon, small, tip, tool};
 use crate::{address, brand, theme::Palette};
 
 const FIELD_MOST: f32 = 860.0;
+pub const TOOLBAR_HEIGHT: f32 = 46.0;
 
 impl Shell {
-    pub fn render_toolbar(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn render_toolbar(&mut self, inline: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
+        let own_buttons = inline && has_captions(window);
         let page = self.page();
         let (back, forward, loading) = page.as_ref().map_or((false, false, false), |page| {
             let page = page.read(cx);
@@ -30,28 +33,33 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(4.0))
-            .h(px(46.0))
-            .px(px(8.0))
-            .pb(px(4.0))
-            .child(tool("back", "arrow-left", "Back", back, &p).on_click(cx.listener(|this, _, _, cx| {
+            .h(px(TOOLBAR_HEIGHT))
+            .pl(px(if inline && has_traffic_lights(window) { 78.0 } else { 8.0 }))
+            .pr(px(if own_buttons { 0.0 } else { 8.0 }))
+            .when(inline, |el| el.child(drag_area()))
+            .when(!inline, |el| el.pb(px(4.0)))
+            .child(tool("back", "arrow-left", "Back", back, &p).occlude().on_click(cx.listener(|this, _, _, cx| {
                 if let Some(page) = this.page() {
                     page.update(cx, |page, cx| page.back(cx));
                 }
             })))
-            .child(tool("forward", "arrow-right", "Forward", forward, &p).on_click(cx.listener(|this, _, _, cx| {
+            .child(tool("forward", "arrow-right", "Forward", forward, &p).occlude().on_click(cx.listener(|this, _, _, cx| {
                 if let Some(page) = this.page() {
                     page.update(cx, |page, cx| page.forward(cx));
                 }
             })))
             .child(
                 tool("reload", if loading { "x" } else { "rotate-cw" }, if loading { "Stop" } else { "Reload" }, page.is_some(), &p)
+                    .occlude()
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
             )
             .child(div().flex_1().flex().justify_center().min_w_0().px(px(8.0)).child(self.render_field(cx)))
             .children(self.render_newer(cx))
+            .when(inline && self.private, |el| el.child(private_badge(&p, true)))
             // Its place is kept before there is any, so that the field never moves.
             .child(
                 tool("downloads", "download", "Downloads", true, &p)
+                    .occlude()
                     .when(!any, |el| el.invisible())
                     .when(self.panel == Some(Panel::Downloads), |el| el.bg(p.pressed))
                     .when(downloading, |el| el.child(div().absolute().bottom(px(3.0)).left(px(8.0)).right(px(8.0)).h(px(2.0)).rounded(px(1.0)).bg(p.accent)))
@@ -59,9 +67,11 @@ impl Shell {
             )
             .child(
                 tool("menu", "menu", "Menu", true, &p)
+                    .occlude()
                     .when(self.panel == Some(Panel::Menu), |el| el.bg(p.pressed))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Menu, cx))),
             )
+            .when(own_buttons, |el| el.child(captions(window, &p, TOOLBAR_HEIGHT)))
     }
 
     /// A newer version, until the person has seen its page.
@@ -84,6 +94,7 @@ impl Shell {
                 .text_color(p.accent)
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
+                .occlude()
                 .hover(|s| s.opacity(0.8))
                 .tooltip(tip("New version"))
                 .child(icon("rocket", 14.0, p.accent))
@@ -103,6 +114,7 @@ impl Shell {
         let field = div()
             .id("address")
             .relative()
+            .occlude()
             .flex()
             .items_center()
             .w_full()

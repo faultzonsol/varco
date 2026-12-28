@@ -30,10 +30,20 @@ pub enum Appearance {
     Dark,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TabLayout {
+    #[default]
+    Compact,
+    Expanded,
+    Horizontal,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub appearance: Appearance,
+    pub tab_layout: TabLayout,
     pub search: String,
     /// Open the last tabs again at the start.
     pub restore: bool,
@@ -51,6 +61,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             appearance: Appearance::System,
+            tab_layout: TabLayout::default(),
             search: address::SEARCH[0].0.to_owned(),
             restore: true,
             bookmarks_bar: false,
@@ -648,6 +659,20 @@ pub fn data_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_layout_defaults_to_compact_and_keeps_a_saved_choice() {
+        let old: Settings = serde_json::from_str(r#"{"appearance":"dark","restore":false}"#).unwrap();
+        assert_eq!(old.tab_layout, TabLayout::Compact);
+        assert_eq!(old.appearance, Appearance::Dark);
+        assert!(!old.restore);
+
+        for tab_layout in [TabLayout::Compact, TabLayout::Expanded, TabLayout::Horizontal] {
+            let settings = Settings { tab_layout, ..old.clone() };
+            let saved = serde_json::to_string(&settings).unwrap();
+            assert_eq!(serde_json::from_str::<Settings>(&saved).unwrap(), settings);
+        }
+    }
 
     #[test]
     fn a_file_never_leaves_its_folder_nor_takes_the_place_of_another() {

@@ -7,7 +7,7 @@ use varco_view::api::Command;
 
 use crate::panels::switch;
 use crate::shell::{Clearing, Own, Shell};
-use crate::store::{Appearance, Settings, now, store};
+use crate::store::{Appearance, Settings, TabLayout, now, store};
 use crate::ui::{button, danger, field, icon, rule, site_icon, small, spinner, tip};
 use crate::update::{self, Looking};
 use crate::{address, brand};
@@ -15,15 +15,15 @@ use crate::{address, brand};
 /// The visits shown at most: the search finds the others.
 const MOST: usize = 400;
 const SIDE: f32 = 220.0;
-/// A window less wide than this shows the names of these pages as icons alone.
+/// With less room than this, the navigation shows only icons.
 const NARROW: f32 = 860.0;
 
 const ENGINE: &str = "Built on the Servo engine. Open source, MPL 2.0.";
 
 impl Shell {
-    pub fn render_own(&mut self, own: Own, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_own(&mut self, own: Own, width: Pixels, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        let narrow = window.viewport_size().width < px(NARROW);
+        let narrow = width < px(NARROW);
         let side = Own::ALL.map(|one| {
             let hover = p.hover;
             div()
@@ -277,6 +277,18 @@ impl Shell {
             .child(segment("look-system", "monitor", "System", look == Appearance::System).on_click(change(|s| s.appearance = Appearance::System)))
             .child(segment("look-light", "sun", "Light", look == Appearance::Light).on_click(change(|s| s.appearance = Appearance::Light)))
             .child(segment("look-dark", "moon", "Dark", look == Appearance::Dark).on_click(change(|s| s.appearance = Appearance::Dark)));
+        let layout = settings.tab_layout;
+        let layouts = div()
+            .flex()
+            .flex_wrap()
+            .max_w_full()
+            .p(px(3.0))
+            .gap(px(2.0))
+            .rounded(px(9.0))
+            .bg(p.hover)
+            .child(segment("tabs-compact", "chevron-left", "Compact", layout == TabLayout::Compact).on_click(change(|s| s.tab_layout = TabLayout::Compact)))
+            .child(segment("tabs-expanded", "chevron-right", "Expanded", layout == TabLayout::Expanded).on_click(change(|s| s.tab_layout = TabLayout::Expanded)))
+            .child(segment("tabs-horizontal", "panel-top", "Horizontal", layout == TabLayout::Horizontal).on_click(change(|s| s.tab_layout = TabLayout::Horizontal)));
         let engines = address::SEARCH.iter().map(|(name, _)| {
             let on = settings.search == *name;
             let (over, name) = (p.hover, *name);
@@ -343,9 +355,25 @@ impl Shell {
                 line("Bookmarks and history from another browser", "They are copied into Varco. Passwords and cookies stay where they are.").child(from_others),
             )))
             .child(title("Appearance"))
-            .child(card().child(line("Theme", "").child(looks)).child(split()).child(
-                line("Show bookmarks bar", "").child(switch("bar", settings.bookmarks_bar, &p).on_click(change(|s| s.bookmarks_bar = !s.bookmarks_bar))),
-            ))
+            .child(
+                card()
+                    .child(line("Theme", "").child(looks))
+                    .child(split())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .min_h(px(58.0))
+                            .py(px(10.0))
+                            .child(div().text_size(px(13.5)).child("Tab layout"))
+                            .child(layouts),
+                    )
+                    .child(split())
+                    .child(line("Show bookmarks bar", "").child(switch("bar", settings.bookmarks_bar, &p).on_click(change(|s| s.bookmarks_bar = !s.bookmarks_bar)))),
+            )
             .child(title("Search"))
             .child(card().child(line("Search engine", "What you type is sent only when you press Enter")).child(engines))
             .child(title("Tabs and downloads"))

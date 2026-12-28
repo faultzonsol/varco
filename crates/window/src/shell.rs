@@ -17,7 +17,7 @@ use varco_view::{PageEvent, PageView};
 use crate::actions::*;
 use crate::default::Made;
 use crate::import::Source;
-use crate::store::{Appearance, Download, ONCE_IN, Saved, Session, free_name, store};
+use crate::store::{Appearance, Download, ONCE_IN, Saved, Session, TabLayout, free_name, store};
 use crate::suggest::{Suggestion, complete, suggest};
 use crate::theme::{self, Palette};
 use crate::{address, brand, notes};
@@ -195,9 +195,8 @@ pub struct Shell {
     /// The tab whose certificate page shows its details.
     pub details: Option<u64>,
     pub strip: ScrollHandle,
-    /// The tab on screen, how many there are and how wide the window is, when the strip last
-    /// scrolled to it.
-    pub strip_at: (u64, usize, Pixels),
+    /// The layout, active tab ID and index, tab count, and window size when the tabs last scrolled.
+    pub strip_at: Option<(TabLayout, u64, usize, usize, Size<Pixels>)>,
     resized: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -271,7 +270,7 @@ impl Shell {
             clearing: None,
             details: None,
             strip: ScrollHandle::new(),
-            strip_at: (0, 0, px(0.0)),
+            strip_at: None,
             resized: None,
             _subscriptions: subscriptions,
         };
@@ -1132,16 +1131,32 @@ impl Render for Shell {
         }
         let p = self.palette;
         let bare = self.page_fullscreen;
+        let (layout, bookmarks) = {
+            let settings = &store(cx).read(cx).settings;
+            (settings.tab_layout, settings.bookmarks_bar)
+        };
+        let sidebar = !bare && layout != TabLayout::Horizontal;
+        let width = window.viewport_size().width;
+        let sidebar_width = if sidebar { layout.sidebar_width(width) } else { px(0.0) };
+        if bare {
+            self.strip_at = None;
+        } else {
+            self.reveal_active_tab(layout, window, cx);
+        }
         let corners = crate::frame::corners(window);
-        let under = Corners { top_left: px(0.0), top_right: px(0.0), ..corners };
+        let under = Corners {
+            top_left: px(0.0),
+            top_right: px(0.0),
+            bottom_left: if sidebar { px(0.0) } else { corners.bottom_left },
+            ..corners
+        };
         if let Some(page) = self.page() {
             page.update(cx, |page, _| page.set_corners(under));
         }
         let asking = self.page().is_some_and(|page| page.read(cx).is_asking());
-        let bookmarks = store(cx).read(cx).settings.bookmarks_bar;
         let body = match &self.tab().place {
             Place::Start => self.render_start(cx),
-            Place::Own(own) => self.render_own(*own, window, cx),
+            Place::Own(own) => self.render_own(*own, width - sidebar_width, window, cx),
             Place::Web(page) => match page.read(cx).failure().cloned() {
                 Some(failure) => self.render_failure(&failure, cx),
                 None => page.clone().into_any_element(),
@@ -1212,30 +1227,38 @@ impl Render for Shell {
                 MouseButton::Navigate(NavigationDirection::Forward) => this.back(1, cx),
                 _ => {}
             }))
-            .when(!bare, |el| el.child(self.render_strip(window, cx)).child(self.render_toolbar(window, cx)))
+            .when(!bare && !sidebar, |el| el.child(self.render_titlebar(window, cx)))
+            .when(!bare, |el| el.child(self.render_toolbar(sidebar, window, cx)))
             .when(!bare && bookmarks, |el| el.child(self.render_bookmarks_bar(cx)))
             .child(
-                crate::frame::round(div(), under)
-                    .relative()
+                div()
+                    .flex()
                     .flex_1()
                     .min_h_0()
                     .when(!bare, |el| el.border_t_1().border_color(p.line))
-                    .bg(p.page)
-                    .child(body)
-                    .children(self.render_find(window, cx))
-                    .children(self.render_hovered(cx))
-                    .children(self.notice.as_ref().map(|(text, _)| {
-                        let line = div().px(px(18.0)).py(px(10.0)).rounded(px(10.0)).bg(hsla(0.0, 0.0, 0.1, 0.92)).text_color(white());
-                        div().absolute().top(px(28.0)).left_0().right_0().flex().justify_center().child(line.text_size(px(14.0)).shadow_lg().child(text.clone()))
-                    }))
-                    .when(asking, |el| {
-                        let shade = hsla(0.0, 0.0, 0.0, if p.dark { 0.45 } else { 0.22 });
-                        el.child(crate::frame::round(div(), under).absolute().inset_0().bg(shade).occlude())
-                    }),
+                    .when(sidebar, |el| el.child(self.render_tab_sidebar(layout, sidebar_width, cx)))
+                    .child(
+                        crate::frame::round(div(), under)
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .bg(p.page)
+                            .child(body)
+                            .children(self.render_find(window, cx))
+                            .children(self.render_hovered(cx))
+                            .children(self.notice.as_ref().map(|(text, _)| {
+                                let line = div().px(px(18.0)).py(px(10.0)).rounded(px(10.0)).bg(hsla(0.0, 0.0, 0.1, 0.92)).text_color(white());
+                                div().absolute().top(px(28.0)).left_0().right_0().flex().justify_center().child(line.text_size(px(14.0)).shadow_lg().child(text.clone()))
+                            }))
+                            .when(asking, |el| {
+                                let shade = hsla(0.0, 0.0, 0.0, if p.dark { 0.45 } else { 0.22 });
+                                el.child(crate::frame::round(div(), under).absolute().inset_0().bg(shade).occlude())
+                            }),
+                    ),
             )
             .children(self.render_permission(cx))
             .children(self.render_sheet(window, cx))
-            .children(self.render_panel(cx))
+            .children(self.render_panel(sidebar, window, cx))
             .children(self.render_suggestions(cx))
     }
 }

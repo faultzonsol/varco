@@ -9,7 +9,9 @@ use varco_view::api::{Command, DownloadState, PermissionKind};
 
 use crate::actions::*;
 use crate::shell::{Own, Panel, Shell};
-use crate::store::{Download, ONCE_IN, store};
+use crate::store::{Download, ONCE_IN, TabLayout, store};
+use crate::strip::{TITLEBAR_HEIGHT, captions_width, has_captions};
+use crate::toolbar::TOOLBAR_HEIGHT;
 use crate::ui::{button, bytes, icon, left, menu_row, panel, rule, small};
 use crate::{address, theme::Palette};
 
@@ -35,7 +37,7 @@ fn only_shows(file: &std::path::Path) -> bool {
 }
 
 impl Shell {
-    pub fn render_panel(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn render_panel(&mut self, inline: bool, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.panel?;
         let content = match open {
             Panel::Menu => self.render_menu(cx),
@@ -55,7 +57,11 @@ impl Shell {
         let placed = match open {
             Panel::Tab { at: pointer, .. } => at(pointer).child(content).into_any_element(),
             Panel::Site => at(point(field.left(), field.bottom() + px(5.0))).child(content).into_any_element(),
-            _ => div().absolute().right(px(10.0)).top(px(84.0)).child(content).into_any_element(),
+            _ => {
+                let right = px(10.0) + if inline && has_captions(window) { captions_width() } else { px(0.0) };
+                let top = px(TOOLBAR_HEIGHT - 4.0 + if inline { 0.0 } else { TITLEBAR_HEIGHT });
+                div().absolute().right(right).top(top).child(content).into_any_element()
+            }
         };
         Some(deferred(div().absolute().inset_0().child(shade).child(placed)).with_priority(2).into_any_element())
     }
@@ -148,7 +154,12 @@ impl Shell {
             menu = menu.child(row("t-others", "circle-x", "Close other tabs", "", |this, id, window, cx| this.close_where(|_, tab| tab.id != id, window, cx)));
         }
         if !last {
-            menu = menu.child(row("t-right", "chevron-right", "Close tabs to the right", "", |this, id, window, cx| {
+            let (icon, label) = if store(cx).read(cx).settings.tab_layout == TabLayout::Horizontal {
+                ("chevron-right", "Close tabs to the right")
+            } else {
+                ("chevron-down", "Close tabs below")
+            };
+            menu = menu.child(row("t-following", icon, label, "", |this, id, window, cx| {
                 let at = this.tabs.iter().position(|tab| tab.id == id).unwrap_or(0);
                 this.close_where(|n, _| n > at, window, cx);
             }));
@@ -391,7 +402,8 @@ impl Shell {
             .h(px(44.0))
             .pl(px(6.0))
             .pr(px(8.0))
-            .child(div().w(px(210.0)).child(Input::new(&self.find_text).appearance(false).text_size(px(13.5))))
+            .max_w_full()
+            .child(div().w(px(210.0)).min_w_0().child(Input::new(&self.find_text).appearance(false).text_size(px(13.5))))
             .child(div().min_w(px(58.0)).text_right().pr(px(8.0)).text_size(px(12.5)).text_color(if none { p.danger } else { p.muted }).child(count))
             .child(div().w(px(1.0)).h(px(20.0)).mr(px(4.0)).bg(p.line))
             .child(small("f-prev", "chevron-up", "Previous", &p).size(px(28.0)).on_click(cx.listener(|this, _, _, cx| this.find_next(false, true, cx))))
@@ -403,7 +415,7 @@ impl Shell {
                 this.find_next(true, false, cx);
             })))
             .child(small("f-close", "x", "Close", &p).size(px(28.0)).on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))));
-        Some(deferred(div().absolute().top(px(10.0)).right(px(20.0)).child(bar)).with_priority(1).into_any_element())
+        Some(deferred(div().absolute().top(px(10.0)).left(px(10.0)).right(px(20.0)).flex().justify_end().child(bar)).with_priority(1).into_any_element())
     }
 }
 
