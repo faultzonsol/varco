@@ -191,7 +191,7 @@ def main():
     args = parser.parse_args()
     if os.geteuid() == 0:
         sys.exit("Run the image builder as an ordinary user")
-    for app in ("shell", "panel", "settings", "terminal", "files", "pkg", "desk", "notepad", "monitor", "viewer"):
+    for app in ("shell", "panel", "settings", "terminal", "files", "pkg", "mail", "notepad", "monitor", "viewer"):
         if not os.access(STAGE / f"usr/bin/varco-{app}", os.X_OK):
             sys.exit("Stage the Rust desktop with os/prepare first")
     if args.with_niri and not os.access(TARGET / "rust-compositor/bin/niri", os.X_OK):

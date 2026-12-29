@@ -3,7 +3,7 @@ use super::{Action, Canvas};
 
 #[derive(Clone, Copy)]
 pub(super) enum Icon {
-    Logo, Browser, Files, Terminal, Settings, Chat, Notes, Monitor, Desk, Viewer, Window, Power(u32), Bell(u32, bool), Home(u32, bool),
+    Logo, Browser, Files, Terminal, Settings, Chat, Notes, Monitor, Mail, Viewer, Window, Power(u32), Bell(u32, bool), Home(u32, bool),
 }
 
 fn blend(a: u32, b: u32, t: f32) -> u32 {
@@ -36,7 +36,7 @@ impl Icon {
             "varco-terminal" => (Self::Terminal, "Terminal"),
             "varco-notepad" => (Self::Notes, "Notepad"),
             "varco-monitor" => (Self::Monitor, "Monitor"),
-            "varco-desk" => (Self::Desk, "Desk"),
+            "varco-mail" => (Self::Mail, "Mail"),
             "varco-viewer" => (Self::Viewer, "Viewer"),
             "varco-chat" => (Self::Chat, "Varco Chat"),
             "varco-settings" => (Self::Settings, "Settings"),
@@ -97,12 +97,14 @@ impl Icon {
                 if (y - (19. - (12. - 2. * pulse).max(0.))).abs() < 1.6 {0x70ffe0}
                 else {0x114256}
             }
-            Self::Desk | Self::Viewer => {
+            Self::Mail => {
+                if !tile((1., 5., 30., 22.), 4.) { return None }
+                if (y - (17. - u.abs() * 0.65)).abs() < 1.25 {0xffffff}
+                else {blend(0x56b5ff, 0x1854d7, y / 30.)}
+            }
+            Self::Viewer => {
                 if !tile((1., 2., 30., 28.), 6.) { return None }
-                if matches!(self, Self::Desk) {
-                    if tile((6., 8., 7., 16.), 1.) || tile((16., 8., 10., 6.), 1.) || tile((16., 17., 10., 7.), 1.) {0xffffff}
-                    else {0x6357d7}
-                } else if (u+6.).hypot(v+6.) < 3. {0xffe399}
+                if (u+6.).hypot(v+6.) < 3. {0xffe399}
                 else if y > 13. + (x-20.).abs() && y < 25. && x < 27. {0xffffff}
                 else {0x168fbc}
             }

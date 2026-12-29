@@ -6,7 +6,6 @@ root=$PWD/target/varco-live/config/includes.chroot
 desktop-file-validate "$root/usr/share/wayland-sessions/varco.desktop"
 export PATH="$root/usr/bin:$PATH"
 test -x "$root/usr/bin/varco-shell"
-unset HQ_URL HQ_TOKEN
 unset DISPLAY WAYLAND_DISPLAY SWAYSOCK NIRI_SOCKET
 runtime=$(mktemp -d)
 export XDG_RUNTIME_DIR="$runtime" WLR_BACKENDS=headless WLR_RENDERER=pixman
@@ -41,10 +40,10 @@ for _ in {1..200}; do
     if [[ -S "$socket" ]] && swaymsg -s "$socket" -rt get_outputs | grep -q '"active"'; then break; fi
     sleep 0.1
 done
-for name in desk monitor notepad viewer mail tasks; do
+for name in monitor notepad viewer mail; do
     desktop-file-validate "$root/usr/share/applications/varco-$name.desktop"
 done
-apps=(varco-shell varco-files varco-terminal varco-settings varco-notepad varco-monitor varco-desk varco-viewer)
+apps=(varco-shell varco-files varco-terminal varco-settings varco-notepad varco-monitor varco-mail varco-viewer)
 if [[ -x "$root/usr/bin/varco-chat" ]]; then
     desktop-file-validate "$root/usr/share/applications/varco-chat.desktop"
     apps+=(varco-chat)

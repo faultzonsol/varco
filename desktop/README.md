@@ -3,7 +3,7 @@
 Use Start in a staged [Varco session](../os/ROADMAP.md#run-and-verify). To run on a Linux development desktop, install the [native dependencies](../README.md#build), then build the apps together. The programs use PATH to launch one another.
 
 ```sh
-cargo build --locked -p varco-files -p varco-notepad -p varco-viewer -p varco-monitor -p varco-desk
+cargo build --locked -p varco-files -p varco-notepad -p varco-viewer -p varco-monitor -p varco-mail
 export PATH="$PWD/target/debug:$PATH"
 varco-notepad
 ```
@@ -14,7 +14,7 @@ varco-notepad
 | Files | Enter opens a folder, a text preview or Viewer for supported binary media. Ctrl+E opens the previewed text in Notepad. Use the toolbar to open an HTML file in Varco. The browser button and web links require the `varco` executable. |
 | Viewer | Run `varco-viewer FILE` for an image, PDF, audio or video. Left and Right change pages or seek by ten seconds. Space toggles fit or playback. Audio and video require FFmpeg. |
 | Monitor | Ctrl+Shift+Escape shows a local read-only process list with CPU and memory history. Search by process name or PID, sort by CPU or memory, or pause updates. |
-| Desk | Run `varco-desk`, `varco-desk --tasks` or `varco-desk --mail`. Start also finds these by their service names. |
+| Mail | Open Mail from Start or run `varco-mail`. Enter the incoming IMAP and outgoing SMTP settings from your provider. |
 
 ## Notes and files
 
@@ -27,17 +27,16 @@ Open a UTF-8 file of up to 2 MiB and 50,000 lines for manual saving. Files with 
 Saving compares the file with the snapshot from the last open or save. Use Save As to preserve a copy on conflict.
 Markdown, CSV, TSV and Jupyter previews are read-only. Notebook cells are never run.
 
-## Connecting Desk to hq
+## Mail
 
-Use a matching `HQ_URL` and `HQ_TOKEN` pair, or the hq CLI file
-`$XDG_CONFIG_HOME/hq/config.json` (normally `~/.config/hq/config.json`).
-Without a complete configuration, enter the URL and token for this session. Desk accepts HTTPS and allows HTTP on loopback for local testing.
-**Switch account** clears the current view and asks for a new sign-in. It leaves the CLI file alone.
+Enter your email address and mailbox password (or an app password issued by your provider).
+Use your provider’s IMAP host with implicit TLS, normally port 993. For SMTP, choose
+port 465 for implicit TLS or 587 for required STARTTLS. Mail uses your address as
+the username unless you enter another one. Settings and passwords last for this session only.
 
-Select a project and choose **Open tasks** to create tasks, read details and change status.
-**New project** checks for an existing slug before using hq’s project save endpoint.
-Mail shows thread contents and supports read status, starring, archiving, composing and undo while hq holds the message.
-Available sections follow hq plugins and permissions. Board, questions, servers, automations, commits, pinned chats and security findings currently provide searchable read-only views. Refresh retrieves new data.
+Refresh loads the newest messages from INBOX. Search filters the current page by sender or subject.
+Open a message to read its text, reply, change read status or star it. Compose sends plain text through SMTP.
+Providers that require an OAuth sign-in without an app password are unsupported.
 
 ## Sharing code with Brains
 
@@ -51,6 +50,6 @@ Run `cargo test --locked --workspace` in the Brains workspace after updating the
 | [varco-player](../crates/player) | FFmpeg decoding and playback timing for web and native media |
 | [varco-documents](../crates/documents) | Note storage, file types, table and notebook parsing, comparisons and optional PDF pages |
 | [varco-metrics](../crates/metrics) | Process monitor history and display units |
-| [varco-hq](../crates/hq) | Typed hq requests, models, events and live streams for desktop and mobile clients |
+| [varco-mail-core](../crates/mail) | IMAP inbox, MIME decoding and SMTP submission |
 
 The OS apps other than the browser build without Servo. The Brains desktop always embeds Varco.

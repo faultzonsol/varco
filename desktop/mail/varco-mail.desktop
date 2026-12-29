@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Mail
+GenericName=Email Client
+Exec=varco-mail
+Icon=mail-unread
+Terminal=false
+Categories=Network;Email;
+Keywords=Varco;Posta;Messages;Email;IMAP;SMTP;

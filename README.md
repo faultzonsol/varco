@@ -28,7 +28,7 @@ on a separate virtual disk. Installation on physical hardware, atomic updates, r
 | --- | --- | --- |
 | [**Varco OS**](os) | An x86-64 UEFI disk boots Debian 13 into a Wayland session. Use [niri](os/compositor) with VirGL or Sway with software rendering. | [Boot in QEMU](os/ROADMAP.md#boot-the-development-disk) |
 | [**Varco Desktop**](desktop/shell) | Use the Start menu, taskbar and overlapping windows for [Files](desktop/files), [Terminal](desktop/terminal) and [Settings](desktop/settings). The panel shows notifications and controls the session. | [Desktop and shortcuts](os/ROADMAP.md#what-runs-now) |
-| [**Desktop apps**](desktop/README.md) | Write quick notes, edit documents, view PDFs and media, monitor processes or use Desk for hq projects, tasks and mail. | [Shared components and setup](desktop/README.md) |
+| [**Desktop apps**](desktop/README.md) | Write quick notes, edit documents, view PDFs and media, monitor processes or read and send email with IMAP and SMTP. | [Shared components and setup](desktop/README.md) |
 | [**Varco Chat**](desktop/chat) | Optional native GPUI preview for Telegram. Sign in with your own API credentials and browse recent text conversations. | [Setup, limits and local session storage](desktop/chat/README.md) |
 | [**Varco Browser**](browser) | A standalone browser with tabs, private windows and downloads. Built-in extensions include AdBlock and Volume Booster. | [Install and use the browser](browser/README.md) |
 | [**Varco Engine**](crates/engine) | The default backend uses [Servo](https://servo.org) with [local patches](vendor/README.md). The independent Rust backend handles local interactive pages and a Linux HTTPS reader. | [Embed a page in Rust](crates/engine/README.md) |
@@ -80,7 +80,7 @@ cargo run --locked -p varco-shell
 cargo run --locked -p varco-files
 cargo run --locked -p varco-terminal
 cargo run --locked -p varco-notepad
-cargo run --locked -p varco-desk
+cargo run --locked -p varco-mail
 ```
 
 ### Browser

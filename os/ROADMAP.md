@@ -29,7 +29,7 @@ power button to show the desktop. See the [complete shortcut list](compositor/RE
 | [Notepad](../desktop/notepad) | Super+N toggles quick notes. Open a file for editing, preview Markdown, tables or notebooks and compare changes. |
 | [Viewer](../desktop/viewer) | Open local pictures, PDF, video and audio files from Files. Media uses FFmpeg. |
 | [Monitor](../desktop/monitor) | Ctrl+Shift+Escape shows CPU, memory and active processes. |
-| [Desk](../desktop/desk) | Search Start for Desk, Mail or Tasks. See [hq setup and supported actions](../desktop/README.md). |
+| [Mail](../desktop/mail) | Search Start for Mail. [Configure IMAP and SMTP](../desktop/README.md#mail). |
 | [Terminal](../desktop/terminal) | Super+Enter starts Bash on a pseudoterminal using [Alacritty's Rust terminal library](https://github.com/alacritty/alacritty/tree/master/alacritty_terminal). Drag to select and use Ctrl+Shift+C or Ctrl+Shift+V to copy or paste. |
 | [Settings](../desktop/settings) | Super+Comma opens the wallpaper, panel, clock and notification controls. Preferences are saved in `$XDG_CONFIG_HOME/varco/desktop.json` or `~/.config/varco/desktop.json`. |
 | [Panel](../desktop/panel) | Switch windows, check the home mode and clock, or use the power button. It uses [Smithay Client Toolkit](https://github.com/Smithay/client-toolkit) for the bar and [wallpaper](../docs/arches.md). |
@@ -57,12 +57,12 @@ sudo apt install python3 apt ca-certificates debian-archive-keyring curl dpkg km
   fdisk mtools qemu-system-x86 qemu-system-gui ovmf e2fsprogs
 ```
 
-As an ordinary user, run these commands at the repository root. Start with a clean staging
-directory under `target/varco-live`. The builder includes its entire `config/includes.chroot` tree.
+As an ordinary user, run these commands at the repository root. The builder includes the entire
+`target/varco-live/config/includes.chroot` tree prepared by `os/prepare`.
 Use a release build to keep the boot image small.
 
 ```sh
-cargo build --locked --release -p varco-shell -p varco-panel -p varco-files -p varco-terminal -p varco-settings -p varco-pkg -p varco-desk -p varco-monitor -p varco-viewer -p varco-notepad
+cargo build --locked --release -p varco-shell -p varco-panel -p varco-files -p varco-terminal -p varco-settings -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad
 os/prepare
 os/compositor/build
 os/build-live --with-niri --with-native-browser
@@ -219,27 +219,27 @@ From the repository root, with Sway, dbus-run-session, gdbus, desktop-file-utils
 driver installed, run the same checks as [desktop CI](../.github/workflows/desktop.yml).
 
 ```sh
-cargo test --locked -p varco-documents -p varco-hq -p varco-metrics -p varco-player -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-desk -p varco-monitor -p varco-viewer -p varco-notepad
-cargo build --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-desk -p varco-monitor -p varco-viewer -p varco-notepad
+cargo test --locked -p varco-documents -p varco-mail-core -p varco-metrics -p varco-player -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad
+cargo build --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad
 python3 -B -m unittest discover -s os
 os/prepare target/debug/varco-shell
 dbus-run-session -- os/test-session
 ```
 
-[os/prepare](prepare) stages the five Rust desktop apps, the package tool, licenses, session entry and Sway configuration in
+[os/prepare](prepare) stages the Rust desktop apps, the package tool, licenses, session entry and Sway configuration in
 `target/varco-live/config/includes.chroot` and the [package list](varco.list.chroot) under
 `config/package-lists`. With no argument it expects a native release build. It writes only to the
 build tree. Run it on the target architecture. The package list covers the session and its tools.
 To include the optional [Varco Chat preview](../desktop/chat/README.md), also build
 `cargo build --locked --release -p varco-chat` and stage with
-`os/prepare target/release/varco-shell --with-chat`. Start with a clean staging tree for each image.
+`os/prepare target/release/varco-shell --with-chat`. Each run creates a fresh staging tree.
 The live VM signs in automatically and stores the home directory without encryption.
 Keep personal accounts off this development image.
 
 The [VM builder](#boot-the-development-disk) adds the kernel, system tools and boot configuration.
 
 [os/test-session](test-session) checks the session entry and Sway configuration. It waits for
-the launcher, Files, Terminal and Settings to map on a headless output and sends a D-Bus
+the launcher, Files, Terminal, Settings, Mail, Notepad, Viewer and Monitor to map on a headless output and sends a D-Bus
 notification to Varco Panel. Use `os/run-live --test` for the separate guest boot test.
 
 ### Record the Debian session packages

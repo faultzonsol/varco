@@ -45,11 +45,9 @@ fn discover(paths: impl Iterator<Item = PathBuf>, desktop: &str, locale: &str) -
         let categories = app.desktop_entry("Categories").unwrap_or_default();
         let icon = match app.id().trim_end_matches(".desktop") {
             "varco-notepad" => "pencil",
-            "varco-desk" => "panel-top",
             "varco-monitor" => "monitor",
             "varco-viewer" => "camera",
-            "varco-mail" => "chat",
-            "varco-tasks" => "check",
+            "varco-mail" => "mail",
             _ if categories.split(';').any(|c| c == "InstantMessaging") => "chat",
             _ => categories.split(';').find_map(category_icon).unwrap_or("app-window"),
         };
@@ -112,9 +110,7 @@ mod tests {
             ("notepad", include_str!("../../notepad/varco-notepad.desktop"), "blocco note", "pencil"),
             ("monitor", include_str!("../../monitor/varco-monitor.desktop"), "processi", "monitor"),
             ("viewer", include_str!("../../viewer/varco-viewer.desktop"), "pdf", "camera"),
-            ("desk", include_str!("../../desk/varco-desk.desktop"), "progetti", "panel-top"),
-            ("mail", include_str!("../../desk/varco-mail.desktop"), "posta", "chat"),
-            ("tasks", include_str!("../../desk/varco-tasks.desktop"), "attività", "check"),
+            ("mail", include_str!("../../mail/varco-mail.desktop"), "posta", "mail"),
         ] {
             let path = format!("system/applications/varco-{name}.desktop");
             let entries = apps(&[(&path, entry.trim_start_matches("[Desktop Entry]"))], "Varco", "it_IT");

@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 binary=${1:-target/release/varco-shell}
 bin=$(dirname "$binary")
-apps=(varco-shell varco-panel varco-files varco-terminal varco-settings varco-pkg varco-desk varco-monitor varco-viewer varco-notepad)
+apps=(varco-shell varco-panel varco-files varco-terminal varco-settings varco-pkg varco-mail varco-monitor varco-viewer varco-notepad)
 if [[ ${2:-} == --with-chat ]]; then apps+=(varco-chat); fi
 for app in "${apps[@]}"; do
     path=$bin/$app
@@ -15,7 +15,10 @@ for app in "${apps[@]}"; do
     fi
 done
 config=target/varco-live/config
-root=$config/includes.chroot
+# Stage only the current application set, even after an application is removed.
+mkdir -p "$config"
+root=$(mktemp -d "$config/staging.XXXXXXXX")
+chmod 755 "$root"
 host=$(rustc -vV | sed -n 's/^host: //p')
 for app in "${apps[@]}"; do
     path=$bin/$app
@@ -23,7 +26,7 @@ for app in "${apps[@]}"; do
     install -Dm755 "$path" "$root/usr/bin/$app"
     python3 packaging/licenses.py "$host" "$app" "$root/usr/share/doc/$app"
 done
-for entry in desktop/{desk,monitor,notepad,viewer}/varco-*.desktop; do
+for entry in desktop/{mail,monitor,notepad,viewer}/varco-*.desktop; do
     install -Dm644 "$entry" "$root/usr/share/applications/${entry##*/}"
 done
 install -Dm644 os/varco.desktop "$root/usr/share/wayland-sessions/varco.desktop"
@@ -33,3 +36,9 @@ if [[ ${2:-} == --with-chat ]]; then
     install -Dm644 desktop/chat/varco-chat.desktop "$root/usr/share/applications/varco-chat.desktop"
     install -Dm644 desktop/chat/varco-chat.svg "$root/usr/share/icons/hicolor/scalable/apps/varco-chat.svg"
 fi
+
+if [[ -e "$config/includes.chroot" ]]; then
+    previous=$(mktemp -d "$config/previous.XXXXXXXX")
+    mv "$config/includes.chroot" "$previous/"
+fi
+mv "$root" "$config/includes.chroot"

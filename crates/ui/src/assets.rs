@@ -49,6 +49,7 @@ icons!(
     "loader-circle",
     "lock-open", "log-out",
     "lock",
+    "mail",
     "map-pin",
     "maximize",
     "menu",
