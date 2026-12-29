@@ -32,7 +32,7 @@ mod apart;
 #[cfg(all(feature = "servo", target_os = "linux"))]
 mod card;
 #[cfg(feature = "servo")]
-pub mod decode;
+pub use varco_player as decode;
 #[cfg(feature = "servo")]
 mod distant;
 #[cfg(feature = "servo")]

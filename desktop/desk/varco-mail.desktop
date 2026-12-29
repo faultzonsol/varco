@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Mail
+Exec=varco-desk --mail
+Icon=mail-unread
+Terminal=false
+Categories=Office;Email;
+Keywords=Brains;hq;Posta;Messages;Email;

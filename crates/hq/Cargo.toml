@@ -1,0 +1,20 @@
+[package]
+name = "varco-hq"
+description = "Shared hq client for Brains and Varco Desktop"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+publish.workspace = true
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+futures = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "gzip"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tracing.workspace = true
+
+[dev-dependencies]
+anyhow = "1"

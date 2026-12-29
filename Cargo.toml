@@ -24,6 +24,10 @@ varco-view = { path = "crates/view" }
 
 # Native applications and the desktop.
 varco-ui = { path = "crates/ui" }
+varco-documents = { path = "crates/documents" }
+varco-hq = { path = "crates/hq" }
+varco-metrics = { path = "crates/metrics" }
+varco-player = { path = "crates/player" }
 gpui-kit = "=0.7.1"
 
 serde = { version = "1", features = ["derive"] }

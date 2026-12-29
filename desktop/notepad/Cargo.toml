@@ -1,0 +1,15 @@
+[package]
+name = "varco-notepad"
+description = "Varco quick notes and text editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+varco-documents.workspace = true
+varco-ui.workspace = true
+gpui-kit.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+varco-windows = { path = "../windows" }

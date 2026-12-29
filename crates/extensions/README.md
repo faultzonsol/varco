@@ -1,4 +1,26 @@
-# AdBlock and local extensions
+# Built-in extensions and local filter lists
+
+## Volume Booster
+
+The default browser build processes decoded audio and video in Rust, including MediaSource
+playback. It uses the same controls for existing players and players created later in the tab.
+It needs FFmpeg and makes no network requests. The offline preview and HTTPS reader have no
+media playback. This control does not adjust the system volume or implement Web Audio.
+
+- Select the toolbar speaker. Drag the slider, scroll over it in steps of 5%, or use **−** and
+  **+** for 1% steps. Presets select 0%, 100%, 200% or 400%. Double-click the percentage to reset.
+- **100%** preserves the player’s volume. The normal limit is 600%. **Extreme mode** unlocks
+  1000% for this tab on the current site. Start low. Amplification can sound distorted even
+  with soft limiting on peaks. Muting the player or tab still silences it.
+- Changing sites resets the level to 100% and turns off Extreme mode. For HTTP and HTTPS the
+  browser remembers the last manual level by origin (scheme, hostname and port) in the profile’s
+  `settings.json`. Use **Apply last** to recall it or enable **Auto-apply on this site** for
+  future visits. Automatic changes never exceed 600%.
+- **Sync site tabs** copies the current level to other loaded tabs of the same origin in this
+  window. Each tab keeps its own limit. Private windows neither read nor write saved levels.
+- **Settings → Extensions → Clear saved levels** removes all stored levels and automatic
+  choices. Clearing browsing history also removes them. Disabling the extension restores normal
+  volume and keeps the saved levels for later.
 
 ## What AdBlock does
 

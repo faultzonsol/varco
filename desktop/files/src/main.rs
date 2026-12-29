@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use varco_ui::controls::{button, field, icon, small, tip, tool};
 use varco_ui::theme::{self, Palette};
 use varco_ui::titlebar;
+use varco_documents::{Kind, formats::kind_of};
 
 const TITLE: &str = "Varco Files";
 
@@ -87,11 +88,11 @@ impl Files {
         }).detach();
 
         let mut files = Self {
-            folder: Folder { path: start, ..Default::default() }, home,
+            folder: Folder { path: home.clone(), ..Default::default() }, home,
             history: History::default(), scroll: UniformListScrollHandle::new(), preview_scroll: ScrollHandle::new(),
             focus, input, edit: None, busy: false, error: None,
         };
-        files.navigate(Move::Refresh, cx);
+        files.navigate(Move::Visit(start), cx);
         files
     }
 
@@ -137,12 +138,39 @@ impl Files {
                         this.scroll.scroll_to_item(this.folder.selected, ScrollStrategy::Nearest);
                         this.preview_scroll.set_offset(point(px(0.), px(0.)));
                     }
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => {
+                        // Only dispatch media when a plain text preview is unavailable.
+                        if let Move::Visit(path) = &action
+                            && matches!(kind_of(&path.to_string_lossy()), Some(Kind::Pdf | Kind::Image | Kind::Audio | Kind::Video))
+                            && path.is_file()
+                        {
+                            this.launch("varco-viewer", path, cx);
+                        } else {
+                            this.error = Some(error.to_string());
+                        }
+                    }
                 }
                 cx.notify();
             });
         }).detach();
         cx.notify();
+    }
+
+    fn launch(&mut self, program: &str, path: &Path, cx: &mut Context<Self>) {
+        match std::process::Command::new(program).arg(path).spawn() {
+            Ok(mut child) => {
+                self.error = None;
+                cx.background_executor().spawn(async move { let _ = child.wait(); }).detach();
+            }
+            Err(error) => self.error = Some(format!("Could not open {program}. {error}")),
+        }
+        cx.notify();
+    }
+
+    fn edit_file(&mut self, cx: &mut Context<Self>) {
+        if let Some(preview) = &self.folder.preview {
+            self.launch("varco-notepad", &preview.path.clone(), cx);
+        }
     }
 
     fn visit(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -199,6 +227,7 @@ impl Files {
             "w" if m.control => cx.quit(),
             "escape" if self.edit.is_some() => self.cancel(window, cx),
             _ if self.edit.is_some() || self.busy => return,
+            "e" if m.control && self.folder.preview.is_some() => self.edit_file(cx),
             "l" if m.control => self.begin(Edit::Location, window, cx),
             "home" if m.alt => self.visit(self.home.clone(), cx),
             "left" if m.alt => self.navigate(Move::Back, cx),
@@ -264,8 +293,18 @@ impl Files {
                 .child(div().flex_1().truncate().child(self.folder.path.to_string_lossy().into_owned()))
                 .tooltip(tip("Edit location  Ctrl+L"))
                 .on_click(cx.listener(|this, _, w, cx| this.begin(Edit::Location, w, cx))));
-        if self.folder.preview.is_some() {
-            return bar.child(button("close-preview", "Close", false, &p)
+        if let Some(preview) = &self.folder.preview {
+            let path = preview.path.clone();
+            let open = match kind_of(&path.to_string_lossy()) {
+                Some(Kind::Html) => Some(("varco", "globe")),
+                Some(Kind::Image | Kind::Pdf | Kind::Video | Kind::Audio) => Some(("varco-viewer", "camera")),
+                _ => None,
+            };
+            return bar.when_some(open, |bar, (app, glyph)| bar.child(tool("view-file", glyph, "Open in viewer", true, &p)
+                    .on_click(cx.listener(move |this, _, _, cx| this.launch(app, &path, cx)))))
+                .child(tool("edit-file", "pencil", "Edit in Notepad  Ctrl+E", true, &p)
+                    .on_click(cx.listener(|this, _, _, cx| this.edit_file(cx))))
+                .child(button("close-preview", "Close", false, &p)
                 .on_click(cx.listener(|this, _, _, cx| this.navigate(Move::Back, cx))));
         }
         bar.when(wide, |bar| bar.child(tool("refresh", "rotate-cw", "Refresh  Ctrl+R", true, &p)
@@ -359,7 +398,7 @@ impl Files {
         if self.busy { return bar.child("Loading…") }
         if let Some(preview) = &self.folder.preview {
             return bar.child(if preview.truncated { "Read only  ·  First 64 KiB" } else { "Read only  ·  UTF-8" })
-                .child(div().flex_1()).child("Esc  Close preview");
+                .child(div().flex_1()).when(wide, |bar| bar.child("Ctrl+E  Edit in Notepad     Esc  Close preview"));
         }
         let count = self.folder.items.len();
         let mut info = if count == 1 { "1 item".into() } else { format!("{count} items") };

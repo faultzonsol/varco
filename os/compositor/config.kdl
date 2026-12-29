@@ -53,6 +53,8 @@ binds {
     Super+Space repeat=false { spawn "varco-shell" "--toggle"; }
     Ctrl+Escape repeat=false { spawn "varco-shell" "--toggle"; }
     Super+Return repeat=false { spawn "varco-terminal"; }
+    Super+N repeat=false { spawn "varco-notepad" "--toggle"; }
+    Ctrl+Shift+Escape repeat=false { spawn "varco-monitor"; }
     Super+E repeat=false { spawn "varco-files"; }
     Super+Comma repeat=false { spawn "varco-settings"; }
     Super+I repeat=false { spawn "varco-settings"; }

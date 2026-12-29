@@ -55,7 +55,7 @@ fn toggle_maximized(window: &mut Window) {
     if !wm::maximize() { window.zoom_window(); }
 }
 
-fn captions(window: &Window, p: &Palette) -> Div {
+fn captions(window: &Window, p: &Palette, close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
     let restore = window.is_maximized() || window.is_fullscreen();
     let (glyph, label) = if restore { ("copy", "Restore") } else { ("square", "Maximize") };
     let button = |id: &'static str, name: &str, label, area, size| {
@@ -75,13 +75,22 @@ fn captions(window: &Window, p: &Palette) -> Div {
         .child(button("window-max", glyph, label, WindowControlArea::Max, 12.)
             .on_click(|_, window, _| toggle_maximized(window)))
         .child(button("window-close", "x", "Close", WindowControlArea::Close, 16.)
-            .on_click(|_, window, _| window.remove_window()))
+            .on_click(close))
 }
 
 /// Keep tools outside the drag target so clicks never move the window.
 pub fn bar(
     window: &mut Window, cx: &mut App, p: &Palette, glyph: &str,
     title: &'static str, tools: Option<AnyElement>,
+) -> Div {
+    bar_with_close(window, cx, p, glyph, title, tools, |_, w, _| w.remove_window())
+}
+
+/// Editors may need to flush a draft or ask about unsaved changes.
+pub fn bar_with_close(
+    window: &mut Window, cx: &mut App, p: &Palette, glyph: &str,
+    title: &'static str, tools: Option<AnyElement>,
+    close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
     let pending = window.use_state(cx, |_, _| false);
     let drag = div().id("title-drag").flex_1().min_w_0().flex().items_center()
@@ -106,7 +115,7 @@ pub fn bar(
         .bg(p.bar).border_b_1().border_color(p.line)
         .font_family(crate::assets::FONT).text_color(p.text).text_size(px(13.))
         .child(drag).children(tools)
-        .when(visible(window), |bar| bar.child(captions(window, p)))
+        .when(visible(window), |bar| bar.child(captions(window, p, close)))
 }
 
 /// Sway may negotiate server decorations even for a borderless window.

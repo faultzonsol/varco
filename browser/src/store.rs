@@ -44,6 +44,7 @@ pub enum TabLayout {
 pub struct Settings {
     /// Choices keyed by extension ID, shared by all windows.
     pub extensions: BTreeMap<String, bool>,
+    pub volume: varco_extensions::volume::Settings,
     pub appearance: Appearance,
     pub tab_layout: TabLayout,
     pub search: String,
@@ -63,6 +64,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             extensions: BTreeMap::new(),
+            volume: Default::default(),
             appearance: Appearance::System,
             tab_layout: TabLayout::default(),
             search: address::SEARCH[0].0.to_owned(),
@@ -710,6 +712,23 @@ mod tests {
         assert_eq!(bytes, [3, 2, 1, 255, 6, 5, 4, 70]);
         swap_red_blue(&mut bytes);
         assert_eq!(bytes, rgba);
+    }
+
+    #[test]
+    fn volume_preferences_upgrade_and_round_trip_without_changing_network_filters() {
+        let mut settings: Settings = serde_json::from_str(r#"{"extensions":{"adblock":false}}"#).unwrap();
+        assert!(settings.volume.enabled && settings.volume.sites.is_empty());
+        let mut boost = varco_extensions::volume::Boost::default();
+        boost.visit("https://example.test".into(), &settings.volume, false);
+        boost.set(275);
+        boost.remember(&mut settings.volume, false, true);
+        let saved = serde_json::to_string(&settings).unwrap();
+        let loaded: Settings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(loaded, settings);
+        assert!(!loaded.extensions["adblock"]);
+        let mut reopened = varco_extensions::volume::Boost::default();
+        reopened.visit("https://example.test".into(), &loaded.volume, false);
+        assert_eq!(reopened.percent(), 275);
     }
 
     #[test]

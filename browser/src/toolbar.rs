@@ -56,6 +56,19 @@ impl Shell {
             .child(div().flex_1().flex().justify_center().min_w_0().px(px(8.0)).child(self.render_field(cx)))
             .children(self.render_newer(cx))
             .when(inline && self.private, |el| el.child(private_badge(&p, true)))
+            .when(cfg!(feature = "engine") && page.is_some() && store(cx).read(cx).settings.volume.enabled, |el| {
+                let level = self.tab().boost.percent();
+                let muted = level == 0 || page.as_ref().is_some_and(|page| page.read(cx).is_muted());
+                el.child(
+                    tool("volume", if muted { "volume-x" } else { "volume-2" }, "Volume Booster", true, &p)
+                        .occlude()
+                        .when(self.panel == Some(Panel::Volume), |el| el.bg(p.pressed))
+                        .when(level != 100, |el| el.w_auto().px(px(7.0)).gap(px(4.0)).bg(p.wash)
+                            .text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if level > varco_extensions::volume::STANDARD { p.danger } else { p.accent }).child(format!("{level}%")))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Volume, cx))),
+                )
+            })
             // Its place is kept before there is any, so that the field never moves.
             .child(
                 tool("downloads", "download", "Downloads", true, &p)

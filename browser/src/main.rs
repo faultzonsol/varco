@@ -38,6 +38,7 @@ mod theme;
 mod toolbar;
 mod ui;
 mod update;
+mod volume;
 
 use gpui_kit::*;
 #[cfg(all(feature = "reader", not(feature = "engine"), target_os = "linux"))]

@@ -32,3 +32,5 @@ gzip
 xz-utils
 diffutils
 perl-base
+ffmpeg
+libasound2t64

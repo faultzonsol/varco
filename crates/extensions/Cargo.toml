@@ -1,6 +1,6 @@
 [package]
 name = "varco-extensions"
-description = "Local declarative network filter extensions for Varco"
+description = "Built-in extensions and local network filter lists for Varco"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

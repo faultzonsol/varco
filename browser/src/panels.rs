@@ -43,6 +43,7 @@ impl Shell {
             Panel::Menu => self.render_menu(cx),
             Panel::Downloads => self.render_downloads(cx),
             Panel::Site => self.render_site(cx),
+            Panel::Volume => self.render_volume(window.viewport_size().height - px(TOOLBAR_HEIGHT + TITLEBAR_HEIGHT + 12.0), cx),
             Panel::Tab { id, .. } => self.render_tab_menu(id, cx)?,
         };
         let shade = div().id("panel-out").absolute().inset_0().occlude().on_mouse_down(

@@ -38,8 +38,14 @@ downloads, find in page, zoom, themes and site notifications. It can handle link
 and import bookmarks and history from Firefox, Chrome, Edge and Chromium.
 
 In this source tree, **Settings → Appearance** offers compact or expanded sidebar tabs and a horizontal
-tab strip. **Settings → Extensions** controls AdBlock and [local filter lists](../crates/extensions/README.md).
-AdBlock starts enabled. The switches also apply to private windows. Reload an open page after a change.
+tab strip. **Settings → Extensions** controls AdBlock, Volume Booster and [local filter lists](../crates/extensions/README.md).
+Both built-in extensions start enabled. The switches also apply to private windows. Reload an open
+page after changing its filters.
+
+Select the **speaker in the toolbar** on a web page to set that tab’s volume. Start at 100% and
+increase gradually. The [Volume Booster controls](../crates/extensions/README.md#volume-booster)
+include presets, per-site preferences and a separate Extreme mode. The speaker on a tab still
+toggles mute. Disabling Volume Booster restores 100% in every window immediately.
 Check the release notes for the features included in a particular download.
 
 | ![GitHub](../docs/github.png) | ![A video on YouTube](../docs/youtube.jpg) |

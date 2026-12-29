@@ -17,6 +17,7 @@ pub struct Item {
 }
 
 pub struct Preview {
+    pub path: PathBuf,
     pub name: String,
     pub text: String,
     pub truncated: bool,
@@ -55,7 +56,7 @@ impl Preview {
             }
         }
         let text = String::from_utf8(bytes).map_err(|_| unsupported())?;
-        Ok(Self { name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), text, truncated })
+        Ok(Self { path: path.to_owned(), name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), text, truncated })
     }
 }
 

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Tasks
+Exec=varco-desk --tasks
+Icon=view-task
+Terminal=false
+Categories=Office;
+Keywords=Brains;hq;Attività;Todo;Tasks;

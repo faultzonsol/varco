@@ -43,8 +43,16 @@ fn discover(paths: impl Iterator<Item = PathBuf>, desktop: &str, locale: &str) -
         }
         let Some(name) = localized(&app, "Name", &locales).filter(|s| !s.trim().is_empty()) else { continue };
         let categories = app.desktop_entry("Categories").unwrap_or_default();
-        let icon = if categories.split(';').any(|c| c == "InstantMessaging") { "chat" }
-            else { categories.split(';').find_map(category_icon).unwrap_or("app-window") };
+        let icon = match app.id().trim_end_matches(".desktop") {
+            "varco-notepad" => "pencil",
+            "varco-desk" => "panel-top",
+            "varco-monitor" => "monitor",
+            "varco-viewer" => "camera",
+            "varco-mail" => "chat",
+            "varco-tasks" => "check",
+            _ if categories.split(';').any(|c| c == "InstantMessaging") => "chat",
+            _ => categories.split(';').find_map(category_icon).unwrap_or("app-window"),
+        };
         let keywords = format!("{} {} {}", app.id(), localized(&app, "GenericName", &locales).unwrap_or_default(),
             localized(&app, "Keywords", &locales).unwrap_or_default());
         apps.push(Entry::new(name, icon, &keywords, Target::Desktop(app.path.clone())));
@@ -96,6 +104,24 @@ mod tests {
         }
         let dirs = ["user", "system"].map(|dir| root.path().join(dir).join("applications"));
         discover(dirs.into_iter(), desktop, locale)
+    }
+
+    #[test]
+    fn native_apps_are_searchable_in_start() {
+        for (name, entry, term, icon) in [
+            ("notepad", include_str!("../../notepad/varco-notepad.desktop"), "blocco note", "pencil"),
+            ("monitor", include_str!("../../monitor/varco-monitor.desktop"), "processi", "monitor"),
+            ("viewer", include_str!("../../viewer/varco-viewer.desktop"), "pdf", "camera"),
+            ("desk", include_str!("../../desk/varco-desk.desktop"), "progetti", "panel-top"),
+            ("mail", include_str!("../../desk/varco-mail.desktop"), "posta", "chat"),
+            ("tasks", include_str!("../../desk/varco-tasks.desktop"), "attività", "check"),
+        ] {
+            let path = format!("system/applications/varco-{name}.desktop");
+            let entries = apps(&[(&path, entry.trim_start_matches("[Desktop Entry]"))], "Varco", "it_IT");
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].icon, icon);
+            assert!(entries[0].search.contains(term));
+        }
     }
 
     #[test]

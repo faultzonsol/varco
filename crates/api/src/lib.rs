@@ -221,6 +221,11 @@ pub enum Command {
         tab: TabId,
         on: bool,
     },
+    /// Scale the tab's media independently of element volume and mute. 100 is unity.
+    Volume {
+        tab: TabId,
+        percent: u16,
+    },
     /// Out of [`Event::Fullscreen`], as with Esc.
     LeaveFullscreen {
         tab: TabId,
@@ -331,6 +336,7 @@ impl Command {
             | Command::Find { tab, .. }
             | Command::FindEnd { tab }
             | Command::Mute { tab, .. }
+            | Command::Volume { tab, .. }
             | Command::LeaveFullscreen { tab }
             | Command::Download { tab, .. }
             | Command::DownloadTo { tab, .. }

@@ -9,6 +9,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 pub mod network;
+pub mod volume;
 
 pub const ADBLOCK: &str = "adblock";
 const MAX_LOCAL: usize = 32;

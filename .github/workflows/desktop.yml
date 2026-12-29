@@ -7,6 +7,10 @@ on:
       - desktop/**
       - os/**
       - crates/ui/**
+      - crates/documents/**
+      - crates/player/**
+      - crates/metrics/**
+      - crates/hq/**
       - vendor/gpui-pre-wgpu/**
       - packaging/licenses.py
       - Cargo.*
@@ -32,16 +36,16 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libfontconfig1-dev \
             libfreetype-dev libx11-dev libxcb1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev mesa-vulkan-drivers libgl1-mesa-dri sway swaybg dbus-daemon desktop-file-utils \
-            libglib2.0-bin e2fsprogs cmake libclang-dev
+            libglib2.0-bin e2fsprogs cmake libclang-dev libasound2-dev ffmpeg
       - name: Check disk, package and network configuration offline
         run: python3 -B -m unittest discover -s os
       - uses: Swatinem/rust-cache@v2
       - name: Keep the desktop independent of browser code
         run: |
-          cargo tree --locked -p varco-chat -p varco-shell -p varco-settings -p varco-panel -p varco-files -p varco-terminal -e normal,build --prefix none --format '{p}' |
+          cargo tree --locked -p varco-chat -p varco-shell -p varco-settings -p varco-panel -p varco-files -p varco-terminal -p varco-desk -p varco-monitor -p varco-viewer -p varco-notepad -e normal,build --prefix none --format '{p}' |
             awk '/^(servo[- ]|varco-|media-source )/ {print $1}' | sort -u > packages
-          printf '%s\n' varco-chat varco-files varco-panel varco-preferences varco-settings varco-shell varco-terminal varco-ui varco-windows | diff -u - packages
-      - run: cargo test --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-chat
-      - run: cargo build --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-chat
+          printf '%s\n' varco-chat varco-desk varco-documents varco-files varco-hq varco-metrics varco-monitor varco-notepad varco-panel varco-player varco-preferences varco-settings varco-shell varco-terminal varco-ui varco-viewer varco-windows | diff -u - packages
+      - run: cargo test --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-chat -p varco-desk -p varco-monitor -p varco-viewer -p varco-notepad -p varco-documents -p varco-hq -p varco-metrics -p varco-player
+      - run: cargo build --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-chat -p varco-desk -p varco-monitor -p varco-viewer -p varco-notepad -p varco-documents -p varco-hq -p varco-metrics -p varco-player
       - run: os/prepare target/debug/varco-shell --with-chat
       - run: dbus-run-session -- os/test-session

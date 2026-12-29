@@ -25,7 +25,11 @@ power button to show the desktop. See the [complete shortcut list](compositor/RE
 | --- | --- |
 | [Start](../desktop/shell) | Click **Start** or press Super+Space or Ctrl+Esc. Search by name and press Enter. XDG desktop entries use GIO. |
 | [Browser](../crates/engine/src/reader) | With `--with-native-browser`, use Ctrl+L to enter an HTTPS address and Alt+Left to go back. |
-| [Files](../desktop/files) | Super+E opens the home folder. Ctrl+L edits the path, Ctrl+H toggles hidden files, Ctrl+Shift+N creates a folder. Enter opens a folder or previews the first 64 KiB of a UTF-8 text file. |
+| [Files](../desktop/files) | Super+E opens the home folder. Ctrl+L edits the path, Ctrl+H toggles hidden files, Ctrl+Shift+N creates a folder. Enter opens a folder or previews the first 64 KiB of a UTF-8 text file. Ctrl+E opens the text in Notepad. |
+| [Notepad](../desktop/notepad) | Super+N toggles quick notes. Open a file for editing, preview Markdown, tables or notebooks and compare changes. |
+| [Viewer](../desktop/viewer) | Open local pictures, PDF, video and audio files from Files. Media uses FFmpeg. |
+| [Monitor](../desktop/monitor) | Ctrl+Shift+Escape shows CPU, memory and active processes. |
+| [Desk](../desktop/desk) | Search Start for Desk, Mail or Tasks. See [hq setup and supported actions](../desktop/README.md). |
 | [Terminal](../desktop/terminal) | Super+Enter starts Bash on a pseudoterminal using [Alacritty's Rust terminal library](https://github.com/alacritty/alacritty/tree/master/alacritty_terminal). Drag to select and use Ctrl+Shift+C or Ctrl+Shift+V to copy or paste. |
 | [Settings](../desktop/settings) | Super+Comma opens the wallpaper, panel, clock and notification controls. Preferences are saved in `$XDG_CONFIG_HOME/varco/desktop.json` or `~/.config/varco/desktop.json`. |
 | [Panel](../desktop/panel) | Switch windows, check the home mode and clock, or use the power button. It uses [Smithay Client Toolkit](https://github.com/Smithay/client-toolkit) for the bar and [wallpaper](../docs/arches.md). |
@@ -58,7 +62,7 @@ directory under `target/varco-live`. The builder includes its entire `config/inc
 Use a release build to keep the boot image small.
 
 ```sh
-cargo build --locked --release -p varco-shell -p varco-panel -p varco-files -p varco-terminal -p varco-settings -p varco-pkg
+cargo build --locked --release -p varco-shell -p varco-panel -p varco-files -p varco-terminal -p varco-settings -p varco-pkg -p varco-desk -p varco-monitor -p varco-viewer -p varco-notepad
 os/prepare
 os/compositor/build
 os/build-live --with-niri --with-native-browser
@@ -215,8 +219,8 @@ From the repository root, with Sway, dbus-run-session, gdbus, desktop-file-utils
 driver installed, run the same checks as [desktop CI](../.github/workflows/desktop.yml).
 
 ```sh
-cargo test --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg
-cargo build --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg
+cargo test --locked -p varco-documents -p varco-hq -p varco-metrics -p varco-player -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-desk -p varco-monitor -p varco-viewer -p varco-notepad
+cargo build --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-desk -p varco-monitor -p varco-viewer -p varco-notepad
 python3 -B -m unittest discover -s os
 os/prepare target/debug/varco-shell
 dbus-run-session -- os/test-session

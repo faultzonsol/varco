@@ -71,6 +71,8 @@ then brings back all minimized windows when used on an empty desktop.
 | Super+Space or Ctrl+Esc | Toggle Start |
 | Super+Return | Open the terminal |
 | Super+E | Open Files |
+| Super+N | Toggle Notepad |
+| Ctrl+Shift+Escape | Open Monitor |
 | Super+I or Super+Comma | Open Settings |
 | Super+Tab or Alt+Tab | Switch windows |
 | Super+Left or Super+Right | Fit the window to half of the desktop |

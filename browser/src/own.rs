@@ -106,6 +106,8 @@ impl Shell {
             match what {
                 Clearing::History => store(cx).update(cx, |store, cx| {
                     store.forget(|_| true);
+                    store.settings.volume.sites.clear();
+                    store.save_settings();
                     cx.notify();
                 }),
                 Clearing::Sites => {
@@ -364,6 +366,15 @@ impl Shell {
                         .child(div().text_size(px(13.5)).truncate().child(extension.name.clone()))
                         .child(div().pt(px(2.0)).text_size(px(12.5)).text_color(p.muted).child(description)))
                     .child(control),
+            );
+        }
+        if cfg!(feature = "engine") {
+            extensions = extensions.child(split()).child(
+                line("Volume Booster", "Adjust each tab’s audio from the toolbar. Site levels stay on this device.")
+                    .when(!settings.volume.sites.is_empty(), |el| el.child(
+                        button("clear-volume", "Clear saved levels", false, &p).on_click(change(|s| s.volume.sites.clear())),
+                    ))
+                    .child(switch("volume-enabled", settings.volume.enabled, &p).on_click(change(|s| s.volume.enabled = !s.volume.enabled))),
             );
         }
         extensions = extensions.child(split()).child(

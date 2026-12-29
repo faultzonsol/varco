@@ -876,7 +876,7 @@ know the browser takes [a person](#what-needs-money-a-contract-or-a-person).*
   unmasked; for a picture mask, `mask-repeat`, `mask-mode: luminance`, `mask-clip`, `mask-composite` and the layers past
   the first are not handled (`servo-layout/display_list/mask.rs`). Done when a box masked each way looks as in Firefox.
 - **A phone's video looks squashed.** FFmpeg turns the pictures as the file asks, and we go on using the width and
-  height from before the turn: `parse_info` in `crates/engine/src/decode.rs`, where it meets `Display Matrix`. To see it:
+  height from before the turn: `parse_info` in `crates/player/src/lib.rs`, where it meets `Display Matrix`. To see it:
   `ffmpeg -display_rotation 90 -i a.mp4 -c copy turned.mp4`. Look at `crates/media-source` too, which has the size from
   elsewhere. Done when both show it as tall as Firefox does.
 - **A video may stop for a moment, or stay black, when the card fails.** Read in the code and never seen: if it fails

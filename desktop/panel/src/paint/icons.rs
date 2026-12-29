@@ -3,7 +3,7 @@ use super::{Action, Canvas};
 
 #[derive(Clone, Copy)]
 pub(super) enum Icon {
-    Logo, Browser, Files, Terminal, Settings, Chat, Window, Power(u32), Bell(u32, bool), Home(u32, bool),
+    Logo, Browser, Files, Terminal, Settings, Chat, Notes, Monitor, Desk, Viewer, Window, Power(u32), Bell(u32, bool), Home(u32, bool),
 }
 
 fn blend(a: u32, b: u32, t: f32) -> u32 {
@@ -34,6 +34,10 @@ impl Icon {
             "varco" | "varco-browser" => (Self::Browser, "Varco Browser"),
             "varco-files" => (Self::Files, "Files"),
             "varco-terminal" => (Self::Terminal, "Terminal"),
+            "varco-notepad" => (Self::Notes, "Notepad"),
+            "varco-monitor" => (Self::Monitor, "Monitor"),
+            "varco-desk" => (Self::Desk, "Desk"),
+            "varco-viewer" => (Self::Viewer, "Viewer"),
             "varco-chat" => (Self::Chat, "Varco Chat"),
             "varco-settings" => (Self::Settings, "Settings"),
             _ => (Self::Window, "Varco"),
@@ -80,6 +84,27 @@ impl Icon {
                 else if tile((1., 7., 30., 16.), 3.) || tile((1., 4., 13., 11.), 2.5) {
                     blend(0xffbd3d, 0xe8750c, (y - 4.) / 12.)
                 } else { return None }
+            }
+            Self::Notes => {
+                if !tile((4., 2., 24., 28.), 4.) { return None }
+                if y < 9. { 0xffc130 }
+                else if (8.0..24.).contains(&x) && (y-13.).rem_euclid(5.) < 1.4 { 0x8391b0 }
+                else { 0xfff9e3 }
+            }
+            Self::Monitor => {
+                if !tile((1., 3., 30., 26.), 5.) { return None }
+                let pulse = (x - 15.).abs();
+                if (y - (19. - (12. - 2. * pulse).max(0.))).abs() < 1.6 {0x70ffe0}
+                else {0x114256}
+            }
+            Self::Desk | Self::Viewer => {
+                if !tile((1., 2., 30., 28.), 6.) { return None }
+                if matches!(self, Self::Desk) {
+                    if tile((6., 8., 7., 16.), 1.) || tile((16., 8., 10., 6.), 1.) || tile((16., 17., 10., 7.), 1.) {0xffffff}
+                    else {0x6357d7}
+                } else if (u+6.).hypot(v+6.) < 3. {0xffe399}
+                else if y > 13. + (x-20.).abs() && y < 25. && x < 27. {0xffffff}
+                else {0x168fbc}
             }
             Self::Chat => {
                 if !tile((1., 1., 30., 30.), 8.) { return None }

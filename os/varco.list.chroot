@@ -13,3 +13,5 @@ ncurses-base
 ncurses-term
 fontconfig
 seatd
+ffmpeg
+libasound2t64

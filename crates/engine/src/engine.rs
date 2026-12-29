@@ -672,7 +672,7 @@ impl Engine {
                 self.sandboxed.remove(&tab);
                 if let Some(t) = self.tabs.remove(&tab) {
                     script::forget(t.webview.id());
-                    sound::mute(t.webview.id(), false);
+                    sound::forget(t.webview.id());
                 }
                 if self.private.remove(&tab) && self.private.is_empty() {
                     self.servo.site_data_manager().forget_private();
@@ -1101,6 +1101,11 @@ impl Engine {
             }
             // The one found stays selected.
             Command::FindEnd { .. } => {}
+            Command::Volume { tab, percent } => {
+                if let Some(t) = self.tabs.get(&tab) {
+                    sound::set_volume(t.webview.id(), percent);
+                }
+            }
             Command::Mute { tab, on } => {
                 if let Some(t) = self.tabs.get(&tab) {
                     sound::mute(t.webview.id(), on);

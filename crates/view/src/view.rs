@@ -31,6 +31,8 @@ const BLANK_WAIT: Duration = Duration::from_secs(2);
 pub enum PageEvent {
     /// The address, the title, the icon, the load or the history changed: read them again.
     Changed,
+    /// The engine committed a URL, including redirects and history traversal.
+    Navigated(String),
     /// The page opens another: in a tab, behind this one if `background`.
     OpenTab { url: String, sandbox: u32, background: bool },
     /// Search the web for this (the menu of a selection).
@@ -681,6 +683,7 @@ impl PageView {
                         self.uncover_soon(cx);
                     }
                 }
+                cx.emit(PageEvent::Navigated(url.clone()));
                 self.arrived = url.clone();
                 self.url = url;
                 self.hover = None;

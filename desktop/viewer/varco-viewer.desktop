@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Viewer
+Exec=varco-viewer %f
+Icon=multimedia-player
+Terminal=false
+Categories=AudioVideo;Player;
+Keywords=PDF;Photos;Image;Music;Video;Audio;
+MimeType=application/pdf;image/png;image/jpeg;image/webp;image/gif;image/bmp;image/tiff;image/svg+xml;audio/mpeg;audio/ogg;audio/flac;video/mp4;video/webm;

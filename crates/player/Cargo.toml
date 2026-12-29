@@ -1,0 +1,11 @@
+[package]
+name = "varco-player"
+description = "Shared audio and video decoder for native apps and web pages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cpal = "0.18"
+tracing.workspace = true

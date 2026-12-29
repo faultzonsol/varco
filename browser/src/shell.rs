@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::slider::SliderState;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use varco_view::api::{AskId, Command, DownloadState, PermissionKind, TabId};
@@ -98,6 +99,7 @@ pub enum Clearing {
 pub struct Tab {
     pub id: u64,
     pub place: Place,
+    pub boost: varco_extensions::volume::Boost,
     pub pinned: bool,
     pub title: String,
     /// The page gave it: it goes when the page has none. One kept from the last time stays.
@@ -147,6 +149,7 @@ pub enum Panel {
     Menu,
     Downloads,
     Site,
+    Volume,
     Tab { id: u64, at: Point<Pixels> },
 }
 
@@ -173,6 +176,7 @@ pub struct Shell {
     pub chosen: usize,
     pub typed: String,
     pub panel: Option<Panel>,
+    pub volume_slider: Entity<SliderState>,
     pub find: Option<Finding>,
     pub find_text: Entity<InputState>,
     pub look: Entity<InputState>,
@@ -206,7 +210,9 @@ impl Shell {
         let address = cx.new(|cx| InputState::new(window, cx).placeholder(ADDRESS_HINT));
         let find_text = cx.new(|cx| InputState::new(window, cx).placeholder("Find in page"));
         let look = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let volume_slider = cx.new(|_| SliderState::new());
         let subscriptions = vec![
+            cx.subscribe(&volume_slider, Self::on_volume_slider),
             cx.subscribe_in(&address, window, |this, _, event, window, cx| this.on_address(event, window, cx)),
             cx.subscribe_in(&find_text, window, |this, _, event: &InputEvent, _, cx| match event {
                 InputEvent::Change => this.find_next(true, false, cx),
@@ -214,7 +220,12 @@ impl Shell {
                 _ => {}
             }),
             cx.observe(&look, |_, _, cx| cx.notify()),
-            cx.observe(&store(cx), |_, _, cx| cx.notify()),
+            cx.observe(&store(cx), |this, store, cx| {
+                if !store.read(cx).settings.volume.enabled {
+                    this.disable_volume(cx);
+                }
+                cx.notify();
+            }),
             cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
             cx.observe_window_activation(window, |this, window, cx| {
                 if !this.private && window.is_window_active() {
@@ -257,6 +268,7 @@ impl Shell {
             chosen: 0,
             typed: String::new(),
             panel: None,
+            volume_slider,
             find: None,
             find_text,
             look,
@@ -306,6 +318,7 @@ impl Shell {
         let tab = Tab {
             id,
             place: Place::Start,
+            boost: Default::default(),
             pinned: saved.pinned,
             title: saved.title.clone(),
             titled: false,
@@ -355,6 +368,7 @@ impl Shell {
         store(cx).update(cx, |store, _| store.load_icons([url.clone()]));
         let icon = store(cx).read(cx).icon(&url);
         let tab = &mut self.tabs[at];
+        tab.boost = Default::default();
         tab.place = match (own, page) {
             (Some(own), _) => Place::Own(own),
             (None, Some(page)) => Place::Web(page),
@@ -627,6 +641,7 @@ impl Shell {
         let Some(at) = self.tabs.iter().position(|tab| tab.page() == Some(page)) else { return };
         match event.clone() {
             PageEvent::Changed => self.page_changed(at, window, cx),
+            PageEvent::Navigated(url) => self.volume_on_navigation(at, &url, cx),
             // The person's files are for their own pages, and the browser's for the person.
             PageEvent::OpenTab { url, .. } if Own::of(&url).is_some() || (url.starts_with("file:") && !page.read(cx).url().starts_with("file:")) => {}
             PageEvent::OpenTab { url, sandbox, background } => {

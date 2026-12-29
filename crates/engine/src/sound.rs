@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
 use servo_base::id::WebViewId;
@@ -19,14 +19,31 @@ type Tell = Box<dyn Fn(WebViewId, bool) + Send>;
 
 static TELL: Mutex<Option<Tell>> = Mutex::new(None);
 static PLAYERS: Mutex<Vec<Weak<Volume>>> = Mutex::new(Vec::new());
-static MUTED: Mutex<Option<HashSet<WebViewId>>> = Mutex::new(None);
+// Shared by every current and future player in the same webview. Audio callbacks
+// only read atomics and never need to look up their tab.
+static TABS: LazyLock<Mutex<HashMap<WebViewId, Arc<TabSound>>>> = LazyLock::new(Mutex::default);
+
+struct TabSound {
+    muted: AtomicBool,
+    percent: AtomicU32,
+}
+
+impl Default for TabSound {
+    fn default() -> Self {
+        Self { muted: AtomicBool::new(false), percent: AtomicU32::new(100) }
+    }
+}
+
+fn controls(page: WebViewId) -> Arc<TabSound> {
+    lock(&TABS).entry(page).or_default().clone()
+}
 
 pub(crate) struct Volume {
     page: Option<WebViewId>,
     /// The page's own: its element's volume, 0 while that is muted.
     level: AtomicU32,
-    /// The person has muted the tab.
-    muted: AtomicBool,
+    tab: Arc<TabSound>,
+    previous: AtomicU32,
     heard: AtomicBool,
 }
 
@@ -34,12 +51,12 @@ impl Volume {
     /// That of a new player of `page`.
     pub(crate) fn new(page: Option<WebViewId>) -> Arc<Volume> {
         let mut players = lock(&PLAYERS);
-        // (Under the lock of the players: a tab muted now is so for this one too.)
-        let muted = page.is_some_and(|page| lock(&MUTED).as_ref().is_some_and(|muted| muted.contains(&page)));
+        let tab = page.map(controls).unwrap_or_default();
         let volume = Arc::new(Volume {
             page,
             level: AtomicU32::new(1.0f32.to_bits()),
-            muted: AtomicBool::new(muted),
+            previous: AtomicU32::new(tab.percent.load(Ordering::Relaxed)),
+            tab,
             heard: AtomicBool::new(false),
         });
         players.retain(|player| player.strong_count() > 0);
@@ -62,8 +79,32 @@ impl Volume {
         if level > 0.0 && samples.iter().any(|s| s.abs() > 1e-4) {
             self.heard.store(true, Ordering::Relaxed);
         }
-        let gain = if self.muted.load(Ordering::Relaxed) { 0.0 } else { level };
-        samples.iter_mut().for_each(|s| *s *= gain);
+        let percent = self.tab.percent.load(Ordering::Relaxed);
+        let previous = self.previous.swap(percent, Ordering::Relaxed);
+        if self.tab.muted.load(Ordering::Relaxed) || percent == 0 || level == 0.0 {
+            samples.fill(0.0);
+        } else if previous == percent && percent <= 100 {
+            let gain = level * (percent as f32 / 100.0);
+            samples.iter_mut().for_each(|s| *s *= gain);
+        } else {
+            // Ramp changes over one output buffer to avoid clicks.
+            let step = (percent as f32 - previous as f32) / samples.len().max(1) as f32;
+            for (i, sample) in samples.iter_mut().enumerate() {
+                let gain = (previous as f32 + step * (i + 1) as f32) / 100.0;
+                let output = *sample * level * gain;
+                *sample = if gain > 1.0 { limit(output) } else { output };
+            }
+        }
+    }
+}
+
+/// A soft knee above 90% of full scale keeps amplified peaks in range.
+fn limit(sample: f32) -> f32 {
+    let excess = sample.abs() - 0.9;
+    if excess > 0.0 {
+        (1.0 - 0.01 / (0.1 + excess)).copysign(sample)
+    } else {
+        sample
     }
 }
 
@@ -72,12 +113,16 @@ pub(crate) fn listen(tell: impl Fn(WebViewId, bool) + Send + 'static) {
 }
 
 pub(crate) fn mute(page: WebViewId, on: bool) {
-    let players = lock(&PLAYERS);
-    let mut muted = lock(&MUTED);
-    let muted = muted.get_or_insert_default();
-    if on { muted.insert(page) } else { muted.remove(&page) };
-    for player in players.iter().filter_map(Weak::upgrade).filter(|player| player.page == Some(page)) {
-        player.muted.store(on, Ordering::Relaxed);
+    controls(page).muted.store(on, Ordering::Relaxed);
+}
+
+pub(crate) fn set_volume(page: WebViewId, percent: u16) {
+    controls(page).percent.store(u32::from(percent.min(1000)), Ordering::Relaxed);
+}
+
+pub(crate) fn forget(page: WebViewId) {
+    if let Some(tab) = lock(&TABS).remove(&page) {
+        tab.muted.store(true, Ordering::Relaxed);
     }
 }
 
@@ -120,5 +165,49 @@ fn watch() {
         if none {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use servo_base::id::TEST_WEBVIEW_ID;
+
+    #[test]
+    fn current_and_future_players_share_gain_but_keep_their_own_levels() {
+        let page = TEST_WEBVIEW_ID;
+        let first = Volume::new(Some(page));
+        first.set(0.5);
+        set_volume(page, 400);
+        let mut ramp = [0.2; 4];
+        first.apply(&mut ramp);
+        assert!(ramp.windows(2).all(|p| p[0] < p[1]));
+        assert_eq!(ramp[3], 0.4);
+        let second = Volume::new(Some(page));
+        let sample = |player: &Volume| {
+            let mut data = [0.2];
+            player.apply(&mut data);
+            data[0]
+        };
+        assert_eq!(sample(&second), 0.8);
+        assert_eq!(sample(&Volume::new(None)), 0.2);
+        mute(page, true);
+        set_volume(page, 200);
+        assert_eq!(sample(&first), 0.0);
+        assert_eq!(sample(&Volume::new(Some(page))), 0.0);
+        mute(page, false);
+        assert_eq!(sample(&first), 0.2);
+        set_volume(page, 0);
+        assert_eq!(sample(&second), 0.0);
+        set_volume(page, u16::MAX);
+        let mut peaks = [0.05, 0.9, -0.9];
+        Volume::new(Some(page)).apply(&mut peaks);
+        assert_eq!(peaks[0], 0.5);
+        assert_eq!(peaks[1], -peaks[2]);
+        assert!((0.9..=1.0).contains(&peaks[1]));
+        forget(page);
+        assert_eq!(sample(&second), 0.0);
+        assert_eq!(sample(&Volume::new(Some(page))), 0.2);
+        forget(page);
     }
 }

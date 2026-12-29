@@ -1,0 +1,13 @@
+[package]
+name = "varco-monitor"
+description = "Varco system monitor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+varco-ui.workspace = true
+gpui-kit.workspace = true
+sysinfo = { version = "0.31.4", default-features = false, features = ["system"] }
+varco-metrics.workspace = true

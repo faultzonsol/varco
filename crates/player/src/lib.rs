@@ -127,7 +127,7 @@ pub fn probe(ffmpeg: &Path, source: &str) -> Result<Info, String> {
 }
 
 /// The same, with `limits`, FFmpeg's options on what it may read.
-pub(crate) fn probe_with(ffmpeg: &Path, limits: &[&str], source: &str) -> Result<Info, String> {
+pub fn probe_with(ffmpeg: &Path, limits: &[&str], source: &str) -> Result<Info, String> {
     let out = command(ffmpeg)
         .args(limits)
         .args(["-i", source])
@@ -246,7 +246,7 @@ pub fn spawn_video<T: Send + 'static>(
 
 /// The same, with `limits`, FFmpeg's options on what it may read.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn spawn_video_with<T: Send + 'static>(
+pub fn spawn_video_with<T: Send + 'static>(
     ffmpeg: &Path,
     limits: &[&str],
     source: &str,
@@ -319,7 +319,7 @@ pub fn spawn_audio(ffmpeg: &Path, source: &str, from: f64, stop: Arc<AtomicBool>
 }
 
 /// The same, with `limits`, FFmpeg's options on what it may read, and `volume` giving the samples theirs.
-pub(crate) fn spawn_audio_with(
+pub fn spawn_audio_with(
     ffmpeg: &Path,
     limits: &[&str],
     source: &str,

@@ -12,7 +12,7 @@ native = ["dep:ab_glyph", "dep:cssparser", "dep:percent-encoding", "dep:html5eve
 reader = ["scripting", "dep:image", "dep:ureq", "dep:varco-closed", "dep:serde", "dep:serde_json"]
 scripting = ["native", "dep:boa_engine", "dep:boa_gc", "dep:serde_json"]
 servo = [
-    "dep:varco-closed", "dep:serde_json", "dep:tracing", "dep:cpal",
+    "dep:varco-closed", "dep:serde_json", "dep:tracing", "dep:cpal", "dep:varco-player",
     "dep:servo", "dep:servo-script", "dep:servo-net", "dep:dpi",
     "dep:euclid", "dep:url", "dep:servo-base", "dep:servo-media",
     "dep:servo-media-dummy", "dep:servo-malloc-size-of", "dep:media-source", "dep:varco-gpu",
@@ -33,10 +33,11 @@ ab_glyph = { version = "0.2", optional = true }
 html5ever = { version = "0.27", optional = true }
 markup5ever_rcdom = { version = "0.3", optional = true }
 varco-api.workspace = true
+varco-player = { optional = true, workspace = true }
 varco-closed = { optional = true, workspace = true }
 serde_json = { optional = true, workspace = true }
 tracing = { optional = true, workspace = true }
-# The sound of videos (src/decode.rs), to the speakers.
+# Direct audio output for Media Source Extensions (src/mse.rs).
 cpal = { optional = true, version = "0.18" }
 # subtlecrypto: crypto.subtle, which every browser has.
 # And Servo's defaults but for a FreeType of its own (`bundled_freetype`): the system's, which an app's
