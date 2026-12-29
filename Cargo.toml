@@ -24,6 +24,7 @@ varco-view = { path = "crates/view" }
 
 # Native applications and the desktop.
 varco-ui = { path = "crates/ui" }
+varco-chat-core = { path = "crates/chat" }
 varco-documents = { path = "crates/documents" }
 varco-mail-core = { path = "crates/mail" }
 varco-metrics = { path = "crates/metrics" }

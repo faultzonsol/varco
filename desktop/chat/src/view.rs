@@ -1,5 +1,6 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use varco_chat_core::Conversation as _;
 use varco_ui::{
     controls::{button, field, icon, spinner, tool},
     theme::{self, Palette},
@@ -96,7 +97,7 @@ impl WindowState {
             .filter(|(_, chat)| chat.matches(&query))
             .map(|(i, chat)| {
                 let peer = chat.peer;
-                let active = Some(peer) == self.inbox.current;
+                let active = Some(peer.id) == self.inbox.current;
                 let initial = chat.name.chars().next().unwrap_or('?').to_uppercase().to_string();
                 let color = [0x365bd4, 0x087d78, 0x7543c0, 0xb64969, 0xb05d22][i % 5];
                 div()
@@ -285,17 +286,14 @@ impl WindowState {
                                     .flex()
                                     .flex_col()
                                     .gap(px(4.))
-                                    .when(
-                                        !line.mine && !line.author.is_empty() && line.author != chat.name,
-                                        |el| {
-                                            el.child(
-                                                div()
-                                                    .text_size(px(12.))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(p.accent)
-                                                    .child(line.author.clone()),
-                                            )
-                                        },
+                                    .children(
+                                        varco_chat_core::named(line.mine, &line.author, &chat.name).map(|author| {
+                                            div()
+                                                .text_size(px(12.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(p.accent)
+                                                .child(author.to_owned())
+                                        }),
                                     )
                                     .child(div().line_height(px(20.)).child(line.text.clone()))
                                     .child(

@@ -11,6 +11,7 @@ on:
       - crates/player/**
       - crates/metrics/**
       - crates/mail/**
+      - crates/chat/**
       - vendor/gpui-pre-wgpu/**
       - packaging/licenses.py
       - Cargo.*
@@ -44,8 +45,8 @@ jobs:
         run: |
           cargo tree --locked -p varco-chat -p varco-shell -p varco-settings -p varco-panel -p varco-files -p varco-terminal -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad -e normal,build --prefix none --format '{p}' |
             awk '/^(servo[- ]|varco-|media-source )/ {print $1}' | sort -u > packages
-          printf '%s\n' varco-chat varco-documents varco-files varco-mail varco-mail-core varco-metrics varco-monitor varco-notepad varco-panel varco-player varco-preferences varco-settings varco-shell varco-terminal varco-ui varco-viewer varco-windows | diff -u - packages
-      - run: cargo test --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-chat -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad -p varco-documents -p varco-mail-core -p varco-metrics -p varco-player
-      - run: cargo build --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-chat -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad -p varco-documents -p varco-mail-core -p varco-metrics -p varco-player
+          printf '%s\n' varco-chat varco-chat-core varco-documents varco-files varco-mail varco-mail-core varco-metrics varco-monitor varco-notepad varco-panel varco-player varco-preferences varco-settings varco-shell varco-terminal varco-ui varco-viewer varco-windows | diff -u - packages
+      - run: cargo test --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-chat -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad -p varco-documents -p varco-mail-core -p varco-chat-core -p varco-metrics -p varco-player
+      - run: cargo build --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-chat -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad -p varco-documents -p varco-mail-core -p varco-chat-core -p varco-metrics -p varco-player
       - run: os/prepare target/debug/varco-shell --with-chat
       - run: dbus-run-session -- os/test-session

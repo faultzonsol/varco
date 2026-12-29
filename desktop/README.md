@@ -50,6 +50,7 @@ Run `cargo test --locked --workspace` in the Brains workspace after updating the
 | [varco-player](../crates/player) | FFmpeg decoding and playback timing for web and native media |
 | [varco-documents](../crates/documents) | Note storage, file types, table and notebook parsing, comparisons and optional PDF pages |
 | [varco-metrics](../crates/metrics) | Process monitor history and display units |
+| [varco-chat-core](../crates/chat) | Conversation list, open conversation, unread state and drafts for chat windows |
 | [varco-mail-core](../crates/mail) | IMAP inbox, MIME decoding and SMTP submission |
 
 The OS apps other than the browser build without Servo. The Brains desktop always embeds Varco.

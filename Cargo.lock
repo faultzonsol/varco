@@ -14196,8 +14196,13 @@ dependencies = [
  "jiff 0.2.46",
  "tempfile",
  "tokio",
+ "varco-chat-core",
  "varco-ui",
 ]
+
+[[package]]
+name = "varco-chat-core"
+version = "0.4.1"
 
 [[package]]
 name = "varco-closed"

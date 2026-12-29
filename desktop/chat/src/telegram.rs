@@ -11,7 +11,10 @@ use grammers_client::{
     sender::ConnectionParams,
     tl,
 };
-use grammers_session::{storages::SqliteSession, types::PeerRef};
+use grammers_session::{
+    storages::SqliteSession,
+    types::{PeerId, PeerRef},
+};
 use tokio::time::timeout;
 
 use crate::storage::Profile;
@@ -33,9 +36,23 @@ pub struct Chat {
     pub writable: bool,
 }
 
-impl Chat {
-    pub fn matches(&self, query: &str) -> bool {
-        self.name.to_lowercase().contains(&query.trim().to_lowercase())
+impl varco_chat_core::Conversation for Chat {
+    type Id = PeerId;
+
+    fn id(&self) -> PeerId {
+        self.peer.id
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn set_preview(&mut self, text: String) {
+        self.preview = text;
+    }
+
+    fn set_read(&mut self) {
+        self.unread = 0;
     }
 }
 
@@ -45,6 +62,12 @@ pub struct Line {
     pub author: String,
     pub text: String,
     pub date: String,
+}
+
+impl varco_chat_core::Line for Line {
+    fn text(&self) -> &str {
+        &self.text
+    }
 }
 
 fn name(peer: &Peer) -> String {

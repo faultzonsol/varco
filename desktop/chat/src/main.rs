@@ -5,49 +5,12 @@ mod view;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
-use grammers_session::types::{PeerId, PeerRef};
-use std::collections::HashMap;
 use telegram::{Chat, Line, Page, Reply, Request};
 use varco_ui::titlebar;
 
 const TITLE: &str = "Varco Chat";
 
-#[derive(Default)]
-struct Inbox {
-    chats: Vec<Chat>,
-    current: Option<PeerRef>,
-    messages: Vec<Line>,
-    drafts: HashMap<PeerId, String>,
-}
-
-impl Inbox {
-    fn selected(&self) -> Option<&Chat> {
-        self.chats.iter().find(|c| Some(c.peer) == self.current)
-    }
-
-    fn set_history(&mut self, peer: PeerRef, lines: Vec<Line>, read: bool) {
-        self.current = Some(peer);
-        self.messages = lines;
-        if let Some(chat) = self.chats.iter_mut().find(|c| c.peer == peer) {
-            if read {
-                chat.unread = 0;
-            }
-            if let Some(last) = self.messages.last() {
-                chat.preview = last.text.lines().next().unwrap_or_default().chars().take(100).collect();
-            }
-        }
-    }
-
-    fn save_draft(&mut self, draft: String) {
-        if let Some(peer) = self.current {
-            if draft.is_empty() {
-                self.drafts.remove(&peer.id);
-            } else {
-                self.drafts.insert(peer.id, draft);
-            }
-        }
-    }
-}
+type Inbox = varco_chat_core::Inbox<Chat, Line>;
 
 fn api_id(value: &str) -> Result<i32, &'static str> {
     value
@@ -177,7 +140,7 @@ impl WindowState {
             cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     let query = input.read(cx).value();
-                    if let Some(chat) = this.inbox.chats.iter().find(|c| c.matches(&query)) {
+                    if let Some(chat) = this.inbox.first_match(&query) {
                         this.request(Request::Open(chat.peer), cx);
                     }
                 }
@@ -240,7 +203,7 @@ impl WindowState {
                 if value.trim().is_empty() {
                     return;
                 }
-                if value.encode_utf16().count() > 4096 {
+                if !varco_chat_core::fits(&value) {
                     Err("Messaggio troppo lungo.")
                 } else {
                     Ok(Request::Send(chat.peer, value))
@@ -269,12 +232,10 @@ impl WindowState {
                 self.error = Some(message);
             }
             Reply::Chats(chats) => {
-                self.inbox.chats = chats;
-                if self.inbox.current.is_some() && self.inbox.selected().is_none() {
-                    self.inbox.save_draft(self.input.read(cx).value().to_string());
-                    self.inbox.current = None;
-                    self.inbox.messages.clear();
-                } else if polling
+                let written = self.input.read(cx).value().to_string();
+                let closed = self.inbox.set_chats(chats, written);
+                if !closed
+                    && polling
                     && window.is_window_active()
                     && let Some(chat) = self.inbox.selected()
                     && chat.unread > 0
@@ -284,23 +245,22 @@ impl WindowState {
                 }
             }
             Reply::History(peer, lines, read) => {
-                if self.inbox.current != Some(peer) {
-                    self.inbox.save_draft(self.input.read(cx).value().to_string());
-                    let draft = self.inbox.drafts.remove(&peer.id).unwrap_or_default();
+                let written = self.input.read(cx).value().to_string();
+                if let Some(draft) = self.inbox.switch(peer.id, written) {
                     self.input = Self::input("Scrivi un messaggio", false, window, cx);
                     self.input.update(cx, |input, cx| {
                         input.set_value(draft, window, cx);
                         input.focus(window, cx);
                     });
                 }
-                self.inbox.set_history(peer, lines, read);
+                self.inbox.set_history(peer.id, lines, read);
                 if !read {
                     self.error = Some("Conferma di lettura non riuscita.");
                 }
                 self.history.scroll_to_bottom();
             }
             Reply::Sent(peer, line) => {
-                if self.inbox.current == Some(peer) {
+                if self.inbox.current == Some(peer.id) {
                     if pending.as_deref() == Some(self.input.read(cx).value().as_ref()) {
                         self.input.update(cx, |input, cx| {
                             input.set_value("", window, cx);
@@ -312,7 +272,7 @@ impl WindowState {
                     if lines.len() > 50 {
                         lines.remove(0);
                     }
-                    self.inbox.set_history(peer, lines, true);
+                    self.inbox.set_history(peer.id, lines, true);
                     self.history.scroll_to_bottom();
                 }
             }
@@ -345,25 +305,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Chat, Inbox, PeerId, PeerRef, Request, api_id, phone_request};
-    use grammers_session::types::PeerAuth;
-
-    fn peer(id: i64) -> PeerRef {
-        PeerRef {
-            id: PeerId::user(id).unwrap(),
-            auth: PeerAuth::default(),
-        }
-    }
-
-    fn chat(id: i64) -> Chat {
-        Chat {
-            peer: peer(id),
-            name: format!("Caffè {id}"),
-            preview: String::new(),
-            unread: 2,
-            writable: true,
-        }
-    }
+    use super::{Request, api_id, phone_request};
 
     #[test]
     fn rejects_invalid_credentials_before_request() {
@@ -380,23 +322,5 @@ mod tests {
             panic!()
         };
         assert_eq!(phone, "+39000000000");
-    }
-
-    #[test]
-    fn draft_and_read_status_follow_the_peer_even_after_sorting() {
-        let mut inbox = Inbox {
-            chats: vec![chat(1), chat(2)],
-            ..Default::default()
-        };
-        assert!(inbox.chats[1].matches(" CAFFÈ 2 "));
-        assert!(!inbox.chats[0].matches("2"));
-        inbox.set_history(peer(1), vec![], true);
-        inbox.save_draft("Draft".into());
-        inbox.chats.reverse();
-        assert_eq!(inbox.selected().unwrap().unread, 0);
-        inbox.set_history(peer(2), vec![], false);
-        assert_eq!(inbox.selected().unwrap().unread, 2);
-        assert_eq!(inbox.drafts.get(&peer(1).id).unwrap(), "Draft");
-        assert!(!inbox.drafts.contains_key(&peer(2).id));
     }
 }
