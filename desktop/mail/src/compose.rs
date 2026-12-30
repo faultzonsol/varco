@@ -111,8 +111,8 @@ pub struct Compose {
 
 impl Compose {
     pub fn new(kind: Kind, start: Start, draft: Option<(String, Id)>, signature: &str, window: &mut Window, cx: &mut Context<Mail>) -> Self {
-        let mut line = |placeholder: &'static str, value: &str| {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value.to_owned()));
+        let mut line = |value: &str| {
+            let input = cx.new(|cx| InputState::new(window, cx).default_value(value.to_owned()));
             cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { secondary: true, .. } => this.send(window, cx),
                 InputEvent::PressEnter { .. } => this.accept_person(input, None, window, cx),
@@ -121,8 +121,8 @@ impl Compose {
             .detach();
             input
         };
-        let (to, cc, bcc) = (line("", &start.to), line("", &start.cc), line("", &start.bcc));
-        let subject = line("Subject", &start.subject);
+        let (to, cc, bcc) = (line(&start.to), line(&start.cc), line(&start.bcc));
+        let subject = line(&start.subject);
         let signed = if draft.is_none() && !signature.trim().is_empty() { format!("{}\n\n{}", start.body, signature.trim_end()) } else { start.body.clone() };
         let body = cx.new(|cx| TextareaState::new(window, cx).placeholder("Write your message").default_value(signed));
         cx.subscribe_in(&body, window, |this, _, event: &InputEvent, window, cx| {
@@ -376,13 +376,12 @@ impl Mail {
     }
 
     fn choose_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ask = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Attach".into()) });
         cx.spawn_in(window, async move |this, cx| {
-            let answer = match ask.await {
-                Ok(Ok(paths)) => Ok(paths.unwrap_or_default()),
-                // This desktop has no chooser of its own: Varco Files is one.
-                _ => cx.background_executor().spawn(async { choose(Choice::Files, None) }).await,
-            };
+            let mut answer = cx.background_executor().spawn(async { choose(Choice::Files, None) }).await;
+            // Without Varco Files, the window of the desktop this runs on.
+            if answer.is_err() && let Ok(ask) = cx.update(|_, cx| cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Attach".into()) })) && let Ok(Ok(paths)) = ask.await {
+                answer = Ok(paths.unwrap_or_default());
+            }
             let _ = this.update_in(cx, |this, window, cx| {
                 match answer {
                     Ok(paths) => this.attach(paths, cx),

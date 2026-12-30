@@ -948,13 +948,12 @@ impl ChatWindow {
         if self.inbox.selected().is_none_or(|c| !c.writable) || self.editing.is_some() {
             return;
         }
-        let ask = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Attach".into()) });
         cx.spawn_in(window, async move |this, cx| {
-            let answer = match ask.await {
-                Ok(Ok(paths)) => Ok(paths.unwrap_or_default()),
-                // This desktop has no chooser of its own: Varco Files is one.
-                _ => cx.background_executor().spawn(async { choose(Choice::Files, None) }).await,
-            };
+            let mut answer = cx.background_executor().spawn(async { choose(Choice::Files, None) }).await;
+            // Without Varco Files, the window of the desktop this runs on.
+            if answer.is_err() && let Ok(ask) = cx.update(|_, cx| cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Attach".into()) })) && let Ok(Ok(paths)) = ask.await {
+                answer = Ok(paths.unwrap_or_default());
+            }
             let _ = this.update_in(cx, |this, window, cx| {
                 match answer {
                     Ok(files) => this.attach(files.into_iter().map(Parcel::File).collect(), window, cx),
