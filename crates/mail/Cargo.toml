@@ -1,17 +1,23 @@
 [package]
 name = "varco-mail-core"
-description = "IMAP inbox and SMTP submission for Varco Mail"
+description = "IMAP folders, message text and SMTP submission for Varco Mail"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
+html5ever = "0.27"
 imap = { version = "=3.0.0-alpha.15", default-features = false }
+imap-proto = "0.16"
 lettre = { version = "0.11.27", default-features = false, features = ["builder", "smtp-transport", "rustls-tls"] }
+markup5ever_rcdom = "0.3"
 mail-parser = { version = "1.1", features = ["full_encoding"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
+rustls-native-certs = "0.8"
+serde.workspace = true
 webpki-roots = "1"
 
 [dev-dependencies]
 rcgen = "0.14"
+serde_json.workspace = true

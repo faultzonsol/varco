@@ -1,678 +1,946 @@
-use gpui_kit::{
-    component::input::{InputEvent, InputState, Textarea, TextareaState},
-    prelude::FluentBuilder as _,
-    *,
-};
-use std::sync::Arc;
-use varco_mail_core::{Account, Action, Inbox, Outcome, Submission};
-use varco_ui::{
-    controls::{button, field, icon, tool},
-    theme::{self, Palette},
-    titlebar,
-};
+//! Varco Mail: the account's own folders on its own server, and nothing kept on this computer but the way in.
+mod compose;
+mod setup;
+mod vault;
+mod view;
+
+use compose::{Compose, Kind, Leaving, Start};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::*;
+use setup::Setup;
+use std::{path::PathBuf, sync::Arc, time::Duration};
+use varco_mail_core::{Account, Action, Attachment, Find, Folder, Header, Id, Listing, Mark, Message, Outcome, Person, Role};
+use varco_ui::{notify, time, titlebar};
+use vault::Vault;
 
 const TITLE: &str = "Varco Mail";
+const LOOK: Duration = Duration::from_secs(60);
 
-struct Setup {
-    email: Entity<InputState>,
-    username: Entity<InputState>,
-    password: Entity<InputState>,
-    imap: Entity<InputState>,
-    port: Entity<InputState>,
-    smtp: Entity<InputState>,
-    mode: Submission,
+type Answer = Result<Outcome, &'static str>;
+type Job = (Action, async_channel::Sender<Answer>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    /// Reading what the system keeps.
+    Opening,
+    Setup,
+    Mail,
 }
 
-struct Draft {
-    to: Entity<InputState>,
-    subject: Entity<InputState>,
-    body: Entity<TextareaState>,
+struct Opened {
+    header: Header,
+    message: Option<Message>,
+    quoted: bool,
+}
+
+enum Undo {
+    Send,
+    Compose(Box<Compose>),
+    Move { from: String, to: String, message_ids: Vec<String> },
+}
+
+struct Notice {
+    text: SharedString,
+    error: bool,
+    undo: Option<Undo>,
+    /// A file just saved.
+    file: Option<PathBuf>,
+}
+
+impl Notice {
+    fn new(text: impl Into<SharedString>) -> Self {
+        Self { text: text.into(), error: false, undo: None, file: None }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Menu {
+    Account,
+    Folders,
+    Row,
+    MoveTo,
+}
+
+enum Ask {
+    Delete(Vec<Id>),
+    SignOut,
 }
 
 struct Mail {
+    page: Page,
+    vault: Vault,
+    can_keep: bool,
     setup: Option<Setup>,
     account: Option<Arc<Account>>,
-    address: String,
-    draft: Option<Draft>,
-    inbox: Inbox,
-    current: Option<usize>,
-    text: SharedString,
+    jobs: Option<async_channel::Sender<Job>>,
+    /// Answers for an account that is no longer open are dropped.
+    epoch: u64,
+    folders: Vec<Folder>,
+    folder: String,
+    find: Find,
+    rows: Vec<Header>,
+    total: u32,
+    more: bool,
+    /// The list being read: an older answer does not take its place.
+    reading: u64,
+    loading: bool,
+    /// The last try to read the folder did not work.
+    unreachable: bool,
+    /// The number of the next message to arrive in the inbox.
+    next: u32,
+    selected: Vec<Id>,
+    opened: Option<Opened>,
+    compose: Option<Compose>,
+    leaving: Option<Leaving>,
+    leavings: u64,
+    /// Messages on their way out. The window waits for them.
+    closing: usize,
+    quitting: bool,
+    people: Vec<Person>,
     search: Entity<InputState>,
-    busy: bool,
-    status: Option<&'static str>,
-    error: Option<&'static str>,
+    list: UniformListScrollHandle,
+    body: ScrollHandle,
+    menu: Option<(Menu, Point<Pixels>)>,
+    question: Option<Ask>,
+    help: bool,
+    notice: Option<Notice>,
+    notices: u64,
+    focus: FocusHandle,
+    window: AnyWindowHandle,
+}
+
+fn day_line(seconds: i64) -> String {
+    time::full(seconds)
 }
 
 impl Mail {
-    fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(w, cx).placeholder("Search this page"));
-        cx.subscribe(&search, |_, _, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify()
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        cx.subscribe_in(&search, window, |this, search, event: &InputEvent, window, cx| match event {
+            InputEvent::Change => {
+                let words = search.read(cx).value().to_string();
+                cx.spawn(async move |this, cx| {
+                    // The server looks through every message: once the word is whole.
+                    cx.background_executor().timer(Duration::from_millis(500)).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if *this.search.read(cx).value() == *words && this.find.words != words {
+                            this.find.words = words;
+                            this.fresh(cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+            InputEvent::PressEnter { .. } => {
+                this.focus.focus(window, cx);
+                if this.selected.is_empty() {
+                    this.step(0, cx);
+                }
+            }
+            _ => {}
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LOOK).await;
+                if this.update(cx, |this, cx| this.look(cx)).is_err() {
+                    break;
+                }
             }
         })
         .detach();
-        let setup = Setup {
-            email: cx.new(|cx| InputState::new(w, cx).placeholder("you@example.com")),
-            username: cx.new(|cx| InputState::new(w, cx).placeholder("Defaults to email address")),
-            password: cx.new(|cx| {
-                InputState::new(w, cx)
-                    .placeholder("Password or app password")
-                    .masked(true)
-            }),
-            imap: cx.new(|cx| InputState::new(w, cx).placeholder("imap.example.com")),
-            port: cx.new(|cx| InputState::new(w, cx).default_value("993")),
-            smtp: cx.new(|cx| InputState::new(w, cx).placeholder("smtp.example.com")),
-            mode: Submission::StartTls587,
-        };
-        setup.email.update(cx, |a, cx| a.focus(w, cx));
-        Self {
-            setup: Some(setup),
+        let view = cx.entity();
+        window.on_window_should_close(cx, move |_, cx| view.update(cx, |this, cx| this.may_close(cx)));
+        let mut this = Self {
+            page: Page::Opening,
+            vault: Vault::default(),
+            can_keep: true,
+            setup: None,
             account: None,
-            address: String::new(),
-            draft: None,
-            inbox: Inbox {
-                offset: 0,
-                total: 0,
-                rows: Vec::new(),
-            },
-            current: None,
-            text: "".into(),
+            jobs: None,
+            epoch: 0,
+            folders: Vec::new(),
+            folder: "INBOX".into(),
+            find: Find::default(),
+            rows: Vec::new(),
+            total: 0,
+            more: false,
+            reading: 0,
+            loading: false,
+            unreachable: false,
+            next: 0,
+            selected: Vec::new(),
+            opened: None,
+            compose: None,
+            leaving: None,
+            leavings: 0,
+            closing: 0,
+            quitting: false,
+            people: Vec::new(),
             search,
-            busy: false,
-            status: None,
-            error: None,
-        }
-    }
-
-    fn connect(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        let Some(s) = &self.setup else { return };
-        let val = |input: &Entity<InputState>| input.read(cx).value().to_string();
-        self.address = val(&s.email).trim().to_owned();
-        match Account::new(
-            &self.address,
-            &val(&s.username),
-            val(&s.password),
-            &val(&s.imap),
-            &val(&s.port),
-            &val(&s.smtp),
-            s.mode,
-        ) {
-            Ok(a) => {
-                self.account = Some(Arc::new(a));
-                self.run(Action::List(0), cx)
-            }
-            Err(e) => {
-                self.error = Some(e);
-                cx.notify()
-            }
-        }
-    }
-
-    fn run(&mut self, action: Action, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        let Some(account) = self.account.clone() else {
-            return;
+            list: UniformListScrollHandle::new(),
+            body: ScrollHandle::new(),
+            menu: None,
+            question: None,
+            help: false,
+            notice: None,
+            notices: 0,
+            focus: cx.focus_handle(),
+            window: window.window_handle(),
         };
-        self.busy = true;
-        self.error = None;
-        self.status = Some(match action {
-            Action::Send { .. } => "Sending via SMTP…",
-            _ => "Syncing with IMAP…",
-        });
-        cx.notify();
-        let job = cx
-            .background_executor()
-            .spawn(async move { account.run(action) });
-        cx.spawn(async move |this, cx| {
-            let result = job.await;
-            let _ = this.update(cx, |this, cx| {
-                this.busy = false;
-                this.status = None;
-                match result {
-                    Ok(Outcome::Loaded(inbox)) => {
-                        this.setup = None;
-                        this.current = None;
-                        this.text = "".into();
-                        this.inbox = inbox;
-                    }
-                    Ok(Outcome::Sent) => {
-                        this.draft = None;
-                        this.status = Some("Message accepted by the SMTP server.")
-                    }
-                    Ok(value) => {
-                        if let Some(i) = this.current {
-                            let row = &mut this.inbox.rows[i];
-                            match value {
-                                Outcome::Body(body) => {
-                                    row.seen = true;
-                                    this.text = if body.trim().is_empty() {
-                                        "No text in this message.".into()
-                                    } else {
-                                        body.into()
-                                    };
-                                }
-                                Outcome::Seen(v) => row.seen = v,
-                                Outcome::Star(v) => row.starred = v,
-                                _ => unreachable!(),
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        if this.setup.is_some() {
-                            this.account = None;
-                        }
-                        this.error = Some(e)
-                    }
+        this.focus.focus(window, cx);
+        this.start(window, cx);
+        this
+    }
+
+    /// Opens the account the system keeps, or asks for one.
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = Page::Opening;
+        let load = Vault::load(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let (vault, can_keep) = load.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.can_keep = can_keep;
+                if can_keep {
+                    this.vault = vault;
                 }
-                cx.notify()
+                this.open_current(window, cx);
             });
         })
         .detach();
     }
 
-    fn compose(&mut self, reply: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+    fn open_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = self.vault.accounts.get(self.vault.current).or(self.vault.accounts.first()).cloned();
+        match settings.map(|s| (Account::new(s.clone()), s)) {
+            Some((Ok(account), _)) => self.open_account(account, window, cx),
+            Some((Err(_), settings)) => self.open_setup(Some(settings), window, cx),
+            None => self.open_setup(None, window, cx),
+        }
+    }
+
+    fn open_setup(&mut self, editing: Option<varco_mail_core::Settings>, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_away(cx);
+        self.menu = None;
+        self.setup = Some(Setup::new(editing, window, cx));
+        self.page = Page::Setup;
+        cx.notify();
+    }
+
+    fn keep(&mut self, cx: &mut Context<Self>) {
+        let save = self.vault.save(cx);
+        cx.spawn(async move |this, cx| {
+            let kept = save.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.can_keep && !kept {
+                    this.fail("Your system's secret storage did not keep the account. Mail will ask for it again next time.");
+                }
+                this.can_keep = kept;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_account(&mut self, account: Account, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_away(cx);
+        self.flush(cx);
+        let account = Arc::new(account);
+        let (jobs, queue) = async_channel::unbounded::<Job>();
+        let worker = account.clone();
+        std::thread::spawn(move || {
+            while let Ok((action, answer)) = queue.recv_blocking() {
+                let _ = answer.send_blocking(worker.run(action));
+            }
+        });
+        self.account = Some(account);
+        self.jobs = Some(jobs);
+        self.epoch += 1;
+        self.closing = 0;
+        self.setup = None;
+        self.page = Page::Mail;
+        self.folders.clear();
+        self.people.clear();
+        self.folder = "INBOX".into();
+        self.find = Find::default();
+        self.next = 0;
+        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        self.focus.focus(window, cx);
+        self.ask_folders(cx);
+        self.fresh(cx);
+        self.look(cx);
+    }
+
+    /// One request after another, away from the window.
+    fn ask(&mut self, action: Action, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, Answer, &mut Context<Self>) + 'static) {
+        let Some(jobs) = &self.jobs else { return };
+        let (tx, rx) = async_channel::bounded(1);
+        let epoch = self.epoch;
+        if jobs.try_send((action, tx)).is_err() {
             return;
         }
-        let (to, subject) =
-            if let Some(row) = self.current.filter(|_| reply).map(|i| &self.inbox.rows[i]) {
-                (
-                    row.reply_to.clone(),
-                    if row.subject.to_lowercase().starts_with("re:") {
-                        row.subject.clone()
-                    } else {
-                        format!("Re: {}", row.subject)
-                    },
-                )
-            } else {
-                (String::new(), String::new())
-            };
-        let draft = Draft {
-            to: cx.new(|cx| {
-                InputState::new(w, cx)
-                    .default_value(to)
-                    .placeholder("Recipient address")
-            }),
-            subject: cx.new(|cx| {
-                InputState::new(w, cx)
-                    .default_value(subject)
-                    .placeholder("Subject")
-            }),
-            body: cx.new(|cx| {
-                TextareaState::new(w, cx)
-                    .placeholder("Write a message…")
-                    .rows(10)
-            }),
-        };
-        draft.to.update(cx, |a, cx| a.focus(w, cx));
-        self.draft = Some(draft);
-        self.status = None;
-        self.error = None;
-        cx.notify()
+        cx.spawn(async move |this, cx| {
+            if let Ok(result) = rx.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    if this.epoch == epoch {
+                        then(this, result, cx);
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
-    fn setup_view(&self, s: &Setup, p: Palette, cx: &Context<Self>) -> Div {
-        let input = |label: &'static str, a: &Entity<InputState>| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(5.))
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(label),
-                )
-                .child(field(a, None, false, &p))
-        };
-        let mode = |key: &'static str, label: &'static str, mode| {
-            button(key, label, s.mode == mode, &p).on_click(cx.listener(move |this, _, _, cx| {
-                if !this.busy
-                    && let Some(s) = &mut this.setup
-                {
-                    s.mode = mode;
-                    cx.notify()
+    fn ask_folders(&mut self, cx: &mut Context<Self>) {
+        self.ask(Action::Folders, cx, |this, result, cx| match result {
+            Ok(Outcome::Folders(folders)) => {
+                this.folders = folders;
+                this.count(cx);
+            }
+            Ok(_) => {}
+            Err(why) => this.fail(why),
+        });
+    }
+
+    fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.notice = Some(Notice::new(text));
+        self.notices += 1;
+        let number = self.notices;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(8)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.notices == number && this.leaving.is_none() && this.notice.as_ref().is_some_and(|n| !n.error) {
+                    this.notice = None;
+                    cx.notify();
                 }
-            }))
+            });
+        })
+        .detach();
+    }
+
+    /// Stays until it is read.
+    fn fail(&mut self, why: &'static str) {
+        self.quitting = false;
+        self.notice = Some(Notice { error: true, ..Notice::new(why) });
+    }
+
+    fn address(&self) -> String {
+        self.account.as_ref().map(|a| a.settings().address.clone()).unwrap_or_default()
+    }
+
+    fn role(&self) -> Role {
+        self.folders.iter().find(|f| f.path == self.folder).map_or(if self.folder == "INBOX" { Role::Inbox } else { Role::Other }, |f| f.role)
+    }
+
+    /// The account's folder for a use, or the name of the one to make.
+    fn folder_for(&self, role: Role) -> String {
+        let find = |role| self.folders.iter().find(|f| f.role == role).map(|f| f.path.clone());
+        let name = match role {
+            Role::Drafts => "Drafts",
+            Role::Sent => "Sent",
+            Role::Archive => "Archive",
+            Role::Junk => "Junk",
+            Role::Trash => "Trash",
+            _ => "INBOX",
         };
-        let line = || div().flex().items_end().gap(px(14.));
-        let card =
-            div()
-                .w(px(612.))
-                .flex()
-                .flex_col()
-                .gap(px(17.))
-                .bg(p.card)
-                .border_1()
-                .border_color(p.line)
-                .rounded(px(16.))
-                .p(px(26.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(14.))
-                        .child(
-                            div()
-                                .size(px(44.))
-                                .rounded(px(12.))
-                                .bg(p.wash)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon("mail", 25., p.accent)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .text_size(px(21.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child("Add an email account"),
-                                )
-                                .child(
-                                    div()
-                                        .text_color(p.muted)
-                                        .child("Use the mail server settings from your provider."),
-                                ),
-                        ),
-                )
-                .child(
-                    line()
-                        .child(input("Email address", &s.email))
-                        .child(input("Username (optional)", &s.username)),
-                )
-                .child(line().child(input("Password for both servers", &s.password)))
-                .child(div().h(px(1.)).bg(p.line))
-                .child(
-                    line()
-                        .child(input("Incoming mail · IMAP over TLS", &s.imap))
-                        .child(div().w(px(108.)).child(input("Port", &s.port))),
-                )
-                .child(
-                    line()
-                        .child(input("Outgoing mail · SMTP", &s.smtp))
-                        .child(mode("starttls", "587 · STARTTLS", Submission::StartTls587))
-                        .child(mode("tls", "465 · TLS", Submission::Tls465)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .pt(px(6.))
-                        .gap(px(9.))
-                        .child(icon("lock", 15., p.muted))
-                        .child(div().flex_1().text_size(px(13.)).text_color(p.muted).child(
-                            "Your settings stay in memory until you sign out or close Mail.",
-                        ))
-                        .child(
-                            button("connect", "Open inbox", true, &p)
-                                .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
-                        ),
-                );
-        div().flex_1().min_h_0().child(
-            div().id("setup").size_full().overflow_y_scroll().child(
-                div()
-                    .min_h_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .p(px(14.))
-                    .child(card),
-            ),
-        )
+        // Some servers keep every folder inside the inbox.
+        let inside = self.folders.iter().any(|f| f.path.starts_with("INBOX."));
+        find(role)
+            .or_else(|| (role == Role::Archive).then(|| find(Role::All)).flatten())
+            .unwrap_or_else(|| if inside && name != "INBOX" { format!("INBOX.{name}") } else { name.into() })
     }
 
-    fn draft_view(&self, d: &Draft, p: Palette, cx: &Context<Self>) -> Div {
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .p(px(20.))
-            .child(
-                div()
-                    .text_size(px(18.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("New message"),
-            )
-            .child(format!("From   {}", self.address))
-            .child(field(&d.to, Some("mail"), false, &p))
-            .child(field(&d.subject, None, false, &p))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(Textarea::new(&d.body).h(relative(1.))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(10.))
-                    .child(button("send", "Send", true, &p).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            if let Some(d) = &this.draft {
-                                this.run(
-                                    Action::Send {
-                                        to: d.to.read(cx).value().to_string(),
-                                        subject: d.subject.read(cx).value().to_string(),
-                                        body: d.body.read(cx).value().to_string(),
-                                    },
-                                    cx,
-                                );
-                            }
-                        },
-                    )))
-                    .child(button("cancel", "Discard", false, &p).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            if !this.busy {
-                                this.draft = None;
-                                this.error = None;
-                                cx.notify()
-                            }
-                        },
-                    ))),
-            )
+    fn count(&mut self, cx: &mut Context<Self>) {
+        let folders = self.folders.iter().filter(|f| matches!(f.role, Role::Inbox | Role::Junk | Role::Other)).take(24).map(|f| f.path.clone()).collect();
+        self.ask(Action::Unread(folders), cx, |this, result, _| {
+            if let Ok(Outcome::Unread(counts)) = result {
+                for (path, unread) in counts {
+                    if let Some(folder) = this.folders.iter_mut().find(|f| f.path == path) {
+                        folder.unread = unread;
+                    }
+                }
+            }
+        });
     }
 
-    fn inbox_view(&self, p: Palette, cx: &Context<Self>) -> Div {
-        let q = self.search.read(cx).value().trim().to_lowercase();
-        let mut list = div()
-            .id(("messages", self.inbox.offset as usize))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll();
-        let mut count = 0;
-        for (i, row) in self.inbox.rows.iter().enumerate() {
-            if !q.is_empty()
-                && !row.sender.to_lowercase().contains(&q)
-                && !row.subject.to_lowercase().contains(&q)
-            {
-                continue;
+    fn enter(&mut self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_away(cx);
+        self.menu = None;
+        self.folder = folder;
+        self.find = Find::default();
+        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        self.focus.focus(window, cx);
+        self.fresh(cx);
+    }
+
+    /// Another list: nothing of the one before stays.
+    fn fresh(&mut self, cx: &mut Context<Self>) {
+        self.rows.clear();
+        self.selected.clear();
+        self.opened = None;
+        self.total = 0;
+        self.more = false;
+        self.list.scroll_to_item(0, ScrollStrategy::Top);
+        self.read(0, cx);
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.read(0, cx);
+    }
+
+    fn read_more(&mut self, cx: &mut Context<Self>) {
+        if self.more && !self.loading {
+            self.read(self.rows.len() as u32, cx);
+        }
+    }
+
+    fn read(&mut self, loaded: u32, cx: &mut Context<Self>) {
+        self.reading += 1;
+        let reading = self.reading;
+        self.loading = true;
+        self.ask(Action::List { folder: self.folder.clone(), find: self.find.clone(), loaded }, cx, move |this, result, _| {
+            if this.reading != reading {
+                return;
             }
-            count += 1;
-            list = list.child(
-                div()
-                    .id(("row", i))
-                    .cursor_pointer()
-                    .border_b_1()
-                    .border_color(p.line)
-                    .p(px(12.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .hover(move |s| s.bg(p.hover))
-                    .when(self.current == Some(i), |el| el.bg(p.wash))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(6.))
-                            .items_center()
-                            .when(row.starred, |el| {
-                                el.child(icon("star-filled", 14., p.warning))
-                            })
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .truncate()
-                                    .child(row.sender.clone())
-                                    .when(!row.seen, |el| {
-                                        el.text_color(p.accent).font_weight(FontWeight::SEMIBOLD)
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(p.muted)
-                            .truncate()
-                            .child(row.subject.clone()),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.busy
-                            && let Some(h) = this.inbox.rows.get(i)
-                        {
-                            this.current = Some(i);
-                            this.text = "".into();
-                            this.run(h.read(), cx)
-                        }
-                    })),
-            );
-        }
-        if count == 0 {
-            list = list.child(div().p(px(14.)).text_color(p.muted).child(
-                if self.inbox.total == 0 {
-                    "Your inbox is empty."
-                } else {
-                    "No matches on this page."
-                },
-            ));
-        }
-        let mut pages = div().p(px(10.)).flex().gap(px(8.));
-        for (key, label, page) in [
-            ("newer", "Newer", self.inbox.newer()),
-            ("older", "Older", self.inbox.older()),
-        ] {
-            if let Some(offset) = page {
-                pages = pages.child(button(key, label, false, &p).on_click(cx.listener(
-                    move |this, _, w, cx| {
-                        if !this.busy {
-                            this.search
-                                .update(cx, |field, cx| field.set_value("", w, cx));
-                            this.run(Action::List(offset), cx)
-                        }
-                    },
-                )))
+            this.loading = false;
+            this.unreachable = result.is_err();
+            match result {
+                Ok(Outcome::Listed(listing)) => this.listed(listing, loaded > 0),
+                Ok(_) => {}
+                Err(why) => {
+                    this.more = false;
+                    this.fail(why);
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    fn listed(&mut self, listing: Listing, further: bool) {
+        self.total = listing.total;
+        for row in &listing.rows {
+            for person in std::iter::once(&row.from).chain(&row.to) {
+                if !person.address.is_empty() && !self.people.iter().any(|p| p.address.eq_ignore_ascii_case(&person.address)) {
+                    self.people.push(person.clone());
+                }
             }
         }
-        let mut detail = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .gap(px(10.))
-            .p(px(18.))
-            .bg(p.card);
-        if let Some(i) = self.current {
-            let row = &self.inbox.rows[i];
-            let (id, seen, starred) = (row.id, row.seen, row.starred);
-            detail = detail
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(18.))
-                        .truncate()
-                        .child(row.subject.clone()),
-                )
-                .child(div().truncate().child(row.sender.clone()))
-                .child(div().text_color(p.muted).child(row.date.clone()))
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(8.))
-                        .child(
-                            button("reply", "Reply", true, &p)
-                                .on_click(cx.listener(|this, _, w, cx| this.compose(true, w, cx))),
-                        )
-                        .child(
-                            button(
-                                "read",
-                                if seen { "Mark unread" } else { "Mark read" },
-                                false,
-                                &p,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| this.run(Action::Seen(id, !seen), cx),
-                            )),
-                        )
-                        .child(
-                            button("star", if starred { "Unstar" } else { "Star" }, false, &p)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.run(Action::Star(id, !starred), cx)
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .id(("body", i))
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .child(self.text.clone()),
-                );
+        let before = self.rows.len();
+        merge(&mut self.rows, listing.rows, further);
+        // A page that adds nothing is the end, whatever the server counts.
+        self.more = self.total as usize > self.rows.len() && !(further && self.rows.len() == before);
+        self.selected.retain(|id| self.rows.iter().any(|r| r.id == *id));
+    }
+
+    /// Whether anything arrived.
+    fn look(&mut self, cx: &mut Context<Self>) {
+        if self.page != Page::Mail {
+            return;
+        }
+        let inbox = self.folder_for(Role::Inbox);
+        self.ask(Action::Peek(inbox.clone()), cx, move |this, result, cx| {
+            let Ok(Outcome::Peek { next, unread }) = result else { return };
+            // The connection is back.
+            if this.unreachable {
+                if this.folders.is_empty() {
+                    this.ask_folders(cx);
+                }
+                this.reload(cx);
+            }
+            if let Some(folder) = this.folders.iter_mut().find(|f| f.path == inbox) {
+                folder.unread = unread;
+            }
+            let before = std::mem::replace(&mut this.next, next);
+            if before == 0 || next <= before {
+                return;
+            }
+            this.ask(Action::List { folder: inbox.clone(), find: Find::default(), loaded: 0 }, cx, move |this, result, cx| {
+                let Ok(Outcome::Listed(listing)) = result else { return };
+                let new: Vec<&Header> = listing.rows.iter().filter(|r| r.id.uid >= before && !r.seen).collect();
+                this.announce(&new, cx);
+                if this.folder == inbox && this.find.is_all() {
+                    this.listed(listing, false);
+                }
+            });
+        });
+    }
+
+    fn announce(&self, new: &[&Header], cx: &mut Context<Self>) {
+        let active = cx.active_window().is_some_and(|w| w == self.window);
+        if new.is_empty() || self.vault.silent || active {
+            return;
+        }
+        match new {
+            [one] => notify::show("varco-mail", TITLE, one.from.label(), if one.subject.is_empty() { "No subject" } else { &one.subject }),
+            many => {
+                let mut names: Vec<&str> = many.iter().map(|r| r.from.label()).collect();
+                names.dedup();
+                notify::show("varco-mail", TITLE, &format!("{} new messages", many.len()), &names.join(", "));
+            }
+        }
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let at = self.opened.as_ref().map(|o| o.header.id).or(self.selected.last().copied()).and_then(|id| self.rows.iter().position(|r| r.id == id));
+        let next = at.map_or(0, |i| i.saturating_add_signed(by));
+        if let Some(row) = self.rows.get(next) {
+            let id = row.id;
+            self.list.scroll_to_item(next, ScrollStrategy::Nearest);
+            self.open(id, cx);
+        }
+    }
+
+    fn open(&mut self, id: Id, cx: &mut Context<Self>) {
+        let Some(header) = self.rows.iter().find(|r| r.id == id).cloned() else { return };
+        self.selected = vec![id];
+        self.menu = None;
+        if self.opened.as_ref().is_some_and(|o| o.header.id == id && o.message.is_some()) && self.compose.is_none() {
+            return cx.notify();
+        }
+        self.put_away(cx);
+        self.opened = Some(Opened { header, message: None, quoted: false });
+        self.body.set_offset(point(px(0.), px(0.)));
+        cx.spawn(async move |this, cx| {
+            // Going quickly down the list reads only where it stops.
+            cx.background_executor().timer(Duration::from_millis(120)).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(opened) = this.opened.as_ref().filter(|o| o.header.id == id && o.message.is_none()) {
+                    let size = opened.header.size;
+                    this.fetch(id, size, cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn fetch(&mut self, id: Id, size: u32, cx: &mut Context<Self>) {
+        let folder = self.folder.clone();
+        self.ask(Action::Read { folder: folder.clone(), id, size }, cx, move |this, result, cx| {
+            if this.folder != folder {
+                return;
+            }
+            match result {
+                Ok(Outcome::Message(message)) => {
+                    this.seen(&[id], true);
+                    if this.opened.as_ref().is_none_or(|o| o.header.id != id) {
+                        return;
+                    }
+                    if this.role() == Role::Drafts {
+                        this.opened = None;
+                        this.go_on(*message, id, cx);
+                    } else if let Some(opened) = &mut this.opened {
+                        opened.message = Some(*message);
+                    }
+                }
+                Ok(_) => {}
+                Err(why) => {
+                    this.opened = None;
+                    this.fail(why);
+                }
+            }
+        });
+    }
+
+    /// A draft opens where it was left.
+    fn go_on(&mut self, message: Message, id: Id, cx: &mut Context<Self>) {
+        let list = |people: &[Person]| people.iter().map(Person::to_string).collect::<Vec<_>>().join(", ");
+        let start = Start {
+            to: list(&message.to),
+            cc: list(&message.cc),
+            bcc: list(&message.bcc),
+            subject: message.subject,
+            body: message.plain.trim_end().to_owned(),
+            quote: None,
+            in_reply_to: message.references.last().cloned(),
+            references: message.references,
+            files: message.attachments,
+        };
+        let draft = Some((self.folder.clone(), id));
+        let (window, view) = (self.window, cx.entity());
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| view.update(cx, |this, cx| this.open_compose(Kind::New, start, draft, window, cx)));
+        });
+    }
+
+    fn seen(&mut self, ids: &[Id], on: bool) {
+        let mut changed = 0;
+        for row in self.rows.iter_mut().filter(|r| ids.contains(&r.id) && r.seen != on) {
+            row.seen = on;
+            changed += 1;
+        }
+        if let Some(folder) = self.folders.iter_mut().find(|f| f.path == self.folder) {
+            folder.unread = if on { folder.unread.saturating_sub(changed) } else { folder.unread + changed };
+        }
+        if let Some(opened) = self.opened.as_mut().filter(|o| ids.contains(&o.header.id)) {
+            opened.header.seen = on;
+        }
+    }
+
+    /// What the buttons act on: every message chosen.
+    fn chosen(&self) -> Vec<&Header> {
+        self.rows.iter().filter(|r| self.selected.contains(&r.id)).collect()
+    }
+
+    fn mark(&mut self, mark: Mark, cx: &mut Context<Self>) {
+        let chosen = self.chosen();
+        if chosen.is_empty() {
+            return;
+        }
+        let on = match mark {
+            Mark::Seen => chosen.iter().all(|r| !r.seen),
+            Mark::Starred => chosen.iter().any(|r| !r.starred),
+        };
+        let ids: Vec<Id> = chosen.iter().map(|r| r.id).collect();
+        match mark {
+            Mark::Seen => self.seen(&ids, on),
+            Mark::Starred => {
+                self.rows.iter_mut().filter(|r| ids.contains(&r.id)).for_each(|r| r.starred = on);
+                if let Some(opened) = self.opened.as_mut().filter(|o| ids.contains(&o.header.id)) {
+                    opened.header.starred = on;
+                }
+            }
+        }
+        self.ask(Action::Mark { folder: self.folder.clone(), ids, mark, on }, cx, |this, result, cx| {
+            if let Err(why) = result {
+                this.fail(why);
+                this.reload(cx);
+            }
+        });
+        cx.notify();
+    }
+
+    fn move_to(&mut self, to: String, done: &'static str, cx: &mut Context<Self>) {
+        let chosen = self.chosen();
+        if chosen.is_empty() || to == self.folder {
+            return;
+        }
+        let ids: Vec<Id> = chosen.iter().map(|r| r.id).collect();
+        let message_ids: Vec<String> = chosen.iter().map(|r| r.message_id.clone()).filter(|id| !id.is_empty()).collect();
+        let whole = message_ids.len() == ids.len();
+        let from = self.folder.clone();
+        self.drop_rows(&ids, cx);
+        self.say(if ids.len() == 1 { done.to_owned() } else { format!("{done} {} messages.", ids.len()) }, cx);
+        if let Some(notice) = self.notice.as_mut().filter(|_| whole) {
+            notice.undo = Some(Undo::Move { from: from.clone(), to: to.clone(), message_ids });
+        }
+        let new = !self.folders.iter().any(|f| f.path == to);
+        self.ask(Action::Move { folder: from, ids, to }, cx, move |this, result, cx| match result {
+            Err(why) => {
+                this.fail(why);
+                this.reload(cx);
+            }
+            // The folder was made for it.
+            Ok(_) if new => this.ask(Action::Folders, cx, |this, result, cx| {
+                if let Ok(Outcome::Folders(folders)) = result {
+                    this.folders = folders;
+                    this.count(cx);
+                }
+            }),
+            Ok(_) => {}
+        });
+        cx.notify();
+    }
+
+    /// Takes them out of the list, and leaves the place where they were.
+    fn drop_rows(&mut self, ids: &[Id], cx: &mut Context<Self>) {
+        let first = self.rows.iter().position(|r| ids.contains(&r.id)).unwrap_or_default();
+        let unread = self.rows.iter().filter(|r| ids.contains(&r.id) && !r.seen).count() as u32;
+        self.rows.retain(|r| !ids.contains(&r.id));
+        self.total = self.total.saturating_sub(ids.len() as u32);
+        if let Some(folder) = self.folders.iter_mut().find(|f| f.path == self.folder) {
+            folder.unread = folder.unread.saturating_sub(unread);
+        }
+        let reading = self.opened.take().is_some();
+        self.menu = None;
+        self.selected = self.rows.get(first.min(self.rows.len().saturating_sub(1))).map(|r| r.id).into_iter().collect();
+        // Who was reading goes on with the next. A draft would open to be written.
+        if let Some(next) = self.selected.first().copied().filter(|_| reading && self.role() != Role::Drafts) {
+            self.open(next, cx);
+        }
+    }
+
+    fn archive(&mut self, cx: &mut Context<Self>) {
+        self.move_to(self.folder_for(Role::Archive), "Archived.", cx);
+    }
+
+    fn junk(&mut self, cx: &mut Context<Self>) {
+        if self.role() == Role::Junk {
+            self.move_to(self.folder_for(Role::Inbox), "Moved to the inbox.", cx);
         } else {
-            detail = detail
-                .items_center()
-                .justify_center()
-                .text_color(p.muted)
-                .child(icon("mail", 34., p.muted))
-                .child("Select a message");
+            self.move_to(self.folder_for(Role::Junk), "Moved to junk.", cx);
         }
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .p(px(12.))
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .text_size(px(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("Inbox · {}", self.inbox.total)),
-                    )
-                    .child(
-                        tool("reload", "rotate-cw", "Refresh inbox", !self.busy, &p)
-                            .on_click(cx.listener(|this, _, _, cx| this.run(Action::List(0), cx))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .text_color(p.muted)
-                            .child(self.address.clone()),
-                    )
-                    .child(
-                        button("compose", "New message", true, &p)
-                            .on_click(cx.listener(|this, _, w, cx| this.compose(false, w, cx))),
-                    )
-                    .child(
-                        button("logout", "Sign out", false, &p).on_click(cx.listener(
-                            |this, _, w, cx| {
-                                if !this.busy {
-                                    *this = Self::new(w, cx);
-                                    cx.notify()
-                                }
-                            },
-                        )),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .border_t_1()
-                    .border_color(p.line)
-                    .child(
-                        div()
-                            .w(px(288.))
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .border_r_1()
-                            .border_color(p.line)
-                            .child(div().p(px(10.)).child(field(
-                                &self.search,
-                                Some("search"),
-                                false,
-                                &p,
-                            )))
-                            .child(list)
-                            .child(pages),
-                    )
-                    .child(detail),
-            )
+    }
+
+    fn delete(&mut self, cx: &mut Context<Self>) {
+        if self.role() == Role::Trash {
+            let ids: Vec<Id> = self.chosen().iter().map(|r| r.id).collect();
+            if !ids.is_empty() {
+                self.question = Some(Ask::Delete(ids));
+                self.menu = None;
+                cx.notify();
+            }
+        } else {
+            self.move_to(self.folder_for(Role::Trash), "Moved to trash.", cx);
+        }
+    }
+
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.question.take() {
+            Some(Ask::Delete(ids)) => {
+                self.drop_rows(&ids, cx);
+                self.ask(Action::Delete { folder: self.folder.clone(), ids }, cx, |this, result, cx| {
+                    if let Err(why) = result {
+                        this.fail(why);
+                        this.reload(cx);
+                    }
+                });
+            }
+            Some(Ask::SignOut) => {
+                let address = self.address();
+                self.put_away(cx);
+                self.flush(cx);
+                self.vault.remove(&address);
+                self.keep(cx);
+                (self.account, self.jobs) = (None, None);
+                self.epoch += 1;
+                self.rows.clear();
+                self.opened = None;
+                self.open_current(window, cx);
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+
+    fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(undo) = self.notice.take().and_then(|n| n.undo) else { return };
+        match undo {
+            Undo::Send => self.unsend(cx),
+            Undo::Compose(compose) => {
+                self.put_away(cx);
+                self.compose = Some(*compose);
+            }
+            Undo::Move { from, to, message_ids } => {
+                let back = from.clone();
+                self.ask(Action::Restore { from: to, message_ids, to: from }, cx, move |this, result, cx| match result {
+                    Ok(_) => {
+                        this.say("Moved back.", cx);
+                        this.count(cx);
+                        if this.folder == back {
+                            this.reload(cx);
+                        }
+                    }
+                    Err(why) => this.fail(why),
+                });
+            }
+        }
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn save_file(&mut self, file: Attachment, cx: &mut Context<Self>) {
+        let job = cx.background_executor().spawn(async move { save(&file, &dirs::download_dir().or_else(|| Some(dirs::home_dir()?.join("Downloads")))?) });
+        cx.spawn(async move |this, cx| {
+            let saved = job.await;
+            let _ = this.update(cx, |this, cx| {
+                match saved {
+                    Some(path) => {
+                        this.say(format!("{} is in Downloads.", path.file_name().unwrap_or_default().to_string_lossy()), cx);
+                        if let Some(notice) = &mut this.notice {
+                            notice.file = Some(path);
+                        }
+                    }
+                    None => this.fail("The file could not be saved in Downloads."),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        self.put_away(cx);
+        self.flush(cx);
+        self.quitting = self.closing > 0;
+        !self.quitting
+    }
+
+    /// Ends the wait of a window that was closed while something was on its way.
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        if self.quitting && self.closing == 0 {
+            let window = self.window;
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            });
+        }
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        let m = event.keystroke.modifiers;
+        if self.page != Page::Mail {
+            return;
+        }
+        let over = self.question.is_some() || self.menu.is_some() || self.help;
+        if over {
+            match key {
+                "escape" => (self.question, self.menu, self.help) = (None, None, false),
+                "enter" if self.question.is_some() => self.confirm(window, cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+            return cx.notify();
+        }
+        let writing = !self.focus.is_focused(window);
+        let one = self.selected.len() == 1;
+        match key {
+            "enter" if m.control && self.compose.is_some() => self.send(window, cx),
+            "n" if m.control => self.write(Kind::New, window, cx),
+            "f" if m.control => self.search.update(cx, |s, cx| s.focus(window, cx)),
+            "r" if m.control => self.refresh(cx),
+            "f5" => self.refresh(cx),
+            "z" if m.control && !writing => self.undo(window, cx),
+            "a" if m.control && !writing => self.selected = self.rows.iter().map(|r| r.id).collect(),
+            "escape" if self.compose.is_some() => {
+                self.put_away(cx);
+                self.focus.focus(window, cx);
+            }
+            "escape" if writing => {
+                self.search.update(cx, |s, cx| s.set_value("", window, cx));
+                self.focus.focus(window, cx);
+                // Setting the text says nothing to who listens.
+                if !std::mem::take(&mut self.find.words).is_empty() {
+                    self.fresh(cx);
+                }
+            }
+            "escape" => {
+                self.opened = None;
+                self.selected.truncate(1);
+            }
+            _ if writing || m.control || m.alt || m.platform => return,
+            "down" | "j" => self.step(1, cx),
+            "up" | "k" => self.step(-1, cx),
+            "enter" => self.step(0, cx),
+            "delete" | "backspace" => self.delete(cx),
+            "/" => self.search.update(cx, |s, cx| s.focus(window, cx)),
+            "?" => self.help = true,
+            "n" | "c" => self.write(Kind::New, window, cx),
+            "r" if one => self.write(Kind::Reply, window, cx),
+            "a" if one => self.write(Kind::ReplyAll, window, cx),
+            "f" if one => self.write(Kind::Forward, window, cx),
+            "e" => self.archive(cx),
+            "s" => self.mark(Mark::Starred, cx),
+            "u" => self.mark(Mark::Seen, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.folders.is_empty() {
+            self.ask_folders(cx);
+        }
+        self.reload(cx);
+        self.count(cx);
+        self.look(cx);
     }
 }
 
-impl Render for Mail {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::system(w.appearance());
-        theme::apply(&p, cx);
-        let view = if let Some(s) = &self.setup {
-            self.setup_view(s, p, cx)
-        } else if let Some(d) = &self.draft {
-            self.draft_view(d, p, cx)
-        } else {
-            self.inbox_view(p, cx)
-        };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(p.page)
-            .text_color(p.text)
-            .font_family(varco_ui::assets::FONT)
-            .text_size(px(14.))
-            .when(titlebar::visible(w), |el| {
-                el.child(titlebar::bar(w, cx, &p, "mail", TITLE, None))
-            })
-            .child(view)
-            .when_some(self.error.or(self.status), |el, msg| {
-                el.child(
-                    div()
-                        .p(px(10.))
-                        .bg(p.bar)
-                        .text_color(if self.error.is_some() {
-                            p.danger
-                        } else {
-                            p.text
-                        })
-                        .child(msg),
-                )
-            })
-            .children(titlebar::resize_handles(w))
+/// The first page again, or the one after what is here. Rows between those of a page that it no longer has are gone.
+fn merge(rows: &mut Vec<Header>, page: Vec<Header>, further: bool) {
+    if !further {
+        match page.last() {
+            Some(last) => rows.retain(|r| r.id.uid < last.id.uid && !page.iter().any(|p| p.id == r.id)),
+            None => rows.clear(),
+        }
+    } else {
+        rows.retain(|r| !page.iter().any(|p| p.id == r.id));
     }
+    rows.extend(page);
+    rows.sort_by_key(|r| std::cmp::Reverse(r.id.uid));
 }
+
+/// Never over a file that is there.
+fn save(file: &Attachment, folder: &std::path::Path) -> Option<PathBuf> {
+    use std::io::Write;
+    std::fs::create_dir_all(folder).ok()?;
+    let name = varco_mail_core::file_name(&file.name);
+    let (stem, ending) = name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).map_or((name.as_str(), String::new()), |(s, e)| (s, format!(".{e}")));
+    for n in 1..1000 {
+        let path = folder.join(if n == 1 { name.clone() } else { format!("{stem} ({n}){ending}") });
+        match std::fs::File::options().write(true).create_new(true).open(&path) {
+            Ok(mut out) => return out.write_all(&file.bytes).ok().map(|_| path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
 fn main() {
     varco_ui::run(|cx| {
         let options = WindowOptions {
             app_id: Some("varco-mail".into()),
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(960.), px(646.)),
-                cx,
-            ))),
-            window_min_size: Some(size(px(740.), px(410.))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1120.), px(720.)), cx))),
+            window_min_size: Some(size(px(680.), px(440.))),
             ..titlebar::options(TITLE)
         };
         cx.on_window_closed(|cx, _| cx.quit()).detach();
-        open_window(options, cx, |w, cx| {
-            w.set_window_title(TITLE);
+        open_window(options, cx, |window, cx| {
+            window.set_window_title(TITLE);
             cx.new(|cx| {
-                cx.observe_window_appearance(w, |_, _, cx| cx.notify())
-                    .detach();
-                Mail::new(w, cx)
+                cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
+                Mail::new(window, cx)
             })
         })
         .expect("open mail");
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Attachment, Header, Id, Person, merge, save};
+
+    fn row(uid: u32) -> Header {
+        Header {
+            id: Id::new(1, uid),
+            from: Person::default(),
+            to: Vec::new(),
+            subject: String::new(),
+            preview: String::new(),
+            date: 0,
+            seen: true,
+            starred: false,
+            answered: false,
+            attachments: false,
+            message_id: String::new(),
+            size: 0,
+        }
+    }
+
+    #[test]
+    fn a_page_read_again_keeps_the_older_ones_and_drops_the_deleted() {
+        let numbers = |rows: &[Header]| rows.iter().map(|r| r.id.uid).collect::<Vec<_>>();
+        let mut rows: Vec<Header> = [9, 8, 7, 3, 2].map(row).into();
+        merge(&mut rows, [10, 9, 7].map(row).into(), false);
+        assert_eq!(numbers(&rows), [10, 9, 7, 3, 2]);
+        merge(&mut rows, [2, 1].map(row).into(), true);
+        assert_eq!(numbers(&rows), [10, 9, 7, 3, 2, 1]);
+        merge(&mut rows, Vec::new(), false);
+        assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn a_saved_file_never_takes_the_place_of_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = Attachment { name: "../notes.txt".into(), kind: "text/plain".into(), bytes: b"new"[..].into() };
+        std::fs::write(dir.path().join("notes.txt"), "old").unwrap();
+        let saved = save(&file, dir.path()).unwrap();
+        assert_eq!(saved, dir.path().join("notes (2).txt"));
+        assert_eq!(std::fs::read(dir.path().join("notes.txt")).unwrap(), b"old");
+    }
 }

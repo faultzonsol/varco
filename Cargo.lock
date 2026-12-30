@@ -14383,7 +14383,13 @@ dependencies = [
 name = "varco-mail"
 version = "0.4.1"
 dependencies = [
+ "async-channel",
+ "dirs 6.0.0",
  "gpui-kit",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "varco-documents",
  "varco-mail-core",
  "varco-ui",
 ]
@@ -14392,11 +14398,17 @@ dependencies = [
 name = "varco-mail-core"
 version = "0.4.1"
 dependencies = [
+ "html5ever 0.27.0",
  "imap",
+ "imap-proto",
  "lettre",
  "mail-parser",
+ "markup5ever_rcdom",
  "rcgen",
  "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
  "webpki-roots",
 ]
 

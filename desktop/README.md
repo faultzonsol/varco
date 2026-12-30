@@ -14,7 +14,7 @@ varco-notepad
 | Files | Super+E opens the home folder. Right-click for what can be done with an item. See [Files](#files). |
 | Viewer | Open a picture, a PDF, a sound or a video from Files, or run `varco-viewer FILE`. See [Viewer](#viewer). |
 | Monitor | Ctrl+Shift+Escape shows processor, memory, disk and network over the last minutes, and the programs using them. Switch between programs and single processes, search by name or PID, sort by any column, pause, and end one: it is asked to close first and forced only if it does not. |
-| Mail | Open Mail from Start or run `varco-mail`. Enter the incoming IMAP and outgoing SMTP settings from your provider. |
+| Mail | Open Mail from Start or run `varco-mail`. An address and a password are enough for most providers. |
 | Terminal | Super+Enter. Tabs, search in what scrolled away, links with Ctrl+click, and a context menu. `varco-terminal --directory FOLDER` starts in a folder and `-e COMMAND` runs a program. |
 
 ## The session
@@ -124,14 +124,24 @@ mutes. Music goes on with the next file of the folder. Both need FFmpeg. Ctrl+Le
 
 ## Mail
 
-Enter your email address and mailbox password (or an app password issued by your provider).
-Use your provider’s IMAP host with implicit TLS, normally port 993. For SMTP, choose
-port 465 for implicit TLS or 587 for required STARTTLS. Mail uses your address as
-the username unless you enter another one. Settings and passwords last for this session only.
+Enter an email address and its password. Mail knows the servers of the common providers and tries the usual names for the
+others. The servers can also be written by hand: IMAP with implicit TLS, normally on port 993, and SMTP on port 465 with
+implicit TLS or on 587 with required STARTTLS. Several providers want an app password instead of the one of the account,
+and Mail says so. Providers that only accept OAuth are unsupported.
 
-Refresh loads the newest messages from INBOX. Search filters the current page by sender or subject.
-Open a message to read its text, reply, change read status or star it. Compose sends plain text through SMTP.
-Providers that require an OAuth sign-in without an app password are unsupported.
+Accounts are kept in the system's secret storage (Secret Service on Linux) and nowhere else. Without one, Mail asks again
+the next time it opens. Messages are never stored on this computer.
+
+- Every folder of the account, with its unread messages. Search runs on the server, over the whole folder.
+- Messages open with their links and lists. Remote pictures and trackers are never loaded, and a link that says it goes
+  elsewhere shows where it really goes. Attachments are saved in Downloads.
+- Reply, reply to all and forward with attachments. Sending can be taken back for six seconds. A message left half
+  written goes to Drafts.
+- Archive, delete and move, one or several at a time, each with an undo.
+- New mail is looked for every minute and notified.
+
+Press `?` for the keyboard shortcuts. To try the window with invented mail, run
+`cargo run -p varco-mail-core --example mailbox` and follow what it prints.
 
 ## Sharing code with Brains
 
@@ -146,6 +156,6 @@ Run `cargo test --locked --workspace` in the Brains workspace after updating the
 | [varco-documents](../crates/documents) | Note storage, file types, table and notebook parsing, comparisons and optional PDF pages |
 | [varco-metrics](../crates/metrics) | Process monitor history and display units |
 | [varco-chat-core](../crates/chat) | Conversation list, open conversation, unread state and drafts for chat windows |
-| [varco-mail-core](../crates/mail) | IMAP inbox, MIME decoding and SMTP submission |
+| [varco-mail-core](../crates/mail) | IMAP folders, server search, message text, drafts and SMTP submission |
 
 The OS apps other than the browser build without Servo. The Brains desktop always embeds Varco.

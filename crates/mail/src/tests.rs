@@ -1,250 +1,243 @@
 use super::*;
-use lettre::transport::smtp::client::Certificate;
-use rustls::{
-    ServerConfig, ServerConnection,
-    pki_types::{CertificateDer, PrivatePkcs8KeyDer},
-};
-use std::{
-    io::{BufRead, BufReader, Write},
-    net::TcpListener,
-    sync::Arc,
-    thread,
-};
+#[path = "../examples/mailbox/server.rs"]
+mod server;
+use server::{PASSWORD, Server, State};
 
-struct Server {
-    socket: TcpListener,
-    config: Arc<ServerConfig>,
-    cert: CertificateDer<'static>,
+fn state() -> State {
+    let mut state = State { capabilities: "MOVE UIDPLUS LITERAL+".into(), ..Default::default() };
+    for (name, attributes) in [("INBOX", ""), ("Sent", "\\Sent"), ("Drafts", "\\Drafts"), ("Trash", "\\Trash"), ("Work/Caff&AOg-", "")] {
+        state.create(name, attributes);
+    }
+    state
 }
 
-impl Server {
-    fn new() -> Self {
-        let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
-        let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
-        let cert = cert.cert.der().clone();
-        let config = ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(vec![cert.clone()], key.into())
-            .unwrap();
-        Self {
-            socket: TcpListener::bind("127.0.0.1:0").unwrap(),
-            config: config.into(),
-            cert,
+const LETTER: &str = "From: Ada <ada@example.org>\r\nReply-To: team@example.org\r\nTo: me@example.com, Bob <bob@example.org>\r\nSubject: =?utf-8?Q?Caff=C3=A8?=\r\nMessage-ID: <one@example.org>\r\nReferences: <zero@example.org>\r\nDate: Mon, 02 Nov 2026 10:00:00 +0000\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nBuongiorno =C3=A8 luned=C3=AC";
+
+fn settings(server: &Server) -> Settings {
+    Settings {
+        address: "me@example.com".into(),
+        name: "Me, Myself".into(),
+        username: String::new(),
+        password: PASSWORD.into(),
+        imap: "127.0.0.1".into(),
+        port: server.imap,
+        smtp: "127.0.0.1".into(),
+        smtp_port: server.smtp,
+        submission: Submission::Tls465,
+        signature: String::new(),
+    }
+}
+
+fn account(server: &Server) -> Account {
+    let mut account = Account::new(settings(server)).unwrap();
+    account.certificates = vec![server.certificate.clone()];
+    account
+}
+
+fn list(account: &Account, folder: &str, find: Find, loaded: u32) -> Listing {
+    match account.run(Action::List { folder: folder.into(), find, loaded }).unwrap() {
+        Outcome::Listed(listing) => listing,
+        _ => panic!("not a list"),
+    }
+}
+
+#[test]
+fn settings_are_checked_and_never_printed() {
+    let server = Server::start(state());
+    let good = settings(&server);
+    assert!(!format!("{good:?}").contains(PASSWORD) && !format!("{good:?}").contains("me@example.com"));
+    for bad in [
+        Settings { address: "me".into(), ..good.clone() },
+        Settings { imap: "http://a".into(), ..good.clone() },
+        Settings { smtp: "a:25".into(), ..good.clone() },
+        Settings { port: 0, ..good.clone() },
+        Settings { password: "a\r\nb".into(), ..good.clone() },
+        Settings { password: String::new(), ..good.clone() },
+    ] {
+        assert!(Account::new(bad).is_err());
+    }
+    let kept: Settings = serde_json::from_str(&serde_json::to_string(&good).unwrap()).unwrap();
+    assert!(kept == good);
+    let mut wrong = account(&server);
+    wrong.settings.password = "wrong".into();
+    assert!(wrong.run(Action::Folders).err().unwrap().starts_with("Sign-in failed"));
+    // A server nobody vouches for gets no password.
+    let mut stranger = account(&server);
+    stranger.certificates.clear();
+    assert!(stranger.run(Action::Folders).is_err());
+}
+
+#[test]
+fn folders_lists_search_and_reading_share_one_connection() {
+    let mut mail = state();
+    for i in 0..PAGE + 5 {
+        mail.add("INBOX", format!("From: a@example.org\r\nSubject: number {i}\r\n\r\nbody"), &["\\Seen"]);
+    }
+    mail.add("INBOX", LETTER, &[]);
+    mail.add("INBOX", "Subject: gone\r\n\r\n", &["\\Deleted"]);
+    let server = Server::start(mail);
+    let account = account(&server);
+    let Outcome::Folders(folders) = account.run(Action::Folders).unwrap() else { panic!() };
+    assert_eq!(folders.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Inbox", "Drafts", "Sent", "Trash", "Caffè"]);
+    assert_eq!((folders[4].role, folders[4].depth), (Role::Other, 1));
+    let Outcome::Unread(unread) = account.run(Action::Unread(vec!["INBOX".into(), "Missing".into()])).unwrap() else { panic!() };
+    assert_eq!(unread, [("INBOX".to_owned(), 2)]);
+
+    let next = PAGE + 8;
+    assert!(matches!(account.run(Action::Peek("INBOX".into())).unwrap(), Outcome::Peek { next: n, unread: 2 } if n == next));
+
+    let first = list(&account, "INBOX", Find::default(), 0);
+    assert!(first.more);
+    let row = &first.rows[0];
+    assert_eq!((row.subject.as_str(), row.preview.as_str(), row.from.label()), ("Caffè", "Buongiorno è lunedì", "Ada"));
+    assert_eq!((row.date, row.seen, row.to.len()), (1_793_613_600, false, 2));
+    let rest = list(&account, "INBOX", Find::default(), PAGE);
+    assert!(!rest.more && rest.rows.last().unwrap().subject == "number 0");
+
+    let found = list(&account, "INBOX", Find { words: "caff=C3=A8 ada".into(), unread: true, ..Default::default() }, 0);
+    assert_eq!((found.total, found.rows.len()), (1, 1));
+    list(&account, "INBOX", Find { words: "caffè \"\\ x".into(), ..Default::default() }, 0);
+    assert_eq!(server.state.lock().unwrap().commands.last().unwrap(), "UID SEARCH CHARSET UTF-8 TEXT \"caffè\" TEXT \"\\\"\\\\\" TEXT \"x\"");
+
+    let Outcome::Message(message) = account.run(Action::Read { folder: "INBOX".into(), id: row.id, size: row.size }).unwrap() else { panic!() };
+    assert_eq!((message.plain.as_str(), message.reply_to[0].address.as_str()), ("Buongiorno è lunedì", "team@example.org"));
+    assert_eq!((message.message_id.as_str(), message.references.as_slice()), ("one@example.org", &["zero@example.org".to_owned()][..]));
+    let commands = server.state.lock().unwrap().commands.clone();
+    assert_eq!(commands.iter().filter(|c| *c == "CAPABILITY").count(), 1);
+}
+
+#[test]
+fn marks_moves_undo_and_deletion() {
+    for capabilities in ["MOVE UIDPLUS", ""] {
+        let mut mail = state();
+        mail.capabilities = capabilities.into();
+        mail.add("INBOX", LETTER, &[]);
+        mail.add("INBOX", LETTER.replace("one@", "two@"), &[]);
+        let server = Server::start(mail);
+        let account = account(&server);
+        let rows = list(&account, "INBOX", Find::default(), 0).rows;
+        let (two, one) = (rows[0].id, rows[1].id);
+        let folder = || "INBOX".to_owned();
+        account.run(Action::Mark { folder: folder(), ids: vec![one, two], mark: Mark::Seen, on: true }).unwrap();
+        account.run(Action::Mark { folder: folder(), ids: vec![one], mark: Mark::Starred, on: true }).unwrap();
+        let rows = list(&account, "INBOX", Find::default(), 0).rows;
+        assert!(rows.iter().all(|r| r.seen) && rows[1].starred && !rows[0].starred);
+
+        // Archive does not exist yet.
+        account.run(Action::Move { folder: folder(), ids: vec![one], to: "Archive".into() }).unwrap();
+        assert_eq!(list(&account, "INBOX", Find::default(), 0).rows.len(), 1);
+        assert_eq!(list(&account, "Archive", Find::default(), 0).rows[0].message_id, "one@example.org");
+        account.run(Action::Restore { from: "Archive".into(), message_ids: vec!["one@example.org".into()], to: folder() }).unwrap();
+        assert!(list(&account, "Archive", Find::default(), 0).rows.is_empty());
+        let rows = list(&account, "INBOX", Find::default(), 0).rows;
+        assert_eq!(rows[0].message_id, "one@example.org");
+
+        account.run(Action::Delete { folder: folder(), ids: vec![rows[0].id] }).unwrap();
+        assert_eq!(list(&account, "INBOX", Find::default(), 0).rows.len(), 1);
+        let old = Id { validity: 99, uid: two.uid };
+        assert!(account.run(Action::Delete { folder: folder(), ids: vec![old] }).is_err());
+        assert_eq!(list(&account, "INBOX", Find::default(), 0).rows.len(), 1);
+    }
+}
+
+fn outgoing() -> Outgoing {
+    Outgoing {
+        to: "Ada <ada@example.org>; bob@example.org,".into(),
+        bcc: "carl@example.org".into(),
+        subject: "Greetings".into(),
+        body: "Hello from Varco\n.\nBye".into(),
+        attachments: vec![Attachment { name: "../note.txt".into(), kind: "text/plain".into(), bytes: (*b"attached").into() }],
+        in_reply_to: Some("one@example.org".into()),
+        references: vec!["zero@example.org".into(), "one@example.org".into()],
+        sent: Some("Sent".into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_draft_is_saved_sent_filed_and_removed() {
+    let server = Server::start(state());
+    let account = account(&server);
+    let half = Outgoing { to: "\"Winter, Ada\" <ada@example.org>, bob@".into(), sent: None, ..outgoing() };
+    account.run(Action::SaveDraft { folder: "Drafts".into(), draft: Box::new(half) }).unwrap();
+    let saved = list(&account, "Drafts", Find::default(), 0).rows.remove(0);
+    assert_eq!((saved.to.len(), saved.to[0].address.as_str()), (1, "ada@example.org"));
+    let id = saved.id;
+    let again = Outgoing { draft: Some(("Drafts".into(), id)), ..outgoing() };
+    account.run(Action::SaveDraft { folder: "Drafts".into(), draft: Box::new(again) }).unwrap();
+    let rows = list(&account, "Drafts", Find::default(), 0).rows;
+    assert_eq!(rows.len(), 1);
+    let Outcome::Message(draft) = account.run(Action::Read { folder: "Drafts".into(), id: rows[0].id, size: rows[0].size }).unwrap() else { panic!() };
+    assert_eq!((draft.to.len(), draft.bcc[0].address.as_str(), draft.attachments[0].name.as_str()), (2, "carl@example.org", "note.txt"));
+    assert_eq!((&draft.attachments[0].bytes[..], draft.plain.trim_end()), (&b"attached"[..], "Hello from Varco\n.\nBye"));
+
+    let mail = Outgoing { draft: Some(("Drafts".into(), rows[0].id)), ..outgoing() };
+    assert!(matches!(account.run(Action::Send(Box::new(mail))), Ok(Outcome::Sent { filed: true })));
+    assert!(list(&account, "Drafts", Find::default(), 0).rows.is_empty());
+    assert_eq!(list(&account, "Sent", Find::default(), 0).rows[0].subject, "Greetings");
+    let state = server.state.lock().unwrap();
+    let (to, message) = &state.outbox[0];
+    assert_eq!(to, &["ada@example.org", "bob@example.org", "carl@example.org"]);
+    // A name with a comma goes encoded, so that no server takes it for two people.
+    assert!(message.contains("From: =?utf-8?b?TWUsIE15c2VsZg==?= <me@example.com>"), "{message}");
+    assert!(message.contains("In-Reply-To: <one@example.org>"), "{message}");
+    assert!(message.contains("References: <zero@example.org> <one@example.org>") && !message.contains("carl@"));
+}
+
+#[test]
+fn sending_says_what_happened() {
+    let mut mail = state();
+    mail.refuse_append = true;
+    let server = Server::start(mail);
+    let account = account(&server);
+    assert!(matches!(account.run(Action::Send(Box::new(outgoing()))), Ok(Outcome::Sent { filed: false })));
+    let refused = account.run(Action::Send(Box::new(Outgoing { to: "nobody@example.org".into(), ..outgoing() })));
+    assert_eq!(refused.err(), Some("The server refused the message. Check the recipients."));
+    for bad in [
+        Outgoing { to: "invalid".into(), ..outgoing() },
+        Outgoing { to: String::new(), bcc: String::new(), ..outgoing() },
+        Outgoing { subject: "hello\r\nBcc: other@example.com".into(), ..outgoing() },
+        Outgoing { attachments: vec![Attachment { name: "a".into(), kind: "a/b".into(), bytes: vec![0; MAX_ATTACHED + 1].into() }], ..outgoing() },
+    ] {
+        assert!(account.run(Action::Send(Box::new(bad))).is_err());
+    }
+    assert_eq!(server.state.lock().unwrap().outbox.len(), 1);
+}
+
+/// 587: nothing is said before the connection is encrypted, and a server that cannot encrypt gets nothing.
+#[test]
+fn starttls_is_required() {
+    use std::io::{BufRead, BufReader, Write};
+    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = Server::start(state());
+    let mut account = account(&server);
+    account.settings.submission = Submission::StartTls587;
+    account.settings.smtp_port = socket.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        let (tcp, _) = socket.accept().unwrap();
+        let mut stream = BufReader::new(tcp);
+        write!(stream.get_mut(), "220 ready\r\n").unwrap();
+        let mut said = Vec::new();
+        let mut line = String::new();
+        while stream.read_line(&mut line).unwrap_or(0) > 0 {
+            said.push(line.split_whitespace().next().unwrap_or_default().to_owned());
+            write!(stream.get_mut(), "250-plain\r\n250 AUTH PLAIN\r\n").unwrap();
+            line.clear();
         }
-    }
-    fn port(&self) -> u16 {
-        self.socket.local_addr().unwrap().port()
-    }
-    fn accept(&self) -> TcpStream {
-        self.socket.set_nonblocking(true).unwrap();
-        for _ in 0..500 {
-            if let Ok((tcp, _)) = self.socket.accept() {
-                tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-                return tcp;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        panic!("mail client did not connect")
-    }
-    fn secure(&self, tcp: TcpStream) -> StreamOwned<ServerConnection, TcpStream> {
-        StreamOwned::new(ServerConnection::new(self.config.clone()).unwrap(), tcp)
-    }
-}
-fn account(port: u16, mode: Submission) -> Account {
-    Account::new(
-        "a@example.com",
-        "",
-        "test-only".into(),
-        "127.0.0.1",
-        &port.to_string(),
-        "127.0.0.1",
-        mode,
-    )
-    .unwrap()
-}
-fn line(r: &mut impl BufRead) -> String {
-    let mut s = String::new();
-    assert!(r.read_line(&mut s).unwrap() > 0);
-    s
-}
-#[test]
-fn rejects_bad_settings_and_multiline_headers() {
-    assert!(
-        Account::new(
-            "a@example.com",
-            "",
-            "abc".into(),
-            "http://a",
-            "993",
-            "b",
-            Submission::Tls465
-        )
-        .is_err()
-    );
-    let a = account(993, Submission::Tls465);
-    assert!(
-        a.compose(
-            "b@example.com",
-            "hello\r\nBcc: other@example.com",
-            "body".into()
-        )
-        .is_err()
-    );
-    assert!(a.compose("invalid", "hi", "body".into()).is_err());
-}
-
-#[test]
-fn tls_imap_headers_body_and_flags() {
-    let server = Server::new();
-    let mut roots = RootCertStore::empty();
-    roots.add(server.cert.clone()).unwrap();
-    let a = account(server.port(), Submission::Tls465);
-    let handle = thread::spawn(move || {
-        for _ in 0..4 {
-            let mut r = BufReader::new(server.secure(server.accept()));
-            let header = "From: Ada <ada@example.org>\r\nReply-To: team@example.org\r\nSubject: =?utf-8?Q?Caff=C3=A8?=\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n";
-            let body = format!("{header}Buongiorno =C3=A8 luned=C3=AC");
-            write!(r.get_mut(), "* OK mail ready\r\n").unwrap();
-            loop {
-                r.get_mut().flush().unwrap();
-                let cmd = line(&mut r);
-                let (tag, q) = cmd.split_once(' ').unwrap();
-                let out = r.get_mut();
-                if q.starts_with("LOGIN ") {
-                    assert!(q.contains("a@example.com"));
-                } else if q.starts_with("SELECT ") {
-                    write!(out, "* 1 EXISTS\r\n* OK [UIDVALIDITY 12] stable\r\n").unwrap();
-                } else if q.starts_with("FETCH 1:1 ") {
-                    assert!(q.contains("BODY.PEEK"));
-                    write!(out,"* 1 FETCH (UID 93 FLAGS () RFC822.SIZE {} BODY[HEADER]<0> {{{}}}\r\n{header})\r\n",body.len(),header.len()).unwrap();
-                } else if q.starts_with("UID FETCH 93 ") {
-                    write!(
-                        out,
-                        "* 1 FETCH (UID 93 BODY[]<0> {{{}}}\r\n{body})\r\n",
-                        body.len()
-                    )
-                    .unwrap();
-                } else if q.starts_with("UID STORE 93 ") {
-                    assert!(q.contains("+FLAGS (\\Flagged)") || q.contains("-FLAGS (\\Seen)"));
-                    write!(out, "* 1 FETCH (UID 93 FLAGS (\\Flagged))\r\n").unwrap();
-                } else if q.starts_with("LOGOUT") {
-                    write!(out, "* BYE done\r\n{tag} OK LOGOUT\r\n").unwrap();
-                    out.flush().unwrap();
-                    break;
-                } else {
-                    panic!("unexpected {q}")
-                }
-                write!(out, "{tag} OK complete\r\n").unwrap();
-            }
-        }
+        said
     });
-    let Outcome::Loaded(list) = a.receive(Action::List(0), roots.clone()).unwrap() else {
-        panic!()
-    };
-    let msg = &list.rows[0];
-    assert_eq!(msg.subject, "Caffè");
-    assert_eq!(msg.reply_to, "team@example.org");
-    assert!(!msg.seen);
-    let Outcome::Body(body) = a.receive(msg.read(), roots.clone()).unwrap() else {
-        panic!()
-    };
-    assert_eq!(body, "Buongiorno è lunedì");
-    assert!(matches!(
-        a.receive(Action::Star(msg.id, true), roots.clone()),
-        Ok(Outcome::Star(true))
-    ));
-    assert!(matches!(
-        a.receive(Action::Seen(msg.id, false), roots),
-        Ok(Outcome::Seen(false))
-    ));
-    handle.join().unwrap();
+    assert!(account.run(Action::Send(Box::new(outgoing()))).is_err());
+    let said = handle.join().unwrap();
+    assert!(said.iter().all(|verb| ["EHLO", "QUIT"].contains(&verb.as_str())), "{said:?}");
 }
 
 #[test]
-fn sends_over_implicit_tls_and_required_starttls() {
-    for mode in [Submission::Tls465, Submission::StartTls587] {
-        let server = Server::new();
-        let port = server.port();
-        let a = account(993, mode);
-        let params = TlsParameters::builder(a.smtp.clone())
-            .add_root_certificate(Certificate::from_der(server.cert.to_vec()).unwrap())
-            .build()
-            .unwrap();
-        let handle = thread::spawn(move || {
-            let mut tcp = server.accept();
-            if mode == Submission::StartTls587 {
-                let mut r = BufReader::new(&mut tcp);
-                write!(r.get_mut(), "220 smtp.local ready\r\n").unwrap();
-                assert!(line(&mut r).starts_with("EHLO "));
-                write!(r.get_mut(), "250-smtp.local\r\n250 STARTTLS\r\n").unwrap();
-                assert_eq!(line(&mut r), "STARTTLS\r\n");
-                write!(r.get_mut(), "220 ready\r\n").unwrap();
-            }
-            let mut r = BufReader::new(server.secure(tcp));
-            if mode == Submission::Tls465 {
-                write!(r.get_mut(), "220 smtp.local ready\r\n").unwrap();
-            }
-            assert!(line(&mut r).starts_with("EHLO "));
-            write!(r.get_mut(), "250-smtp.local\r\n250 AUTH PLAIN\r\n").unwrap();
-            assert!(line(&mut r).starts_with("AUTH PLAIN "));
-            write!(r.get_mut(), "235 OK\r\n").unwrap();
-            assert!(line(&mut r).starts_with("MAIL FROM:<a@example.com>"));
-            write!(r.get_mut(), "250 OK\r\n").unwrap();
-            assert!(line(&mut r).starts_with("RCPT TO:<b@example.com>"));
-            write!(r.get_mut(), "250 OK\r\n").unwrap();
-            assert_eq!(line(&mut r), "DATA\r\n");
-            write!(r.get_mut(), "354 proceed\r\n").unwrap();
-            let mut data = String::new();
-            while !data.ends_with("\r\n.\r\n") {
-                data.push_str(&line(&mut r));
-            }
-            assert!(data.contains("Subject: Greetings\r\n"));
-            assert!(data.contains("Hello from Varco"));
-            write!(r.get_mut(), "250 Accepted\r\n").unwrap();
-            if line(&mut r).starts_with("QUIT") {
-                write!(r.get_mut(), "221 Bye\r\n").unwrap();
-            }
-        });
-        let mail = a
-            .compose("b@example.com", "Greetings", "Hello from Varco".into())
-            .unwrap();
-        assert!(matches!(a.send(mail, params, port), Ok(Outcome::Sent)));
-        handle.join().unwrap();
-    }
-}
-
-#[test]
-fn rejects_an_untrusted_imap_server_before_login() {
-    let server = Server::new();
-    let a = account(server.port(), Submission::Tls465);
-    let handle = thread::spawn(move || {
-        let mut r = BufReader::new(server.secure(server.accept()));
-        let mut command = String::new();
-        assert!(r.read_line(&mut command).is_err());
-        assert!(command.is_empty());
-    });
-    assert!(a.run(Action::List(0)).is_err());
-    handle.join().unwrap();
-}
-
-#[test]
-fn refuses_smtp_without_starttls() {
-    let server = Server::new();
-    let port = server.port();
-    let a = account(993, Submission::StartTls587);
-    let handle = thread::spawn(move || {
-        let mut r = BufReader::new(server.accept());
-        write!(r.get_mut(), "220 smtp.local ready\r\n").unwrap();
-        assert!(line(&mut r).starts_with("EHLO "));
-        write!(r.get_mut(), "250-smtp.local\r\n250 AUTH PLAIN\r\n").unwrap();
-        let mut next = String::new();
-        let _ = r.read_line(&mut next);
-        assert!(next.is_empty() || next.starts_with("QUIT"));
-    });
-    let mail = a
-        .compose("b@example.com", "Greetings", "Hello".into())
-        .unwrap();
-    let params = TlsParameters::new(a.smtp.clone()).unwrap();
-    assert!(a.send(mail, params, port).is_err());
-    handle.join().unwrap();
+fn file_names_stay_in_their_folder() {
+    assert_eq!(file_name("../../.bashrc"), "bashrc");
+    assert_eq!(file_name("C:\\temp\\a b.pdf"), "a b.pdf");
+    assert_eq!(file_name("..\u{7}"), "attachment");
+    let long = file_name(&format!("{}.pdf", "è".repeat(300)));
+    assert!(long.len() <= 200 && long.ends_with(".pdf"));
+    assert_eq!(Person { name: "Rossi, Ada".into(), address: "a@b.c".into() }.to_string(), "\"Rossi, Ada\" <a@b.c>");
+    assert!(valid_people("Ada <a@b.co>, c@d.eu") && valid_people("") && !valid_people("ada"));
 }
