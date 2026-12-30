@@ -1,6 +1,7 @@
 //! How the window looks.
 
 use crate::media::clock;
+use crate::words::Mark;
 use crate::{Act, Image, Shown, Viewer};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -8,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::time::{Duration, Instant};
 use varco_documents::transfer::display_name;
-use varco_ui::controls::{banner, button, empty, icon, keys, opener, slider, small, spinner, tip, tool};
+use varco_ui::controls::{banner, button, empty, field, icon, keys, opener, panel, slider, small, spinner, tip, tool};
 use varco_ui::theme::{self, Palette, size};
 use varco_ui::titlebar;
 
@@ -32,7 +33,8 @@ impl Viewer {
                 rows.extend([None, Some(("zoom-in", "Zoom in", "+", Act::Bigger)), Some(("zoom-out", "Zoom out", "-", Act::Smaller)), Some(("maximize", "Fit the window", "0", Act::Fit)), Some(("square", "Actual size", "1", Act::Actual))]);
             }
             if matches!(self.shown, Shown::Picture { .. }) { rows.push(Some(("rotate-cw", "Turn", "R", Act::Turn))) }
-            if matches!(self.shown, Shown::Book(_)) { rows.push(Some(("book-open", "Go to page…", "Ctrl+G", Act::Page))) }
+            if matches!(self.shown, Shown::Book(_)) { rows.extend([None, Some(("search", "Find…", "Ctrl+F", Act::Find)), Some(("book-open", "Go to page…", "Ctrl+G", Act::Page)), Some(("type", "Select all", "Ctrl+A", Act::All))]) }
+            if self.picked.is_some() { rows.push(Some(("copy", "Copy", "Ctrl+C", Act::Copy))) }
             rows.extend([None, Some(("folder", "Show in Files", "", Act::Reveal)), Some(("link", "Copy path", "Ctrl+Shift+C", Act::CopyPath)), None, Some(("trash", "Move to the trash", "Delete", Act::Trash))]);
         }
         let menu = PopupMenu::build(w, cx, |menu, _, _| rows.into_iter().fold(menu.min_w(px(220.)), |menu, row| {
@@ -48,7 +50,7 @@ impl Viewer {
         }));
         let closed = cx.subscribe_in(&menu, w, |this, _, _: &DismissEvent, w, cx| {
             this.menu = None;
-            if this.page.is_none() { this.focus.focus(w, cx) }
+            if this.page.is_none() && this.find.is_none() { this.focus.focus(w, cx) }
             cx.notify();
         });
         // Once the press that opened it is over: the press gives the focus to what is under it.
@@ -79,6 +81,7 @@ impl Viewer {
                 Some(input) => div().flex().items_center().w(px(110.)).h(px(size::CONTROL)).rounded(px(size::RADIUS)).border_1().border_color(p.accent).bg(p.field).child(Input::new(input).appearance(false).text_size(px(size::TEXT))).child(div().flex_none().pr(px(9.)).text_color(p.muted).child(format!("/ {count}"))).into_any_element(),
                 None => button("page", format!("{} / {count}", self.page_now() + 1), false, p).tooltip(tip("Go to page  Ctrl+G")).on_click(act(Act::Page)).into_any_element(),
             }))
+            .when(matches!(self.shown, Shown::Book(_)), |bar| bar.child(tool("find", "search", "Find  Ctrl+F", true, p).on_click(act(Act::Find))))
             .when(sized, |bar| bar
                 .child(tool("smaller", "zoom-out", "Zoom out  -", true, p).on_click(act(Act::Smaller)))
                 .when(wide, |bar| bar.child(button("zoom", if self.zoom.is_none() { "Fit".into() } else { format!("{:.0}%", self.scale(w) * 100.) }, false, p).px(px(0.)).w(px(58.)).tooltip(tip(if self.zoom.is_none() { "Actual size  1" } else { "Fit the window  0" })).on_click(act(if self.zoom.is_none() { Act::Actual } else { Act::Fit }))))
@@ -88,6 +91,29 @@ impl Viewer {
                 .child(tool("trash", "trash", "Move to the trash  Delete", true, p).on_click(act(Act::Trash)))
                 .child(tool("full", "maximize", "Full screen  F11", true, p).on_click(act(Act::Full))))
             .child(opener("more", "ellipsis", "More", self.menu.is_some(), p).on_click(cx.listener(|this, event: &ClickEvent, w, cx| this.more(event.position() - point(px(220.), px(-16.)), w, cx))))
+    }
+
+    /// Over the pages, at the right: what to find, which one this is, and the ones before and after.
+    fn finder(&self, p: &Palette, w: &Window, cx: &Context<Self>) -> Option<Div> {
+        let find = self.find.as_ref()?;
+        let Shown::Book(pages) = &self.shown else { return None };
+        let act = |act: Act| cx.listener(move |this: &mut Viewer, _: &ClickEvent, w: &mut Window, cx: &mut Context<Viewer>| this.act(act, w, cx));
+        let reading = pages.texts.len() < pages.sizes.len();
+        let count = find.count();
+        let some = count.is_some_and(|(_, count)| count > 0);
+        let words = match count {
+            None => String::new(),
+            Some((_, 0)) if reading => "Looking…".into(),
+            Some((_, 0)) if pages.texts.values().all(|text| text.letters.is_empty()) => "No text in this file".into(),
+            Some((_, 0)) => "Not found".into(),
+            Some((now, count)) => format!("{now} of {count}{}", if reading { "…" } else { "" }),
+        };
+        Some(panel(p).absolute().top(px(10.)).right(px(18.)).max_w(relative(0.95)).flex_row().items_center().gap(px(2.)).p(px(6.))
+            .child(field(&find.input, Some("search"), find.input.focus_handle(cx).is_focused(w), p).w(px(210.)))
+            .child(div().flex_none().min_w(px(70.)).px(px(8.)).text_size(px(size::SMALL)).text_color(p.muted).child(words))
+            .child(small("find-before", "chevron-up", "Before  Shift+F3", p).when(!some, |el| el.opacity(0.4)).on_click(act(Act::FindBefore)))
+            .child(small("find-next", "chevron-down", "Next  F3", p).when(!some, |el| el.opacity(0.4)).on_click(act(Act::FindNext)))
+            .child(small("find-close", "x", "Close  Esc", p).on_click(cx.listener(|this, _, w, cx| this.close_find(w, cx)))))
     }
 
     fn player(&self, p: &Palette, w: &Window, cx: &Context<Self>) -> Option<Div> {
@@ -118,10 +144,15 @@ impl Viewer {
         let known = self.room.get().size;
         let room = self.room.clone();
         let entity = cx.entity().downgrade();
+        let (moved, ended) = (entity.clone(), entity.clone());
         let measure = canvas(move |bounds, _, cx| {
             // The first picture of a window, and every change of its size, are drawn again with the size known.
             if room.replace(bounds).size != bounds.size { let _ = entity.update(cx, |_, cx| cx.notify()); }
-        }, |_, _, _, _| {}).absolute().size_full();
+        }, move |_, _, w, _| {
+            // The window tells it: the pointer may leave the pages, and be let go anywhere.
+            w.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| if phase.capture() { let _ = moved.update(cx, |this, cx| this.pick_to(event, cx)); });
+            w.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| if phase.capture() && event.button == MouseButton::Left { let _ = ended.update(cx, |this, cx| this.pick_end(cx)); });
+        }).absolute().size_full();
         let body = div().id("canvas").relative().flex_1().min_h_0().w_full().overflow_hidden().bg(if dark { black() } else { p.page }).child(measure);
         let scale = self.scale(w);
         let natural = self.natural(w);
@@ -170,8 +201,12 @@ impl Viewer {
                 let sharp = ((width * factor / 160.).ceil() as u32 * 160).min(4096);
                 self.retired.extend(pages.want(seen.clone(), sharp));
                 let total = pages.top(pages.sizes.len(), width);
+                let zooms: Vec<f32> = seen.clone().map(|index| width / pages.sizes[index].0).collect();
+                let written: Vec<bool> = seen.clone().map(|index| pages.texts.get(&index).is_some_and(|text| !text.letters.is_empty())).collect();
+                let marks: Vec<_> = seen.clone().map(|index| self.marks(index)).collect();
+                let Shown::Book(pages) = &self.shown else { return body };
                 let across = (width + 48.).max(f32::from(known.width));
-                let shown: Vec<_> = seen.map(|index| {
+                let shown: Vec<_> = seen.zip(marks).zip(zooms.into_iter().zip(written)).map(|((index, marks), (zoom, written))| {
                     let image: Option<Image> = pages.drawn.get(&index).and_then(|(_, image)| image.clone());
                     let failed = pages.drawn.get(&index).is_some_and(|(_, image)| image.is_none());
                     div().absolute().left(px((across - width) / 2.)).top(px(pages.top(index, width))).w(px(width)).h(px(pages.height(index, width))).bg(white()).border_1().border_color(p.line)
@@ -179,6 +214,12 @@ impl Viewer {
                             Some(image) => el.child(img(image).size_full().object_fit(ObjectFit::Fill)),
                             None => el.flex().items_center().justify_center().text_color(rgb(0x5b606d)).child(if failed { "This page cannot be drawn".to_owned() } else { (index + 1).to_string() }),
                         })
+                        .when(written, |el| el.cursor(CursorStyle::IBeam))
+                        // Paper is white in the dark too, and so are the colours over it.
+                        .children(marks.into_iter().map(|([left, top, right, bottom], mark)| {
+                            div().absolute().left(px(left * zoom)).top(px(top * zoom)).w(px((right - left) * zoom)).h(px((bottom - top) * zoom)).rounded(px(2.))
+                                .bg(match mark { Mark::Found => rgba(0xffc80059), Mark::Now => rgba(0xff7a0080), Mark::Picked => rgba(0x2f6fed4d) })
+                        }))
                 }).collect();
                 body.child(div().id("strip").absolute().size_full().overflow_scroll().track_scroll(&self.scroll)
                     .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, w, cx| {
@@ -189,7 +230,10 @@ impl Viewer {
                         }
                         cx.notify();
                     }))
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::pick))
+                    .on_mouse_down(MouseButton::Right, cx.listener(|this, event: &MouseDownEvent, w, cx| this.more(event.position, w, cx)))
                     .child(div().relative().w(px(across)).h(px(total)).children(shown)))
+                    .children(self.finder(p, w, cx))
             }
             Shown::Media { media, image } => {
                 let sound = media.info.width == 0;
@@ -221,7 +265,7 @@ impl Render for Viewer {
         }
         let full = w.is_fullscreen();
         // In full screen the tools come with the pointer and go when it rests.
-        let tools = !full || self.moved.elapsed() < Duration::from_millis(2500) || self.menu.is_some() || self.page.is_some();
+        let tools = !full || self.moved.elapsed() < Duration::from_millis(2500) || self.menu.is_some() || self.page.is_some() || self.find.is_some();
         let wide = titlebar::content_bounds(w).size.width >= px(640.);
         let bar = tools.then(|| self.toolbar(wide, &p, w, cx));
         let player = tools.then(|| self.player(&p, w, cx)).flatten();

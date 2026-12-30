@@ -3,6 +3,7 @@
 mod book;
 mod media;
 mod view;
+mod words;
 
 use book::{Answer, Pages};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -23,6 +24,7 @@ use varco_documents::trash::{Bin, Trashed};
 use varco_documents::{Kind, picture, store};
 use varco_ui::controls::Tone;
 use varco_ui::titlebar;
+use words::{Find, Picked};
 
 type Image = Arc<RenderImage>;
 
@@ -32,7 +34,7 @@ const MOST: u32 = 5000;
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Act {
     Open, Previous, Next, Back, On, Bigger, Smaller, Fit, Actual, Turn, Play, Mute, Louder, Quieter,
-    Full, Trash, Undo, Reveal, CopyPath, Page, Close,
+    Full, Trash, Undo, Reveal, CopyPath, Page, Find, FindNext, FindBefore, Copy, All, Close,
 }
 
 enum Shown {
@@ -61,6 +63,8 @@ struct Viewer {
     room: Rc<Cell<Bounds<Pixels>>>,
     scroll: ScrollHandle,
     page: Option<Entity<InputState>>,
+    find: Option<Find>,
+    picked: Option<Picked>,
     seek: Option<(f64, Instant, bool)>,
     volume: Arc<AtomicU32>,
     level: f32,
@@ -100,7 +104,7 @@ impl Viewer {
         let level = store::load("viewer")["volume"].as_f64().map_or(1., |level| level as f32).clamp(0., 1.);
         let mut viewer = Self {
             file: None, bytes: 0, others: vec![], shown: Shown::Nothing, turn: 0, zoom: None, shift: Point::default(), grabbed: None,
-            room: Rc::default(), scroll: ScrollHandle::new(), page: None, seek: None, volume: Arc::new(level.to_bits().into()), level,
+            room: Rc::default(), scroll: ScrollHandle::new(), page: None, find: None, picked: None, seek: None, volume: Arc::new(level.to_bits().into()), level,
             note: None, thrown: None, menu: None, moved: Instant::now(), choosing: false, retired: vec![], focus, title: String::new(), ticking: false,
         };
         if let Some(file) = file { viewer.open(file, cx) }
@@ -126,6 +130,7 @@ impl Viewer {
             self.shown = Shown::Loading;
         }
         (self.zoom, self.shift, self.grabbed, self.page, self.seek) = (None, Point::default(), None, None, None);
+        (self.find, self.picked) = (None, None);
         if matches!(self.note, Some((Tone::Bad, _))) { self.note = None }
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.file = Some(file.clone());
@@ -168,6 +173,7 @@ impl Viewer {
                             match answer {
                                 Answer::Sizes(sizes) => pages.sizes = sizes,
                                 Answer::Page { index, width, image } => if let Some((_, Some(old))) = pages.drawn.insert(index, (width, image)) { this.retired.push(old) },
+                                Answer::Text { index, text } => this.learned(index, text, cx),
                                 Answer::Failed(why) => { this.retire(); this.shown = Shown::Failed(why) }
                             }
                             cx.notify();
@@ -495,6 +501,10 @@ impl Viewer {
                 input.update(cx, |input, cx| { input.focus(w, cx); let end = input.value().len(); input.set_selected_range(0..end, cx) });
                 self.page = Some(input);
             },
+            Act::Find => self.open_find(w, cx),
+            Act::FindNext | Act::FindBefore => if self.find.is_some() { self.step(act == Act::FindNext, cx) } else { self.open_find(w, cx) },
+            Act::Copy => self.copy(cx),
+            Act::All => self.pick_all(cx),
             Act::Close => w.remove_window(),
         }
         cx.notify();
@@ -507,12 +517,18 @@ impl Viewer {
         let page = f32::from(self.room.get().size.height) - 60.;
         // The menu and the page number being written have their own use for these.
         if self.menu.is_some() || self.page.is_some() && !m.control && e.keystroke.key != "escape" { return }
+        let finding = self.find.as_ref().is_some_and(|find| find.input.focus_handle(cx).is_focused(w));
+        if finding && !matches!((e.keystroke.key.as_str(), m.control), ("escape" | "f3" | "f11", _) | ("f" | "g" | "w" | "q" | "o", true)) { return }
         let act = match e.keystroke.key.as_str() {
             "w" | "q" if m.control => Act::Close,
             "o" if m.control => Act::Open,
             "z" if m.control => Act::Undo,
             "g" if m.control => Act::Page,
+            "f" if m.control && book => Act::Find,
+            "f3" if book => if m.shift { Act::FindBefore } else { Act::FindNext },
             "c" if m.control && m.shift => Act::CopyPath,
+            "c" if m.control && book => Act::Copy,
+            "a" if m.control && book => Act::All,
             "left" if m.control => Act::Previous,
             "right" if m.control => Act::Next,
             "=" | "+" => Act::Bigger,
@@ -521,6 +537,8 @@ impl Viewer {
             "1" => Act::Actual,
             "f11" => Act::Full,
             "escape" if self.page.take().is_some() => { self.focus.focus(w, cx); cx.notify(); return }
+            "escape" if self.find.is_some() => return self.close_find(w, cx),
+            "escape" if self.picked.take().is_some() => return cx.notify(),
             "escape" if w.is_fullscreen() => Act::Full,
             // On a button these are the button's.
             _ if m.control || m.alt || !self.focus.is_focused(w) => return,

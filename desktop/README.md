@@ -89,7 +89,9 @@ The arrows go to the other pictures of the folder. Use the wheel, + and - to zoo
 the actual size, R to turn (only on the screen, the file stays as it is). F11 is full screen. Delete moves the file to the
 trash and shows the next one, with Undo.
 
-A PDF scrolls from page to page. Ctrl+wheel zooms and Ctrl+G goes to a page. Its text cannot be selected or searched yet.
+A PDF scrolls from page to page. Ctrl+wheel zooms and Ctrl+G goes to a page. Drag over its text to
+select it, or double-click a word, and Ctrl+C copies it. Ctrl+F finds words, Enter and Shift+Enter go to the next and to the
+one before. A scanned page has text only if the file has it.
 
 For sound and video, Space plays and pauses, Left and Right go ten seconds back and on, Up and Down change the volume and M
 mutes. Music goes on with the next file of the folder. Both need FFmpeg. Ctrl+Left and Ctrl+Right change file in every case.
