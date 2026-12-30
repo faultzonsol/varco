@@ -18,7 +18,7 @@ The VM starts on a desktop with a panel along the bottom. Click an app's icon in
 it, or **Start** for all of them. Drag a title bar to move the window, drag a border
 to resize it and double-click the title bar to maximize or restore it. Click a window's
 button in the panel to focus it, minimize it or bring it back; the right button has its menu. Use Alt+Tab to switch windows,
-Super+Left and Super+Right to put two windows side by side, and Super+D or the strip in the
+Super+Left and Super+Right, or a drag to the left or the right edge, to put two windows side by side, and Super+D or the strip in the
 corner to show the desktop. See the [complete shortcut list](compositor/README.md#run-and-inspect-the-session).
 
 | Program | Try it |

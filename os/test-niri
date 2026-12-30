@@ -7,7 +7,7 @@ through its shortcuts. What niri does with a graphics card of its own is not see
 
     dbus-run-session -- os/test-niri [folder for the pictures]
 """
-import array, ctypes, glob, json, os, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
+import array, contextlib, ctypes, glob, json, os, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -103,12 +103,34 @@ class Hands:
         self.send(7, 4)
         time.sleep(0.05)
 
+    def button(self, down):
+        self.send(7, 2, self.ints(self.now(), 0x110, down))
+        self.send(7, 4)
+        time.sleep(0.05)
+
     def click(self, x, y):
         self.move(x, y)
-        for state in (1, 0):
-            self.send(7, 2, self.ints(self.now(), 0x110, state))
-            self.send(7, 4)
-            time.sleep(0.05)
+        self.button(1)
+        self.button(0)
+
+    def drag(self, start, end, landing=None):
+        """By steps, as a hand does. `landing` names a picture taken before the button is let go."""
+        self.move(*start)
+        self.button(1)
+        for step in range(1, 11):
+            self.move(*(round(a + (b - a) * step / 10) for a, b in zip(start, end)))
+        if landing:
+            picture(landing, 0.3)
+        self.button(0)
+
+    @contextlib.contextmanager
+    def holding(self, name):
+        code, bits = self.HELD[name]
+        self.send(8, 1, self.ints(self.now(), code, 1))
+        self.send(8, 2, self.ints(bits, 0, 0, 0))
+        yield bits
+        self.send(8, 1, self.ints(self.now(), code, 0))
+        self.send(8, 2, self.ints(0, 0, 0, 0))
 
 
 def until(what, check, seconds=30):
@@ -133,6 +155,23 @@ def niri(*words):
 
 def focused(app):
     return next((window for window in niri("windows") if window["is_focused"] and window["app_id"] == app), None)
+
+
+def place(window):
+    """Left, top, width and height. niri gives no place for a maximized window."""
+    return [round(n) for n in (window["layout"]["tile_pos_in_workspace_view"] or [0, 0]) + window["layout"]["window_size"]]
+
+
+def stands(app, wanted):
+    """The window in use of `app` is there, to the pixel or its rounding."""
+    seen = []
+    def there():
+        seen[:] = place(focused(app))
+        return all(want is None or abs(have - want) <= 1 for have, want in zip(seen, wanted))
+    try:
+        until("", lambda: there(), 8)
+    except SystemExit:
+        raise SystemExit(f"{app} is at {seen} in place of {wanted}")
 
 
 def shows(name):
@@ -211,20 +250,58 @@ def session(hands):
     until("another window after Alt+Tab", lambda: not focused("varco-monitor"))
     hands.press("Super+1")
     files = until("Files again, the first in the panel", lambda: focused("varco-files"))["id"]
-    wide = lambda least, most: (found := focused("varco-files")) and least <= found["layout"]["window_size"][0] <= most
-    hands.press("Super+Left")
-    until("Files on the left half", lambda: wide(SIZE[0] // 2 - 20, SIZE[0] // 2 + 20))
-    picture("snapped")
+    # As large as the area that the panel leaves.
     hands.press("Super+Up")
-    until("Files over the whole desktop", lambda: wide(SIZE[0], SIZE[0]))
+    width, height = until("Files over the whole desktop", lambda: (found := place(focused("varco-files")))[2] == SIZE[0] and found[2:])
     picture("maximized")
     # The others are behind it: a click where they were is for Files.
     hands.click(SIZE[0] // 2, SIZE[1] - 120)
     time.sleep(0.5)
     if not focused("varco-files"):
         raise SystemExit("Another window is over the maximized one")
-    hands.press("Super+Up")
-    until("Files at its size again", lambda: wide(1, SIZE[0] - 1))
+    left, right = ([x, 8, (width - 24) // 2, height - 16] for x in (8, width // 2 + 4))
+    hands.press("Super+Left")
+    stands("varco-files", left)
+    picture("left-half")
+    hands.press("Super+Right")
+    stands("varco-files", right)
+
+    # With the mouse: to the edge, with a sign of where it lands, and away again at its own size.
+    hands.press("Super+I")
+    before = place(until("Settings in front", lambda: focused("varco-settings")))
+    title = lambda: (found := place(focused("varco-settings")))[0] + found[2] * 3 // 5
+    hands.drag((title(), before[1] + 20), (2, 300), "drag-left")
+    stands("varco-settings", left)
+    picture("side-by-side")
+    hands.drag((title(), 28), (700, 200))
+    stands("varco-settings", [None, None, *before[2:]])
+    print("Windows go on the halves with the keyboard and the mouse, and come back at their size")
+
+    # In the middle, then a step from the one that is there.
+    hands.press("Super+D")
+    time.sleep(0.5)
+    hands.press("Super+Return")
+    first = place(until("a terminal", lambda: focused("varco-terminal")))
+    stands("varco-terminal", [(width - first[2]) // 2, (height - first[3]) // 2, None, None])
+    old = focused("varco-terminal")["id"]
+    hands.press("Super+Return")
+    until("another terminal", lambda: focused("varco-terminal")["id"] != old)
+    stands("varco-terminal", [first[0] + 32, first[1] + 32, *first[2:]])
+    picture("step-aside")
+    for light in (True, False):
+        prefer(light=light)
+        time.sleep(2)
+        with hands.holding("Alt") as bits:
+            for _ in range(2):
+                hands.send(8, 1, hands.ints(hands.now(), hands.CODES["Tab"], 1))
+                hands.send(8, 1, hands.ints(hands.now(), hands.CODES["Tab"], 0))
+                time.sleep(0.4)
+            picture("switch-light" if light else "switch-dark", 0.6)
+        picture("windows-light" if light else "windows-dark", 0.6)
+    assert "error compiling" not in (home / "niri.log").read_text(errors="replace"), "a shader of config.kdl does not compile"
+    print("New windows open in the middle and step aside, and Alt+Tab shows them")
+    hands.press("Super+1")
+    files = until("Files again, the first in the panel", lambda: focused("varco-files"))["id"]
     parked = lambda: {space["id"] for space in niri("workspaces") if space["name"] == "Minimized"}
     hands.press("Super+Down")
     until("Files minimized", lambda: next(window for window in niri("windows") if window["id"] == files)["workspace_id"] in parked())
@@ -392,7 +469,9 @@ shutil.rmtree(PICTURES, ignore_errors=True)
 PICTURES.mkdir(parents=True)
 for name in ("DISPLAY", "WAYLAND_DISPLAY", "SWAYSOCK", "NIRI_SOCKET", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
     os.environ.pop(name, None)
-os.environ |= {"HOME": str(home), "XDG_RUNTIME_DIR": str(runtime), "XDG_CURRENT_DESKTOP": "Varco:niri", "VARCO_SESSION": "1", "LIBGL_ALWAYS_SOFTWARE": "1",
+# The fonts of the image, before those of this computer.
+(home / "fonts.conf").write_text(f'<?xml version="1.0"?><fontconfig><include>/etc/fonts/fonts.conf</include><include>{STAGE}/etc/fonts/conf.d/60-varco.conf</include><dir>{STAGE}/usr/share/fonts</dir></fontconfig>')
+os.environ |= {"HOME": str(home), "FONTCONFIG_FILE": str(home / "fonts.conf"), "XDG_RUNTIME_DIR": str(runtime), "XDG_CURRENT_DESKTOP": "Varco:niri", "VARCO_SESSION": "1", "LIBGL_ALWAYS_SOFTWARE": "1",
     "XDG_DATA_DIRS": f"{STAGE}/usr/share:/usr/share", "PATH": f"{STAGE}/usr/bin:{NIRI.parent}:{os.environ['PATH']}"}
 # As the image does before its session, for the services that D-Bus starts too.
 subprocess.run([ROOT / "os/live/open-keyring"], check=True)

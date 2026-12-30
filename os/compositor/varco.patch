@@ -1,4 +1,4 @@
-Two changes of Varco to niri.
+Changes of Varco to niri.
 
 A maximized window belongs to the tiled layer of niri, which is drawn below every floating window. On
 a desktop of floating windows it would stay behind the others even while it is the one in use. As
@@ -6,6 +6,15 @@ niri does for a fullscreen one, the floating windows are hidden while a maximize
 
 niri asks before it ends the session, and Enter is a yes on the lock screen too. The question is taken
 away when the session locks, and cannot be asked until it is open again.
+
+A floating window goes on a half of the screen: dragged to the left or the right edge, with a sign of
+where it will land, or by `swap-window-left` and `swap-window-right`, which do nothing else to one.
+Dragged away from there it has its size again.
+
+A new floating window is no larger than the screen less 16 on each side. It opens in the middle, or 32
+further right and down for as long as it would hide a whole other one.
+
+The windows that Alt+Tab shows are on a lighter, warm backdrop, with their titles in the desktop's font.
 
 diff --git a/src/input/mod.rs b/src/input/mod.rs
 index f1ad493..7bda1dd 100644
@@ -21,11 +30,264 @@ index f1ad493..7bda1dd 100644
              | Action::ChangeVt(_)
              | Action::Suspend
              | Action::PowerOffMonitors
+diff --git a/src/layout/floating.rs b/src/layout/floating.rs
+index d102f40..77c6eb3 100644
+--- a/src/layout/floating.rs
++++ b/src/layout/floating.rs
+@@ -1,4 +1,4 @@
+-use std::cmp::max;
++use std::cmp::{max, min};
+ use std::iter::zip;
+ use std::rc::Rc;
+ 
+@@ -413,6 +413,8 @@ impl<W: LayoutElement> FloatingSpace<W> {
+         // Restore the previous floating window size, and in case the tile is fullscreen,
+         // unfullscreen it.
+         let floating_size = tile.floating_window_size;
++        let is_new = self.stored_or_default_tile_pos(&tile).is_none();
++        let area_size = self.working_area.size.to_i32_round::<i32>();
+         let win = tile.window_mut();
+         let mut size = if !win.pending_sizing_mode().is_normal() {
+             // If the window was fullscreen or maximized without a floating size, ask for (0, 0).
+@@ -430,6 +432,10 @@ impl<W: LayoutElement> FloatingSpace<W> {
+         let max_size = win.max_size();
+         size.w = ensure_min_max_size_maybe_zero(size.w, min_size.w, max_size.w);
+         size.h = ensure_min_max_size_maybe_zero(size.h, min_size.h, max_size.h);
++        if is_new {
++            size.w = min(size.w, area_size.w - 32);
++            size.h = min(size.h, area_size.h - 32);
++        }
+ 
+         win.request_size_once(size, true);
+ 
+@@ -446,7 +452,7 @@ impl<W: LayoutElement> FloatingSpace<W> {
+         }
+ 
+         let pos = self.stored_or_default_tile_pos(&tile).unwrap_or_else(|| {
+-            center_preferring_top_left_in_area(self.working_area, tile.tile_size())
++            self.free_pos(tile.tile_expected_or_current_size())
+         });
+ 
+         let data = Data::new(self.working_area, &tile, pos);
+@@ -1011,6 +1017,56 @@ impl<W: LayoutElement> FloatingSpace<W> {
+         self.move_to(idx, new_pos, true);
+     }
+ 
++    /// The left or the right half of the area, with 8 around it and between the two.
++    pub fn half(&self, right: bool) -> Rectangle<f64, Logical> {
++        let Rectangle { mut loc, mut size } = self.working_area;
++        size.w = ((size.w - 24.) / 2.).floor();
++        size.h -= 16.;
++        loc += Point::from((if right { size.w + 16. } else { 8. }, 8.));
++        Rectangle::new(loc, size)
++    }
++
++    /// Puts a window, or the one in use, on a half. Dragged away from there it has its size again.
++    pub fn move_to_half(&mut self, id: Option<&W::Id>, right: bool) {
++        let Some(id) = id.or(self.active_window_id.as_ref()).cloned() else {
++            return;
++        };
++        let idx = self.idx_of(&id).unwrap();
++        let half = self.half(right);
++        let size = half.size.to_i32_round();
++
++        let tile = &mut self.tiles[idx];
++        let before = tile.window().expected_size().unwrap_or_else(|| tile.window().size());
++        if before != size {
++            tile.size_before_half = Some((size, before));
++        }
++
++        self.set_window_width(Some(&id), SizeChange::SetFixed(size.w), true);
++        self.set_window_height(Some(&id), SizeChange::SetFixed(size.h), true);
++        self.move_to(idx, half.loc, true);
++    }
++
++    /// The middle of the area for a new window, or 32 further right and down for as long as it
++    /// would hide a whole other window.
++    fn free_pos(&self, size: Size<f64, Logical>) -> Point<f64, Logical> {
++        let hides = |pos: Point<f64, Logical>| {
++            let new = Rectangle::new(pos, size);
++            self.data.iter().any(|data| new.contains_rect(Rectangle::new(data.logical_pos, data.size)))
++        };
++        let first = center_preferring_top_left_in_area(self.working_area, size);
++        let step = |pos: Point<f64, Logical>| self.clamp_within_working_area(pos + Point::from((32., 32.)), size);
++        let mut pos = first;
++        while hides(pos) {
++            let next = step(pos);
++            if next == pos {
++                // There is no such place.
++                return step(first);
++            }
++            pos = next;
++        }
++        pos
++    }
++
+     pub fn descendants_added(&mut self, id: &W::Id) -> bool {
+         let Some(idx) = self.idx_of(id) else {
+             return false;
+diff --git a/src/layout/mod.rs b/src/layout/mod.rs
+index 5c4dd63..0beb703 100644
+--- a/src/layout/mod.rs
++++ b/src/layout/mod.rs
+@@ -605,6 +605,18 @@ impl<W: LayoutElement> InteractiveMoveData<W> {
+         // Round to physical pixels.
+         pos.to_physical_precise_round(scale).to_logical(scale)
+     }
++
++    /// At the left or the right edge of the screen the window goes on that half of it.
++    fn floating_insert_position(&self, zoom: f64) -> InsertPosition {
++        const EDGE: f64 = 12.;
++        let x = self.pointer_pos_within_output.x;
++        let right = x >= output_size(&self.output).w - EDGE;
++        if zoom == 1. && (x < EDGE || right) {
++            InsertPosition::Half { right }
++        } else {
++            InsertPosition::Floating
++        }
++    }
+ }
+ 
+ impl ActivateWindow {
+@@ -2868,7 +2880,7 @@ impl<W: LayoutElement> Layout<W> {
+                     let pos_within_workspace =
+                         (move_.pointer_pos_within_output - geo.loc).downscale(zoom);
+                     let position = if move_.is_floating {
+-                        InsertPosition::Floating
++                        move_.floating_insert_position(zoom)
+                     } else {
+                         ws.scrolling_insert_position(pos_within_workspace)
+                     };
+@@ -3969,6 +3981,11 @@ impl<W: LayoutElement> Layout<W> {
+ 
+                 tile.stop_move_animations();
+                 tile.interactive_move_offset = Point::from((0., 0.));
++                if let Some((half, before)) = tile.size_before_half.take() {
++                    if tile.window().expected_size() == Some(half) {
++                        tile.window_mut().request_size_once(before, true);
++                    }
++                }
+                 tile.window().output_enter(&output);
+                 tile.window().set_preferred_scale_transform(
+                     output.current_scale(),
+@@ -4173,7 +4190,7 @@ impl<W: LayoutElement> Layout<W> {
+                                     .unwrap();
+ 
+                                 let position = if move_.is_floating {
+-                                    InsertPosition::Floating
++                                    move_.floating_insert_position(zoom)
+                                 } else {
+                                     let pos_within_workspace =
+                                         (move_.pointer_pos_within_output - geo.loc).downscale(zoom);
+@@ -4261,7 +4278,7 @@ impl<W: LayoutElement> Layout<W> {
+                             allow_to_activate_workspace,
+                         );
+                     }
+-                    InsertPosition::Floating => {
++                    InsertPosition::Floating | InsertPosition::Half { .. } => {
+                         let tile_render_loc = move_.tile_render_location(zoom);
+ 
+                         let mut tile = move_.tile;
+@@ -4306,6 +4323,12 @@ impl<W: LayoutElement> Layout<W> {
+                             move_.is_full_width,
+                             true,
+                         );
++
++                        if let InsertPosition::Half { right } = position {
++                            if let Some(ws) = mon.workspaces.iter_mut().find(|ws| ws.id() == ws_id) {
++                                ws.floating_move_to_half(&win_id, right);
++                            }
++                        }
+                     }
+                 }
+ 
+diff --git a/src/layout/monitor.rs b/src/layout/monitor.rs
+index 53c0606..69e6527 100644
+--- a/src/layout/monitor.rs
++++ b/src/layout/monitor.rs
+@@ -131,6 +131,8 @@ pub(super) enum InsertPosition {
+     NewColumn(usize),
+     InColumn(usize, usize),
+     Floating,
++    /// The left half of the screen, or the right one.
++    Half { right: bool },
+ }
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -1736,8 +1738,7 @@ impl<W: LayoutElement> Monitor<W> {
+ 
+             let xray_pos = XrayPos::new(geo.loc, zoom);
+ 
+-            ws.render_floating(ctx.r(), xray_pos, focus_ring, push!());
+-
++            // Over the floating windows: a half of the screen is mostly covered by them.
+             if let Some(loc) = insert_hint_render_loc {
+                 if loc.workspace == InsertWorkspace::Existing(ws.id()) {
+                     self.insert_hint_element
+@@ -1745,6 +1746,8 @@ impl<W: LayoutElement> Monitor<W> {
+                 }
+             }
+ 
++            ws.render_floating(ctx.r(), xray_pos, focus_ring, push!());
++
+             ws.render_scrolling(ctx.r(), xray_pos, focus_ring, push!());
+         }
+     }
+diff --git a/src/layout/scrolling.rs b/src/layout/scrolling.rs
+index 007bcaf..fcc2df9 100644
+--- a/src/layout/scrolling.rs
++++ b/src/layout/scrolling.rs
+@@ -2516,7 +2516,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+                 let loc = Point::from((self.column_x(column_index) + origin_x, y));
+                 Rectangle::new(loc, size)
+             }
+-            InsertPosition::Floating => return None,
++            InsertPosition::Floating | InsertPosition::Half { .. } => return None,
+         };
+ 
+         // First window on an empty workspace will cancel out any view offset. Replicate this
+diff --git a/src/layout/tile.rs b/src/layout/tile.rs
+index 86c7eba..394708a 100644
+--- a/src/layout/tile.rs
++++ b/src/layout/tile.rs
+@@ -68,6 +68,9 @@ pub struct Tile<W: LayoutElement> {
+     /// the window starts out in the tiling layout or fullscreen.
+     pub(super) floating_window_size: Option<Size<i32, Logical>>,
+ 
++    /// The size of the half of the screen the window was put on, and the one it had before.
++    pub(super) size_before_half: Option<(Size<i32, Logical>, Size<i32, Logical>)>,
++
+     /// The position that the tile should assume when going floating, relative to the floating
+     /// space working area.
+     ///
+@@ -197,6 +200,7 @@ impl<W: LayoutElement> Tile<W> {
+             fullscreen_backdrop: SolidColorBuffer::new((0., 0.), [0., 0., 0., 1.]),
+             restore_to_floating: false,
+             floating_window_size: None,
++            size_before_half: None,
+             floating_pos: None,
+             floating_preset_width_idx: None,
+             floating_preset_height_idx: None,
 diff --git a/src/layout/workspace.rs b/src/layout/workspace.rs
-index 49548a8..4878bb6 100644
+index 49548a8..5860b65 100644
 --- a/src/layout/workspace.rs
 +++ b/src/layout/workspace.rs
-@@ -1680,11 +1680,12 @@ impl<W: LayoutElement> Workspace<W> {
+@@ -1128,8 +1128,14 @@ impl<W: LayoutElement> Workspace<W> {
+         self.scrolling.expel_from_column();
+     }
+ 
++    pub fn floating_move_to_half(&mut self, id: &W::Id, right: bool) {
++        self.floating.move_to_half(Some(id), right);
++    }
++
++    /// A floating window has none to swap with: it goes on that half of the screen.
+     pub fn swap_window_in_direction(&mut self, direction: ScrollDirection) {
+         if self.floating_is_active.get() {
++            self.floating.move_to_half(None, direction == ScrollDirection::Right);
+             return;
+         }
+         self.scrolling.swap_window_in_direction(direction);
+@@ -1680,11 +1686,12 @@ impl<W: LayoutElement> Workspace<W> {
      }
  
      pub fn is_floating_visible(&self) -> bool {
@@ -40,6 +302,16 @@ index 49548a8..4878bb6 100644
      }
  
      pub fn store_unmap_snapshot_if_empty(
+@@ -1865,6 +1872,9 @@ impl<W: LayoutElement> Workspace<W> {
+         &self,
+         position: InsertPosition,
+     ) -> Option<Rectangle<f64, Logical>> {
++        if let InsertPosition::Half { right } = position {
++            return Some(self.floating.half(right));
++        }
+         self.scrolling.insert_hint_area(position)
+     }
+ 
 diff --git a/src/niri.rs b/src/niri.rs
 index ec40e01..ce5ca5d 100644
 --- a/src/niri.rs
@@ -60,3 +332,46 @@ index ec40e01..ce5ca5d 100644
                  self.screenshot_ui.close();
                  self.cursor_manager
                      .set_cursor_image(CursorImageStatus::default_named());
+diff --git a/src/ui/mru.rs b/src/ui/mru.rs
+index d8ec6de..b11b36f 100644
+--- a/src/ui/mru.rs
++++ b/src/ui/mru.rs
+@@ -54,7 +54,7 @@ const PREVIEW_MIN_SIZE: f64 = 16.;
+ const BORDER: f64 = 2.;
+ 
+ /// Gap from the window preview to the window title.
+-const TITLE_GAP: f64 = 14.;
++const TITLE_GAP: f64 = 12.;
+ 
+ /// Gap between thumbnails.
+ const GAP: f64 = 16.;
+@@ -69,10 +69,10 @@ const PANEL_PADDING: i32 = 12;
+ const PANEL_BORDER: i32 = 4;
+ 
+ /// Backdrop color behind the previews.
+-const BACKDROP_COLOR: Color32F = Color32F::new(0., 0., 0., 0.8);
++const BACKDROP_COLOR: Color32F = Color32F::new(0.035, 0.033, 0.028, 0.6);
+ 
+ /// Font used to render the window titles.
+-const FONT: &str = "sans 14px";
++const FONT: &str = "Inter Medium 13px";
+ 
+ /// Scopes in the order they are cycled through.
+ ///
+@@ -1559,10 +1559,14 @@ impl Inner {
+         let output_size = output_size(&self.output);
+         let scale = self.output.current_scale().fractional_scale();
+ 
+-        let panel_texture =
++        // Our keys open it on the workspace: the scope shows once it is another.
++        let panel_texture = if self.wmru.scope == MruScope::Workspace {
++            None
++        } else {
+             self.scope_panel
+                 .borrow_mut()
+-                .get(ctx.as_gles().renderer, scale, self.wmru.scope);
++                .get(ctx.as_gles().renderer, scale, self.wmru.scope)
++        };
+         if let Some(texture) = panel_texture {
+             let padding = round_logical_in_physical(scale, f64::from(PANEL_PADDING));
+ 

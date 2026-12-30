@@ -11,32 +11,50 @@ xwayland-satellite { off; }
 cursor { xcursor-theme "Adwaita"; }
 hotkey-overlay { skip-at-startup; hide-not-bound; }
 screenshot-path "~/Pictures/Screenshots/%Y-%m-%d %H-%M-%S.png"
-animations { off; }
+prefer-no-csd
 
 layout {
     gaps 0
     focus-ring { off; }
+    border { off; }
+    shadow { on; softness 36; spread 0; offset x=0 y=12; color "#0f0e0c47"; inactive-color "#0f0e0c2b"; }
+    // Where a window dragged to the left or the right edge will land.
+    insert-hint { color "#8fa9f04d"; }
 }
 
-// Let clients choose their own size and draw their own title bars.
+animations {
+    workspace-switch { off; }
+    window-movement { off; }
+    window-resize { off; }
+    // Fades in almost at its size: niri's own grows from half of it.
+    window-open {
+        duration-ms 140
+        curve "ease-out-cubic"
+        custom-shader r"
+            vec4 open_color(vec3 coords_geo, vec3 size_geo) {
+                float scale = 0.97 + 0.03 * niri_clamped_progress;
+                vec3 coords = vec3((coords_geo.xy - vec2(0.5)) / scale + vec2(0.5), 1.0);
+                return texture2D(niri_tex, (niri_geo_to_tex * coords).st) * niri_clamped_progress;
+            }
+        "
+    }
+    window-close { duration-ms 100; curve "ease-out-quad"; }
+}
+
+// Windows float at the size they ask for, in the middle or a step from the one that is there. niri
+// rounds and shades them: the applications draw to the corner.
 window-rule {
+    geometry-corner-radius 10
+    clip-to-geometry true
     open-floating true
     default-column-width {}
     default-window-height {}
 }
 
-window-rule {
-    match app-id="^varco-terminal$"
-    default-floating-position x=48 y=42 relative-to="top-right"
-}
-
-window-rule {
-    match app-id="^varco-files$"
-    default-floating-position x=134 y=32 relative-to="bottom-left"
-}
-
 // Keep cycling local to the desktop so Alt+Tab can't enter the parking workspace.
 recent-windows {
+    highlight { active-color "#ffffff33"; padding 12; corner-radius 16; }
+    previews { max-height 320; max-scale 0.4; }
     binds {
         Alt+Tab { next-window scope="workspace"; }
         Alt+Shift+Tab { previous-window scope="workspace"; }
@@ -80,8 +98,8 @@ binds {
     Super+Comma repeat=false { spawn "varco-settings"; }
     Super+I repeat=false { spawn "varco-settings"; }
     Super+D repeat=false { spawn "varco-panel" "--show-desktop"; }
-    Super+Left repeat=false { spawn "varco-panel" "--snap-left"; }
-    Super+Right repeat=false { spawn "varco-panel" "--snap-right"; }
+    Super+Left repeat=false hotkey-overlay-title="Left half" { spawn "varco-panel" "--snap-left"; }
+    Super+Right repeat=false hotkey-overlay-title="Right half" { spawn "varco-panel" "--snap-right"; }
     Super+Down repeat=false { spawn "varco-panel" "--minimize"; }
     Super+Up repeat=false { maximize-window-to-edges; }
     Super+F repeat=false { maximize-window-to-edges; }

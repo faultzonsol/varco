@@ -64,8 +64,10 @@ use niri IPC to focus a window by ID or park it on the named `Minimized` workspa
 without switching away from `Desktop`. The process keeps running. The taskbar
 uses workspace membership to distinguish minimized windows after a restart.
 A maximized window covers the others while it is in use: niri alone would leave them in front of it,
-which the patch changes. The patch also takes the question of Ctrl+Alt+Delete away when the screen locks: Enter would answer it there.
-Alt+Tab cycles through visible windows. Show desktop hides all visible windows,
+which the patch changes. A new window opens in the middle, or a step to the right and down from one it would hide.
+Super+Left and Super+Right, or a drag to the left or the right edge, put a window on that half; a tint shows where it
+will land, and dragging it away gives it its size again. The patch also takes the question of Ctrl+Alt+Delete away when the screen locks: Enter would answer it there.
+Alt+Tab cycles through visible windows; while it is open, A, W and O choose all of them, the desktop's or the display's. Show desktop hides all visible windows,
 then brings back all minimized windows when used on an empty desktop.
 
 | Shortcut | Action |
@@ -82,7 +84,7 @@ then brings back all minimized windows when used on an empty desktop.
 | Ctrl+Shift+Escape | Open Monitor |
 | Super+I or Super+Comma | Open Settings |
 | Super+Tab or Alt+Tab | Switch windows |
-| Super+Left or Super+Right | Fit the window to half of the desktop |
+| Super+Left or Super+Right, or a drag to that edge | Fit the window to half of the desktop |
 | Super+Up or Super+F | Maximize or restore |
 | Super+Down | Minimize |
 | Super+D | Show desktop or restore windows |

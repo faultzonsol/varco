@@ -278,18 +278,15 @@ impl Session {
         Ok(())
     }
 
+    /// Puts the window in use on the left or the right half of the screen.
     pub fn snap(self, right: bool) -> io::Result<()> {
         let Some(id) = self.tasks()?.iter().find(|t| t.focused).map(|t| t.id) else { return Ok(()) };
-        let x = if right { 50 } else { 0 };
         match self {
-            Self::Sway => sway_action(id, &format!("resize set width 50 ppt height 100 ppt, move position {x} ppt 0 ppt")),
+            Self::Sway => sway_action(id, &format!("resize set width 50 ppt height 100 ppt, move position {} ppt 0 ppt", if right { 50 } else { 0 })),
             Self::Niri => {
-                for action in [
-                    json!({"MoveWindowToFloating":{"id":id}}),
-                    json!({"SetWindowWidth":{"id":id, "change":{"SetProportion":50}}}),
-                    json!({"SetWindowHeight":{"id":id, "change":{"SetProportion":100}}}),
-                    json!({"MoveFloatingWindow":{"id":id, "x":{"SetProportion":x}, "y":{"SetFixed":0}}}),
-                ] {
+                // Our patch to niri knows the halves: it puts there what is dragged to an edge too. In two steps,
+                // as an application that is no longer maximized first takes the size it had.
+                for action in [json!({"MoveWindowToFloating":{"id":id}}), if right { json!({"SwapWindowRight":{}}) } else { json!({"SwapWindowLeft":{}}) }] {
                     niri(json!({"Action":action}))?;
                 }
                 Ok(())
