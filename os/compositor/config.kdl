@@ -9,7 +9,7 @@ workspace "Minimized"
 
 xwayland-satellite { off; }
 cursor { xcursor-theme "Adwaita"; }
-hotkey-overlay { skip-at-startup; }
+hotkey-overlay { skip-at-startup; hide-not-bound; }
 screenshot-path "~/Pictures/Screenshots/%Y-%m-%d %H-%M-%S.png"
 animations { off; }
 
@@ -91,8 +91,9 @@ binds {
     Alt+F4 repeat=false { close-window; }
     Super+Shift+Q repeat=false { close-window; }
     Super+Shift+E repeat=false allow-inhibiting=false hotkey-overlay-title="Leave the desktop" { spawn "varco-panel" "--power"; }
-    // Without a panel this still ends the session.
-    Ctrl+Alt+Delete repeat=false allow-inhibiting=false { quit; }
+    // Without a panel this still ends the session. `quit` itself works on the locked screen too, and
+    // a command does not start there.
+    Ctrl+Alt+Delete repeat=false allow-inhibiting=false hotkey-overlay-title="End the session" { spawn "niri" "msg" "action" "quit"; }
 }
 
 // The keyboard layout chosen in Settings.

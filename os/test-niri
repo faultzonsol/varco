@@ -25,7 +25,7 @@ class Hands:
     """A keyboard and a mouse, given to Sway through its protocols for virtual ones."""
     ROWS = {2: "1234567890-=", 16: "qwertyuiop[]", 30: "asdfghjkl;'`", 44: "zxcvbnm,./", 57: " "}
     CODES = {char: first + i for first, row in ROWS.items() for i, char in enumerate(row)}
-    CODES |= {"Escape": 1, "BackSpace": 14, "Tab": 15, "Return": 28, "Print": 99, "Up": 103, "Left": 105, "Right": 106, "Down": 108, "F4": 62, "Menu": 127}
+    CODES |= {"Escape": 1, "BackSpace": 14, "Tab": 15, "Return": 28, "Print": 99, "Up": 103, "Left": 105, "Right": 106, "Down": 108, "Delete": 111, "F4": 62, "Menu": 127}
     HELD = {"Ctrl": (29, 4), "Shift": (42, 1), "Alt": (56, 8), "Super": (125, 64)}
 
     def __init__(self, display):
@@ -299,6 +299,13 @@ def session(hands):
     hands.press("Super+Space")
     hands.press("Super+E")
     hands.press("Escape")
+    # This one ends the session, after Enter, where the screen is open.
+    hands.press("Ctrl+Alt+Delete")
+    time.sleep(1)
+    hands.press("Return")
+    time.sleep(1)
+    if running[1].poll() is not None:
+        raise SystemExit("Ctrl+Alt+Delete ended the session from the lock screen")
     hands.type("not this")
     hands.press("Return")
     picture("lock-wrong", 2)
@@ -323,6 +330,12 @@ def session(hands):
     hands.type(PASSWORD)
     hands.press("Return")
     until("the desktop after the idle lock", lambda: not locked())
+
+    hands.press("Ctrl+Alt+Delete")
+    picture("end")
+    hands.press("Return")
+    until("the end of the session", lambda: running[1].poll() is not None)
+    print("Ctrl+Alt+Delete and Enter end an open session")
 
 
 def secrets():
