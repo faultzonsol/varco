@@ -1,12 +1,14 @@
 //! Varco Files: the person's folders, with the mouse or the keyboard. Every command is one `Act`,
 //! which a key, a button and the menu all share. Whatever reads or writes the disk is on a worker.
 
+mod band;
 mod clip;
 mod folder;
 mod places;
 mod quick;
 mod view;
 
+use band::Band;
 use folder::{At, Item, Sort, arrange, items_of, location, resolve};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenu;
@@ -14,9 +16,11 @@ use gpui_kit::*;
 use places::Place;
 use quick::{Content, Image};
 use serde_json::json;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -137,6 +141,11 @@ struct Files {
     /// The name of a file clicked while saving, for the field, which only the window can change.
     take_name: Option<String>,
     on_item: bool,
+    /// The press was on the picture or the name of an item: it may drag it.
+    gripped: bool,
+    band: Option<Band>,
+    /// Where the list is in the window.
+    area: Rc<Cell<Bounds<Pixels>>>,
     columns: usize,
     scroll: UniformListScrollHandle,
     quick_scroll: ScrollHandle,
@@ -197,7 +206,7 @@ impl Files {
             personal: places::personal(&home), disks: places::disks(), home: home.clone(),
             edit: None, input, search: None, search_input, name_input, ask: None, menu: None, quick: None, note: None,
             jobs: vec![], undo: vec![], cut: HashSet::new(), small: HashMap::new(), wanted: vec![], drawing: 0, retired: vec![],
-            take_name: None, on_item: false, columns: 1, scroll: UniformListScrollHandle::new(), quick_scroll: ScrollHandle::new(), focus, title: String::new(),
+            take_name: None, on_item: false, gripped: false, band: None, area: Rc::default(), columns: 1, scroll: UniformListScrollHandle::new(), quick_scroll: ScrollHandle::new(), focus, title: String::new(),
         };
         let start = start.map(|path| std::path::absolute(&path).unwrap_or(path)).unwrap_or(home);
         files.go(start, look, cx);

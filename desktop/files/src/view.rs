@@ -1,5 +1,6 @@
 //! How the window looks. Nothing in here touches the disk.
 
+use crate::band::{STEP, TILE};
 use crate::folder::{At, Item, Sort, display_size, items_of};
 use crate::places::Place;
 use crate::quick::{Content, small, vector};
@@ -339,7 +340,7 @@ impl Files {
     }
 
     /// What every item answers to, in the list and in the grid.
-    fn live(&self, el: Stateful<Div>, index: usize, dragged: &Dragged, p: &Palette, cx: &Context<Self>) -> Stateful<Div> {
+    fn live(&self, el: Stateful<Div>, index: usize, p: &Palette, cx: &Context<Self>) -> Stateful<Div> {
         let item = &self.items[index];
         let chosen = self.selected.contains(&item.path);
         let hover = p.hover;
@@ -355,16 +356,27 @@ impl Files {
             }))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
+                if this.banded() { return }
                 if this.edit.is_none() { this.focus.focus(window, cx) }
                 this.click(index, event, window, cx);
             }));
-        if self.at == At::Trash || self.choose.is_some() || self.edit.is_some() { return el }
-        let dragged = if chosen { dragged.clone() } else { Dragged(Rc::new(vec![(item.path.clone(), item.folder)])) };
-        let el = el.on_drag(dragged, |dragged, at, _, cx| {
+        if item.folder && self.still() { self.target(el, Some(item.path.clone()), p, cx) } else { el }
+    }
+
+    /// Items can be dragged, and folders take what is dropped on them.
+    fn still(&self) -> bool {
+        self.at != At::Trash && self.choose.is_none() && self.edit.is_none()
+    }
+
+    /// What an item is dragged by, its picture and its name. From anywhere else the mouse draws a rectangle.
+    fn grip(&self, el: Stateful<Div>, index: usize, dragged: &Dragged, cx: &Context<Self>) -> Stateful<Div> {
+        if !self.still() { return el }
+        let item = &self.items[index];
+        let dragged = if self.selected.contains(&item.path) { dragged.clone() } else { Dragged(Rc::new(vec![(item.path.clone(), item.folder)])) };
+        el.on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.gripped = true)).on_drag(dragged, |dragged, at, _, cx| {
             let label = quoted(&dragged.0.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>());
             cx.new(|_| DragView { label, at })
-        }).external_drag_payload::<Dragged>(|dragged, _, _| Some(ExternalDragPayload::Files(FileDragPaths::new(dragged.0.iter().cloned()))));
-        if item.folder { self.target(el, Some(item.path.clone()), p, cx) } else { el }
+        }).external_drag_payload::<Dragged>(|dragged, _, _| Some(ExternalDragPayload::Files(FileDragPaths::new(dragged.0.iter().cloned()))))
     }
 
     fn name(&self, item: &Item) -> Option<AnyElement> {
@@ -376,16 +388,16 @@ impl Files {
         let item = &self.items[index];
         let note = |text: String| div().flex_none().w(px(140.)).truncate().text_size(px(size::SMALL)).text_color(p.muted).child(text);
         let when = match &item.trashed { Some(trashed) => thrown(&trashed.deleted), None => item.modified.map(day).unwrap_or_default() };
+        let glyph = icon(item.glyph(), 18., if item.folder { p.accent } else { p.muted });
         let row = div().id(index).size_full().flex().items_center().gap(px(10.)).px(px(10.)).rounded(px(size::RADIUS))
-            .child(icon(item.glyph(), 18., if item.folder { p.accent } else { p.muted }))
-            .child(div().flex_1().min_w_0().flex().items_center().gap(px(8.)).child(match self.name(item) {
-                Some(input) => div().flex_1().child(input),
-                None => div().min_w_0().truncate().child(item.name.clone()),
+            .child(div().flex_1().min_w_0().h_full().flex().items_center().gap(px(8.)).child(match self.name(item) {
+                Some(input) => div().flex_1().flex().items_center().gap(px(10.)).child(glyph).child(div().flex_1().child(input)).into_any_element(),
+                None => self.grip(div().id(("grip", index)).min_w_0().h_full().flex().items_center().gap(px(10.)).child(glyph).child(div().min_w_0().truncate().child(item.name.clone())), index, dragged, cx).into_any_element(),
             }).when(item.link, |el| el.child(icon("link", 12., p.faint)))
               .when_some(item.place.clone().filter(|place| !place.is_empty()), |el, place| el.child(div().flex_1().min_w_0().truncate().text_size(px(size::SMALL)).text_color(p.muted).child(place))))
             .when(details, |row| row.child(note(when)))
             .child(div().flex_none().w(px(76.)).text_right().text_size(px(size::SMALL)).text_color(p.muted).child(item.bytes.map(display_size).unwrap_or_default()));
-        div().h(px(size::ROW)).py(px(1.)).child(self.live(row, index, dragged, p, cx))
+        div().h(px(size::ROW)).py(px(1.)).child(self.live(row, index, p, cx))
     }
 
     fn tile(&mut self, index: usize, dragged: &Dragged, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -404,13 +416,16 @@ impl Files {
             _ if vector(&item) => img(item.path.clone()).size(px(72.)).object_fit(ObjectFit::Contain).into_any_element(),
             _ => glyph,
         };
-        let tile = div().id(index).flex().flex_col().items_center().gap(px(6.)).w(px(124.)).h(px(136.)).p(px(6.)).rounded(px(size::RADIUS))
-            .child(div().flex().flex_none().items_center().justify_center().w(px(108.)).h(px(82.)).child(picture))
-            .child(match self.name(&item) {
+        let naming = self.name(&item);
+        let small = !matches!(self.small.get(&item.path), None | Some((_, None)));
+        let held = div().id(("grip", index)).max_w_full().flex().flex_col().items_center().gap(px(6.)).when(naming.is_some(), |el| el.w_full())
+            .child(div().flex().flex_none().items_center().justify_center().when(small, |el| el.w(px(108.))).h(px(82.)).child(picture))
+            .child(match naming {
                 Some(input) => div().w_full().child(input),
-                None => div().w_full().text_center().text_size(px(12.5)).line_height(px(16.)).line_clamp(2).child(item.name.clone()),
+                None => div().max_w_full().text_center().text_size(px(12.5)).line_height(px(16.)).line_clamp(2).child(item.name.clone()),
             });
-        self.live(tile, index, dragged, p, cx)
+        let tile = div().id(index).flex().flex_col().items_center().w(px(TILE.0)).h(px(TILE.1)).p(px(6.)).rounded(px(size::RADIUS)).child(self.grip(held, index, dragged, cx));
+        self.live(tile, index, p, cx)
     }
 
     /// Two at a time: a folder of photographs must not take the whole computer.
@@ -440,7 +455,9 @@ impl Files {
         let count = self.items.len();
         let folder = if let At::Folder(dir) = &self.at { Some(dir.clone()) } else { None };
         let body = div().id("content").flex_1().min_h_0().flex().flex_col().px(px(8.)).border_1().border_color(transparent_black())
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, event, _, cx| this.band_from(event, cx)))
             .on_click(cx.listener(|this, _, window, cx| {
+                if this.banded() { return }
                 this.focus.focus(window, cx);
                 if this.edit.is_none() { this.selected.clear() }
                 cx.notify();
@@ -465,11 +482,12 @@ impl Files {
         let dragged = Dragged(Rc::new(self.items.iter().filter(|item| self.selected.contains(&item.path)).map(|item| (item.path.clone(), item.folder)).collect()));
         let p = *p;
         if self.grid {
-            self.columns = (((width - 20.) / 130.).floor() as usize).max(1);
+            self.columns = (((width - 20.) / STEP.0).floor() as usize).max(1);
             let columns = self.columns;
-            return body.pt(px(8.)).child(uniform_list("grid", count.div_ceil(columns), cx.processor(move |this, range: Range<usize>, _, cx| {
-                range.map(|line| div().flex().gap(px(6.)).pb(px(6.)).children((line * columns..((line + 1) * columns).min(this.items.len())).map(|index| this.tile(index, &dragged, &p, cx)))).collect()
-            })).track_scroll(&self.scroll).size_full());
+            let grid = uniform_list("grid", count.div_ceil(columns), cx.processor(move |this, range: Range<usize>, _, cx| {
+                range.map(|line| div().flex().gap(px(STEP.0 - TILE.0)).pb(px(STEP.1 - TILE.1)).children((line * columns..((line + 1) * columns).min(this.items.len())).map(|index| this.tile(index, &dragged, &p, cx)))).collect()
+            })).track_scroll(&self.scroll).size_full();
+            return body.pt(px(8.)).child(self.with_band(grid, &p, cx));
         }
         self.columns = 1;
         let head = |sort: Sort, label: &'static str| {
@@ -480,13 +498,14 @@ impl Files {
                 .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.order(sort, cx) }))
         };
         let trash = self.at == At::Trash;
+        let list = uniform_list("files", count, cx.processor(move |this, range: Range<usize>, _, cx| {
+            range.filter(|index| *index < this.items.len()).map(|index| this.row(index, &dragged, details, &p, cx)).collect()
+        })).track_scroll(&self.scroll).size_full();
         body.child(div().flex().flex_none().items_center().h(px(34.)).gap(px(10.)).px(px(11.)).text_size(px(size::SMALL)).text_color(p.muted)
                 .child(div().flex_1().flex().child(head(Sort::Name, "Name")))
                 .when(details, |row| row.child(div().w(px(140.)).flex().child(if trash { div().child("Deleted").into_any_element() } else { head(Sort::Modified, "Modified").into_any_element() })))
                 .child(div().w(px(76.)).flex().justify_end().child(head(Sort::Size, "Size"))))
-            .child(div().flex_1().min_h_0().child(uniform_list("files", count, cx.processor(move |this, range: Range<usize>, _, cx| {
-                range.filter(|index| *index < this.items.len()).map(|index| this.row(index, &dragged, details, &p, cx)).collect()
-            })).track_scroll(&self.scroll).size_full()))
+            .child(self.with_band(list, &p, cx))
     }
 
     fn working(&self, p: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {

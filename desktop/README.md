@@ -26,7 +26,7 @@ click. Click beside them, or press Ctrl+L, to type a path. The list follows chan
 | --- | --- |
 | Open, look inside without opening | Enter, Space |
 | Find a name by its first letters, search here and below | type it, Ctrl+F |
-| Select more | Ctrl+click, Shift+click, Shift+arrows, Ctrl+A |
+| Select more | Ctrl+click, Shift+click, Shift+arrows, Ctrl+A, or draw a rectangle from an empty place |
 | Copy, cut, paste, duplicate | Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+D |
 | Rename, new folder, new text file | F2, Ctrl+Shift+N, Ctrl+Alt+N |
 | Move to the trash, delete for good | Delete, Shift+Delete |
