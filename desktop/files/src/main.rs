@@ -1024,17 +1024,24 @@ impl Files {
             Act::Copy | Act::Cut if folder.is_some() => {
                 let paths = self.chosen_paths();
                 if paths.is_empty() { return }
-                cx.write_to_clipboard(ClipboardItem::new_string(clip::write(&paths, act == Act::Cut)));
+                let text = clip::write(&paths, act == Act::Cut);
+                if let Err(e) = clip::remember((act == Act::Cut).then_some(&*text)) && act == Act::Cut {
+                    return self.fail(format!("These cannot be cut now: {}", plain(&e)), cx);
+                }
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
                 self.say(Tone::Info, format!("{} {}. Go to a folder and paste", quoted(&paths), if act == Act::Cut { "ready to move" } else { "copied" }), false, cx);
                 self.cut = if act == Act::Cut { paths.into_iter().collect() } else { HashSet::new() };
             }
             Act::Paste => {
                 let Some(dir) = folder else { return };
                 let text = cx.read_from_clipboard().and_then(|item| item.text());
-                match text.as_deref().and_then(clip::read) {
+                match text.as_deref().and_then(|text| clip::read(text, clip::remembered().as_deref())) {
                     Some((paths, cut)) => {
                         // Once moved, they are no longer where the clipboard says.
-                        if cut { cx.write_to_clipboard(ClipboardItem::new_string(String::new())) }
+                        if cut {
+                            let _ = clip::remember(None);
+                            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+                        }
                         self.cut.clear();
                         self.transfer(paths, dir, !cut, None, cx);
                     }

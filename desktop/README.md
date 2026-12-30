@@ -74,7 +74,8 @@ click. Click beside them, or press Ctrl+L, to type a path. The list follows chan
 
 Drag items onto a folder, a place at the side or the path to move them. Between two disks they are copied, and so is what
 comes from another window. Ctrl copies and Shift moves in every case. Files on the clipboard are the text of their
-paths, so they can be pasted in a terminal too.
+paths, so they can be pasted in a terminal too. Paste moves only what was cut in Files: any other text that names files,
+as one from a web page, copies them.
 
 What the operations promise, tested in [`crates/documents/tests/files.rs`](../crates/documents/tests/files.rs):
 
