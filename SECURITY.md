@@ -70,3 +70,12 @@ What it does: certificates are checked against the authorities your system trust
 preload list, and a site with HSTS and a bad certificate cannot be opened at all. Private windows keep cookies and
 storage apart from the others, partly in a temporary folder that only you can read, and delete them when the last
 private tab closes, in any window. If the browser crashes, that folder stays until you or your system empty it.
+
+What you do in a private window is not written in the history, the list of downloads, the tabs of the next start or the
+levels of the volume. **What stays is what you keep yourself**: the files you download, the pages you save, the
+bookmarks you add and the settings you change there. Sites, your provider and whoever runs your network still see where you go.
+
+Reading view runs a small script of ours in the page, in the page's own process, and shows what comes back as plain
+text and links to `http` and `https` addresses: a page can lie in it, as it can in itself, but gets nothing more by it.
+It loads nothing. The ad blocker is a list of addresses and a style sheet, and the lists you add are addresses alone: none
+of them runs code. It hides some ads, and is no protection against a page that means harm.

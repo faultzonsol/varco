@@ -49,7 +49,7 @@ out, or the name of something Varco does, such as “clear browsing data”. `@t
 
 **Bookmarks** go in folders. The star names a page and files it, and the bookmarks page moves, edits and
 finds them. Import and export use the HTML file other browsers read. **History** is grouped by day, with
-a search, and can be cleared for the last hour, day, week or month. **Downloads** stay listed after a restart, unless
+a search, and can be cleared for the last hour, day or week, or all of it. **Downloads** stay listed after a restart, unless
 they came from a private window.
 
 **Reading view** (F9) shows an article alone, in a size and width you choose. Varco takes it from the
@@ -67,7 +67,9 @@ The **speaker in the toolbar** appears while a page plays sound, or when its vol
 that tab’s volume. Right-click a tab and choose **Volume…** at any time. Start at 100% and increase gradually. The [Volume Booster controls](../crates/extensions/README.md#volume-booster)
 include presets, per-site preferences and a separate Extreme mode. The speaker on a tab still
 toggles mute. Disabling Volume Booster restores 100% in every window immediately.
-Check the release notes for the features included in a particular download.
+
+The tabs at the side, the folders of bookmarks, reading view, saving a page, the extensions and the volume of a tab came
+with 0.5.0. The [notes of each release](../packaging/notes) say what is in it.
 
 | ![GitHub](../docs/github.png) | ![A video on YouTube](../docs/youtube.jpg) |
 | --- | --- |
@@ -150,7 +152,7 @@ browser can create `~/.local/share/applications/varco.desktop` on Linux or entri
 
 Look for `Varco/` in the browser's user agent. The current [engine](../crates/engine/src/engine.rs)
 appends the Varco version to Servo's user agent. For example, a Linux build can report
-`Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Servo/0.9.0 Firefox/153.0 Varco/0.4.1`.
+`Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Servo/0.9.0 Firefox/153.0 Varco/0.5.0`.
 
 The browser exposes no remote debugging or WebDriver port. A second launch passes its request to the
 running browser through the [local profile](src/single.rs). Other applications embedding Varco Engine
