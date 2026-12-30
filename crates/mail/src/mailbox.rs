@@ -86,13 +86,18 @@ pub(crate) fn read(raw: &[u8]) -> Result<Message> {
     // Both forms say the same: the one with links, unless it was only ever plain text.
     let html = mail.html_body().filter(|p| p.is_content_type("text", "html")).filter_map(|p| p.html_utf8()).collect::<Vec<_>>().join("<hr>");
     let shown = if html.is_empty() { text::plain(&plain) } else { text::html(&html) };
+    let formatted = !html.is_empty() && text::says_more(&html, &shown, &plain);
+    // A picture sent "inline" beside the text, as Apple Mail does, is a part of the body and not an attachment.
+    let listed: Vec<_> = mail.attachments().map(|p| p.id()).collect();
     let attachments = mail
         .attachments()
+        .chain(mail.html_body().filter(|p| !p.is_text() && !listed.contains(&p.id())))
         .filter_map(|part| {
             let kind = part.content_type().map(|t| format!("{}/{}", t.ctype(), t.subtype().unwrap_or("octet-stream")).to_lowercase()).unwrap_or_else(|| "application/octet-stream".into());
             let bytes = if part.is_message() { part.raw_body().to_vec() } else { part.decoded().into_owned() };
-            // The pictures a page is made of: logos, and the ones that count who reads.
-            if part.content_id().is_some() && kind.starts_with("image/") && bytes.len() < 20 * 1024 {
+            // The small pictures a page is made of, as logos: only the ones it shows itself, and that nobody attached.
+            let drawn = part.content_id().is_some_and(|id| html.contains(&format!("cid:{}", id.trim_matches(['<', '>']))));
+            if drawn && kind.starts_with("image/") && bytes.len() < 20 * 1024 && !part.content_disposition().is_some_and(|d| d.is_attachment()) {
                 return None;
             }
             let name = match part.attachment_name() {
@@ -120,6 +125,7 @@ pub(crate) fn read(raw: &[u8]) -> Result<Message> {
         references,
         text: shown,
         plain,
+        formatted,
         attachments,
     })
 }

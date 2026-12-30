@@ -192,6 +192,8 @@ pub struct Message {
     pub text: text::Rendered,
     /// To quote in an answer, or to go on writing when it is a draft.
     pub plain: String,
+    /// Its HTML says more than `plain` does: going on writing it as plain text loses something.
+    pub formatted: bool,
     pub attachments: Vec<Attachment>,
 }
 

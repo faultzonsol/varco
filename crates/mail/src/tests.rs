@@ -241,3 +241,29 @@ fn file_names_stay_in_their_folder() {
     assert_eq!(Person { name: "Rossi, Ada".into(), address: "a@b.c".into() }.to_string(), "\"Rossi, Ada\" <a@b.c>");
     assert!(valid_people("Ada <a@b.co>, c@d.eu") && valid_people("") && !valid_people("ada"));
 }
+
+/// A page and a small picture beside it.
+fn pictured(page: &str, disposition: &str) -> String {
+    format!("From: Ada <ada@example.org>\r\nTo: me@example.com\r\nSubject: The receipt\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/html\r\n\r\n{page}\r\n--b\r\nContent-Type: image/png; name=receipt.png\r\nContent-Disposition: {disposition}; filename=receipt.png\r\nContent-Transfer-Encoding: base64\r\nContent-ID: <f_1>\r\n\r\niVBORw0KGgo=\r\n--b--\r\n")
+}
+
+#[test]
+fn a_small_picture_is_left_out_only_when_the_page_draws_it() {
+    let shown = |page, disposition| crate::mailbox::read(pictured(page, disposition).as_bytes()).unwrap().attachments.len();
+    assert_eq!(shown("<p>Here it is.</p>", "attachment"), 1);
+    assert_eq!(shown("<p>Here it is.</p>", "inline"), 1);
+    assert_eq!(shown("<p>Here it is.</p><img src=\"cid:f_1\">", "attachment"), 1);
+    assert_eq!(shown("<p>Ada</p><img src=\"cid:f_1\">", "inline"), 0);
+}
+
+#[test]
+fn a_draft_says_when_plain_text_would_lose_its_formatting() {
+    let formatted = |html: &str, plain: &str| {
+        let raw = format!("From: a@b.co\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\n{plain}\r\n--b\r\nContent-Type: text/html\r\n\r\n{html}\r\n--b--\r\n");
+        crate::mailbox::read(raw.as_bytes()).unwrap().formatted
+    };
+    assert!(!formatted("<div>Hello Ada,</div><div><br></div><div>see you at nine.</div>", "Hello Ada,\r\n\r\nsee you\r\nat nine."));
+    assert!(formatted("<p>See you at <b>nine</b>.</p>", "See you at nine."));
+    assert!(formatted("<p>The <a href='https://example.org/'>plan</a></p>", "The plan"));
+    assert!(!crate::mailbox::read(b"From: a@b.co\r\n\r\nHello").unwrap().formatted);
+}

@@ -61,12 +61,32 @@ fn target(url: &str) -> String {
     }).collect()
 }
 
+/// The site an address opens, read as a browser does: it forgives a tab in the name, a third slash and a backslash.
 fn host(url: &str) -> Option<String> {
-    let url = url.trim();
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let host = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?.split(':').next()?.to_lowercase();
-    let host = host.strip_prefix("www.").unwrap_or(&host).to_owned();
-    (host.contains('.') && !host.contains(char::is_whitespace) && !host.starts_with('.') && !host.ends_with('.')).then_some(host)
+    let url = url::Url::parse(url.trim()).ok()?;
+    let host = url.host_str()?.trim_end_matches('.');
+    Some(host.strip_prefix("www.").unwrap_or(host).to_owned())
+}
+
+/// The sites a text names, with or without `https://`.
+fn named(text: &str) -> impl Iterator<Item = String> {
+    // What is not seen does not make another name.
+    let text: String = text.chars().filter(|c| !matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2064}' | '\u{feff}')).collect();
+    let words: Vec<String> = text.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_owned()).collect();
+    words.into_iter().filter_map(|word| {
+        let site = if word.contains("://") { host(&word) } else { host(&format!("https://{word}")) }?;
+        let (name, end) = site.rsplit_once('.')?;
+        // A file's name is not a site.
+        let file = ["pdf", "docx", "xlsx", "pptx", "txt", "csv", "jpg", "jpeg", "png", "gif", "js", "html"].contains(&end);
+        (!name.is_empty() && end.len() > 1 && !file && !end.bytes().all(|b| b.is_ascii_digit())).then_some(site)
+    })
+}
+
+/// Whether a page has more than its plain text: styles, links under words, pictures.
+pub(crate) fn says_more(source: &str, shown: &Rendered, text: &str) -> bool {
+    // The two break lines and mark quotes in their own ways.
+    let bare = |r: &Rendered| [Some(&r.body), r.quoted.as_ref()].into_iter().flatten().flat_map(|t| t.chars()).filter(|c| !c.is_whitespace() && !matches!(c, '\\' | '>')).collect::<String>();
+    source.to_ascii_lowercase().contains("<img") || bare(shown) != bare(&plain(text))
 }
 
 fn link(label: &str, url: &str, out: &mut String) {
@@ -76,10 +96,8 @@ fn link(label: &str, url: &str, out: &mut String) {
     out.push_str(&target(url));
     out.push_str(">)");
     // A link that names one site and opens another says so.
-    if let (Some(shown), Some(real)) = (host(label), host(url))
-        && !url.trim().to_ascii_lowercase().starts_with("mailto:")
-        && shown != real
-        && !real.ends_with(&format!(".{shown}"))
+    if let Some(real) = host(&target(url))
+        && named(label).any(|shown| shown != real && !real.ends_with(&format!(".{shown}")))
     {
         out.push_str(" (opens ");
         escape(&real, out);
@@ -468,6 +486,13 @@ mod tests {
     fn a_link_that_pretends_to_be_another_site_says_where_it_goes() {
         assert!(html("<a href='https://evil.example/'>www.bank.example</a>").body.ends_with("(opens evil.example)"));
         assert!(!html("<a href='https://login.bank.example/'>bank.example</a>").body.contains("opens"));
+        for url in ["https://evil.example/x", "https://evil.example\t/x", "https:///evil.example/x", "https://bank.example@evil.example/"] {
+            for said in ["www.bank.example", "Go to bank.example now", "https://bank.example/login", "bank\u{200b}.example"] {
+                let got = html(&format!("<a href=\"{url}\">{said}</a>")).body;
+                assert!(got.contains("(opens evil"), "{said:?} to {url:?} is shown as {got}");
+            }
+        }
+        assert!(!html("<a href='https://example.org/'>See plan.pdf, version 2.10</a>").body.contains("opens"));
         assert_eq!(html("<a href='javascript:x()'>press</a>").body, "press");
         assert!(allowed(" HTTPS://a.example") && !allowed("file:///etc/passwd"));
     }
