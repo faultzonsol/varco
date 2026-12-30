@@ -1,12 +1,25 @@
-//! All file operations run as the session user, off the window thread.
+//! What is in a folder, in the trash, or found below a folder. Read off the window thread.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::SystemTime;
+use varco_documents::transfer::{display_name, display_place, settled};
+use varco_documents::trash::{Bin, Trashed};
+use varco_documents::{Kind, formats::{by_name, kind_of}};
 
-const PREVIEW_LIMIT: usize = 64 * 1024;
+/// More than anyone reads. The search says when it stops here.
+pub const FOUND: usize = 2000;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum At {
+    Folder(PathBuf),
+    Trash,
+}
+
+#[derive(Clone)]
 pub struct Item {
     pub path: PathBuf,
     pub name: String,
@@ -14,203 +27,289 @@ pub struct Item {
     pub link: bool,
     pub bytes: Option<u64>,
     pub modified: Option<SystemTime>,
+    /// For what is not in the folder on show: where it is, or where it was.
+    pub place: Option<String>,
+    pub trashed: Option<Trashed>,
 }
 
-pub struct Preview {
-    pub path: PathBuf,
-    pub name: String,
-    pub text: String,
-    pub truncated: bool,
-}
-
-impl Preview {
-    fn read(path: &Path) -> io::Result<Self> {
-        let unsupported = || io::Error::other("Only regular UTF-8 text files can be previewed");
-        if !fs::metadata(path)?.is_file() {
-            return Err(unsupported());
+impl Item {
+    /// Broken links and names that are not text stay in the list: the path is never made from the name.
+    pub fn read(path: PathBuf) -> Self {
+        let own = path.symlink_metadata().ok();
+        let link = own.as_ref().is_some_and(|meta| meta.is_symlink());
+        let meta = if link { fs::metadata(&path).ok() } else { own };
+        Self {
+            name: display_name(&path),
+            folder: meta.as_ref().is_some_and(|meta| meta.is_dir()),
+            link,
+            bytes: meta.as_ref().filter(|meta| meta.is_file()).map(|meta| meta.len()),
+            modified: meta.and_then(|meta| meta.modified().ok()),
+            path,
+            place: None,
+            trashed: None,
         }
-        let mut options = OpenOptions::new();
-        // A FIFO substituted after checking the type must not stall the worker.
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NONBLOCK);
-        }
-        let file = options.read(true).open(path)?;
-        if !file.metadata()?.is_file() {
-            return Err(unsupported());
-        }
-
-        let mut bytes = Vec::new();
-        file.take(PREVIEW_LIMIT as u64 + 1).read_to_end(&mut bytes)?;
-        let truncated = bytes.len() > PREVIEW_LIMIT;
-        bytes.truncate(PREVIEW_LIMIT);
-        if bytes.contains(&0) {
-            return Err(unsupported());
-        }
-        if let Err(error) = std::str::from_utf8(&bytes) {
-            if truncated && error.error_len().is_none() {
-                bytes.truncate(error.valid_up_to());
-            } else {
-                return Err(unsupported());
-            }
-        }
-        let text = String::from_utf8(bytes).map_err(|_| unsupported())?;
-        Ok(Self { path: path.to_owned(), name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), text, truncated })
     }
+
+    pub fn kind(&self) -> Option<Kind> {
+        if self.folder { None } else { kind_of(&self.name) }
+    }
+
+    /// In words, for the list.
+    pub fn kind_name(&self) -> String {
+        if self.folder { return "Folder".into() }
+        match self.kind() {
+            Some(Kind::Markdown) => "Markdown".into(),
+            Some(Kind::Table(_)) => "Table".into(),
+            Some(Kind::Notebook) => "Notebook".into(),
+            Some(Kind::Html) => "Web page".into(),
+            Some(Kind::Image) => "Picture".into(),
+            Some(Kind::Video) => "Video".into(),
+            Some(Kind::Audio) => "Audio".into(),
+            Some(Kind::Pdf) => "PDF".into(),
+            Some(Kind::External(word)) => word[..1].to_uppercase() + &word[1..],
+            None => match self.name.rsplit_once('.') {
+                Some((name, end)) if !name.is_empty() && !end.is_empty() && end.len() <= 8 => format!("{} file", end.to_uppercase()),
+                _ => "File".into(),
+            },
+        }
+    }
+
+    pub fn glyph(&self) -> &'static str {
+        if self.folder { return "folder-filled" }
+        match self.kind() {
+            Some(Kind::Image) => "image",
+            Some(Kind::Video) => "play",
+            Some(Kind::Audio) => "music",
+            Some(Kind::Pdf) => "book-open",
+            Some(Kind::Html) => "globe",
+            Some(Kind::External("archive")) => "archive",
+            Some(Kind::Markdown | Kind::Notebook) => "notebook-pen",
+            Some(Kind::External("document")) => "file-text",
+            Some(Kind::Table(_) | Kind::External("spreadsheet")) => "layout-grid",
+            _ if self.name.ends_with(".txt") || self.name.ends_with(".log") => "file-text",
+            _ => "file",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Sort {
+    #[default]
+    Name,
+    Modified,
+    Size,
+    Kind,
+}
+
+impl Sort {
+    pub const ALL: [(Sort, &str); 4] = [(Sort::Name, "Name"), (Sort::Modified, "Modified"), (Sort::Size, "Size"), (Sort::Kind, "Kind")];
+}
+
+/// Folders first, whatever the order.
+pub fn arrange(items: &mut [Item], sort: Sort, down: bool) {
+    items.sort_by(|a, b| {
+        let order = match sort {
+            Sort::Name => by_name(&a.name, &b.name),
+            // The latest and the largest are what one looks for: they come first.
+            Sort::Modified => b.modified.cmp(&a.modified),
+            Sort::Size => b.bytes.cmp(&a.bytes),
+            Sort::Kind => a.kind_name().cmp(&b.kind_name()),
+        };
+        b.folder.cmp(&a.folder).then(if down { order.reverse() } else { order }).then_with(|| by_name(&a.name, &b.name))
+    });
 }
 
 #[derive(Default)]
-pub struct Folder {
-    pub path: PathBuf,
+pub struct Listing {
     pub items: Vec<Item>,
-    pub show_hidden: bool,
+    /// Left out because their name begins with a dot.
     pub hidden: usize,
-    pub selected: usize,
-    pub preview: Option<Preview>,
 }
 
-impl Folder {
-    pub fn selection(&self) -> Option<&Path> {
-        self.items.get(self.selected).map(|item| item.path.as_path())
+pub fn list(at: &At, hidden: bool, bin: &Bin) -> io::Result<Listing> {
+    let At::Folder(dir) = at else {
+        let items = bin.list().into_iter().map(|trashed| Item {
+            name: display_name(&trashed.original),
+            place: trashed.original.parent().map(display_place),
+            trashed: Some(trashed.clone()),
+            ..Item::read(trashed.path)
+        }).collect();
+        return Ok(Listing { items, hidden: 0 });
+    };
+    let mut listing = Listing::default();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.as_encoded_bytes();
+        // A copy on its way.
+        if name.starts_with(b".varco-") && name.ends_with(b".part") { continue }
+        if !hidden && name.starts_with(b".") {
+            listing.hidden += 1;
+            continue;
+        }
+        listing.items.push(Item::read(entry.path()));
     }
+    Ok(listing)
+}
 
-    /// Keep a file's parent open underneath its preview, including for a command-line file.
-    pub fn load(path: PathBuf, hidden: bool, selection: Option<PathBuf>) -> io::Result<Self> {
-        let path = if path.components().any(|part| matches!(part, std::path::Component::CurDir | std::path::Component::ParentDir)) {
-            path.canonicalize()?
-        } else {
-            path
-        };
-        let (path, preview, selection) = if fs::metadata(&path)?.is_dir() {
-            (path, None, selection)
-        } else {
-            let preview = Preview::read(&path)?;
-            (path.parent().unwrap_or(Path::new("/")).to_owned(), Some(preview), Some(path))
-        };
+/// Changes when something is added, removed or renamed in the folder.
+pub fn stamp(at: &At, bin_changes: u64) -> Option<(u64, i64, i64)> {
+    match at {
+        At::Folder(dir) => fs::metadata(dir).ok().map(|meta| (meta.ino(), meta.mtime(), meta.mtime_nsec())),
+        At::Trash => Some((bin_changes, 0, 0)),
+    }
+}
 
-        let mut items = Vec::new();
-        let mut skipped = 0;
-        for result in fs::read_dir(&path)? {
-            let entry = result?;
-            let name = entry.file_name();
-            if !hidden && name.as_encoded_bytes().starts_with(b".") {
-                skipped += 1;
-                continue;
+/// The names with all of the words, at any depth, given as they are found. False: there are more.
+pub fn search(root: &Path, words: &str, hidden: bool, stop: &AtomicBool, mut found: impl FnMut(Item)) -> bool {
+    let words: Vec<String> = words.split_whitespace().map(str::to_lowercase).collect();
+    let mut folders = std::collections::VecDeque::from([root.to_owned()]);
+    let mut left = FOUND;
+    // Near ones first: what one looks for is seldom at the bottom.
+    while let Some(dir) = folders.pop_front() {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if stop.load(Relaxed) { return true }
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if !hidden && name.starts_with('.') { continue }
+            let path = entry.path();
+            // Links are named but not entered, and the kernel's own trees are no files of anyone.
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) && !["/proc", "/sys", "/dev"].iter().any(|tree| path == Path::new(tree)) {
+                folders.push_back(path.clone());
             }
-
-            // Keep broken links and raw filenames navigable. Never reopen the display string.
-            let link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
-            let metadata = fs::metadata(entry.path()).ok();
-            let folder = metadata.as_ref().is_some_and(|meta| meta.is_dir());
-            let bytes = metadata.as_ref().filter(|meta| meta.is_file()).map(|meta| meta.len());
-            let modified = metadata.and_then(|meta| meta.modified().ok());
-            let name = name.to_string_lossy().replace(['\n', '\r', '\t'], "�");
-            items.push(Item { path: entry.path(), name, folder, link, bytes, modified });
+            if words.iter().all(|word| name.contains(word)) {
+                if left == 0 { return false }
+                left -= 1;
+                let place = dir.strip_prefix(root).ok().filter(|dir| !dir.as_os_str().is_empty()).map(|dir| dir.display().to_string());
+                found(Item { place: Some(place.unwrap_or_default()), ..Item::read(path) });
+            }
         }
-        items.sort_by_cached_key(|item| (!item.folder, item.name.to_lowercase(), item.name.clone()));
-        let selected = items.iter().position(|item| Some(&item.path) == selection.as_ref()).unwrap_or_default();
-        Ok(Self { path, items, selected, show_hidden: hidden, hidden: skipped, preview })
     }
-
-    pub fn create(parent: PathBuf, hidden: bool, name: &str) -> io::Result<Self> {
-        // Accept exactly one component. create_dir atomically rejects an existing name.
-        if name.trim().is_empty() || Path::new(name).file_name() != Some(name.as_ref()) {
-            return Err(io::Error::other("Enter a folder name without a path"));
-        }
-        let path = parent.join(name);
-        fs::create_dir(&path)?;
-        Self::load(parent, hidden || name.starts_with('.'), Some(path))
-    }
+    true
 }
 
+/// The size of everything in it, links not followed.
+pub fn weigh(path: &Path, stop: &AtomicBool) -> (u64, u64) {
+    let (mut bytes, mut files) = (0, 0);
+    let mut left = vec![path.to_owned()];
+    while let Some(path) = left.pop() {
+        if stop.load(Relaxed) { break }
+        let Ok(meta) = path.symlink_metadata() else { continue };
+        if meta.is_dir() {
+            left.extend(fs::read_dir(&path).into_iter().flatten().flatten().map(|entry| entry.path()));
+        } else {
+            bytes += meta.len();
+            files += 1;
+        }
+    }
+    (bytes, files)
+}
+
+/// What a person writes in the path field.
 pub fn location(value: &str, current: &Path, home: &Path) -> PathBuf {
-    let path = Path::new(value);
+    let value = value.trim();
+    let path = match value.strip_prefix("file://") {
+        Some(address) => varco_documents::trash::decode(address),
+        None => PathBuf::from(value),
+    };
     match path.strip_prefix("~") {
         Ok(relative) => home.join(relative),
         Err(_) => current.join(path),
     }
 }
 
+/// A folder to show, and the file to select in it when the path is a file's.
+pub fn resolve(path: PathBuf) -> io::Result<(PathBuf, Option<PathBuf>)> {
+    let path = if path.components().any(|part| matches!(part, Component::CurDir | Component::ParentDir)) { path.canonicalize()? } else { path };
+    if fs::metadata(&path)?.is_dir() { return Ok((path, None)) }
+    let path = settled(&path)?;
+    Ok((path.parent().unwrap_or(Path::new("/")).to_owned(), Some(path)))
+}
+
+pub fn display_size(bytes: u64) -> String {
+    let mut value = bytes as f64;
+    let mut unit = "B";
+    for next in ["KB", "MB", "GB", "TB", "PB", "EB"] {
+        if value < 1000. { break }
+        value /= 1000.;
+        unit = next;
+    }
+    if unit == "B" { format!("{bytes} B") } else if value < 10. { format!("{value:.1} {unit}") } else { format!("{value:.0} {unit}") }
+}
+
+pub fn items_of(count: usize) -> String {
+    if count == 1 { "1 item".into() } else { format!("{count} items") }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::ffi::OsStrExt;
     use tempfile::tempdir;
 
     #[test]
-    fn folders_first_hidden_files_and_selection_on_refresh() {
+    fn folders_come_first_and_numbers_in_their_order() {
         let tmp = tempdir().unwrap();
-        let dir = tmp.path().to_owned();
-        fs::write(dir.join("Bravo"), b"three").unwrap();
-        fs::write(dir.join("alpha"), b"ok").unwrap();
-        fs::write(dir.join(".config"), b"").unwrap();
-        fs::create_dir(dir.join("Work")).unwrap();
-
-        let view = Folder::load(dir.clone(), false, Some(dir.join("Bravo"))).unwrap();
-        assert_eq!(view.items.iter().map(|item| &*item.name).collect::<Vec<_>>(), ["Work", "alpha", "Bravo"]);
-        assert_eq!(view.hidden, 1);
-        assert_eq!(view.selected, 2);
-        assert_eq!(view.items[2].bytes, Some(5));
-        let all = Folder::load(dir, true, view.selection().map(Path::to_owned)).unwrap();
-        assert_eq!(all.items.len(), 4);
-        assert_eq!(all.selection(), view.selection());
+        for name in ["photo 10.png", "Photo 9.png", "photo 009.png", "alpha", ".hidden", ".varco-ab.part"] { fs::write(tmp.path().join(name), name).unwrap() }
+        fs::create_dir(tmp.path().join("work")).unwrap();
+        let at = At::Folder(tmp.path().to_owned());
+        let bin = Bin::at(tmp.path().join("work/Trash"));
+        let mut listing = list(&at, false, &bin).unwrap();
+        assert_eq!(listing.hidden, 1);
+        arrange(&mut listing.items, Sort::Name, false);
+        let names = |items: &[Item]| items.iter().map(|item| item.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&listing.items), ["work", "alpha", "Photo 9.png", "photo 009.png", "photo 10.png"]);
+        arrange(&mut listing.items, Sort::Size, false);
+        assert_eq!(names(&listing.items)[..2], ["work", "photo 009.png"]);
+        arrange(&mut listing.items, Sort::Name, true);
+        assert_eq!(names(&listing.items)[..2], ["work", "photo 10.png"]);
+        assert_eq!(list(&at, true, &bin).unwrap().items.len(), 6);
     }
 
     #[test]
-    fn creating_one_child_never_overwrites_or_escapes_the_folder() {
+    fn odd_names_and_broken_links_stay_in_the_list() {
         let tmp = tempdir().unwrap();
-        let dir = tmp.path().join("parent");
-        fs::create_dir(&dir).unwrap();
-        fs::write(dir.join("taken"), "original").unwrap();
-        for bad in ["", " ", ".", "..", "../outside", "inner/child", "dir/", "taken"] {
-            assert!(Folder::create(dir.clone(), false, bad).is_err());
-        }
-        assert!(!tmp.path().join("outside").exists());
-        assert_eq!(fs::read_to_string(dir.join("taken")).unwrap(), "original");
-        let view = Folder::create(dir.clone(), false, ".New folder").unwrap();
-        assert!(view.show_hidden);
-        assert_eq!(view.selection(), Some(dir.join(".New folder").as_path()));
-        assert!(view.selection().unwrap().is_dir());
+        let odd = tmp.path().join(std::ffi::OsStr::from_bytes(b"bad\xff\n"));
+        fs::write(&odd, "x").unwrap();
+        std::os::unix::fs::symlink("nowhere", tmp.path().join("broken")).unwrap();
+        let bin = Bin::at(tmp.path().join("Trash"));
+        let items = list(&At::Folder(tmp.path().to_owned()), false, &bin).unwrap().items;
+        assert!(items.iter().any(|item| item.path == odd && item.name == "bad\u{fffd}\u{fffd}"));
+        assert!(items.iter().any(|item| item.link && item.bytes.is_none()));
+        bin.put(&odd).unwrap();
+        let trash = list(&At::Trash, false, &bin).unwrap().items;
+        assert_eq!((trash.len(), &*trash[0].name), (1, "bad\u{fffd}\u{fffd}"));
     }
 
     #[test]
-    fn preview_handles_utf8_boundaries_and_rejects_binary() {
+    fn the_search_goes_down_and_stops() {
         let tmp = tempdir().unwrap();
-        let file = tmp.path().join("text");
-        let prefix = "A".repeat(PREVIEW_LIMIT - 1);
-        fs::write(&file, format!("{prefix}🌙")).unwrap();
-        let view = Folder::load(file.clone(), false, None).unwrap();
-        assert_eq!(view.path, tmp.path());
-        assert_eq!(view.selection(), Some(file.as_path()));
-        let preview = view.preview.unwrap();
-        assert_eq!(preview.text, prefix);
-        assert!(preview.truncated);
-        for binary in [[0, 1], [0xfe, 0xff], [0xe2, 0x82]] {
-            fs::write(&file, binary).unwrap();
-            assert!(Preview::read(&file).is_err());
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn non_utf8_names_broken_links_and_special_files() {
-        use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::fs::symlink;
-        let tmp = tempdir().unwrap();
-        let file = tmp.path().join(std::ffi::OsStr::from_bytes(b"bad\xff"));
-        fs::write(&file, "notes").unwrap();
-        symlink("missing", tmp.path().join("broken")).unwrap();
-        let view = Folder::load(tmp.path().to_owned(), false, Some(file.clone())).unwrap();
-        assert!(view.items.iter().any(|entry| entry.link));
-        assert_eq!(view.selection(), Some(file.as_path()));
-        assert!(Preview::read(Path::new("/dev/null")).is_err());
+        fs::create_dir_all(tmp.path().join("a/b/.git")).unwrap();
+        for name in ["a/Summer photo.png", "a/b/photo of summer", "a/b/.git/summer photo", "winter photo"] { fs::write(tmp.path().join(name), "").unwrap() }
+        std::os::unix::fs::symlink(tmp.path(), tmp.path().join("a/loop")).unwrap();
+        let stop = AtomicBool::new(false);
+        let mut found = Vec::new();
+        assert!(search(tmp.path(), " PHOTO summer", false, &stop, |item| found.push((item.name, item.place.unwrap()))));
+        assert_eq!(found, [("Summer photo.png".into(), "a".into()), ("photo of summer".into(), "a/b".into())]);
+        stop.store(true, Relaxed);
+        search(tmp.path(), "photo", false, &stop, |_| panic!("stopped"));
+        assert_eq!(weigh(tmp.path(), &AtomicBool::new(false)).1, 5);
     }
 
     #[test]
-    fn location_uses_home_relative_and_absolute_paths_without_evaluating_input() {
-        let (dir, home) = (Path::new("/tmp"), Path::new("/home/demo"));
-        assert_eq!(location("~/Documents", dir, home), home.join("Documents"));
-        assert_eq!(location("hello $HOME", dir, home), dir.join("hello $HOME"));
-        assert_eq!(location("/etc", dir, home), Path::new("/etc"));
+    fn a_typed_path_may_be_short() {
+        let (here, home) = (Path::new("/tmp"), Path::new("/home/me"));
+        assert_eq!(location("~/a", here, home), Path::new("/home/me/a"));
+        assert_eq!(location(" b ", here, home), Path::new("/tmp/b"));
+        assert_eq!(location("file:///a%20b", here, home), Path::new("/a b"));
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().canonicalize().unwrap().join("x");
+        fs::write(&file, "").unwrap();
+        assert_eq!(resolve(file.clone()).unwrap(), (file.parent().unwrap().to_owned(), Some(file)));
+        assert!(resolve(tmp.path().join("none")).is_err());
+    }
+
+    #[test]
+    fn sizes_are_short() {
+        assert_eq!([999, 1500, 25_400_000].map(display_size), ["999 B", "1.5 KB", "25 MB"]);
     }
 }
