@@ -6,7 +6,7 @@ use grammers_client::{
     Client, InvocationError, SenderPool, SignInError,
     client::{LoginToken, PasswordToken},
     media::{self, Downloadable},
-    message::{InputMessage, Message},
+    message::{InputMessage, InputReactions, Message},
     peer::{Dialog, Peer},
     sender::{ConnectionParams, UpdatesConfiguration},
     tl::{self, enums::MessageEntity as Entity},
@@ -24,7 +24,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use crate::service::{Chat, Kind, Letter, Line, Mark, Media, Parcel, Reply, Request, State, Step, free};
+use crate::service::{Chat, Kind, Letter, Line, Mark, Media, Parcel, Part, Reaction, Reply, Request, State, Step, free};
 use crate::vault::Session;
 
 const PAGE: usize = 50;
@@ -61,6 +61,8 @@ fn why(error: &InvocationError) -> String {
         "MESSAGE_DELETE_FORBIDDEN" => "You cannot delete this message.".into(),
         "PEER_FLOOD" => "Telegram limits new conversations from this account for now.".into(),
         "USER_IS_BLOCKED" | "YOU_BLOCKED_USER" => "One of you has blocked the other.".into(),
+        "CHAT_FORWARDS_RESTRICTED" => "The messages of this conversation cannot be forwarded.".into(),
+        "REACTION_INVALID" | "REACTIONS_TOO_MANY" => "This conversation does not take this reaction.".into(),
         "FILE_PARTS_INVALID" | "FILE_PART_TOO_BIG" => "This file is too big for Telegram.".into(),
         name if name.starts_with("CHAT_") || name.ends_with("_FORBIDDEN") || name.ends_with("_PRIVATE") => "You are not allowed to do this here.".into(),
         _ => "Telegram refused this.".into(),
@@ -170,6 +172,23 @@ fn sizes(photo: &media::Photo) -> Vec<(String, i32, i32)> {
     sizes
 }
 
+/// What a message was answered with, and whether this look leaves out which are one's own.
+fn reactions(all: &tl::enums::MessageReactions) -> (Vec<Reaction>, bool) {
+    let tl::enums::MessageReactions::Reactions(all) = all;
+    let one = |r: &tl::enums::ReactionCount| {
+        let tl::enums::ReactionCount::Count(r) = r;
+        Reaction { emoji: emoji(&r.reaction), count: r.count, mine: r.chosen_order.is_some() }
+    };
+    (all.results.iter().map(one).collect(), all.min)
+}
+
+fn emoji(reaction: &tl::enums::Reaction) -> Option<String> {
+    match reaction {
+        tl::enums::Reaction::Emoji(e) => Some(e.emoticon.clone()),
+        _ => None,
+    }
+}
+
 fn event(who: &str, action: &tl::enums::MessageAction) -> Option<String> {
     use tl::enums::MessageAction as A;
     let who = if who.is_empty() { "Someone" } else { who };
@@ -185,6 +204,16 @@ fn event(who: &str, action: &tl::enums::MessageAction) -> Option<String> {
         A::ContactSignUp => format!("{who} joined Telegram"),
         _ => return None,
     })
+}
+
+/// Whether the message, or where it is, is not to be forwarded.
+fn held(m: &Message) -> bool {
+    let here = match m.peer() {
+        Some(Peer::Group(g)) => matches!(&g.raw, tl::enums::Chat::Chat(c) if c.noforwards) || matches!(&g.raw, tl::enums::Chat::Channel(c) if c.noforwards),
+        Some(Peer::Channel(c)) => c.raw.noforwards,
+        _ => false,
+    };
+    here || matches!(&m.raw, tl::enums::Message::Message(m) if m.noforwards)
 }
 
 fn line(m: &Message) -> Line {
@@ -205,6 +234,11 @@ fn line(m: &Message) -> Line {
         reply: m.reply_to_message_id().map(i64::from),
         forwarded,
         media: media(m),
+        reactions: match &m.raw {
+            tl::enums::Message::Message(m) => m.reactions.as_ref().map(|r| reactions(r).0).unwrap_or_default(),
+            _ => Vec::new(),
+        },
+        held: held(m),
         event: happened.is_some(),
         state: State::Sent,
         author,
@@ -444,7 +478,12 @@ async fn answer(client: Client, session: Arc<MemorySession>, few: Arc<Semaphore>
             _ => drop(say(Reply::Online(false)).await),
         },
         Request::Open(peer) => match timeout(WAIT, history(&client, peer, None)).await {
-            Ok(Ok(lines)) => drop(say(Reply::History { peer: peer.id, more: lines.len() >= PAGE, lines, older: false }).await),
+            Ok(Ok(lines)) => {
+                let _ = say(Reply::History { peer: peer.id, part: Part::Latest { older: lines.len() >= PAGE }, lines }).await;
+                if let Ok(Some(taken)) = timeout(WAIT, taken(&client, peer)).await {
+                    let _ = say(Reply::Taken(peer.id, taken)).await;
+                }
+            }
             Ok(Err(e)) => drop(say(Reply::Failed(why(&e))).await),
             Err(_) => drop(say(Reply::Failed(NETWORK.into())).await),
         },
@@ -454,8 +493,58 @@ async fn answer(client: Client, session: Arc<MemorySession>, few: Arc<Semaphore>
                 Ok(Ok(lines)) => (lines, None),
                 _ => (Vec::new(), Some(true)),
             };
-            let _ = say(Reply::History { peer: peer.id, more: more.unwrap_or(lines.len() >= PAGE), lines, older: true }).await;
+            let _ = say(Reply::History { peer: peer.id, part: Part::Older { before, more: more.unwrap_or(lines.len() >= PAGE) }, lines }).await;
         }
+        Request::Newer(peer, after) => {
+            let (lines, more) = match timeout(WAIT, after_it(&client, peer, after as i32, PAGE)).await {
+                Ok(Ok(lines)) => (lines, None),
+                _ => (Vec::new(), Some(true)),
+            };
+            let _ = say(Reply::History { peer: peer.id, part: Part::Newer { after, more: more.unwrap_or(lines.len() >= PAGE) }, lines }).await;
+        }
+        Request::Around(peer, id) => {
+            let both = async { tokio::try_join!(history(&client, peer, Some(id as i32 + 1)), after_it(&client, peer, id as i32, PAGE)) };
+            match timeout(WAIT, both).await {
+                Ok(Ok((mut lines, after))) => {
+                    let part = Part::Around { id, older: lines.len() >= PAGE, newer: after.len() >= PAGE };
+                    lines.extend(after);
+                    let _ = say(Reply::History { peer: peer.id, part, lines }).await;
+                }
+                Ok(Err(e)) => drop(say(Reply::Failed(why(&e))).await),
+                Err(_) => drop(say(Reply::Failed(NETWORK.into())).await),
+            }
+        }
+        Request::Search { peer, words, before } => {
+            let search = async {
+                let mut found = client.search_messages(peer).query(&words).offset_id(before.unwrap_or_default() as i32).limit(PAGE);
+                let mut ids = Vec::new();
+                while let Some(m) = found.next().await? {
+                    ids.push(i64::from(m.id()));
+                }
+                let total = found.total().await?;
+                Ok::<_, InvocationError>((ids, total))
+            };
+            match timeout(WAIT, search).await {
+                Ok(Ok((ids, total))) => drop(say(Reply::Searched { peer: peer.id, words, before, ids, total }).await),
+                Ok(Err(e)) => drop(say(Reply::Failed(why(&e))).await),
+                Err(_) => drop(say(Reply::Failed(NETWORK.into())).await),
+            }
+        }
+        Request::React { peer, id, emoji } => {
+            let new = emoji.map_or_else(InputReactions::remove, InputReactions::emoticon);
+            if let Err(e) = client.send_reactions(peer, id as i32, new).await {
+                let _ = say(Reply::Failed(why(&e))).await;
+            }
+            // The window has shown it already. This is what is there in the end.
+            if let Some(m) = one(&client, peer, id).await {
+                let _ = say(Reply::Reactions { peer: peer.id, id, reactions: line(&m).reactions, glance: false }).await;
+            }
+        }
+        Request::Forward { from, id, to } => match timeout(WAIT, client.forward_messages(to, &[id as i32], from)).await {
+            Ok(Ok(sent)) => drop(say(Reply::Forwarded { to: to.id, line: sent.into_iter().next().flatten().map(|m| line(&m)) }).await),
+            Ok(Err(e)) => drop(say(Reply::Failed(why(&e))).await),
+            Err(_) => drop(say(Reply::Failed(NETWORK.into())).await),
+        },
         Request::Read(peer) => drop(client.mark_as_read(peer).await),
         Request::Edit { peer, id, text } => {
             if let Err(e) = client.edit_message(peer, id as i32, InputMessage::new().text(text)).await {
@@ -611,6 +700,36 @@ async fn history(client: &Client, peer: PeerRef, before: Option<i32>) -> Result<
     Ok(lines)
 }
 
+/// The lines that follow one, from the oldest.
+async fn after_it(client: &Client, peer: PeerRef, id: i32, most: usize) -> Result<Vec<Line>, InvocationError> {
+    let mut messages = client.iter_messages(peer).offset_id(id).reverse(true).limit(most);
+    let mut lines = Vec::new();
+    while let Some(m) = messages.next().await? {
+        lines.push(line(&m));
+    }
+    Ok(lines)
+}
+
+/// The reactions a group or a channel takes, when it does not take them all.
+async fn taken(client: &Client, peer: PeerRef) -> Option<Vec<String>> {
+    let full = match peer.id.kind() {
+        PeerKind::Channel => client.invoke(&tl::functions::channels::GetFullChannel { channel: peer.into() }).await,
+        PeerKind::Chat => client.invoke(&tl::functions::messages::GetFullChat { chat_id: peer.id.bare_id()? }).await,
+        _ => return None,
+    };
+    let tl::enums::messages::ChatFull::Full(full) = full.ok()?;
+    let some = match full.full_chat {
+        tl::enums::ChatFull::Full(c) => c.available_reactions,
+        tl::enums::ChatFull::ChannelFull(c) => c.available_reactions,
+        _ => return None,
+    };
+    match some {
+        Some(tl::enums::ChatReactions::All(_)) => None,
+        Some(tl::enums::ChatReactions::Some(some)) => Some(some.reactions.iter().filter_map(emoji).collect()),
+        _ => Some(Vec::new()),
+    }
+}
+
 async fn find(client: &Client, words: &str) -> Option<Vec<Chat>> {
     let request = tl::functions::contacts::Search { broadcasts: false, bots: false, q: words.to_owned(), limit: 12 };
     let tl::enums::contacts::Found::Found(found) = client.invoke(&request).await.ok()?;
@@ -663,6 +782,10 @@ async fn listen(client: Client, updates: mpsc::Receiver<UpdatesLike>, replies: S
                     U::ReadHistoryOutbox(u) => Some(Reply::Seen(u.peer.clone().into(), u.max_id)),
                     U::ReadChannelInbox(u) => PeerId::channel(u.channel_id).map(|id| Reply::Unread(id, u.still_unread_count)),
                     U::ReadChannelOutbox(u) => PeerId::channel(u.channel_id).map(|id| Reply::Seen(id, u.max_id)),
+                    U::MessageReactions(u) => {
+                        let (reactions, glance) = reactions(&u.reactions);
+                        Some(Reply::Reactions { peer: u.peer.clone().into(), id: u.msg_id.into(), reactions, glance })
+                    }
                     U::UserTyping(u) => user(u.user_id).map(Reply::Typing),
                     U::ChatUserTyping(u) => PeerId::chat(u.chat_id).map(Reply::Typing),
                     U::ChannelUserTyping(u) => PeerId::channel(u.channel_id).map(Reply::Typing),
@@ -700,6 +823,15 @@ mod tests {
         assert_eq!(marks.len(), 2);
         assert_eq!((&text[marks[0].0.clone()], &marks[0].1), ("bold", &Mark::Bold));
         assert_eq!((&text[marks[1].0.clone()], &marks[1].1), ("here", &Mark::Link("https://example.org/".into(), true)));
+    }
+
+    #[test]
+    fn reactions_keep_whose_they_are() {
+        let count = |reaction, count, chosen_order| tl::types::ReactionCount { chosen_order, reaction, count }.into();
+        let results = vec![count(tl::types::ReactionEmoji { emoticon: "👍".into() }.into(), 3, Some(0)), count(tl::enums::Reaction::Paid, 9, None)];
+        let all = tl::types::MessageReactions { min: true, can_see_list: false, reactions_as_tags: false, results, recent_reactions: None, top_reactors: None }.into();
+        let one = |emoji: Option<&str>, count, mine| Reaction { emoji: emoji.map(str::to_owned), count, mine };
+        assert_eq!(reactions(&all), (vec![one(Some("👍"), 3, true), one(None, 9, false)], true));
     }
 
     #[test]

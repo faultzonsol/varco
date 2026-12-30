@@ -5,9 +5,10 @@ use std::time::Duration;
 use async_channel::{Receiver, Sender};
 use grammers_session::types::{PeerAuth, PeerId, PeerRef};
 
-use crate::service::{Chat, Kind, Line, Mark, Media, Reply, Request, State, Step};
+use crate::service::{Chat, Kind, Line, Mark, Media, Part, Reaction, Reply, Request, State, Step, react};
 
 const HOUR: i64 = 3600;
+const PAGE: usize = 50;
 
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
@@ -30,6 +31,8 @@ fn line(id: i64, author: &str, text: &str, ago: i64) -> Line {
         reply: None,
         forwarded: None,
         media: None,
+        reactions: Vec::new(),
+        held: false,
         event: false,
         state: State::Sent,
     }
@@ -39,6 +42,25 @@ fn mark(line: &mut Line, words: &str, mark: Mark) {
     if let Some(at) = line.text.find(words) {
         line.marks.push((at..at + words.len(), mark));
     }
+}
+
+fn answered(line: &mut Line, with: &[(&str, i32, bool)]) {
+    line.reactions = with.iter().map(|(emoji, count, mine)| Reaction { emoji: Some((*emoji).into()), count: *count, mine: *mine }).collect();
+}
+
+/// Months of rehearsals, for the search and the way back.
+fn choir() -> Vec<Line> {
+    let said = [
+        ("Ada Winter", "Rehearsal moves to Thursday"),
+        ("Leo Marsh", "I can bring the scores"),
+        ("", "Fine for me"),
+        ("Nadia Brandt", "Who has the key of the small hall?"),
+        ("", "I do, I open at seven"),
+        ("Ada Winter", "Please look at bar 40 before we meet"),
+        ("Leo Marsh", "The lantern song still runs away from me"),
+    ];
+    let count = 401;
+    (0..count).map(|i| line(100 + i, said[i as usize % 7].0, said[i as usize % 7].1, 55 * HOUR + (count - 1 - i) * 9 * HOUR)).collect()
 }
 
 fn talks() -> Vec<Talk> {
@@ -62,7 +84,7 @@ fn talks() -> Vec<Talk> {
                 writable: kind != Kind::Channel,
                 pinned,
                 muted,
-                seen: 90,
+                seen: 900,
                 photo: None,
             },
             lines,
@@ -87,10 +109,13 @@ fn talks() -> Vec<Talk> {
     climb[6].media = Some(Media::File { name: "Packing list.pdf".into(), size: 84_210 });
     climb[7].reply = Some(16);
     climb[8].media = Some(Media::Picture { width: 1280, height: 800 });
+    climb[8].reactions.push(Reaction { emoji: None, count: 1, mine: false });
+    answered(&mut climb[9], &[("❤", 2, true), ("🔥", 1, false)]);
+    answered(&mut climb[11], &[("👍", 3, false)]);
     climb[10].reply = Some(19);
     climb[10].edited = true;
     let mut news = vec![line(30, "", "The new reading room opens on Monday, from eight to eight. Everyone is welcome.", 30 * HOUR), line(31, "", "This week: three new maps, and the winter opening hours are here.", 7 * HOUR)];
-    news.iter_mut().for_each(|l| (l.mine, l.author) = (false, "City library".into()));
+    news.iter_mut().for_each(|l| (l.mine, l.author, l.held) = (false, "City library".into(), true));
     mark(&mut news[1], "here", Mark::Link("https://example.org/hours".into(), true));
     let june = vec![line(40, "June Okafor", "Did you try the recipe?", 50 * HOUR), line(41, "", "Twice. The second time it even looked like the picture", 49 * HOUR), line(42, "June Okafor", "Ha! The secret is waiting ten minutes before cutting it", 48 * HOUR), line(43, "June Okafor", "Next time I write down the one with lemon", 90)];
     vec![
@@ -99,7 +124,7 @@ fn talks() -> Vec<Talk> {
         talk("City library", Kind::Channel, news, 5, false, true),
         talk("Saved messages", Kind::Saved, vec![line(50, "", "Bike lock: ask at the counter for the spare key", 28 * HOUR)], 0, false, false),
         talk("Paolo Conti", Kind::Person, vec![line(60, "Paolo Conti", "The parcel arrived, thank you", 32 * HOUR), line(61, "", "Great, enjoy it", 31 * HOUR)], 0, false, false),
-        talk("Choir, second voices", Kind::Group, vec![line(70, "Ada Winter", "Rehearsal moves to Thursday", 55 * HOUR)], 0, false, true),
+        talk("Choir, second voices", Kind::Group, choir(), 0, false, true),
         talk("Nadia Brandt", Kind::Person, vec![line(80, "", "See you on Friday then", 100 * HOUR)], 0, false, false),
         talk("Workshop keys", Kind::Group, vec![line(90, "Leo Marsh", "I left them in the blue box", 200 * HOUR)], 0, false, false),
     ]
@@ -159,7 +184,61 @@ pub fn start() -> (Sender<Request>, Receiver<Reply>) {
                 Request::List => say(Reply::Chats(talks.iter().map(|t| t.chat.clone()).collect())),
                 Request::Open(peer) => {
                     if let Some(i) = talk(&mut talks, peer.id) {
-                        say(Reply::History { peer: peer.id, lines: talks[i].lines.clone(), older: false, more: false });
+                        let all = &talks[i].lines;
+                        let from = all.len().saturating_sub(PAGE);
+                        say(Reply::History { peer: peer.id, lines: all[from..].to_vec(), part: Part::Latest { older: from > 0 } });
+                        if talks[i].chat.kind == Kind::Channel {
+                            say(Reply::Taken(peer.id, vec!["👍".into(), "❤".into(), "🎉".into()]));
+                        }
+                    }
+                }
+                Request::Older(peer, before) => {
+                    if let Some(i) = talk(&mut talks, peer.id) {
+                        let to = talks[i].lines.partition_point(|l| l.id < before);
+                        let from = to.saturating_sub(PAGE);
+                        say(Reply::History { peer: peer.id, lines: talks[i].lines[from..to].to_vec(), part: Part::Older { before, more: from > 0 } });
+                    }
+                }
+                Request::Newer(peer, after) => {
+                    if let Some(i) = talk(&mut talks, peer.id) {
+                        let from = talks[i].lines.partition_point(|l| l.id <= after);
+                        let to = (from + PAGE).min(talks[i].lines.len());
+                        say(Reply::History { peer: peer.id, lines: talks[i].lines[from..to].to_vec(), part: Part::Newer { after, more: to < talks[i].lines.len() } });
+                    }
+                }
+                Request::Around(peer, id) => {
+                    if let Some(i) = talk(&mut talks, peer.id) {
+                        let at = talks[i].lines.partition_point(|l| l.id < id);
+                        let (from, to) = (at.saturating_sub(PAGE), (at + PAGE).min(talks[i].lines.len()));
+                        say(Reply::History { peer: peer.id, lines: talks[i].lines[from..to].to_vec(), part: Part::Around { id, older: from > 0, newer: to < talks[i].lines.len() } });
+                    }
+                }
+                Request::Search { peer, words, before } => {
+                    if let Some(i) = talk(&mut talks, peer.id) {
+                        let has = |l: &&Line| l.text.to_lowercase().contains(&words.to_lowercase());
+                        let total = talks[i].lines.iter().filter(has).count();
+                        let ids = talks[i].lines.iter().rev().filter(has).map(|l| l.id).filter(|id| before.is_none_or(|b| *id < b)).take(20).collect();
+                        say(Reply::Searched { peer: peer.id, words, before, ids, total });
+                    }
+                }
+                Request::React { peer, id, emoji } => {
+                    if let Some(i) = talk(&mut talks, peer.id) && let Some(line) = talks[i].lines.iter_mut().find(|l| l.id == id) {
+                        let mine = line.reactions.iter().find(|r| r.mine).and_then(|r| r.emoji.clone());
+                        if let Some(change) = emoji.or(mine) {
+                            react(&mut line.reactions, &change);
+                        }
+                        say(Reply::Reactions { peer: peer.id, id, reactions: line.reactions.clone(), glance: false });
+                    }
+                }
+                Request::Forward { from, id, to } => {
+                    let line = talk(&mut talks, from.id).and_then(|i| talks[i].lines.iter().find(|l| l.id == id).cloned());
+                    if let (Some(line), Some(i)) = (line, talk(&mut talks, to.id)) {
+                        next += 1;
+                        let author = if line.author.is_empty() { "Robin Vale".into() } else { line.author.clone() };
+                        let sent = Line { id: next, mine: true, author: String::new(), date: now(), forwarded: Some(author), reply: None, reactions: Vec::new(), ..line };
+                        talks[i].lines.push(sent.clone());
+                        (talks[i].chat.preview, talks[i].chat.date) = (sent.listed(talks[i].chat.kind), sent.date);
+                        say(Reply::Forwarded { to: to.id, line: Some(sent) });
                     }
                 }
                 Request::Read(peer) => {

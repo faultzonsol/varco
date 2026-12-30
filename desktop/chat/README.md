@@ -32,14 +32,18 @@ cargo run --locked -p varco-chat --features demo
 - Reply, edit, delete and copy, from the buttons beside a message, its menu or the keyboard.
 - Send files and pictures with the paperclip, by dropping them on the conversation or by pasting them. Pictures show in
   the conversation and open whole. Files are saved in Downloads.
-- Search finds a conversation in the list, and people and groups elsewhere on Telegram.
+- Forward a message to any conversation you can write in, from its menu or with `Ctrl+Shift+F`.
+- React to a message with an emoji, from the ones its conversation takes. Everyone's reactions show under the message
+  with their count; a click on one adds yours or takes it back.
+- Search finds a conversation in the list, and people and groups elsewhere on Telegram. The magnifier in an open
+  conversation, or `Ctrl+F`, searches all its messages and goes from one to the next.
 - Pin, mute or mark a conversation as read from its menu.
 - A message that could not leave stays in the conversation with **Send again**.
 
 `Ctrl+/` lists the keyboard shortcuts.
 
-Channels are read-only unless you write there. Videos and voice messages are saved and open in another app. Forwarding,
-searching inside a conversation, calls, secret chats, reactions, creating groups and several accounts are not there yet.
+Channels are read-only unless you write there. Videos and voice messages are saved and open in another app. Messages are
+forwarded one at a time. Calls, secret chats, creating groups and several accounts are not there yet.
 
 ## What is kept
 

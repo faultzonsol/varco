@@ -90,6 +90,30 @@ pub enum State {
     Failed,
 }
 
+/// What people answered a message with. The ones that are not plain emoji are only counted.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Reaction {
+    pub emoji: Option<String>,
+    pub count: i32,
+    pub mine: bool,
+}
+
+/// Puts one's own reaction, in the place of another, or takes it back. The answer is what is left of one's own.
+pub fn react(reactions: &mut Vec<Reaction>, emoji: &str) -> Option<String> {
+    let had = reactions.iter().any(|r| r.mine && r.emoji.as_deref() == Some(emoji));
+    for r in reactions.iter_mut().filter(|r| r.mine) {
+        (r.count, r.mine) = (r.count - 1, false);
+    }
+    if !had {
+        match reactions.iter_mut().find(|r| r.emoji.as_deref() == Some(emoji)) {
+            Some(r) => (r.count, r.mine) = (r.count + 1, true),
+            None => reactions.push(Reaction { emoji: Some(emoji.into()), count: 1, mine: true }),
+        }
+    }
+    reactions.retain(|r| r.count > 0);
+    (!had).then(|| emoji.to_owned())
+}
+
 #[derive(Clone)]
 pub struct Line {
     /// Telegram's. What is still leaving has one above all of them.
@@ -104,6 +128,9 @@ pub struct Line {
     pub reply: Option<i64>,
     pub forwarded: Option<String>,
     pub media: Option<Media>,
+    pub reactions: Vec<Reaction>,
+    /// Who runs the conversation does not let it be forwarded.
+    pub held: bool,
     /// Something that happened, not something said.
     pub event: bool,
     pub state: State,
@@ -181,6 +208,14 @@ pub enum Request {
     List,
     Open(PeerRef),
     Older(PeerRef, i64),
+    Newer(PeerRef, i64),
+    /// The page around a line far from the ones here.
+    Around(PeerRef, i64),
+    /// The lines with these words, from the newest, or from before one already found.
+    Search { peer: PeerRef, words: String, before: Option<i64> },
+    /// One's own reaction to a line, or none.
+    React { peer: PeerRef, id: i64, emoji: Option<String> },
+    Forward { from: PeerRef, id: i64, to: PeerRef },
     Read(PeerRef),
     Send(Letter),
     Edit { peer: PeerRef, id: i64, text: String },
@@ -196,6 +231,16 @@ pub enum Request {
     SignOut,
 }
 
+/// Which lines of a conversation came, and whether there are more beyond them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Part {
+    Latest { older: bool },
+    /// Asked from a line that may no longer be the first, or the last, when it comes.
+    Older { before: i64, more: bool },
+    Newer { after: i64, more: bool },
+    Around { id: i64, older: bool, newer: bool },
+}
+
 pub enum Reply {
     Step(Step),
     SignedIn,
@@ -203,7 +248,13 @@ pub enum Reply {
     /// What to keep to be known the next time.
     Session(Session),
     Chats(Vec<Chat>),
-    History { peer: PeerId, lines: Vec<Line>, older: bool, more: bool },
+    History { peer: PeerId, lines: Vec<Line>, part: Part },
+    Searched { peer: PeerId, words: String, before: Option<i64>, ids: Vec<i64>, total: usize },
+    /// From a glance that does not know which are one's own, or from a whole look.
+    Reactions { peer: PeerId, id: i64, reactions: Vec<Reaction>, glance: bool },
+    /// The only reactions a conversation takes. Any, until this comes.
+    Taken(PeerId, Vec<String>),
+    Forwarded { to: PeerId, line: Option<Line> },
     Arrived(PeerId, Line),
     Changed(PeerId, Line),
     /// From a channel, or from any of the others.
@@ -239,6 +290,19 @@ pub fn free(folder: &std::path::Path, name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reaction_replaces_ones_own_and_leaves_the_others() {
+        let other = |emoji: &str, count, mine| Reaction { emoji: Some(emoji.into()), count, mine };
+        let mut all = vec![other("👍", 2, true), other("🔥", 1, false), Reaction { emoji: None, count: 3, mine: false }];
+        assert_eq!(react(&mut all, "🔥").as_deref(), Some("🔥"));
+        assert_eq!(all, [other("👍", 1, false), other("🔥", 2, true), Reaction { emoji: None, count: 3, mine: false }]);
+        assert_eq!(react(&mut all, "🔥"), None);
+        assert_eq!(all[1], other("🔥", 1, false));
+        assert_eq!(react(&mut all, "🎉").as_deref(), Some("🎉"));
+        react(&mut all, "👍");
+        assert_eq!((all.len(), &all[0]), (3, &other("👍", 2, true)));
+    }
 
     #[test]
     fn a_saved_file_never_replaces_another_nor_leaves_the_folder() {

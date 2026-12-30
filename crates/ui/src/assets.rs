@@ -157,6 +157,7 @@ icons!(
     "skip-forward",
     "sliders-horizontal",
     "smartphone",
+    "smile-plus",
     "sparkles",
     "split",
     "square",

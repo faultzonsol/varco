@@ -19,7 +19,7 @@ use std::{
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 use grammers_session::types::{PeerId, PeerKind, PeerRef};
-use service::{Chat, Kind, Letter, Line, Parcel, Reply, Request, State, Step};
+use service::{Chat, Kind, Letter, Line, Parcel, Part, Reaction, Reply, Request, State, Step};
 use signin::SignIn;
 use varco_documents::choose::{Choice, choose};
 use varco_ui::{notify, titlebar};
@@ -30,6 +30,10 @@ const TITLE: &str = "Varco Chat";
 const LEAVING: i64 = 1 << 40;
 /// A caption is shorter than a message.
 const CAPTION: usize = 1024;
+/// Where a conversation takes them all. Telegram has more, these are the ones people use.
+const REACTIONS: [&str; 12] = ["👍", "❤", "🔥", "🥰", "👏", "😁", "🎉", "🤔", "😱", "😢", "🙏", "👎"];
+/// Reactions in a row of the menu.
+const ACROSS: usize = 6;
 
 type Inbox = varco_chat_core::Inbox<Chat, Line>;
 
@@ -49,6 +53,7 @@ enum Menu {
     Account,
     Chat(PeerId),
     Line(i64),
+    React(i64),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -69,6 +74,17 @@ struct Leaving {
     peer: PeerRef,
     line: Line,
     parcel: Option<Parcel>,
+}
+
+/// Words looked for in the open conversation.
+#[derive(Default)]
+struct Finding {
+    words: String,
+    /// The lines that have them, from the newest, as far as Telegram has told.
+    ids: Vec<i64>,
+    at: usize,
+    total: usize,
+    busy: bool,
 }
 
 struct ChatWindow {
@@ -95,14 +111,26 @@ struct ChatWindow {
     aside: String,
     /// There are older lines on Telegram.
     more: bool,
+    /// There are newer ones: this is a place in the past, not the end.
+    newer: bool,
     loading: bool,
+    /// The first line in sight.
+    top: usize,
     /// The first line not yet read when the conversation opened.
     news: Option<i64>,
     /// Lines that arrived while looking further up.
     below: usize,
     chosen: Option<i64>,
-    /// The line an answer points at, being looked for among the older ones, and how many pages are left to look in.
-    seek: Option<(i64, u8)>,
+    /// The reactions this conversation takes, when it does not take them all.
+    taken: Option<Vec<String>>,
+    /// The one the keys are on, in the menu.
+    pointed: usize,
+    find: Entity<InputState>,
+    finding: Option<Finding>,
+    to: Entity<InputState>,
+    /// The line to forward, and the conversation the keys are on.
+    forwarding: Option<(i64, usize)>,
+    targets: ScrollHandle,
     uncovered: HashSet<i64>,
     leaving: Vec<Leaving>,
     next: i64,
@@ -130,6 +158,13 @@ fn format(bytes: &[u8]) -> ImageFormat {
         [b'R', b'I', b'F', b'F', ..] => ImageFormat::Webp,
         [b'B', b'M', ..] => ImageFormat::Bmp,
         _ => ImageFormat::Jpeg,
+    }
+}
+
+/// Some looks at the reactions of a line leave out which are one's own: they stay as they were.
+fn own(before: &[Reaction], now: &mut [Reaction]) {
+    if !now.iter().any(|r| r.mine) && let Some(mine) = before.iter().find(|r| r.mine) && let Some(same) = now.iter_mut().find(|r| r.emoji == mine.emoji) {
+        same.mine = true;
     }
 }
 
@@ -204,6 +239,31 @@ impl ChatWindow {
             _ => {}
         })
         .detach();
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder("Search in this conversation"));
+        cx.subscribe(&find, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.spawn(async move |this, cx| {
+                    let words = this.update(cx, |this, cx| this.find.read(cx).value().to_string());
+                    cx.background_executor().timer(Duration::from_millis(400)).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if words.is_ok_and(|w| this.find.read(cx).value() == *w) {
+                            this.look_for(cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+        })
+        .detach();
+        let to = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        cx.subscribe(&to, |this, _, event: &InputEvent, cx| {
+            if let (InputEvent::Change, Some((_, at))) = (event, &mut this.forwarding) {
+                *at = 0;
+                this.targets.scroll_to_item(0);
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() && this.page == Page::Chats {
                 this.refresh();
@@ -214,9 +274,9 @@ impl ChatWindow {
         let lines = ListState::new(0, ListAlignment::Bottom, px(600.));
         let view = cx.weak_entity();
         lines.set_scroll_handler(move |event, _, cx| {
-            let (top, view) = (event.visible_range.start, view.clone());
+            let (seen, view) = (event.visible_range.clone(), view.clone());
             cx.defer(move |cx| {
-                let _ = view.update(cx, |this, cx| this.scrolled(top, cx));
+                let _ = view.update(cx, |this, cx| this.scrolled(seen, cx));
             });
         });
         let view = cx.entity();
@@ -241,11 +301,19 @@ impl ChatWindow {
             editing: None,
             aside: String::new(),
             more: false,
+            newer: false,
             loading: false,
+            top: 0,
             news: None,
             below: 0,
             chosen: None,
-            seek: None,
+            taken: None,
+            pointed: 0,
+            find,
+            finding: None,
+            to,
+            forwarding: None,
+            targets: ScrollHandle::new(),
             uncovered: HashSet::new(),
             leaving: Vec::new(),
             next: LEAVING,
@@ -368,8 +436,8 @@ impl ChatWindow {
             self.write.update(cx, |w, cx| w.set_value(draft, window, cx));
             self.parcels.clear();
             self.uncovered.clear();
-            (self.reply, self.chosen, self.seek, self.news, self.below, self.looking) = (None, None, None, None, 0, None);
-            self.more = false;
+            (self.reply, self.chosen, self.news, self.below, self.looking) = (None, None, None, 0, None);
+            (self.more, self.newer, self.taken, self.finding) = (false, false, None, None);
             self.lines.reset(0);
             self.loading = true;
             self.ask(Request::Open(peer));
@@ -387,6 +455,7 @@ impl ChatWindow {
         self.inbox.save_draft(written);
         self.inbox.current = None;
         self.inbox.messages.clear();
+        self.finding = None;
         self.lines.reset(0);
         self.write.update(cx, |w, cx| w.set_value("", window, cx));
         self.focus.focus(window, cx);
@@ -407,7 +476,7 @@ impl ChatWindow {
     /// Tells the other side its messages were seen, when they were.
     fn read(&mut self, cx: &mut Context<Self>) {
         let Some(chat) = self.inbox.current.and_then(|id| self.inbox.chats.iter_mut().find(|c| c.peer.id == id)) else { return };
-        if chat.unread > 0 && !self.loading {
+        if chat.unread > 0 && !self.loading && !self.newer {
             chat.unread = 0;
             let peer = chat.peer;
             self.ask(Request::Read(peer));
@@ -415,11 +484,17 @@ impl ChatWindow {
         }
     }
 
-    fn scrolled(&mut self, top: usize, cx: &mut Context<Self>) {
-        if self.lines.is_scrolled_to_end() == Some(true) && self.below > 0 {
+    fn scrolled(&mut self, seen: std::ops::Range<usize>, cx: &mut Context<Self>) {
+        self.top = seen.start;
+        if self.lines.is_scrolled_to_end() == Some(true) && self.below > 0 && !self.newer {
             self.below = 0;
         }
-        if top < 10 {
+        if self.newer && !self.loading && seen.end + 10 > self.inbox.messages.len() {
+            if let (Some(peer), Some(last)) = (self.peer(), self.inbox.messages.last()) {
+                self.loading = true;
+                self.ask(Request::Newer(peer, last.id));
+            }
+        } else if seen.start < 10 {
             self.older();
         }
         cx.notify();
@@ -434,27 +509,134 @@ impl ChatWindow {
 
     fn latest(&mut self, cx: &mut Context<Self>) {
         self.below = 0;
-        self.lines.scroll_to_end();
+        if self.newer && let Some(peer) = self.peer() {
+            self.loading = true;
+            self.ask(Request::Open(peer));
+        } else {
+            self.lines.scroll_to_end();
+        }
         cx.notify();
     }
 
-    /// Goes to the line an answer is about.
+    /// Goes to a line, with what is around it when it is far from the ones here.
     fn go_to(&mut self, id: i64, cx: &mut Context<Self>) {
-        match self.at(id) {
-            Some(at) => {
-                self.seek = None;
-                self.chosen = Some(id);
-                self.lines.scroll_to(ListOffset { item_ix: at.saturating_sub(2), offset_in_item: px(0.) });
-            }
-            None if self.more && self.seek.is_none_or(|(_, left)| left > 0) => {
-                self.seek = Some((id, self.seek.map_or(10, |(_, left)| left - 1)));
+        if let Some(at) = self.at(id) {
+            self.chosen = Some(id);
+            self.top = at.saturating_sub(2);
+            self.lines.scroll_to(ListOffset { item_ix: self.top, offset_in_item: px(0.) });
+            if at < 10 {
                 self.older();
             }
-            None => {
-                self.seek = None;
-                self.say("That message is no longer here.", cx);
-            }
+        } else if let Some(peer) = self.peer() {
+            self.loading = true;
+            self.ask(Request::Around(peer, id));
         }
+        cx.notify();
+    }
+
+    fn start_finding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.finding.is_none() && self.inbox.current.is_some() {
+            self.finding = Some(Finding::default());
+            self.find.update(cx, |f, cx| f.set_value("", window, cx));
+        }
+        self.find.update(cx, |f, cx| f.focus(window, cx));
+        cx.notify();
+    }
+
+    fn stop_finding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finding = None;
+        if self.inbox.selected().is_some_and(|c| c.writable) {
+            self.write.update(cx, |w, cx| w.focus(window, cx));
+        } else {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn look_for(&mut self, cx: &mut Context<Self>) {
+        let words = self.find.read(cx).value().trim().to_owned();
+        let (Some(peer), Some(finding)) = (self.peer(), &mut self.finding) else { return };
+        if finding.words != words {
+            *finding = Finding { busy: !words.is_empty(), words: words.clone(), ..Default::default() };
+            if !words.is_empty() {
+                self.ask(Request::Search { peer, words, before: None });
+            }
+            cx.notify();
+        }
+    }
+
+    /// To the one found before this, or after it.
+    fn look_on(&mut self, older: bool, cx: &mut Context<Self>) {
+        self.look_for(cx);
+        let (Some(peer), Some(finding)) = (self.peer(), &mut self.finding) else { return };
+        let to = if older { finding.at + 1 } else { finding.at.wrapping_sub(1) };
+        if let Some(&id) = finding.ids.get(to) {
+            finding.at = to;
+            self.go_to(id, cx);
+        } else if older && !finding.busy && finding.ids.len() < finding.total {
+            finding.busy = true;
+            let request = Request::Search { peer, words: finding.words.clone(), before: finding.ids.last().copied() };
+            self.ask(request);
+        }
+        cx.notify();
+    }
+
+    fn can_react(&self, line: &Line) -> bool {
+        line.state == State::Sent && !line.event && self.taken.as_ref().is_none_or(|t| !t.is_empty()) && self.inbox.selected().is_some_and(|c| c.kind != Kind::Saved)
+    }
+
+    fn reactions(&self) -> Vec<String> {
+        match &self.taken {
+            Some(some) => some.iter().take(4 * ACROSS).cloned().collect(),
+            None => REACTIONS.map(str::to_owned).into(),
+        }
+    }
+
+    /// Opens the reactions beside the line the keys chose.
+    fn point(&mut self, id: i64) {
+        if let Some(at) = self.at(id).filter(|_| self.line(id).is_some_and(|l| self.can_react(l))) {
+            // At the end of the list the places of the lines are not told.
+            let all = self.lines.viewport_bounds();
+            let place = self.lines.bounds_for_item(at).map_or(all.bottom() - px(160.), |b| b.center().y);
+            let own = self.line(id).is_some_and(|l| l.mine);
+            let place = point(if own { all.right() - px(300.) } else { all.left() + px(40.) }, place);
+            self.pointed = 0;
+            self.menu = Some((Menu::React(id), place));
+        }
+    }
+
+    fn react(&mut self, id: i64, emoji: &str) {
+        if let (Some(peer), Some(at)) = (self.peer(), self.at(id)) && self.inbox.messages[at].state == State::Sent {
+            let emoji = service::react(&mut self.inbox.messages[at].reactions, emoji);
+            self.lines.remeasure_items(at..at + 1);
+            self.ask(Request::React { peer, id, emoji });
+        }
+    }
+
+    fn start_forwarding(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.line(id).is_some_and(|l| l.state == State::Sent && !l.event && !l.held) {
+            self.forwarding = Some((id, 0));
+            self.targets.scroll_to_item(0);
+            self.to.update(cx, |t, cx| {
+                t.set_value("", window, cx);
+                t.focus(window, cx);
+            });
+            cx.notify();
+        }
+    }
+
+    /// Where a message can be forwarded, by the words written.
+    fn targets(&self, cx: &App) -> Vec<Chat> {
+        use varco_chat_core::Conversation as _;
+        let words = self.to.read(cx).value().trim().to_owned();
+        self.inbox.chats.iter().filter(|c| c.writable && c.matches(&words)).cloned().collect()
+    }
+
+    fn forward(&mut self, to: PeerRef, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some((id, _)), Some(from)) = (self.forwarding.take(), self.peer()) {
+            self.ask(Request::Forward { from, id, to });
+        }
+        self.write.update(cx, |w, cx| w.focus(window, cx));
         cx.notify();
     }
 
@@ -480,14 +662,57 @@ impl ChatWindow {
                 self.connect(window, cx);
             }
             Reply::Chats(chats) => self.chats(chats, window, cx),
-            Reply::History { peer, lines, older, more } if self.here(peer) => self.history(peer, lines, older, more, window, cx),
+            Reply::History { peer, lines, part } if self.here(peer) => self.history(peer, lines, part, window, cx),
             Reply::History { .. } => {}
             Reply::Arrived(peer, line) => self.arrived(peer, line, window, cx),
-            Reply::Changed(peer, line) => {
+            Reply::Searched { peer, words, before, ids, total } => {
+                if self.here(peer) && let Some(finding) = self.finding.as_mut().filter(|f| f.words == words) {
+                    let first = ids.first().copied();
+                    (finding.busy, finding.total) = (false, total);
+                    match (before, first) {
+                        (None, _) => (finding.ids, finding.at) = (ids, 0),
+                        (Some(before), Some(_)) if finding.ids.last() == Some(&before) => {
+                            finding.at = finding.ids.len();
+                            finding.ids.extend(ids);
+                        }
+                        // Telegram counted more than there are.
+                        _ => finding.total = finding.ids.len(),
+                    }
+                    if let Some(id) = first {
+                        self.go_to(id, cx);
+                    }
+                }
+            }
+            Reply::Reactions { peer, id, mut reactions, glance } => {
+                if self.here(peer) && let Some(at) = self.at(id) {
+                    if glance {
+                        own(&self.inbox.messages[at].reactions, &mut reactions);
+                    }
+                    self.inbox.messages[at].reactions = reactions;
+                    self.lines.remeasure_items(at..at + 1);
+                }
+            }
+            Reply::Taken(peer, some) => {
+                if self.here(peer) {
+                    self.taken = Some(some);
+                }
+            }
+            Reply::Forwarded { to, line } => {
+                if let Some(line) = line {
+                    self.listed_last(to, &line);
+                    if self.here(to) && !self.newer {
+                        self.put(line);
+                    }
+                }
+                let name = self.inbox.chats.iter().find(|c| c.peer.id == to).map(|c| c.name.clone()).unwrap_or_default();
+                self.say(format!("Forwarded to {name}."), cx);
+            }
+            Reply::Changed(peer, mut line) => {
                 if let Some(chat) = self.inbox.chats.iter_mut().find(|c| c.peer.id == peer) && chat.date == line.date {
                     chat.preview = line.listed(chat.kind);
                 }
                 if self.here(peer) && let Some(at) = self.at(line.id) {
+                    own(&self.inbox.messages[at].reactions, &mut line.reactions);
                     self.inbox.messages[at] = line;
                     self.lines.remeasure_items(at..at + 1);
                 }
@@ -529,7 +754,9 @@ impl ChatWindow {
                         self.pictures.insert((peer, line.id), picture);
                     }
                     self.drop_line(id);
-                    self.put(line);
+                    if !self.newer {
+                        self.put(line);
+                    }
                 }
                 self.leave(cx);
             }
@@ -574,6 +801,9 @@ impl ChatWindow {
             }
             Reply::Failed(why) => {
                 self.loading = false;
+                if let Some(finding) = &mut self.finding {
+                    finding.busy = false;
+                }
                 match &self.page {
                     Page::Opening if self.vault.api_id > 0 && !why.contains("API ID") => {
                         self.show(Page::Unreachable, window, cx);
@@ -604,6 +834,7 @@ impl ChatWindow {
         self.found = Default::default();
         self.listed = false;
         (self.menu, self.question, self.notice, self.looking, self.editing, self.reply) = (None, None, None, None, None, None);
+        (self.finding, self.forwarding) = (None, None);
         self.write.update(cx, |w, cx| w.set_value("", window, cx));
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
     }
@@ -621,20 +852,50 @@ impl ChatWindow {
         cx.notify();
     }
 
-    fn history(&mut self, peer: PeerId, lines: Vec<Line>, older: bool, more: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn history(&mut self, peer: PeerId, mut lines: Vec<Line>, part: Part, window: &mut Window, cx: &mut Context<Self>) {
         self.loading = false;
-        self.more = more;
-        if older {
-            let added = self.inbox.put_older(lines);
-            self.lines.splice(0..0, added);
-            // The heading of the day moves up with the first line.
-            if self.inbox.messages.len() > added {
-                self.lines.remeasure_items(added..added + 1);
+        let count = self.inbox.messages.len();
+        match part {
+            Part::Older { before, more } => {
+                if self.inbox.messages.first().is_some_and(|l| l.id == before) {
+                    self.more = more;
+                    let added = self.inbox.put_older(lines);
+                    self.lines.splice(0..0, added);
+                    // The heading of the day moves up with the first line.
+                    self.lines.remeasure_items(added..added + 1);
+                }
+                return;
             }
-            if let Some((id, _)) = self.seek {
-                self.go_to(id, cx);
+            Part::Newer { after, more } => {
+                if self.inbox.messages.last().is_some_and(|l| l.id == after) {
+                    self.newer = more;
+                    let at_end = self.lines.logical_scroll_top().item_ix >= count;
+                    lines.retain(|l| l.id > after);
+                    self.lines.splice(count..count, lines.len());
+                    self.lines.remeasure_items(count - 1..count);
+                    self.inbox.messages.extend(lines);
+                    // At its end the list would follow the new ones down.
+                    if at_end && self.inbox.messages.len() > count {
+                        self.lines.scroll_to(ListOffset { item_ix: self.top, offset_in_item: px(0.) });
+                    }
+                }
+                return;
             }
-            return;
+            Part::Around { id, older, newer } => {
+                (self.more, self.newer, self.news) = (older, newer, None);
+                self.inbox.messages = lines;
+                if !newer {
+                    self.inbox.messages.extend(self.leaving.iter().filter(|l| l.peer.id == peer).map(|l| l.line.clone()));
+                }
+                self.lines.reset(self.inbox.messages.len());
+                if self.at(id).is_some() {
+                    self.go_to(id, cx);
+                } else {
+                    self.say("That message is no longer here.", cx);
+                }
+                return;
+            }
+            Part::Latest { older } => (self.more, self.newer) = (older, false),
         }
         let unread = self.inbox.selected().map_or(0, |c| c.unread.max(0) as usize);
         let theirs: Vec<i64> = lines.iter().filter(|l| !l.mine).map(|l| l.id).collect();
@@ -658,9 +919,13 @@ impl ChatWindow {
 
     fn listed_last(&mut self, peer: PeerId, line: &Line) {
         if let Some(chat) = self.inbox.chats.iter_mut().find(|c| c.peer.id == peer) && line.date >= chat.date {
+            let new = line.date > chat.date;
             chat.preview = line.listed(chat.kind);
             chat.date = line.date;
-            self.inbox.raise(&peer);
+            // Only something new moves it: opening one leaves it where it is.
+            if new {
+                self.inbox.raise(&peer);
+            }
         }
     }
 
@@ -702,7 +967,10 @@ impl ChatWindow {
             }
         }
         self.listed_last(peer, &line);
-        if self.here(peer) {
+        // In the past the new ones only add to the count of what is below.
+        if self.here(peer) && self.newer {
+            self.below += usize::from(!line.mine);
+        } else if self.here(peer) {
             let ending = self.lines.is_scrolled_to_end() != Some(false);
             // The answer to one's own message can come after the news of it.
             if line.mine && let Some(id) = self.leaving.iter().find(|l| l.peer.id == peer && l.line.text == line.text && l.line.state == State::Leaving).map(|l| l.line.id) {
@@ -788,6 +1056,8 @@ impl ChatWindow {
             reply,
             forwarded: None,
             media,
+            reactions: Vec::new(),
+            held: false,
             event: false,
             state: State::Leaving,
         };
@@ -1071,6 +1341,47 @@ impl ChatWindow {
         if self.page != Page::Chats {
             return;
         }
+        if self.forwarding.is_some() {
+            let targets = self.targets(cx);
+            let Some((_, at)) = &mut self.forwarding else { return };
+            match key {
+                "escape" => {
+                    self.forwarding = None;
+                    self.write.update(cx, |w, cx| w.focus(window, cx));
+                }
+                "up" => *at = at.saturating_sub(1),
+                "down" => *at = (*at + 1).min(targets.len().saturating_sub(1)),
+                "enter" => match targets.get(*at) {
+                    Some(chat) => self.forward(chat.peer, window, cx),
+                    None => return,
+                },
+                _ => return,
+            }
+            if let Some((_, at)) = self.forwarding {
+                self.targets.scroll_to_item(at);
+            }
+            cx.stop_propagation();
+            return cx.notify();
+        }
+        if let Some((Menu::React(id), _)) = self.menu {
+            let reactions = self.reactions();
+            let last = reactions.len().saturating_sub(1);
+            match key {
+                "left" => self.pointed = self.pointed.saturating_sub(1),
+                "right" => self.pointed = (self.pointed + 1).min(last),
+                "up" => self.pointed = self.pointed.checked_sub(ACROSS).unwrap_or(self.pointed),
+                "down" => self.pointed = if self.pointed + ACROSS <= last { self.pointed + ACROSS } else { self.pointed },
+                "enter" | "escape" => {
+                    self.menu = None;
+                    if key == "enter" && let Some(emoji) = reactions.get(self.pointed) {
+                        self.react(id, emoji);
+                    }
+                }
+                _ => return,
+            }
+            cx.stop_propagation();
+            return cx.notify();
+        }
         if self.question.is_some() || self.menu.is_some() || self.help || self.looking.is_some() {
             match key {
                 "escape" => (self.question, self.menu, self.help, self.looking) = (None, None, false, None),
@@ -1089,7 +1400,15 @@ impl ChatWindow {
         let typed = self.write.read(cx).value().to_string();
         let writing = self.write.read(cx).focus_handle(cx).is_focused(window);
         let searching = self.search.read(cx).focus_handle(cx).is_focused(window);
+        let finding = self.finding.is_some() && self.find.read(cx).focus_handle(cx).is_focused(window);
         match key {
+            "enter" if finding => self.look_on(!m.shift, cx),
+            "up" if finding && !ctrl && !m.alt => self.look_on(true, cx),
+            "down" if finding && !ctrl && !m.alt => self.look_on(false, cx),
+            "escape" if finding => self.stop_finding(window, cx),
+            "f" if ctrl && m.shift && let Some(id) = self.chosen => self.start_forwarding(id, window, cx),
+            "f" if ctrl && self.inbox.current.is_some() => self.start_finding(window, cx),
+            "l" if ctrl && let Some(id) = self.chosen => self.point(id),
             "k" | "f" if ctrl => self.search.update(cx, |s, cx| s.focus(window, cx)),
             "o" if ctrl => self.pick(window, cx),
             "down" if m.alt => self.step(1, window, cx),
@@ -1118,6 +1437,7 @@ impl ChatWindow {
             }
             "escape" if self.editing.is_some() => self.stop_editing(window, cx),
             "escape" if self.reply.is_some() => self.reply = None,
+            "escape" if self.finding.is_some() => self.stop_finding(window, cx),
             "escape" if self.chosen.is_some() => self.chosen = None,
             "escape" if searching && !self.search.read(cx).value().is_empty() => self.search.update(cx, |s, cx| s.set_value("", window, cx)),
             "escape" if self.inbox.current.is_some() => self.close_chat(window, cx),
