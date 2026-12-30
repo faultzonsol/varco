@@ -1,0 +1,386 @@
+#!/usr/bin/env python3
+"""Uses the staged desktop on the pinned niri, the compositor of the installed session.
+
+niri draws in a window here. A headless Sway shows that window, and stands for the display, the
+keyboard and the mouse: a key pressed below reaches niri as one of a real keyboard would, and goes
+through its shortcuts. What niri does with a graphics card of its own is not seen by this check.
+
+    dbus-run-session -- os/test-niri [folder for the pictures]
+"""
+import array, ctypes, glob, json, os, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+STAGE = ROOT / "target/varco-live/config/includes.chroot"
+NIRI = ROOT / "target/rust-compositor/bin/niri"
+CONFIG = ROOT / "os/compositor/config.kdl"
+PICTURES = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "target/niri-pictures").resolve()
+SIZE = (1280, 800)
+PASSWORD = "a quiet harbour"
+# What Settings writes for that password.
+HASH = {"salt": list(b"varco-test-salt!"), "hash": list(bytes.fromhex("939ffb3084325df2e6d11068b8643c70eb8b96f4bfd5687c211677adea6c87cd"))}
+
+
+class Hands:
+    """A keyboard and a mouse, given to Sway through its protocols for virtual ones."""
+    ROWS = {2: "1234567890-=", 16: "qwertyuiop[]", 30: "asdfghjkl;'`", 44: "zxcvbnm,./", 57: " "}
+    CODES = {char: first + i for first, row in ROWS.items() for i, char in enumerate(row)}
+    CODES |= {"Escape": 1, "BackSpace": 14, "Tab": 15, "Return": 28, "Print": 99, "Up": 103, "Left": 105, "Right": 106, "Down": 108, "F4": 62, "Menu": 127}
+    HELD = {"Ctrl": (29, 4), "Shift": (42, 1), "Alt": (56, 8), "Super": (125, 64)}
+
+    def __init__(self, display):
+        self.wire = socket.socket(socket.AF_UNIX)
+        self.wire.connect(display)
+        self.send(1, 1, self.ints(2))
+        self.send(1, 0, self.ints(3))
+        names, rest = {}, b""
+        while 3 not in names:
+            rest += self.wire.recv(65536)
+            while len(rest) >= 8 and len(rest) >= (size := struct.unpack("<IHH", rest[:8])[2]):
+                (sender, event, _), body, rest = struct.unpack("<IHH", rest[:8]), rest[8:size], rest[size:]
+                if (sender, event) == (2, 0):
+                    name, length = struct.unpack("<II", body[:8])
+                    names[body[8:7 + length].decode()] = name
+                elif sender == 3:
+                    names[3] = True
+        for new, interface in ((4, "zwlr_virtual_pointer_manager_v1"), (5, "wl_seat"), (6, "zwp_virtual_keyboard_manager_v1")):
+            text = interface.encode() + b"\0"
+            self.send(2, 0, self.ints(names[interface], len(text)) + text + b"\0" * (-len(text) % 4) + self.ints(1, new))
+        self.send(4, 0, self.ints(0, 7))
+        self.send(6, 0, self.ints(5, 8))
+        keymap = self.keymap()
+        file = os.memfd_create("keymap")
+        os.write(file, keymap)
+        self.wire.sendmsg([struct.pack("<IHH", 8, 0, 16) + self.ints(1, len(keymap))], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [file]))])
+        threading.Thread(target=lambda: [None for _ in iter(lambda: self.wire.recv(65536), b"")], daemon=True).start()
+
+    @staticmethod
+    def keymap():
+        xkb = ctypes.CDLL("libxkbcommon.so.0")
+        xkb.xkb_context_new.restype = xkb.xkb_keymap_new_from_names.restype = ctypes.c_void_p
+        xkb.xkb_keymap_get_as_string.restype = ctypes.c_char_p
+        xkb.xkb_keymap_new_from_names.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+        xkb.xkb_keymap_get_as_string.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        rules = (ctypes.c_char_p * 5)(b"evdev", b"pc105", b"us", b"", b"")
+        return xkb.xkb_keymap_get_as_string(xkb.xkb_keymap_new_from_names(xkb.xkb_context_new(0), rules, 0), 1) + b"\0"
+
+    @staticmethod
+    def ints(*values):
+        return struct.pack(f"<{len(values)}I", *values)
+
+    def send(self, thing, request, body=b""):
+        self.wire.sendall(struct.pack("<IHH", thing, request, 8 + len(body)) + body)
+
+    @staticmethod
+    def now():
+        return int(time.monotonic() * 1000) & 0xffffffff
+
+    def press(self, keys):
+        """`Super+Space` and the like, by the place of the key on a US keyboard."""
+        *held, key = keys.split("+")
+        bits = 0
+        for name in held:
+            self.send(8, 1, self.ints(self.now(), self.HELD[name][0], 1))
+            bits |= self.HELD[name][1]
+            self.send(8, 2, self.ints(bits, 0, 0, 0))
+        key = " " if key == "Space" else key
+        code = self.CODES.get(key) or self.CODES[key.lower()]
+        self.send(8, 1, self.ints(self.now(), code, 1))
+        time.sleep(0.03)
+        self.send(8, 1, self.ints(self.now(), code, 0))
+        for name in reversed(held):
+            self.send(8, 1, self.ints(self.now(), self.HELD[name][0], 0))
+            bits &= ~self.HELD[name][1]
+            self.send(8, 2, self.ints(bits, 0, 0, 0))
+        time.sleep(0.05)
+
+    def type(self, text):
+        for char in text:
+            self.press("Space" if char == " " else char)
+
+    def move(self, x, y):
+        self.send(7, 1, self.ints(self.now(), x, y, *SIZE))
+        self.send(7, 4)
+        time.sleep(0.05)
+
+    def click(self, x, y):
+        self.move(x, y)
+        for state in (1, 0):
+            self.send(7, 2, self.ints(self.now(), 0x110, state))
+            self.send(7, 4)
+            time.sleep(0.05)
+
+
+def until(what, check, seconds=30):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            if found := check():
+                return found
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            pass
+        time.sleep(0.1)
+    raise SystemExit(f"Not seen: {what}")
+
+
+def ask(*command):
+    return subprocess.run(command, check=True, capture_output=True, text=True, timeout=20).stdout.strip()
+
+
+def niri(*words):
+    return json.loads(ask("niri", "msg", "--json", *words))
+
+
+def focused(app):
+    return next((window for window in niri("windows") if window["is_focused"] and window["app_id"] == app), None)
+
+
+def shows(name):
+    """The panel says it has drawn it, and niri that there is a surface for it, or none is left."""
+    until(f"'{name}' in the panel", lambda: ask("varco-panel", "--shown") == name)
+    # It is drawn a moment before niri gives it the keyboard, sooner than a hand could follow.
+    time.sleep(0.4 if name else 0)
+    until(f"the surface of '{name}'", lambda: {layer["namespace"] for layer in niri("layers")} & {"varco-start", "varco-quick", "varco-notifications", "varco-power", "varco-menu"} == ({f"varco-{name}"} if name else set()))
+
+
+def locked():
+    """The idle lock, `varco-lock --watch`, runs all the time: the screen is the one without it."""
+    lines = subprocess.run(["ps", "-C", "varco-lock", "-o", "args="], capture_output=True, text=True).stdout.splitlines()
+    return any("--watch" not in line for line in lines)
+
+
+def picture(name, after=1.2):
+    time.sleep(after)
+    subprocess.run(["grim", str(PICTURES / f"{name}.png")], check=True, env=os.environ | {"WAYLAND_DISPLAY": HOST})
+
+
+def saved(before, name):
+    """The size of the one new picture in the folder of screenshots, once it is whole."""
+    new = set(SHOTS.glob("*.png")) - before
+    if len(new) == 1:
+        data = new.pop().read_bytes()
+        if data.endswith(b"IEND\xaeB`\x82"):
+            (PICTURES / f"{name}.png").write_bytes(data)
+            return struct.unpack(">II", data[16:24])
+
+
+def session(hands):
+    hands.move(SIZE[0] // 2, 40)
+    until("the bar and the background", lambda: {"varco-panel", "varco-background"} <= {layer["namespace"] for layer in niri("layers")}, 60)
+    until("the panel's answer", lambda: ask("varco-panel", "--shown") == "")
+    picture("desktop", 3)
+
+    # Start, from the keyboard and with the mouse.
+    hands.press("Super+Space")
+    shows("start")
+    picture("start")
+    hands.type("notep")
+    picture("start-search")
+    hands.press("Return")
+    until("Notepad, opened from Start", lambda: focused("varco-notepad"))
+    shows("")
+    hands.press("Ctrl+Escape")
+    shows("start")
+    hands.press("Escape")
+    shows("")
+    print("Start opens, finds and closes")
+
+    for number in range(1, 4):
+        ask("gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications", "--object-path", "/org/freedesktop/Notifications",
+            "--method", "org.freedesktop.Notifications.Notify", "Varco Mail", "0", "", f"Message {number}", "The boat leaves at nine, and the weather is good.", "[]", "{}", "20000")
+    picture("toasts")
+
+    # The rest of the panel, and the keyboard back in the window each time.
+    for keys, name in (("Super+A", "quick"), ("Super+V", "notifications"), ("Super+Shift+E", "power")):
+        hands.press(keys)
+        shows(name)
+        picture(name)
+        shows(name)
+        hands.press("Escape")
+        shows("")
+    hands.type("written after the panel closed")
+    picture("notepad")
+    print("Quick settings, notifications and power open and close")
+
+    # Applications and their windows.
+    for keys, app in (("Super+E", "varco-files"), ("Super+Return", "varco-terminal"), ("Super+I", "varco-settings"), ("Super+2", "varco-mail"), ("Ctrl+Shift+Escape", "varco-monitor")):
+        hands.press(keys)
+        until(f"{app}, focused", lambda: focused(app), 60)
+    picture("windows", 2)
+    hands.press("Alt+Tab")
+    until("another window after Alt+Tab", lambda: not focused("varco-monitor"))
+    hands.press("Super+1")
+    files = until("Files again, the first in the panel", lambda: focused("varco-files"))["id"]
+    wide = lambda least, most: (found := focused("varco-files")) and least <= found["layout"]["window_size"][0] <= most
+    hands.press("Super+Left")
+    until("Files on the left half", lambda: wide(SIZE[0] // 2 - 20, SIZE[0] // 2 + 20))
+    picture("snapped")
+    hands.press("Super+Up")
+    until("Files over the whole desktop", lambda: wide(SIZE[0], SIZE[0]))
+    picture("maximized")
+    # The others are behind it: a click where they were is for Files.
+    hands.click(SIZE[0] // 2, SIZE[1] - 120)
+    time.sleep(0.5)
+    if not focused("varco-files"):
+        raise SystemExit("Another window is over the maximized one")
+    hands.press("Super+Up")
+    until("Files at its size again", lambda: wide(1, SIZE[0] - 1))
+    parked = lambda: {space["id"] for space in niri("workspaces") if space["name"] == "Minimized"}
+    hands.press("Super+Down")
+    until("Files minimized", lambda: next(window for window in niri("windows") if window["id"] == files)["workspace_id"] in parked())
+    hands.press("Super+D")
+    bare = lambda: all(window["workspace_id"] in parked() for window in niri("windows"))
+    until("the bare desktop", bare)
+    # With no window in front, the keyboard is of the files behind them.
+    hands.press("Down")
+    picture("desktop-files")
+    hands.press("Menu")
+    shows("menu")
+    picture("desktop-menu")
+    hands.press("Escape")
+    shows("")
+    hands.press("Return")
+    until("the folder of the desktop, opened with Enter", lambda: any(window["workspace_id"] not in parked() for window in niri("windows")))
+    hands.press("Super+D")
+    until("the bare desktop again", bare)
+    hands.press("Super+D")
+    until("the windows back", lambda: not any(window["workspace_id"] in parked() for window in niri("windows")))
+    hands.press("Super+2")
+    mail = until("Mail in front", lambda: focused("varco-mail"))
+    hands.press("Alt+F4")
+    until("Mail closed", lambda: all(window["id"] != mail["id"] for window in niri("windows")))
+    print("Applications open, snap, maximize, minimize and close from the keyboard")
+
+    # Screenshots.
+    front = until("the front window", lambda: next(window for window in niri("windows") if window["is_focused"]))["layout"]["window_size"]
+    for keys, name, wanted in (("Ctrl+Print", "screenshot-screen", SIZE), ("Alt+Print", "screenshot-window", tuple(front))):
+        before = set(SHOTS.glob("*.png"))
+        hands.press(keys)
+        size = until(f"the picture of {keys}", lambda: saved(before, name))
+        # A window is saved with the transparent shadow around it.
+        if not all(0 <= a - b <= (0 if wanted == SIZE else 60) for a, b in zip(size, wanted)):
+            raise SystemExit(f"{keys} saved {size} in place of {wanted}")
+        # The name of the file has the second in it.
+        time.sleep(1.1)
+    before = set(SHOTS.glob("*.png"))
+    hands.press("Print")
+    picture("screenshot")
+    hands.press("Return")
+    until("the picture of an area", lambda: saved(before, "screenshot-area"))
+    print("Screenshots of the screen, a window and an area are saved")
+
+    # The keyboard layout: the panel tells niri when the choice changes.
+    chosen = lambda: (names := niri("keyboard-layouts"))["names"][names["current_idx"]]
+    prefer(keyboard="it")
+    until("the Italian keyboard", lambda: chosen() == "Italian")
+    hands.press("Super+N")
+    if not focused("varco-notepad"):
+        time.sleep(1)
+        if not focused("varco-notepad"):
+            hands.press("Super+N")
+    until("Notepad in front", lambda: focused("varco-notepad"))
+    hands.press("Return")
+    hands.type("[ ; ' `")
+    picture("italian")
+    prefer(keyboard="us")
+    until("the US keyboard", lambda: chosen() == "English (US)")
+    print("The keyboard layout changes while the session runs")
+
+    # The lock screen.
+    hands.press("Super+L")
+    until("the lock screen without a password", locked)
+    picture("lock-open", 2)
+    hands.press("Space")
+    until("the desktop again", lambda: not locked())
+    (CONFIGURATION / "lock.json").write_text(json.dumps(HASH))
+    hands.press("Super+L")
+    until("the lock screen", locked)
+    picture("lock", 2)
+    hands.press("Super+Space")
+    hands.press("Super+E")
+    hands.press("Escape")
+    hands.type("not this")
+    hands.press("Return")
+    picture("lock-wrong", 2)
+    if not locked() or ask("varco-panel", "--shown"):
+        raise SystemExit("A wrong password or a shortcut went through the lock screen")
+    hands.type(PASSWORD)
+    hands.press("Return")
+    until("the desktop after the password", lambda: not locked())
+    picture("unlocked")
+    print("The lock screen keeps shortcuts and wrong passwords out")
+
+    # Nobody touches anything for the minute that was chosen.
+    prefer(lock_after=1)
+    start = time.monotonic()
+    until("the screen locked by itself", locked, 80)
+    print(f"The screen locked by itself after {time.monotonic() - start:.0f} seconds")
+    picture("lock-idle", 2)
+    hands.type(PASSWORD)
+    hands.press("Return")
+    until("the desktop after the idle lock", lambda: not locked())
+
+
+def secrets():
+    """What Mail and Chat keep is there after a restart, without a password."""
+    subprocess.run(["secret-tool", "store", "--label=check", "check", "varco"], input="kept", text=True, check=True, timeout=20)
+    owner = ask("gdbus", "call", "--session", "--dest", "org.freedesktop.DBus", "--object-path", "/", "--method", "org.freedesktop.DBus.GetConnectionUnixProcessID", "org.freedesktop.secrets")
+    os.kill(int(owner.split()[-1].rstrip(",)")), signal.SIGTERM)
+    until("the secret kept", lambda: ask("secret-tool", "lookup", "check", "varco") == "kept")
+    print("The secret storage opens by itself and keeps what it is given")
+
+
+def prefer(**changes):
+    """Writes what Settings would, whole at once."""
+    file = CONFIGURATION / "desktop.json"
+    PREFERENCES.update(changes)
+    new = file.with_suffix(".new")
+    new.write_text(json.dumps(PREFERENCES))
+    new.replace(file)
+
+
+home = Path(tempfile.mkdtemp(prefix="varco-niri-"))
+SHOTS = home / "Pictures/Screenshots"
+CONFIGURATION = home / ".config/varco"
+CONFIGURATION.mkdir(parents=True)
+(home / "Desktop/Photos").mkdir(parents=True)
+(home / "Desktop/shopping.txt").write_text("bread\n")
+runtime = home / "run"
+runtime.mkdir(mode=0o700)
+shutil.rmtree(PICTURES, ignore_errors=True)
+PICTURES.mkdir(parents=True)
+for name in ("DISPLAY", "WAYLAND_DISPLAY", "SWAYSOCK", "NIRI_SOCKET", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+    os.environ.pop(name, None)
+os.environ |= {"HOME": str(home), "XDG_RUNTIME_DIR": str(runtime), "XDG_CURRENT_DESKTOP": "Varco:niri", "VARCO_SESSION": "1", "LIBGL_ALWAYS_SOFTWARE": "1",
+    "XDG_DATA_DIRS": f"{STAGE}/usr/share:/usr/share", "PATH": f"{STAGE}/usr/bin:{NIRI.parent}:{os.environ['PATH']}"}
+# As the image does before its session, for the services that D-Bus starts too.
+subprocess.run([ROOT / "os/live/open-keyring"], check=True)
+subprocess.run(["dbus-update-activation-environment", "HOME", "XDG_RUNTIME_DIR"], check=True)
+PREFERENCES = {}
+prefer(lock_after=0)
+(home / "host.conf").write_text(f"output * mode --custom {SIZE[0]}x{SIZE[1]}\ndefault_border none\n")
+running = []
+try:
+    with (home / "sway.log").open("w") as log:
+        running.append(subprocess.Popen(["sway", "--config", home / "host.conf"], stdout=log, stderr=log, env=os.environ | {"WLR_BACKENDS": "headless", "WLR_RENDERER": "pixman"}))
+    display = until("the headless display", lambda: next((path for path in glob.glob(f"{runtime}/wayland-*") if not path.endswith(".lock")), None))
+    HOST = os.path.basename(display)
+    with (home / "niri.log").open("w") as log:
+        running.append(subprocess.Popen(["niri", "-c", CONFIG], stdout=log, stderr=log, env=os.environ | {"WAYLAND_DISPLAY": HOST}))
+    os.environ["NIRI_SOCKET"] = until("niri", lambda: next(iter(glob.glob(f"{runtime}/niri.*.sock")), None))
+    # Its own display, for what this check starts: `niri.wayland-2.1234.sock`.
+    os.environ["WAYLAND_DISPLAY"] = os.path.basename(os.environ["NIRI_SOCKET"]).split(".")[1]
+    secrets()
+    session(Hands(display))
+    print(f"The pictures are in {PICTURES}")
+except BaseException:
+    for log in home.glob("*.log"):
+        print(f"--- {log.name}\n" + "\n".join(log.read_text(errors="replace").splitlines()[-30:]), file=sys.stderr)
+    if len(running) == 2 and running[1].poll() is None:
+        picture("failed", 0)
+    raise
+finally:
+    for process in reversed(running):
+        process.terminate()
+        process.wait(20)
+    shutil.rmtree(home, ignore_errors=True)

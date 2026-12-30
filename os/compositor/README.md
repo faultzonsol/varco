@@ -23,13 +23,13 @@ From the Varco root, run `os/compositor/build` for a stripped development
 binary or `os/compositor/build --release` for an optimized one. The first
 build needs network access to GitHub and crates.io. The script checks out
 [the pinned commit](https://github.com/niri-wm/niri/commit/8ed0da44d974c32c6877d2f4630c314da0717ecb),
-checks for local changes and builds with niri's own Cargo.lock. It disables
+applies [maximized.patch](maximized.patch) and builds with niri's own Cargo.lock. It disables
 the optional D-Bus, systemd and screencast features. The image starts the
 session and supplies its environment.
 
 The checkout, Cargo build directory and validated executable live under
 `target/rust-compositor/`. The upstream license is GPL-3.0-or-later,
-in `niri/LICENSE` inside that directory. Keep the upstream source revision
+in `niri/LICENSE` inside that directory. Keep the upstream source revision, the patch
 and license with the build records.
 
 ## Run and inspect the session
@@ -63,7 +63,8 @@ Each task button represents one mapped window. The [window controls](../../deskt
 use niri IPC to focus a window by ID or park it on the named `Minimized` workspace
 without switching away from `Desktop`. The process keeps running. The taskbar
 uses workspace membership to distinguish minimized windows after a restart.
-Alt+Tab cycles through visible windows. Show desktop hides all visible windows,
+A maximized window covers the others while it is in use: niri alone would leave them in front of it,
+which is what the patch changes. Alt+Tab cycles through visible windows. Show desktop hides all visible windows,
 then brings back all minimized windows when used on an empty desktop.
 
 | Shortcut | Action |
@@ -84,8 +85,8 @@ then brings back all minimized windows when used on an empty desktop.
 | Super+Up or Super+F | Maximize or restore |
 | Super+Down | Minimize |
 | Super+D | Show desktop or restore windows |
-| Super+Shift+F | Toggle fullscreen |
 | Arrows, a letter, Enter, Menu or Shift+F10 on the desktop | Choose a file, open it, open its menu |
+| Super+Shift+F | Toggle fullscreen |
 | Super+Shift+/ | Show shortcuts |
 | Alt+F4 or Super+Shift+Q | Close the focused window |
 | Super+Shift+E | Lock, log out, sleep, restart or shut down |

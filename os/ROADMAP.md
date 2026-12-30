@@ -219,8 +219,8 @@ Use the [Linux build dependencies](../README.md#build). To run only the launcher
 desktop, use `cargo run --locked -p varco-shell`. For the browser action, put an installed Varco on
 `PATH`. No browser is required to build the shell or check the session.
 
-From the repository root, with Sway, dbus-run-session, gdbus, desktop-file-utils and a Mesa Vulkan
-driver installed, run the same checks as [desktop CI](../.github/workflows/desktop.yml).
+From the repository root, with Sway, grim, gnome-keyring, secret-tool, dbus-run-session, gdbus, desktop-file-utils, a Mesa Vulkan
+driver and what [the compositor needs](compositor/README.md#build) installed, run the same checks as [desktop CI](../.github/workflows/desktop.yml).
 
 ```sh
 cargo test --locked -p varco-documents -p varco-mail-core -p varco-metrics -p varco-player -p varco-system -p varco-lock -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad
@@ -228,6 +228,8 @@ cargo build --locked -p varco-shell -p varco-panel -p varco-lock -p varco-settin
 python3 -B -m unittest discover -s os
 os/prepare target/debug/varco-shell
 dbus-run-session -- os/test-session
+os/compositor/build
+dbus-run-session -- os/test-niri
 ```
 
 [os/prepare](prepare) stages the Rust desktop apps, the package tool, licenses, session entry and Sway configuration in
@@ -245,6 +247,12 @@ The [VM builder](#boot-the-development-disk) adds the kernel, system tools and b
 [os/test-session](test-session) checks the session entry and Sway configuration. It waits for
 Start, Files, Terminal, Settings, Mail, Notepad, Viewer and Monitor to map on a headless output and sends a D-Bus
 notification to Varco Panel. Use `os/run-live --test` for the separate guest boot test.
+
+[os/test-niri](test-niri) uses the session as a person does, on the compositor it is installed with. niri draws in the
+window of a headless Sway, and gets the keys and the clicks from it. The check opens Start and the applications, walks the
+windows and the files of the desktop, takes screenshots, changes the keyboard layout, locks the screen and waits for it to lock by itself.
+It leaves a picture of each step in `target/niri-pictures`; on GitHub they are in the `session-on-niri` file of the run. What niri
+does with a graphics card and real displays is not seen there.
 
 ### What the secret storage protects
 

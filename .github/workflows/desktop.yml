@@ -37,7 +37,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libfontconfig1-dev \
             libfreetype-dev libx11-dev libxcb1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev mesa-vulkan-drivers libgl1-mesa-dri sway swaybg dbus-daemon desktop-file-utils \
-            libglib2.0-bin e2fsprogs cmake libclang-dev libasound2-dev ffmpeg
+            libglib2.0-bin e2fsprogs cmake libclang-dev libasound2-dev ffmpeg grim gnome-keyring libsecret-tools \
+            libudev-dev libgbm-dev libdrm-dev libegl-dev libgles-dev libinput-dev libseat-dev \
+            libpango1.0-dev libcairo2-dev libpixman-1-dev libdisplay-info-dev
       - name: Check disk, package and network configuration offline
         run: python3 -B -m unittest discover -s os
       - uses: Swatinem/rust-cache@v2
@@ -55,3 +57,28 @@ jobs:
       - run: cargo build --locked -p varco-shell -p varco-panel -p varco-lock -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-chat -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad -p varco-documents -p varco-mail-core -p varco-chat-core -p varco-metrics -p varco-player
       - run: os/prepare target/debug/varco-shell --with-chat
       - run: dbus-run-session -- os/test-session
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: niri
+        with:
+          path: target/rust-compositor/bin
+          key: niri-${{ runner.os }}-${{ hashFiles('os/compositor/build', 'os/compositor/maximized.patch', 'rust-toolchain.toml') }}
+      - name: Build the pinned compositor
+        if: steps.niri.outputs.cache-hit != 'true'
+        run: os/compositor/build
+      # Kept at once: a check that fails below should not cost the next one this build again.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.niri.outputs.cache-hit != 'true'
+        with:
+          path: target/rust-compositor/bin
+          key: ${{ steps.niri.outputs.cache-primary-key }}
+      - name: Use the session on the compositor it is installed with
+        run: |
+          target/rust-compositor/bin/niri validate -c os/compositor/config.kdl
+          dbus-run-session -- os/test-niri
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: session-on-niri
+          path: target/niri-pictures
+          if-no-files-found: ignore
+          retention-days: 14
