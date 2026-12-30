@@ -24,6 +24,8 @@ pub struct Trashed {
     /// Local time, `2026-12-30T10:20:30`.
     pub deleted: String,
     info: PathBuf,
+    /// Where its disk begins, for one that is not in the trash of the home folder.
+    top: Option<PathBuf>,
 }
 
 fn uid() -> u32 {
@@ -85,6 +87,15 @@ fn top(dir: &Path) -> io::Result<PathBuf> {
     Ok(top.to_owned())
 }
 
+/// `dir` without the links that lead to it. One on a disk from elsewhere must not lead outside the disk.
+fn within(top: &Path, dir: &Path) -> io::Result<PathBuf> {
+    // What is not there yet is made in the nearest folder that is.
+    let there = dir.ancestors().find(|dir| dir.symlink_metadata().is_ok()).ok_or(io::ErrorKind::NotFound)?;
+    let real = there.canonicalize()?;
+    if !real.starts_with(top.canonicalize()?) { return Err(io::Error::other("its folder is now a link to another disk")) }
+    Ok(real.join(dir.strip_prefix(there).map_err(io::Error::other)?))
+}
+
 /// Every place where a disk is, from the kernel's list.
 pub fn mounts() -> Vec<PathBuf> {
     let list = fs::read("/proc/self/mountinfo").unwrap_or_default();
@@ -126,7 +137,7 @@ impl Bin {
         fs::create_dir_all(self.home.parent().unwrap_or(&self.home))?;
         private(&self.home)?;
         if fs::metadata(&self.home)?.dev() == device {
-            match self.put_in(&self.home, &path, path.clone()) {
+            match self.put_in(&self.home, &path, path.clone(), None) {
                 Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {}
                 result => return result,
             }
@@ -140,12 +151,12 @@ impl Bin {
             trash = top.join(format!(".Trash-{}", uid()));
             private(&trash).map_err(|_| io::Error::other("this disk has no trash. Press Shift+Delete to delete it for good"))?;
         }
-        let mut item = self.put_in(&trash, &path, inside)?;
+        let mut item = self.put_in(&trash, &path, inside, Some(top))?;
         item.original = path;
         Ok(item)
     }
 
-    fn put_in(&self, trash: &Path, path: &Path, original: PathBuf) -> io::Result<Trashed> {
+    fn put_in(&self, trash: &Path, path: &Path, original: PathBuf, top: Option<PathBuf>) -> io::Result<Trashed> {
         let (files, infos) = (trash.join("files"), trash.join("info"));
         private(&files)?;
         private(&infos)?;
@@ -167,7 +178,7 @@ impl Bin {
             };
             let written = write!(file, "[Trash Info]\nPath={}\nDeletionDate={deleted}\n", encode(&original)).and_then(|()| file.sync_all());
             match written.and_then(|()| place(path, &target)) {
-                Ok(()) => return Ok(Trashed { path: target, original, deleted, info }),
+                Ok(()) => return Ok(Trashed { path: target, original, deleted, info, top }),
                 Err(e) => {
                     let _ = fs::remove_file(&info);
                     if e.kind() != io::ErrorKind::AlreadyExists { return Err(e) }
@@ -178,6 +189,9 @@ impl Bin {
     }
 
     fn list_in(trash: &Path, top: Option<&Path>, out: &mut Vec<Trashed>) {
+        // Nor may it pass off files that are elsewhere as thrown away: emptying the trash deletes them.
+        let real = |dir: &Path| dir.symlink_metadata().is_ok_and(|meta| meta.is_dir());
+        if top.is_some() && !["files", "info"].iter().all(|name| real(&trash.join(name))) { return }
         for entry in fs::read_dir(trash.join("info")).into_iter().flatten().flatten() {
             let info = entry.path();
             let Some(name) = info.file_name().and_then(|name| name.as_bytes().strip_suffix(b".trashinfo")) else { continue };
@@ -192,7 +206,7 @@ impl Bin {
                 None if original.is_absolute() => original,
                 _ => continue,
             };
-            out.push(Trashed { path, original, deleted: value("DeletionDate").unwrap_or_default().to_owned(), info });
+            out.push(Trashed { path, original, deleted: value("DeletionDate").unwrap_or_default().to_owned(), info, top: top.map(Path::to_owned) });
         }
     }
 
@@ -204,7 +218,10 @@ impl Bin {
         mounts.sort();
         mounts.dedup();
         for top in mounts {
-            for trash in [top.join(format!(".Trash-{}", uid())), top.join(".Trash").join(uid().to_string())] {
+            let shared = top.join(".Trash");
+            let linked = shared.symlink_metadata().is_ok_and(|meta| meta.is_symlink());
+            for trash in [top.join(format!(".Trash-{}", uid())), shared.join(uid().to_string())] {
+                if linked && trash.starts_with(&shared) { continue }
                 if trash.symlink_metadata().is_ok_and(|meta| meta.is_dir() && meta.uid() == uid()) {
                     Self::list_in(&trash, Some(&top), &mut out);
                 }
@@ -237,6 +254,7 @@ impl Bin {
     pub fn restore(&self, item: &Trashed) -> io::Result<PathBuf> {
         let folder = item.path.symlink_metadata()?.is_dir();
         let dir = item.original.parent().ok_or(io::ErrorKind::NotFound)?;
+        let dir = &match &item.top { Some(top) => within(top, dir)?, None => dir.to_owned() };
         fs::create_dir_all(dir)?;
         let name = item.original.file_name().ok_or(io::ErrorKind::NotFound)?;
         loop {
@@ -254,5 +272,41 @@ impl Bin {
     pub fn purge(&self, item: &Trashed) -> io::Result<()> {
         remove(&item.path)?;
         fs::remove_file(&item.info)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn a_disk_reaches_nothing_outside_itself_through_its_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (disk, home) = (tmp.path().join("disk"), tmp.path().join("home"));
+        let trash = disk.join(".Trash-1000");
+        for dir in [&home, &trash.join("files"), &trash.join("info")] { fs::create_dir_all(dir).unwrap() }
+        symlink(&home, disk.join("Holiday")).unwrap();
+        symlink(home.join("new"), disk.join("Later")).unwrap();
+        let list = || {
+            let mut found = Vec::new();
+            Bin::list_in(&trash, Some(&disk), &mut found);
+            found
+        };
+        let bin = Bin::at(tmp.path().join("bin"));
+        for (place, stays) in [("Holiday/.bash_aliases", true), ("Holiday/a/b", true), ("Later/b", true), ("Work/2026/b", false), ("b", false)] {
+            fs::write(trash.join("files/photo"), "from the disk").unwrap();
+            fs::write(trash.join("info/photo.trashinfo"), format!("[Trash Info]\nPath={place}\nDeletionDate=2026-12-01T10:00:00\n")).unwrap();
+            assert_eq!(bin.restore(&list()[0]).is_err(), stays, "{place}");
+            assert_eq!((trash.join("files/photo").exists(), disk.join(place).exists()), (stays, !stays), "{place}");
+        }
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
+
+        // A trash that is itself a link would have the person's own files deleted with it.
+        fs::write(home.join("photo"), "the person's").unwrap();
+        fs::remove_dir_all(trash.join("files")).unwrap();
+        symlink(&home, trash.join("files")).unwrap();
+        fs::write(trash.join("info/photo.trashinfo"), "[Trash Info]\nPath=photo\n").unwrap();
+        assert!(list().is_empty());
     }
 }
