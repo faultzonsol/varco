@@ -6,6 +6,8 @@ mod preview;
 #[cfg(feature = "picture")]
 pub mod picture;
 pub mod store;
+#[cfg(all(target_os = "linux", feature = "archive"))]
+pub mod archive;
 #[cfg(target_os = "linux")]
 pub mod choose;
 #[cfg(target_os = "linux")]

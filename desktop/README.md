@@ -30,6 +30,7 @@ click. Click beside them, or press Ctrl+L, to type a path. The list follows chan
 | Copy, cut, paste, duplicate | Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+D |
 | Rename, new folder, new text file | F2, Ctrl+Shift+N, Ctrl+Alt+N |
 | Move to the trash, delete for good | Delete, Shift+Delete |
+| Extract an archive here, compress what is selected | Ctrl+Shift+E, Ctrl+Shift+A |
 | Undo the last change | Ctrl+Z |
 | Back, forward, the folder above, home | Alt+Left, Alt+Right, Alt+Up or Backspace, Alt+Home |
 | List, grid with small pictures, hidden files | Ctrl+1, Ctrl+2, Ctrl+H |
@@ -52,7 +53,13 @@ What the operations promise, tested in [`crates/documents/tests/files.rs`](../cr
   A disk where it cannot be made says so, and deletes only with Shift+Delete.
 
 Copies keep permissions, times and `user.` attributes. They do not keep owners, access lists or holes in sparse files.
-Files does not open archives, search inside files, or connect to other computers.
+Files does not search inside files, or connect to other computers.
+
+Enter on an archive shows what is in it, and Enter again takes it out beside it. It reads zip, tar and single files, plain or
+compressed with gzip, bzip2, xz or zstd, and it makes zip files. An archive is not trusted, as tested in
+[`crates/documents/tests/archive.rs`](../crates/documents/tests/archive.rs): nothing lands outside the new folder, through a
+path or a link, nothing that is there is replaced, and one that is damaged, too large for the disk or stopped leaves nothing
+behind. What was not safe to create is left out, and Files says how many. It does not open archives with a password.
 
 Another program can ask for a file with a window of Files, as Notepad does:
 `varco-files --choose-file | --choose-files | --choose-folder | --choose-save NAME [-- FOLDER]` writes the paths on its

@@ -5,13 +5,16 @@ use gpui_kit::{RenderImage, SharedString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use varco_documents::{Kind, choose::program, pdf, picture, preview};
+use varco_documents::archive::{self, Entry};
+use varco_documents::{Kind, choose::program, pdf, picture, preview, transfer::{display_name, plain}};
 
 const TEXT: usize = 256 * 1024;
+const LISTED: usize = 500;
 pub const TILE: u32 = 192;
 
 pub type Image = Arc<RenderImage>;
@@ -25,8 +28,28 @@ pub enum Content {
     /// The toolkit draws these itself, sharp at any size.
     Vector,
     Folder { bytes: u64, files: u64 },
+    Archive { rows: Vec<Row>, more: bool },
     /// Nothing to show, and why.
-    Nothing(&'static str),
+    Nothing(SharedString),
+}
+
+/// One line of what is in an archive.
+#[derive(Debug, PartialEq)]
+pub struct Row {
+    pub deep: usize,
+    pub name: String,
+    pub folder: bool,
+    pub bytes: Option<u64>,
+}
+
+/// Each folder with what is in it below, also those that the archive does not name.
+fn tree(entries: Vec<Entry>) -> Vec<Row> {
+    let mut all: BTreeMap<PathBuf, (bool, Option<u64>)> = BTreeMap::new();
+    for entry in entries {
+        for dir in entry.path.ancestors().skip(1).filter(|dir| !dir.as_os_str().is_empty()) { all.insert(dir.to_owned(), (true, None)); }
+        all.entry(entry.path).or_insert((entry.folder, entry.bytes));
+    }
+    all.into_iter().map(|(path, (folder, bytes))| Row { deep: path.components().count() - 1, name: display_name(&path), folder, bytes }).collect()
 }
 
 /// The beginning of a text file. `Ok(None)`: it is not text.
@@ -85,13 +108,16 @@ pub fn look(item: &Item, stop: &AtomicBool) -> Content {
         let (bytes, files) = weigh(path, stop);
         return Content::Folder { bytes, files };
     }
-    if item.bytes.is_none() { return Content::Nothing(if item.link { "What this link points to is not there" } else { "This is not a regular file" }) }
+    if item.bytes.is_none() { return Content::Nothing(if item.link { "What this link points to is not there" } else { "This is not a regular file" }.into()) }
+    if item.archive() {
+        return archive::list(path, LISTED, stop).map_or_else(|e| Content::Nothing(format!("It cannot be opened: {}", plain(&e)).into()), |found| Content::Archive { rows: tree(found.entries), more: found.more });
+    }
     match item.kind() {
         Some(Kind::Image) if vector(item) => return Content::Vector,
-        Some(Kind::Image) => return picture::open(path, 2048, true).map(drawn).map_or(Content::Nothing("This picture cannot be read"), |(image, size)| Content::Picture(image, size)),
-        Some(Kind::Pdf) => return first_page(path, 1200).map_or(Content::Nothing("This PDF cannot be read"), |page| Content::Picture(page, None)),
-        Some(Kind::Video) => return still(path, 1280).map_or(Content::Nothing("Press Enter to play it"), |image| Content::Picture(image, None)),
-        Some(Kind::Audio) => return Content::Nothing("Press Enter to play it"),
+        Some(Kind::Image) => return picture::open(path, 2048, true).map(drawn).map_or(Content::Nothing("This picture cannot be read".into()), |(image, size)| Content::Picture(image, size)),
+        Some(Kind::Pdf) => return first_page(path, 1200).map_or(Content::Nothing("This PDF cannot be read".into()), |page| Content::Picture(page, None)),
+        Some(Kind::Video) => return still(path, 1280).map_or(Content::Nothing("Press Enter to play it".into()), |image| Content::Picture(image, None)),
+        Some(Kind::Audio) => return Content::Nothing("Press Enter to play it".into()),
         _ => {}
     }
     match read_text(path, TEXT) {
@@ -100,12 +126,12 @@ pub fn look(item: &Item, stop: &AtomicBool) -> Content {
                 Ok(rich) => Content::Rich(rich.into()),
                 Err(_) => Content::Text { text: text.into(), whole },
             },
-            _ if text.is_empty() => Content::Nothing("This file is empty"),
+            _ if text.is_empty() => Content::Nothing("This file is empty".into()),
             _ => Content::Text { text: text.into(), whole },
         },
-        Ok(None) => Content::Nothing("There is no preview for this kind of file"),
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Content::Nothing("You do not have permission to read it"),
-        Err(_) => Content::Nothing("This file cannot be read"),
+        Ok(None) => Content::Nothing("There is no preview for this kind of file".into()),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Content::Nothing("You do not have permission to read it".into()),
+        Err(_) => Content::Nothing("This file cannot be read".into()),
     }
 }
 
@@ -123,6 +149,14 @@ pub fn small(item: &Item) -> Option<Image> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_in_an_archive_is_shown_as_folders() {
+        let entry = |path: &str, bytes| Entry { path: path.into(), folder: false, bytes: Some(bytes) };
+        let row = |deep, name: &str, bytes: Option<u64>| Row { deep, name: name.into(), folder: bytes.is_none(), bytes };
+        let rows = tree(vec![entry("b/two/x", 3), entry("a", 1), entry("b/one", 2)]);
+        assert_eq!(rows, [row(0, "a", Some(1)), row(0, "b", None), row(1, "one", Some(2)), row(1, "two", None), row(2, "x", Some(3))]);
+    }
 
     #[test]
     fn text_is_cut_between_characters_and_the_rest_refused() {

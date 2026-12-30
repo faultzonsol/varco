@@ -38,11 +38,11 @@ pub struct Progress {
 }
 
 impl Progress {
-    fn check(&self) -> io::Result<()> {
+    pub(crate) fn check(&self) -> io::Result<()> {
         if self.cancel.load(Relaxed) { Err(io::Error::from(io::ErrorKind::Interrupted)) } else { Ok(()) }
     }
 
-    fn show(&self, path: &Path) {
+    pub(crate) fn show(&self, path: &Path) {
         *self.name.lock().unwrap_or_else(|e| e.into_inner()) = display_name(path);
     }
 
@@ -194,10 +194,10 @@ pub fn clashes(sources: &[PathBuf], dir: &Path) -> Vec<PathBuf> {
     }).cloned().collect()
 }
 
-struct Stage(PathBuf);
+pub(crate) struct Stage(pub(crate) PathBuf);
 
 impl Stage {
-    fn new(dir: &Path) -> io::Result<Self> {
+    pub(crate) fn new(dir: &Path) -> io::Result<Self> {
         Ok(Self(tempfile::Builder::new().prefix(".varco-").suffix(".part").tempdir_in(dir)?.keep()))
     }
 }
@@ -236,7 +236,7 @@ fn stamp(meta: &Metadata) -> (u64, u64, u64, i64, i64) {
     (meta.dev(), meta.ino(), meta.size(), meta.mtime(), meta.mtime_nsec())
 }
 
-fn size_of(path: &Path, progress: &Progress) -> io::Result<u64> {
+pub(crate) fn size_of(path: &Path, progress: &Progress) -> io::Result<u64> {
     progress.check()?;
     let meta = path.symlink_metadata()?;
     if !meta.is_dir() { return Ok(if meta.is_file() { meta.len() } else { 0 }) }
@@ -343,7 +343,7 @@ fn copy_tree(from: &Path, to: &Path, stage: (u64, u64), top: bool, progress: &Pr
     Ok(())
 }
 
-fn named(path: &Path, error: io::Error) -> io::Error {
+pub(crate) fn named(path: &Path, error: io::Error) -> io::Error {
     if error.kind() == io::ErrorKind::Interrupted { return error }
     io::Error::new(error.kind(), format!("{}: {}", display_name(path), plain(&error)))
 }

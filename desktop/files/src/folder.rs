@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::SystemTime;
 use varco_documents::transfer::{display_name, display_place, settled};
 use varco_documents::trash::{Bin, Trashed};
-use varco_documents::{Kind, formats::{by_name, kind_of}};
+use varco_documents::{Kind, archive, formats::{by_name, kind_of}};
 
 /// More than anyone reads. The search says when it stops here.
 pub const FOUND: usize = 2000;
@@ -54,6 +54,11 @@ impl Item {
         if self.folder { None } else { kind_of(&self.name) }
     }
 
+    /// Whether what is in it can be taken out here.
+    pub fn archive(&self) -> bool {
+        !self.folder && self.bytes.is_some() && archive::reads(&self.name)
+    }
+
     /// In words, for the list.
     pub fn kind_name(&self) -> String {
         if self.folder { return "Folder".into() }
@@ -75,20 +80,23 @@ impl Item {
     }
 
     pub fn glyph(&self) -> &'static str {
-        if self.folder { return "folder-filled" }
-        match self.kind() {
-            Some(Kind::Image) => "image",
-            Some(Kind::Video) => "play",
-            Some(Kind::Audio) => "music",
-            Some(Kind::Pdf) => "book-open",
-            Some(Kind::Html) => "globe",
-            Some(Kind::External("archive")) => "archive",
-            Some(Kind::Markdown | Kind::Notebook) => "notebook-pen",
-            Some(Kind::External("document")) => "file-text",
-            Some(Kind::Table(_) | Kind::External("spreadsheet")) => "layout-grid",
-            _ if self.name.ends_with(".txt") || self.name.ends_with(".log") => "file-text",
-            _ => "file",
-        }
+        if self.folder { "folder-filled" } else { glyph_of(&self.name) }
+    }
+}
+
+pub fn glyph_of(name: &str) -> &'static str {
+    match kind_of(name) {
+        Some(Kind::Image) => "image",
+        Some(Kind::Video) => "play",
+        Some(Kind::Audio) => "music",
+        Some(Kind::Pdf) => "book-open",
+        Some(Kind::Html) => "globe",
+        Some(Kind::External("archive")) => "archive",
+        Some(Kind::Markdown | Kind::Notebook) => "notebook-pen",
+        Some(Kind::External("document")) => "file-text",
+        Some(Kind::Table(_) | Kind::External("spreadsheet")) => "layout-grid",
+        _ if name.ends_with(".txt") || name.ends_with(".log") => "file-text",
+        _ => "file",
     }
 }
 
@@ -276,7 +284,9 @@ mod tests {
         assert!(items.iter().any(|item| item.path == odd && item.name == "bad\u{fffd}\u{fffd}"));
         assert!(items.iter().any(|item| item.link && item.bytes.is_none()));
         bin.put(&odd).unwrap();
-        let trash = list(&At::Trash, false, &bin).unwrap().items;
+        let mut trash = list(&At::Trash, false, &bin).unwrap().items;
+        // The other disks of this machine have a trash too.
+        trash.retain(|item| item.trashed.as_ref().is_some_and(|item| item.original.starts_with(tmp.path())));
         assert_eq!((trash.len(), &*trash[0].name), (1, "bad\u{fffd}\u{fffd}"));
     }
 

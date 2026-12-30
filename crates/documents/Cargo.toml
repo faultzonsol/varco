@@ -17,6 +17,37 @@ libc = "0.2"
 [features]
 pdf = ["dep:hayro"]
 picture = ["dep:image"]
+archive = ["dep:zip", "dep:tar", "dep:flate2", "dep:bzip2", "dep:lzma-rust2", "dep:zstd"]
+
+[dependencies.zip]
+version = "9"
+default-features = false
+features = ["deflate-flate2", "deflate64"]
+optional = true
+
+[dependencies.tar]
+version = "0.4"
+default-features = false
+optional = true
+
+[dependencies.flate2]
+version = "1"
+optional = true
+
+[dependencies.bzip2]
+version = "0.6"
+optional = true
+
+[dependencies.lzma-rust2]
+version = "0.27"
+default-features = false
+features = ["std", "xz"]
+optional = true
+
+[dependencies.zstd]
+version = "0.13"
+default-features = false
+optional = true
 
 [dependencies.hayro]
 version = "0.10"

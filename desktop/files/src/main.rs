@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use varco_documents::transfer::{self, Clash, Done, Outcome, Progress, display_name, plain};
 use varco_documents::trash::{Bin, Trashed, decode, encode};
-use varco_documents::{Kind, choose::program, store};
+use varco_documents::{Kind, archive, choose::program, store};
 use varco_ui::controls::Tone;
 use varco_ui::titlebar;
 
@@ -34,7 +34,7 @@ use varco_ui::titlebar;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
     Open, Look, Edit, Rename, Copy, Cut, Paste, Duplicate, Trash, Delete, Restore, EmptyTrash, Undo, SelectAll,
-    NewFolder, NewFile, NewWindow, Terminal, CopyPath, Pin, Unpin, Reveal,
+    Extract, Compress, NewFolder, NewFile, NewWindow, Terminal, CopyPath, Pin, Unpin, Reveal,
     Back, Forward, Up, Home, Location, Search, Refresh, Hidden, Grid, List, Order(Sort), Menu,
 }
 
@@ -617,6 +617,52 @@ impl Files {
         }, move |this, outcome, cx| this.report(outcome, keep, &dir, cx), cx);
     }
 
+    /// Takes what is in the chosen archives out, beside each of them.
+    fn extract(&mut self, cx: &mut Context<Self>) {
+        let files: Vec<_> = self.chosen().into_iter().filter(Item::archive).map(|item| item.path).collect();
+        if files.is_empty() { return }
+        self.close_look(cx);
+        self.note = None;
+        for file in files {
+            let Some(dir) = file.parent().map(Path::to_owned) else { continue };
+            let name = display_name(&file);
+            self.job(format!("Extracting “{name}”"), move |_, progress| archive::extract(&file, &dir, progress), move |this, result, cx| match result {
+                Ok(done) => {
+                    this.undo.push(Undo::Created(done.to.clone()));
+                    let made = quoted(std::slice::from_ref(&done.to));
+                    match done.left_out {
+                        0 => this.say(Tone::Good, format!("Extracted to {made}"), true, cx),
+                        n => this.say(Tone::Warning, format!("Extracted to {made}. {} left out: {} not safe to create", items_of(n), if n == 1 { "it was" } else { "they were" }), true, cx),
+                    }
+                    this.reload(vec![done.to], cx);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => this.say(Tone::Info, "Stopped. Nothing was extracted".into(), false, cx),
+                Err(e) => this.fail(format!("“{name}” could not be extracted: {}", plain(&e)), cx),
+            }, cx);
+        }
+    }
+
+    fn compress(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        let chosen = self.chosen();
+        let name = match &chosen[..] {
+            [] => return,
+            [one] if one.folder => one.name.clone(),
+            [one] => one.path.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+            _ => "Archive".into(),
+        };
+        let sources: Vec<_> = chosen.into_iter().map(|item| item.path).collect();
+        self.note = None;
+        self.job(format!("Compressing {}", quoted(&sources)), move |_, progress| archive::compress(&sources, &dir, &name, progress), |this, result, cx| match result {
+            Ok(to) => {
+                this.undo.push(Undo::Created(to.clone()));
+                this.say(Tone::Good, format!("Compressed to {}", quoted(std::slice::from_ref(&to))), true, cx);
+                this.reload(vec![to], cx);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => this.say(Tone::Info, "Stopped. Nothing was compressed".into(), false, cx),
+            Err(e) => this.fail(format!("Nothing was compressed: {}", plain(&e)), cx),
+        }, cx);
+    }
+
     fn trash(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         if paths.is_empty() { return }
         let label = format!("Moving {} to the trash", quoted(&paths));
@@ -894,6 +940,8 @@ impl Files {
                 self.show(At::Folder(path), Step::Visit, vec![], false, cx);
             }
             _ if self.choose.is_some() => self.choose_now(window, cx),
+            // What is in it first, and Enter again takes it out.
+            [one] if one.archive() => if self.quick.is_some() { self.extract(cx) } else { self.look(cx) },
             many => {
                 let files: Vec<_> = many.iter().filter(|item| !item.folder && item.trashed.is_none()).collect();
                 if files.len() > 12 { return self.fail("Select up to 12 files to open them together".into(), cx) }
@@ -997,6 +1045,8 @@ impl Files {
                 let paths = self.chosen_paths();
                 self.transfer(paths, dir, true, Some(Clash::KeepBoth), cx);
             },
+            Act::Extract if folder.is_some() && self.choose.is_none() => self.extract(cx),
+            Act::Compress => if let Some(dir) = folder && self.choose.is_none() { self.compress(dir, cx) },
             Act::Trash if folder.is_some() => self.trash(self.chosen_paths(), cx),
             Act::Trash | Act::Delete => {
                 let items = self.chosen();
@@ -1071,7 +1121,7 @@ impl Files {
             }
             Act::Order(sort) => self.order(sort, cx),
             Act::Menu => self.open_menu(window.mouse_position(), window, cx),
-            Act::Rename | Act::Copy | Act::Cut => {}
+            Act::Rename | Act::Copy | Act::Cut | Act::Extract => {}
         }
         cx.notify();
     }
@@ -1111,12 +1161,14 @@ impl Files {
             "right" if m.alt => Act::Forward,
             "up" if m.alt => Act::Up,
             "home" if m.alt => Act::Home,
+            "a" if m.control && m.shift => Act::Compress,
             "a" if m.control => Act::SelectAll,
             "c" if m.control && m.shift => Act::CopyPath,
             "c" if m.control => Act::Copy,
             "x" if m.control => Act::Cut,
             "v" if m.control => Act::Paste,
             "d" if m.control => Act::Duplicate,
+            "e" if m.control && m.shift => Act::Extract,
             "e" if m.control => Act::Edit,
             "z" if m.control => Act::Undo,
             "n" if m.control && m.shift => Act::NewFolder,

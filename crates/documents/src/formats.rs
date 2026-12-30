@@ -63,7 +63,7 @@ pub fn kind_of(path: &str) -> Option<Kind> {
         "xls" | "xlsx" | "ods" | "numbers" => Kind::External("spreadsheet"),
         "ppt" | "pptx" | "odp" => Kind::External("presentation"),
         "epub" | "mobi" => Kind::External("book"),
-        "zip" | "7z" | "rar" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" => {
+        "zip" | "7z" | "rar" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "tbz" | "tbz2" | "txz" | "tzst" => {
             Kind::External("archive")
         }
         "dmg" | "pkg" | "exe" | "msi" | "deb" | "rpm" | "apk" | "appimage" => {

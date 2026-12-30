@@ -1,7 +1,7 @@
 //! How the window looks. Nothing in here touches the disk.
 
 use crate::band::{STEP, TILE};
-use crate::folder::{At, Item, Sort, display_size, items_of};
+use crate::folder::{At, Item, Sort, display_size, glyph_of, items_of};
 use crate::places::Place;
 use crate::quick::{Content, small, vector};
 use crate::{Act, Ask, Choose, Edit, Files, quoted};
@@ -102,6 +102,11 @@ impl Files {
         if !chosen.is_empty() {
             entries.push(entry("layers", "Duplicate", "Ctrl+D", Act::Duplicate));
             if chosen.len() == 1 { entries.push(entry("pencil", "Rename", "F2", Act::Rename)) }
+            if self.choose.is_none() {
+                entries.push(None);
+                if chosen.iter().any(Item::archive) { entries.push(entry("folder-open", "Extract here", "Ctrl+Shift+E", Act::Extract)) }
+                entries.push(entry("archive", "Compress", "Ctrl+Shift+A", Act::Compress));
+            }
             entries.extend([None, entry("trash", "Move to the trash", "Delete", Act::Trash), None]);
         } else {
             entries.extend([None, entry("folder-plus", "New folder", "Ctrl+Shift+N", Act::NewFolder), entry("file", "New text file", "Ctrl+Alt+N", Act::NewFile), None]);
@@ -569,6 +574,7 @@ impl Files {
         let mut facts = vec![item.kind_name()];
         match &quick.content {
             Content::Folder { bytes, files } => facts.push(format!("{} files, {}", files, display_size(*bytes))),
+            Content::Archive { rows, more: false } => facts.push(items_of(rows.iter().filter(|row| !row.folder).count())),
             Content::Picture(_, Some((w, h))) => facts.push(format!("{w} × {h}")),
             _ => {}
         }
@@ -584,7 +590,14 @@ impl Files {
             Content::Vector => body.flex().items_center().justify_center().child(img(item.path.clone()).size_full().object_fit(ObjectFit::Contain)),
             Content::Folder { files: 0, .. } => body.child(note("folder-open", "No files inside".into())),
             Content::Folder { bytes, files } => body.child(note("folder", format!("{files} files, {}", display_size(*bytes)))),
-            Content::Nothing(why) => body.child(note(item.glyph(), (*why).into())),
+            Content::Archive { rows, .. } if rows.is_empty() => body.child(note("archive", "Nothing inside".into())),
+            Content::Archive { rows, more } => body.overflow_y_scroll().children(rows.iter().map(|row| {
+                div().flex().items_center().gap(px(10.)).h(px(28.)).pl(px(row.deep as f32 * 20.))
+                    .child(icon(if row.folder { "folder-filled" } else { glyph_of(&row.name) }, 16., if row.folder { p.accent } else { p.muted }))
+                    .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
+                    .children(row.bytes.map(|bytes| div().flex_none().text_size(px(size::SMALL)).text_color(p.muted).child(display_size(bytes))))
+            })).when(*more, |el| el.child(div().pt(px(14.)).text_color(p.muted).child("Only the beginning is shown here."))),
+            Content::Nothing(why) => body.child(note(item.glyph(), why.to_string())),
         };
         let usual = self.at != At::Trash && self.choose.is_none();
         Some(div().id("quick").absolute().inset_0().flex().items_center().justify_center().p(px(28.)).bg(black().opacity(0.32)).occlude()
@@ -599,7 +612,7 @@ impl Files {
                         .child(div().truncate().text_size(px(size::SMALL)).text_color(p.muted).child(facts.join("  ·  "))))
                     .child(tool("look-back", "chevron-left", "Previous  ←", self.cursor > 0, p).on_click(cx.listener(|this, _, _, cx| this.select(this.cursor.saturating_sub(1), cx))))
                     .child(tool("look-on", "chevron-right", "Next  →", self.cursor + 1 < self.items.len(), p).on_click(cx.listener(|this, _, _, cx| this.select((this.cursor + 1).min(this.items.len() - 1), cx))))
-                    .when(usual, |el| el.child(button("look-open", "Open", true, p).on_click(cx.listener(|this, _, window, cx| this.act(Act::Open, window, cx)))))
+                    .when(usual, |el| el.child(button("look-open", if item.archive() { "Extract" } else { "Open" }, true, p).on_click(cx.listener(|this, _, window, cx| this.act(Act::Open, window, cx)))))
                     .child(tool("look-close", "x", "Close  Space", true, p).on_click(cx.listener(|this, _, _, cx| this.close_look(cx)))))
                 .child(body)))
     }
