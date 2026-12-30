@@ -12,6 +12,9 @@ const FIRST: Duration = Duration::from_secs(60);
 struct Idle { since: Option<Instant> }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    // Asked once: after an update of this program the kernel names the file that was deleted, while
+    // the new one is at the same path.
+    let program = std::env::current_exe()?;
     let connection = Connection::connect_to_env()?;
     let (globals, mut queue) = registry_queue_init::<Idle>(&connection)?;
     let handle = queue.handle();
@@ -28,8 +31,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         thread::sleep(Duration::from_secs(2));
         queue.roundtrip(&mut idle)?;
         if idle.since.is_some_and(|since| due(since.elapsed(), &read())) && password::is_set() {
-            idle.since = None;
-            Command::new(std::env::current_exe()?).status()?;
+            // One that could not start or failed is tried again.
+            match Command::new(&program).status() {
+                Ok(status) if status.success() => idle.since = None,
+                Ok(status) => eprintln!("The lock screen ended with {status}"),
+                Err(error) => eprintln!("Could not start the lock screen: {error}"),
+            }
         }
     }
 }

@@ -250,7 +250,8 @@ notification to Varco Panel. Use `os/run-live --test` for the separate guest boo
 
 [os/test-niri](test-niri) uses the session as a person does, on the compositor it is installed with. niri draws in the
 window of a headless Sway, and gets the keys and the clicks from it. The check opens Start and the applications, walks the
-windows and the files of the desktop, takes screenshots, changes the keyboard layout, locks the screen and waits for it to lock by itself.
+windows and the files of the desktop, takes screenshots, changes the keyboard layout, locks the screen and waits for it to lock by itself after
+`varco-lock` was replaced, as an update does.
 It leaves a picture of each step in `target/niri-pictures`; on GitHub they are in the `session-on-niri` file of the run. What niri
 does with a graphics card and real displays is not seen there.
 

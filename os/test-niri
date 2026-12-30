@@ -310,6 +310,10 @@ def session(hands):
     picture("unlocked")
     print("The lock screen keeps shortcuts and wrong passwords out")
 
+    # An update puts new programs in place of those that run.
+    program = STAGE / "usr/bin/varco-lock"
+    shutil.copy2(program, program.with_suffix(".new"))
+    program.with_suffix(".new").replace(program)
     # Nobody touches anything for the minute that was chosen.
     prefer(lock_after=1)
     start = time.monotonic()
