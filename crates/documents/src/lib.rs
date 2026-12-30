@@ -3,6 +3,15 @@
 
 pub mod formats;
 mod preview;
+#[cfg(feature = "picture")]
+pub mod picture;
+pub mod store;
+#[cfg(target_os = "linux")]
+pub mod choose;
+#[cfg(target_os = "linux")]
+pub mod transfer;
+#[cfg(target_os = "linux")]
+pub mod trash;
 pub use formats::Kind;
 pub use preview::{diff, preview};
 
@@ -14,6 +23,21 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tempfile::NamedTempFile;
+
+fn base_dir(variable: &str, fallback: &str) -> Option<PathBuf> {
+    std::env::var_os(variable)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| std::env::home_dir().map(|home| home.join(fallback)))
+}
+
+pub fn data_dir() -> Option<PathBuf> {
+    base_dir("XDG_DATA_HOME", ".local/share")
+}
+
+pub fn config_dir() -> Option<PathBuf> {
+    base_dir("XDG_CONFIG_HOME", ".config")
+}
 
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
@@ -110,6 +134,39 @@ impl Document {
                 ..Self::new(path)
             }),
             Err(e) => Err(e),
+        }
+    }
+
+    /// Saves over whatever the file holds now, which goes to the trash.
+    #[cfg(target_os = "linux")]
+    pub fn replace(&mut self, text: &str, bin: &trash::Bin) -> io::Result<()> {
+        // Follow a link to the file, as opening it does.
+        let path = self.path.canonicalize()?;
+        let meta = path.symlink_metadata()?;
+        if !meta.is_file() || meta.permissions().readonly() {
+            return Err(io::Error::other("This file is read-only. Save a copy"));
+        }
+        let bytes = self.encoded(text);
+        validate(&bytes, self.quick)?;
+        let mut tmp = NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+        tmp.write_all(bytes.as_bytes())?;
+        tmp.as_file().set_permissions(meta.permissions())?;
+        tmp.as_file().sync_all()?;
+        let old = bin.put(&path)?;
+        if let Err(error) = tmp.persist_noclobber(&path) {
+            bin.restore(&old)?;
+            return Err(error.error);
+        }
+        self.path = path;
+        self.saved = Some(text.into());
+        Ok(())
+    }
+
+    /// Another program has written the file, or removed it, since it was read or saved here.
+    pub fn changed(&self) -> bool {
+        match &self.saved {
+            Some(saved) => read(&self.path, self.quick).map_or(true, |(_, now)| now != self.encoded(saved)),
+            None => false,
         }
     }
 

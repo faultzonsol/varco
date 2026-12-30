@@ -14219,6 +14219,7 @@ name = "varco-documents"
 version = "0.4.1"
 dependencies = [
  "hayro",
+ "image",
  "libc",
  "serde_json",
  "similar",
@@ -14297,7 +14298,9 @@ version = "0.4.1"
 dependencies = [
  "chrono",
  "gpui-kit",
+ "image",
  "libc",
+ "serde_json",
  "tempfile",
  "varco-documents",
  "varco-ui",
@@ -14355,6 +14358,8 @@ name = "varco-notepad"
 version = "0.4.1"
 dependencies = [
  "gpui-kit",
+ "serde_json",
+ "tempfile",
  "varco-documents",
  "varco-ui",
  "varco-windows",
@@ -14456,6 +14461,8 @@ dependencies = [
  "async-channel",
  "gpui-kit",
  "image",
+ "serde_json",
+ "tempfile",
  "varco-documents",
  "varco-player",
  "varco-ui",

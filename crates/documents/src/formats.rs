@@ -309,3 +309,28 @@ pub fn notebook_markdown(json: &str) -> Result<String, String> {
     }
     Ok(out.join("\n\n"))
 }
+
+/// As a person counts: `photo 9` before `photo 10`, capitals or not.
+pub fn by_name(a: &str, b: &str) -> std::cmp::Ordering {
+    let (mut x, mut y) = (a.chars().flat_map(char::to_lowercase).peekable(), b.chars().flat_map(char::to_lowercase).peekable());
+    loop {
+        let (Some(&p), Some(&q)) = (x.peek(), y.peek()) else {
+            return x.peek().is_some().cmp(&y.peek().is_some()).then_with(|| a.cmp(b));
+        };
+        let order = if p.is_ascii_digit() && q.is_ascii_digit() {
+            let (p, q) = (number(&mut x), number(&mut y));
+            p.len().cmp(&q.len()).then(p.cmp(&q))
+        } else {
+            x.next();
+            y.next();
+            p.cmp(&q)
+        };
+        if order.is_ne() { return order }
+    }
+}
+
+fn number(chars: &mut std::iter::Peekable<impl Iterator<Item = char>>) -> String {
+    let mut digits = String::new();
+    while let Some(digit) = chars.next_if(char::is_ascii_digit) { digits.push(digit) }
+    digits.trim_start_matches('0').to_owned()
+}

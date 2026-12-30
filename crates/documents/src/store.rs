@@ -1,0 +1,104 @@
+//! Small files of an app: its choices, and the drafts that survive a crash.
+
+use serde_json::{Value, json};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+/// Whole or not at all.
+fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = path.parent().ok_or(io::ErrorKind::NotFound)?;
+    fs::create_dir_all(dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(bytes)?;
+    file.persist(path)?;
+    Ok(())
+}
+
+/// What an app keeps in `$XDG_CONFIG_HOME/varco/<name>.json`. `Null` if there is none yet.
+pub fn load(name: &str) -> Value {
+    let read = || serde_json::from_slice(&fs::read(crate::config_dir()?.join("varco").join(name).with_extension("json")).ok()?).ok();
+    read().unwrap_or_default()
+}
+
+pub fn save(name: &str, value: &Value) -> io::Result<()> {
+    let dir = crate::config_dir().ok_or(io::ErrorKind::NotFound)?;
+    write(&dir.join("varco").join(name).with_extension("json"), &serde_json::to_vec_pretty(value)?)
+}
+
+/// Text that is in a window and not yet in a file. It is held while its program runs, so that a
+/// second one can tell a draft in use from one left behind.
+pub struct Draft {
+    path: PathBuf,
+    lock: File,
+}
+
+pub struct Left {
+    /// The file it was for; `None`: it had no name yet.
+    pub file: Option<PathBuf>,
+    pub text: String,
+    pub draft: Draft,
+}
+
+fn hold(path: &Path) -> io::Result<File> {
+    let lock = OpenOptions::new().create(true).write(true).truncate(false).open(path.with_extension("lock"))?;
+    lock.try_lock().map_err(io::Error::other)?;
+    Ok(lock)
+}
+
+impl Draft {
+    pub fn new(dir: &Path) -> io::Result<Self> {
+        fs::create_dir_all(dir)?;
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let path = dir.join(format!("{since}-{}.json", std::process::id()));
+        Ok(Self { lock: hold(&path)?, path })
+    }
+
+    pub fn write(&self, file: Option<&Path>, text: &str) -> io::Result<()> {
+        write(&self.path, &serde_json::to_vec(&json!({ "file": file.and_then(Path::to_str), "text": text }))?)
+    }
+
+    /// Its program is still open, or was until now, and wants it no more.
+    pub fn discard(self) {
+        let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_file(self.path.with_extension("lock"));
+        drop(self.lock);
+    }
+
+    /// The drafts whose program is gone.
+    pub fn left(dir: &Path) -> Vec<Left> {
+        let mut paths: Vec<_> = fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
+        paths.sort();
+        paths.into_iter().filter(|path| path.extension().is_some_and(|end| end == "json")).filter_map(|path| {
+            let lock = hold(&path).ok()?;
+            // Read once it is held: until then its program may still have saved and removed it.
+            let value: Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+            Some(Left {
+                file: value["file"].as_str().map(PathBuf::from),
+                text: value["text"].as_str()?.to_owned(),
+                draft: Self { path, lock },
+            })
+        }).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_draft_is_found_only_when_its_program_is_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let draft = Draft::new(tmp.path()).unwrap();
+        assert!(Draft::left(tmp.path()).is_empty());
+        draft.write(Some(Path::new("/home/me/a.txt")), "one").unwrap();
+        draft.write(None, "caffè\n").unwrap();
+        assert!(Draft::left(tmp.path()).is_empty(), "it is in use");
+        drop(draft);
+        let mut left = Draft::left(tmp.path());
+        assert_eq!((left.len(), left[0].file.as_deref(), &*left[0].text), (1, None, "caffè\n"));
+        assert!(Draft::left(tmp.path()).is_empty(), "it is held again");
+        left.remove(0).draft.discard();
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+}
