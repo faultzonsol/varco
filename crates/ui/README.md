@@ -15,7 +15,7 @@ for one program, any of them, without changing the desktop's.
 - **Few sizes**, in [`theme::size`](src/theme.rs): text at 13.5, notes at 12, a title at 15, a page's name at 21.
   Controls are 32 high, rows 36, the side column 200 wide. Space comes in steps of 4.
 - **Every action has a place on the screen and a key.** The shared controls are stops of the Tab key, are pressed with
-  Enter or Space and show a ring when the keyboard is in use. `reachable` does the same for an element of your own. A tool with
+  Enter or Space and show a ring when the keyboard is in use. `reachable` does the same for an element of your own, `reachable_on` for one filled with a strong colour. A tool with
   only an icon has a tooltip with its name.
 - **What can't be used is not there**, or says why. An empty list uses `empty`: what would be here and how it gets here.
 - **Messages stay in the window they are about**: `banner`, with a button when there is something to do.

@@ -40,14 +40,21 @@ pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> A
     move |window, cx| Tooltip::new(text.clone()).build(window, cx)
 }
 
-fn ring(p: &Palette) -> Vec<BoxShadow> {
-    vec![BoxShadow { spread_radius: px(2.0), ..BoxShadow::new(px(0.0), px(0.0), p.accent.opacity(0.75)) }]
-}
-
-/// Makes `el` a stop of the Tab key with a ring around it. A click leaves the focus where it was:
+/// Makes `el` a stop of the Tab key with a ring at its edge. A click leaves the focus where it was:
 /// who writes goes on writing after pressing a button.
 pub fn reachable(el: Stateful<Div>, p: &Palette) -> Stateful<Div> {
-    let ring = ring(p);
+    // Inside: a shadow around an element without a background would fill it.
+    ringed(el, vec![BoxShadow { spread_radius: px(2.0), inset: true, ..BoxShadow::new(px(0.0), px(0.0), p.accent) }])
+}
+
+/// [`reachable`] for an element filled with the strong colour `fill`: the ring is of `ink`, the colour
+/// of its text, with one more of `fill` around it.
+pub fn reachable_on(el: Stateful<Div>, fill: Hsla, ink: Hsla) -> Stateful<Div> {
+    let ring = |color, inset, wide| BoxShadow { spread_radius: px(wide), inset, ..BoxShadow::new(px(0.0), px(0.0), color) };
+    ringed(el, vec![ring(fill, false, 3.0), ring(ink, true, 1.5)])
+}
+
+fn ringed(el: Stateful<Div>, ring: Vec<BoxShadow>) -> Stateful<Div> {
     el.tab_index(0)
         .focus_visible(move |s| s.shadow(ring))
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -145,7 +152,7 @@ fn plate(id: impl Into<ElementId>, label: impl Into<SharedString>, bg: Hsla, ink
         .whitespace_nowrap()
         .hover(move |s| s.bg(over))
         .child(label);
-    reachable(button, p)
+    if bg.a < 1.0 { reachable(button, p) } else { reachable_on(button, bg, ink) }
 }
 
 /// On or off, at once: what waits for a Save button is a check box, not this.
@@ -166,7 +173,7 @@ pub fn switch(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool
         .bg(track)
         .when(on, |el| el.justify_end())
         .child(div().size(px(16.0)).rounded_full().bg(knob));
-    reachable(button, p)
+    if on { reachable_on(button, p.accent, p.on_accent) } else { reachable(button, p) }
 }
 
 /// One of a few, all of them in sight. `pick` gets the place in `options`.
