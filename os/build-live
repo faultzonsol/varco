@@ -88,7 +88,11 @@ def assemble(root, manifest):
     for name, target in [("init", "usr/lib/systemd/systemd"),
                          ("usr/bin/awk", "mawk"), ("usr/bin/x-terminal-emulator", "varco-terminal")]:
         (root / name).symlink_to(target)
-    for name in ("dev", "proc", "sys", "run", "tmp", "home", "etc/sysusers.d", "etc/tmpfiles.d",
+    # Programs look for the system bus in /var/run. A package brings it as a folder, and Debian's scripts
+    # make it the link that it is on every system.
+    shutil.rmtree(root / "var/run", ignore_errors=True)
+    (root / "var/run").symlink_to("../run")
+    for name in ("dev", "proc", "sys", "run", "tmp", "home", "etc/sysusers.d", "etc/tmpfiles.d", "etc/systemd/logind.conf.d",
                  "usr/lib/varco", "usr/share/doc/varco-shell"):
         (root / name).mkdir(parents=True, exist_ok=True)
     (root / "tmp").chmod(0o1777)
@@ -96,6 +100,8 @@ def assemble(root, manifest):
         shutil.copyfile(root / f"usr/share/base-passwd/{name}.master", root / f"etc/{name}")
     (root / "etc/sysusers.d/varco.conf").write_text('u varco 1000 "Varco Live" /home/varco /bin/bash\n')
     (root / "etc/tmpfiles.d/varco.conf").write_text("d /home/varco 0700 varco varco -\n")
+    # logind is there for the lid, the power key and sleep: no login prompt on the other consoles.
+    (root / "etc/systemd/logind.conf.d/varco.conf").write_text("[Login]\nNAutoVTs=0\nReserveVT=0\n")
     (root / "etc/hostname").write_text("varco\n")
     (root / "etc/machine-id").touch()
     (root / "etc/os-release").unlink(missing_ok=True)

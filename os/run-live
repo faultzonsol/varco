@@ -121,6 +121,7 @@ def check(vm, log, browser, display_socket, *, network=False, packages=False):
     send("sendkey meta_l-comma")
     wait_for("varco-settings")
     capture("settings")
+    wait_for_marker("Varco OS: a sleep waits for the lock screen")
     if display_socket:
         send("sendkey meta_l-d")
         wait_for_marker("Varco OS: windows on Minimized")

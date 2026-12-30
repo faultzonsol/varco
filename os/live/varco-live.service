@@ -1,8 +1,8 @@
 [Unit]
 Description=Varco OS development session
 Requires=seatd.service varco-caches.service varco-home.service
-After=seatd.service varco-caches.service systemd-udev-trigger.service varco-home.service
-Wants=dbus.service systemd-networkd.service
+After=seatd.service varco-caches.service systemd-udev-trigger.service varco-home.service systemd-logind.service
+Wants=dbus.service systemd-networkd.service systemd-logind.service
 SuccessAction=poweroff
 
 [Service]

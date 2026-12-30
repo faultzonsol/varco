@@ -141,6 +141,17 @@ wait_for_app varco-files
 test -f "$HOME/notes.txt"
 echo "Varco OS: terminal created a file in the guest home"
 wait_for_app varco-settings
+# logind takes this from the session only where polkit answers for it.
+count=0
+until busctl --system call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ListInhibitors | grep -Fq '"sleep" "Varco"'; do
+    count=$((count + 1))
+    if [ "$count" -ge 100 ]; then
+        echo "Varco OS: timed out waiting for the lock screen to hold a sleep"
+        exit 1
+    fi
+    sleep 0.3
+done
+echo "Varco OS: a sleep waits for the lock screen"
 
 if [ -n "${NIRI_SOCKET:-}" ]; then
     # Ensure Show desktop actually moves live windows away and brings them back.

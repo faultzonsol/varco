@@ -117,7 +117,7 @@ The `--test` and `--test-home` modes always boot offline.
 Run `os/run-live --test` for a headless boot. The test opens the optional browser, uses the
 terminal to create a folder and a file, searches for Files, then opens Settings.
 A [guest probe](live/check-session) checks mapped windows as user 1000, the file in the
-guest home and, under niri, the panel layer and the Show desktop cycle. Inspect `workspace.png`, `launcher.png`, `browser.png` (when
+guest home, that a sleep would wait for the lock screen and, under niri, the panel layer and the Show desktop cycle. Inspect `workspace.png`, `launcher.png`, `browser.png` (when
 included), `search.png`, `desktop.png`, `settings.png`, `minimized.png`, `restored.png` and `serial.log` in `target/varco-vm`.
 Each test replaces these files and stops QEMU after capturing the desktop. For VirGL,
 a [host-side Rust helper](capture) reads QEMU's display over a Unix socket in the test's
