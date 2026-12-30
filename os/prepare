@@ -31,6 +31,9 @@ for entry in desktop/{mail,monitor,notepad,viewer}/varco-*.desktop; do
 done
 install -Dm644 os/varco.desktop "$root/usr/share/wayland-sessions/varco.desktop"
 install -Dm644 os/sway.conf "$root/etc/varco/sway.conf"
+install -Dm644 -t "$root/usr/share/fonts/truetype/varco" crates/ui/assets/fonts/*.ttf
+install -Dm644 -t "$root/usr/share/doc/varco-fonts" crates/ui/assets/fonts/*.txt
+install -Dm644 os/fonts.conf "$root/etc/fonts/conf.d/60-varco.conf"
 install -Dm644 os/live/arches.png "$root/usr/share/varco-arches.png"
 install -Dm644 os/varco.list.chroot "$config/package-lists/varco.list.chroot"
 if [[ ${2:-} == --with-chat ]]; then
