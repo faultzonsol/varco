@@ -466,3 +466,30 @@ pub fn spinner(id: impl Into<ElementId>, size: f32, color: Hsla) -> impl IntoEle
         el.with_transformation(Transformation::rotate(percentage(t)))
     })
 }
+
+/// The last key pressed in a surface. One that closes with a key still down is not told when it goes
+/// up, and the key goes on repeating in the next surface of the same program.
+#[derive(Default)]
+pub struct Pressed(Option<String>);
+
+impl Pressed {
+    /// Whether this key was pressed here, and not in a surface that is gone.
+    pub fn here(&mut self, event: &KeyDownEvent) -> bool {
+        if !event.is_held { self.0 = Some(event.keystroke.key.clone()); }
+        self.0.as_deref() == Some(event.keystroke.key.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KeyDownEvent, Keystroke, Pressed};
+
+    #[test]
+    fn a_key_held_since_another_surface_is_not_heard() {
+        let event = |key: &str, is_held| KeyDownEvent { keystroke: Keystroke::parse(key).unwrap(), is_held, prefer_character_input: false };
+        let mut pressed = Pressed::default();
+        assert!(!pressed.here(&event("escape", true)));
+        assert!(pressed.here(&event("down", false)) && pressed.here(&event("down", true)));
+        assert!(!pressed.here(&event("escape", true)) && pressed.here(&event("escape", false)));
+    }
+}

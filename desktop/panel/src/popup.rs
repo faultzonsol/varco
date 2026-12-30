@@ -7,7 +7,7 @@ use gpui_kit::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOpti
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use varco_shell::{apps, start::{self, Start}};
-use varco_ui::controls::{icon, menu_row, panel, reachable, rule};
+use varco_ui::controls::{Pressed, icon, menu_row, panel, reachable, rule};
 use varco_ui::theme::{self, Palette, size};
 use varco_windows::Session;
 
@@ -30,7 +30,7 @@ pub enum Popup {
 
 enum Content { Start(Entity<Start>), Quick(Entity<Quick>), Center(Entity<Center>), Menu }
 
-struct Overlay { popup: Popup, content: Content, focus: FocusHandle, started: bool, _follow: Subscription }
+struct Overlay { popup: Popup, content: Content, focus: FocusHandle, started: bool, pressed: Pressed, _follow: Subscription }
 
 static SHOWN: Mutex<&str> = Mutex::new("");
 
@@ -83,7 +83,7 @@ pub fn toggle(popup: Popup, display: Option<DisplayId>, cx: &mut App) {
         cx.new(|cx| {
             let focus = cx.focus_handle();
             if !matches!(content, Content::Start(_)) { focus.focus(window, cx); }
-            Overlay { popup: kind, content, focus, started: false, _follow: cx.observe(&shared, |_, _, cx| cx.notify()) }
+            Overlay { popup: kind, content, focus, started: false, pressed: Pressed::default(), _follow: cx.observe(&shared, |_, _, cx| cx.notify()) }
         })
     });
     match opened {
@@ -240,7 +240,8 @@ impl Render for Overlay {
             },
         };
         div().id("overlay").child(varco_ui::titlebar::pointer_watch()).track_focus(&self.focus).relative().size_full().text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(size::TEXT))
-            .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if !this.pressed.here(event) { return cx.stop_propagation() }
                 match event.keystroke.key.as_str() {
                     "escape" => { close(cx); }
                     "tab" if event.keystroke.modifiers.shift => window.focus_prev(cx),

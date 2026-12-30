@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use varco_ui::controls::{app_icon, field, icon, key, menu_row, panel, reachable, rule, small, tool};
+use varco_ui::controls::{Pressed, app_icon, field, icon, key, menu_row, panel, reachable, rule, small, tool};
 use varco_ui::theme::{Palette, size};
 
 use crate::{apps::{self, Program}, find::{self, File}};
@@ -58,6 +58,7 @@ pub struct Start {
     chosen: usize,
     menu: Option<(usize, Point<Pixels>)>,
     leaving: bool,
+    pressed: Pressed,
     error: Option<String>,
     home: PathBuf,
     user: String,
@@ -107,7 +108,7 @@ impl Start {
         }).detach();
         let mut this = Self {
             search, apps: if known.is_empty() { apps::own() } else { known }, files: Vec::new(), recent: Vec::new(), hits: Vec::new(), tiles: 0, chosen: 0,
-            menu: None, leaving: false, error: None, home, user, session, scroll: ScrollHandle::new(), ask: Rc::new(ask), palette: Rc::new(palette),
+            menu: None, leaving: false, pressed: Pressed::default(), error: None, home, user, session, scroll: ScrollHandle::new(), ask: Rc::new(ask), palette: Rc::new(palette),
             _subscriptions: vec![typed],
         };
         this.refresh(true, cx);
@@ -165,6 +166,7 @@ impl Start {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.pressed.here(event) { return cx.stop_propagation() }
         let mods = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
         let writing = self.search.read(cx).focus_handle(cx).is_focused(window);
