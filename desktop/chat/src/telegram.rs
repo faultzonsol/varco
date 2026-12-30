@@ -24,8 +24,9 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use crate::service::{Chat, Kind, Letter, Line, Mark, Media, Parcel, Part, Reaction, Reply, Request, State, Step, free};
+use crate::service::{Chat, Kind, Letter, Line, Mark, Media, Parcel, Part, Reaction, Reply, Request, State, Step, downloads, free};
 use crate::vault::Session;
+use varco_documents::trash::Bin;
 
 const PAGE: usize = 50;
 const CHATS: usize = 300;
@@ -603,7 +604,7 @@ async fn answer(client: Client, session: Arc<MemorySession>, few: Arc<Semaphore>
                 let _ = say(Reply::Face(peer.id, bytes)).await;
             }
         }
-        Request::Save(peer, id) => {
+        Request::Save(peer, id, place) => {
             let path = async {
                 let media = one(&client, peer, id).await?.media()?;
                 let name = match &media {
@@ -614,16 +615,24 @@ async fn answer(client: Client, session: Arc<MemorySession>, few: Arc<Semaphore>
                     },
                     _ => return None,
                 };
-                let folder = dirs::download_dir().or_else(|| Some(dirs::home_dir()?.join("Downloads")))?;
-                std::fs::create_dir_all(&folder).ok()?;
-                let path = free(&folder, &name);
-                match client.download_media(&media, &path).await {
-                    Ok(()) => Some(path),
-                    Err(_) => {
-                        let _ = std::fs::remove_file(&path);
-                        None
+                let (part, path) = match place {
+                    // What is there goes to the trash only once the new file is whole.
+                    Some(path) => (free(path.parent()?, "Saving.part"), path),
+                    None => {
+                        let folder = downloads()?;
+                        std::fs::create_dir_all(&folder).ok()?;
+                        let path = free(&folder, &name);
+                        (path.clone(), path)
                     }
+                };
+                if client.download_media(&media, &part).await.is_err() {
+                    let _ = std::fs::remove_file(&part);
+                    return None;
                 }
+                if part != path {
+                    Bin::user().ok()?.land(&part, &path).ok()?;
+                }
+                Some(path)
             }
             .await;
             let _ = say(Reply::Saved(path)).await;

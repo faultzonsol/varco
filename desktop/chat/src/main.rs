@@ -21,7 +21,7 @@ use gpui_kit::*;
 use grammers_session::types::{PeerId, PeerKind, PeerRef};
 use service::{Chat, Kind, Letter, Line, Parcel, Part, Reaction, Reply, Request, State, Step};
 use signin::SignIn;
-use varco_documents::choose::{Choice, choose};
+use varco_documents::choose::{Choice, choose, landed};
 use varco_ui::{notify, titlebar};
 use vault::{Session, Vault};
 
@@ -785,12 +785,12 @@ impl ChatWindow {
                 }
             }
             Reply::Saved(Some(path)) => {
-                self.say(format!("{} is in Downloads.", path.file_name().unwrap_or_default().to_string_lossy()), cx);
+                self.say(landed(&path), cx);
                 if let Some(notice) = &mut self.notice {
                     notice.file = Some(path);
                 }
             }
-            Reply::Saved(None) => self.fail("The file could not be saved in Downloads."),
+            Reply::Saved(None) => self.fail("The file could not be saved."),
             Reply::Face(peer, bytes) => {
                 self.faces.insert(peer, Some(Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes))));
             }
@@ -1124,11 +1124,49 @@ impl ChatWindow {
         }
     }
 
+    /// The name to save what a message holds under.
+    fn savable(&self, id: i64) -> Option<String> {
+        match &self.line(id).filter(|l| l.state == State::Sent)?.media {
+            Some(service::Media::File { name, .. }) => Some(name.clone()),
+            Some(service::Media::Picture { .. }) => Some(format!("Picture {id}.jpg")),
+            _ => None,
+        }
+    }
+
     fn save(&mut self, id: i64, cx: &mut Context<Self>) {
-        if let (Some(peer), Some(line)) = (self.peer(), self.line(id)) && line.state == State::Sent && matches!(line.media, Some(service::Media::File { .. } | service::Media::Picture { .. })) {
-            self.ask(Request::Save(peer, id));
+        if let (Some(peer), Some(_)) = (self.peer(), self.savable(id)) {
+            self.ask(Request::Save(peer, id, None));
             self.say("Saving…", cx);
         }
+    }
+
+    /// Asks where, starting from Downloads.
+    fn save_as(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(peer), Some(name)) = (self.peer(), self.savable(id)) else { return };
+        cx.spawn_in(window, async move |this, cx| {
+            let folder = service::downloads().filter(|f| f.is_dir()).or_else(dirs::home_dir).unwrap_or_default();
+            let job = cx.background_executor().spawn({
+                let (name, folder) = (name.clone(), folder.clone());
+                async move { choose(Choice::Save(&name), Some(&folder)) }
+            });
+            let mut answer = job.await.map(|paths| paths.into_iter().next());
+            // Without Varco Files, the window of the desktop this runs on.
+            if answer.is_err() && let Ok(ask) = cx.update(|_, cx| cx.prompt_for_new_path(&folder, Some(&name))) && let Ok(Ok(path)) = ask.await {
+                answer = Ok(path);
+            }
+            let _ = this.update(cx, |this, cx| {
+                match answer {
+                    Ok(Some(path)) => {
+                        this.ask(Request::Save(peer, id, Some(path)));
+                        this.say("Saving…", cx);
+                    }
+                    Ok(None) => {}
+                    Err(_) => this.fail("No window to choose the place could be opened. Save it in Downloads instead."),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn look(&mut self, id: i64, cx: &mut Context<Self>) {
@@ -1390,7 +1428,7 @@ impl ChatWindow {
                 "right" => self.look_beside(1, cx),
                 "s" if let (true, Some((id, _))) = (ctrl, &self.looking) => {
                     let id = *id;
-                    self.save(id, cx);
+                    if m.shift { self.save_as(id, window, cx) } else { self.save(id, cx) }
                 }
                 _ => return,
             }
@@ -1422,6 +1460,7 @@ impl ChatWindow {
             "e" if ctrl && let Some(id) = self.chosen => self.edit(id, window, cx),
             "c" if ctrl && m.shift && let Some(id) = self.chosen => self.copy(id, cx),
             "enter" if ctrl && let Some(id) = self.chosen => self.enter(id, cx),
+            "s" if ctrl && let Some(id) = self.chosen => if m.shift { self.save_as(id, window, cx) } else { self.save(id, cx) },
             "delete" if ctrl && let Some(id) = self.chosen => {
                 if self.line(id).is_some_and(|l| l.state == State::Sent && !l.event) {
                     self.question = Some(Ask::Delete(id));

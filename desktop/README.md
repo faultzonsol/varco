@@ -135,7 +135,8 @@ the next time it opens. Messages are never stored on this computer.
 
 - Every folder of the account, with its unread messages. Search runs on the server, over the whole folder.
 - Messages open with their links and lists. Remote pictures and trackers are never loaded, and a link that says it goes
-  elsewhere shows where it really goes. Attachments are saved in Downloads.
+  elsewhere shows where it really goes. A click saves an attachment in Downloads, and
+  the button beside it asks where.
 - Reply, reply to all and forward with attachments. Sending can be taken back for six seconds. A message left half
   written goes to Drafts.
 - Archive, delete and move, one or several at a time, each with an undo.

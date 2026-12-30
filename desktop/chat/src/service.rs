@@ -225,7 +225,8 @@ pub enum Request {
     Pin(PeerRef, bool),
     /// To look at, small in the conversation or whole.
     Picture { peer: PeerRef, id: i64, whole: bool },
-    Save(PeerRef, i64),
+    /// Without a place, in Downloads.
+    Save(PeerRef, i64, Option<PathBuf>),
     Face(PeerRef, i64),
     Find(String),
     SignOut,
@@ -271,6 +272,10 @@ pub enum Reply {
     Found(String, Vec<Chat>),
     Online(bool),
     Failed(String),
+}
+
+pub fn downloads() -> Option<PathBuf> {
+    dirs::download_dir().or_else(|| Some(dirs::home_dir()?.join("Downloads")))
 }
 
 /// A name in the folder that nothing there has.

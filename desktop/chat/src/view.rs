@@ -564,7 +564,8 @@ impl ChatWindow {
                     }))))
                     .when(sent && !line.event && !line.held, |el| el.child(row("l-forward", "forward", "Forward…", "Ctrl+Shift+F", Box::new(move |this, window, cx| this.start_forwarding(id, window, cx)))))
                     .when(!line.text.is_empty(), |el| el.child(row("l-copy", "copy", "Copy text", "Ctrl+Shift+C", Box::new(move |this, _, cx| this.copy(id, cx)))))
-                    .when(sent && matches!(line.media, Some(Media::File { .. } | Media::Picture { .. })), |el| el.child(row("l-save", "download", "Save in Downloads", "", Box::new(move |this, _, cx| this.save(id, cx)))))
+                    .when(sent && matches!(line.media, Some(Media::File { .. } | Media::Picture { .. })), |el| el.child(row("l-save", "download", "Save in Downloads", "Ctrl+S", Box::new(move |this, _, cx| this.save(id, cx))))
+                        .child(row("l-save-as", "save", "Save as…", "Ctrl+Shift+S", Box::new(move |this, window, cx| this.save_as(id, window, cx)))))
                     .when(self.can_edit(line), |el| el.child(row("l-edit", "pencil", "Edit", "Ctrl+E", Box::new(move |this, window, cx| this.edit(id, window, cx)))))
                     .when(sent && (line.mine || self.inbox.selected().is_some_and(|c| matches!(c.kind, Kind::Person | Kind::Saved))), |el| el.child(rule(p)).child(row("l-delete", "trash", "Delete", "Ctrl+Delete", Box::new(move |this, _, _| this.question = Some(Ask::Delete(id))))))
                     .when(!sent, |el| el.child(row("l-drop", "trash", "Remove", "", Box::new(move |this, _, _| this.give_up(id)))))
@@ -642,7 +643,7 @@ impl ChatWindow {
     }
 
     fn help_view(&self, p: &Palette, cx: &Context<Self>) -> Div {
-        const KEYS: [(&str, &str); 18] = [
+        const KEYS: [(&str, &str); 20] = [
             ("Ctrl+K", "Search a conversation"),
             ("Ctrl+F", "Search in the open one"),
             ("Alt+Up  Down", "Conversation above or below"),
@@ -658,6 +659,8 @@ impl ChatWindow {
             ("Ctrl+E", "Edit it"),
             ("Ctrl+Shift+C", "Copy it"),
             ("Ctrl+Enter", "Open its picture or save its file"),
+            ("Ctrl+S", "Save what it holds in Downloads"),
+            ("Ctrl+Shift+S", "Save it as…"),
             ("Ctrl+Delete", "Delete it"),
             ("Ctrl+End", "Latest messages"),
             ("Esc", "Close"),
@@ -697,6 +700,10 @@ impl ChatWindow {
                 .child(glyph("l-keep", "download", "Save in Downloads (Ctrl+S)").on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.save(id, cx);
+                })))
+                .child(glyph("l-keep-as", "save", "Save as… (Ctrl+Shift+S)").on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.save_as(id, window, cx);
                 })))
                 .child(glyph("l-close", "x", "Close (Esc)").on_click(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();

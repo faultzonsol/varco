@@ -9,6 +9,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use setup::Setup;
 use std::{path::PathBuf, sync::Arc, time::Duration};
+use varco_documents::{choose::{Choice, choose, landed}, trash::Bin};
 use varco_mail_core::{Account, Action, Attachment, Find, Folder, Header, Id, Listing, Mark, Message, Outcome, Person, Role};
 use varco_ui::{notify, time, titlebar};
 use vault::Vault;
@@ -740,19 +741,51 @@ impl Mail {
         cx.notify();
     }
 
-    fn save_file(&mut self, file: Attachment, cx: &mut Context<Self>) {
-        let job = cx.background_executor().spawn(async move { save(&file, &dirs::download_dir().or_else(|| Some(dirs::home_dir()?.join("Downloads")))?) });
+    /// Asks where, starting from Downloads.
+    fn save_file_as(&mut self, file: Attachment, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let name = varco_mail_core::file_name(&file.name);
+            let folder = downloads().filter(|f| f.is_dir()).or_else(dirs::home_dir).unwrap_or_default();
+            let job = cx.background_executor().spawn({
+                let (name, folder) = (name.clone(), folder.clone());
+                async move { choose(Choice::Save(&name), Some(&folder)) }
+            });
+            let mut answer = job.await.map(|paths| paths.into_iter().next());
+            // Without Varco Files, the window of the desktop this runs on.
+            if answer.is_err() && let Ok(ask) = cx.update(|_, cx| cx.prompt_for_new_path(&folder, Some(&name))) && let Ok(Ok(path)) = ask.await {
+                answer = Ok(path);
+            }
+            let _ = this.update(cx, |this, cx| {
+                match answer {
+                    Ok(Some(path)) => this.save_file(file, Some(path), cx),
+                    Ok(None) => {}
+                    Err(_) => this.fail("No window to choose the place could be opened. A click on the file saves it in Downloads."),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Without a place, in Downloads.
+    fn save_file(&mut self, file: Attachment, place: Option<PathBuf>, cx: &mut Context<Self>) {
+        let job = cx.background_executor().spawn(async move {
+            match place {
+                Some(path) => save_as(&file, path, &Bin::user().ok()?),
+                None => save(&varco_mail_core::file_name(&file.name), &file.bytes, &downloads()?),
+            }
+        });
         cx.spawn(async move |this, cx| {
             let saved = job.await;
             let _ = this.update(cx, |this, cx| {
                 match saved {
                     Some(path) => {
-                        this.say(format!("{} is in Downloads.", path.file_name().unwrap_or_default().to_string_lossy()), cx);
+                        this.say(landed(&path), cx);
                         if let Some(notice) = &mut this.notice {
                             notice.file = Some(path);
                         }
                     }
-                    None => this.fail("The file could not be saved in Downloads."),
+                    None => this.fail("The file could not be saved."),
                 }
                 cx.notify();
             });
@@ -863,16 +896,32 @@ fn merge(rows: &mut Vec<Header>, page: Vec<Header>, further: bool) {
     rows.sort_by_key(|r| std::cmp::Reverse(r.id.uid));
 }
 
+fn downloads() -> Option<PathBuf> {
+    dirs::download_dir().or_else(|| Some(dirs::home_dir()?.join("Downloads")))
+}
+
+/// What is there, which the person agreed to replace, goes to the trash once the new file is whole.
+fn save_as(file: &Attachment, path: PathBuf, bin: &Bin) -> Option<PathBuf> {
+    let part = save("Saving.part", &file.bytes, path.parent()?)?;
+    bin.land(&part, &path).ok()?;
+    Some(path)
+}
+
 /// Never over a file that is there.
-fn save(file: &Attachment, folder: &std::path::Path) -> Option<PathBuf> {
+fn save(name: &str, bytes: &[u8], folder: &std::path::Path) -> Option<PathBuf> {
     use std::io::Write;
     std::fs::create_dir_all(folder).ok()?;
-    let name = varco_mail_core::file_name(&file.name);
-    let (stem, ending) = name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).map_or((name.as_str(), String::new()), |(s, e)| (s, format!(".{e}")));
+    let (stem, ending) = name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).map_or((name, String::new()), |(s, e)| (s, format!(".{e}")));
     for n in 1..1000 {
-        let path = folder.join(if n == 1 { name.clone() } else { format!("{stem} ({n}){ending}") });
+        let path = folder.join(if n == 1 { name.to_owned() } else { format!("{stem} ({n}){ending}") });
         match std::fs::File::options().write(true).create_new(true).open(&path) {
-            Ok(mut out) => return out.write_all(&file.bytes).ok().map(|_| path),
+            Ok(mut out) => {
+                if out.write_all(bytes).is_err() {
+                    let _ = std::fs::remove_file(&path);
+                    return None;
+                }
+                return Some(path);
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(_) => return None,
         }
@@ -903,7 +952,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Attachment, Header, Id, Person, merge, save};
+    use super::{Attachment, Bin, Header, Id, Person, merge, save, save_as};
 
     fn row(uid: u32) -> Header {
         Header {
@@ -939,8 +988,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = Attachment { name: "../notes.txt".into(), kind: "text/plain".into(), bytes: b"new"[..].into() };
         std::fs::write(dir.path().join("notes.txt"), "old").unwrap();
-        let saved = save(&file, dir.path()).unwrap();
+        let saved = save(&varco_mail_core::file_name(&file.name), &file.bytes, dir.path()).unwrap();
         assert_eq!(saved, dir.path().join("notes (2).txt"));
         assert_eq!(std::fs::read(dir.path().join("notes.txt")).unwrap(), b"old");
+        // In its place only where the person agreed to, and the old one can be had back.
+        let bin = Bin::at(dir.path().join("trash"));
+        save_as(&file, dir.path().join("notes.txt"), &bin).unwrap();
+        assert_eq!(std::fs::read(dir.path().join("notes.txt")).unwrap(), b"new");
+        assert_eq!(std::fs::read(&bin.list()[0].path).unwrap(), b"old");
+        assert!(!dir.path().join("Saving.part").exists());
     }
 }

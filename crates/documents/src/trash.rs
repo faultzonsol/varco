@@ -215,6 +215,24 @@ impl Bin {
         out
     }
 
+    /// Gives the finished `part`, in the same folder, the name the person chose. A file that has it goes
+    /// to the trash, and comes back if the name cannot be given. If this fails, `part` is removed.
+    pub fn land(&self, part: &Path, path: &Path) -> io::Result<()> {
+        let landed = match path.symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => place(part, path),
+            Err(e) => Err(e),
+            Ok(meta) if meta.is_dir() => Err(io::ErrorKind::IsADirectory.into()),
+            Ok(_) => self.put(path).and_then(|old| {
+                place(part, path).inspect_err(|_| {
+                    let _ = self.restore(&old);
+                })
+            }),
+        };
+        landed.inspect_err(|_| {
+            let _ = fs::remove_file(part);
+        })
+    }
+
     /// Back where it was, beside whatever has its name now.
     pub fn restore(&self, item: &Trashed) -> io::Result<PathBuf> {
         let folder = item.path.symlink_metadata()?.is_dir();

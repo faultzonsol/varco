@@ -5,7 +5,8 @@ use std::time::Duration;
 use async_channel::{Receiver, Sender};
 use grammers_session::types::{PeerAuth, PeerId, PeerRef};
 
-use crate::service::{Chat, Kind, Line, Mark, Media, Part, Reaction, Reply, Request, State, Step, react};
+use crate::service::{Chat, Kind, Line, Mark, Media, Part, Reaction, Reply, Request, State, Step, downloads, free, react};
+use varco_documents::trash::Bin;
 
 const HOUR: i64 = 3600;
 const PAGE: usize = 50;
@@ -277,7 +278,13 @@ pub fn start() -> (Sender<Request>, Receiver<Reply>) {
                     }
                 }
                 Request::Picture { peer, id, whole } => say(Reply::Picture { id, peer: peer.id, whole, bytes: Some(picture()) }),
-                Request::Save(..) => say(Reply::Saved(None)),
+                Request::Save(_, _, place) => {
+                    let path = place.or_else(|| Some(free(&downloads()?, "Packing list.pdf"))).filter(|path| {
+                        let part = free(path.parent().unwrap_or(path), "Saving.part");
+                        std::fs::write(&part, picture()).and_then(|()| Bin::user()?.land(&part, path)).is_ok()
+                    });
+                    say(Reply::Saved(path));
+                }
                 Request::Find(words) => say(Reply::Found(words, Vec::new())),
                 Request::SignOut => say(Reply::SignedOut),
                 _ => {}

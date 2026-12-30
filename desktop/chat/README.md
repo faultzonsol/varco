@@ -31,7 +31,8 @@ cargo run --locked -p varco-chat --features demo
 - Older messages load while scrolling up. A line marks where the new ones start.
 - Reply, edit, delete and copy, from the buttons beside a message, its menu or the keyboard.
 - Send files and pictures with the paperclip, by dropping them on the conversation or by pasting them. Pictures show in
-  the conversation and open whole. Files are saved in Downloads.
+  the conversation and open whole. Files are saved in Downloads, or
+  where **Save as…** is told to.
 - Forward a message to any conversation you can write in, from its menu or with `Ctrl+Shift+F`.
 - React to a message with an emoji, from the ones its conversation takes. Everyone's reactions show under the message
   with their count; a click on one adds yours or takes it back.

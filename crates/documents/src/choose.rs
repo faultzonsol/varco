@@ -15,6 +15,17 @@ pub enum Choice<'a> {
     Save(&'a str),
 }
 
+/// What to say of a file that was saved: "Report.pdf is in Downloads."
+pub fn landed(path: &Path) -> String {
+    let folder = path.parent().unwrap_or(path);
+    let shown = match folder.file_name() {
+        _ if std::env::home_dir().is_some_and(|home| home == folder) => "Home".into(),
+        Some(name) => name.to_string_lossy(),
+        None => folder.to_string_lossy(),
+    };
+    format!("{} is in {shown}.", path.file_name().unwrap_or_default().to_string_lossy())
+}
+
 /// A Varco program: the one installed beside this, else the one in PATH.
 pub fn program(name: &str) -> Command {
     let beside = std::env::current_exe().ok().map(|exe| exe.with_file_name(name)).filter(|exe| exe.is_file());
@@ -32,6 +43,9 @@ pub fn choose(what: Choice, start: Option<&Path>) -> io::Result<Vec<PathBuf>> {
     };
     let answer = command.arg("--").args(start).stdin(Stdio::null()).stderr(Stdio::inherit()).output()
         .map_err(|e| io::Error::new(e.kind(), format!("Varco Files did not open. {e}")))?;
+    if !answer.status.success() && answer.stdout.is_empty() {
+        return Err(io::Error::other("Varco Files stopped before an answer."));
+    }
     // Names may hold anything but a NUL.
     Ok(answer.stdout.split(|b| *b == 0).filter(|path| !path.is_empty()).map(|path| OsString::from_vec(path.to_vec()).into()).collect())
 }

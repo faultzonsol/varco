@@ -283,12 +283,15 @@ impl Mail {
             let hover = p.hover;
             let copy = file.clone();
             let kind = if file.kind.starts_with("image/") { "image" } else { "file" };
-            reachable(div().id(("file", i)), p).flex().items_center().gap(px(10.)).h(px(44.)).px(px(12.)).rounded(px(10.)).border_1().border_color(p.line).cursor_pointer().hover(move |s| s.bg(hover))
-                .child(icon(kind, 18., p.accent))
-                .child(div().flex().flex_col().child(div().max_w(px(240.)).truncate().text_size(px(13.)).child(file.name.clone())).child(div().text_size(px(11.5)).text_color(p.muted).child(size_label(file.bytes.len()))))
-                .child(icon("download", 15., p.muted))
-                .tooltip(tip("Save in Downloads"))
-                .on_click(cx.listener(move |this, _, _, cx| this.save_file(copy.clone(), cx)))
+            let other = file.clone();
+            div().flex().items_center().gap(px(2.)).h(px(44.)).p(px(3.)).rounded(px(10.)).border_1().border_color(p.line)
+                .child(reachable(div().id(("file", i)), p).flex().items_center().gap(px(10.)).h_full().px(px(9.)).rounded(px(7.)).cursor_pointer().hover(move |s| s.bg(hover))
+                    .child(icon(kind, 18., p.accent))
+                    .child(div().flex().flex_col().child(div().max_w(px(240.)).truncate().text_size(px(13.)).child(file.name.clone())).child(div().text_size(px(11.5)).text_color(p.muted).child(size_label(file.bytes.len()))))
+                    .child(icon("download", 15., p.muted))
+                    .tooltip(tip("Save in Downloads"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.save_file(copy.clone(), None, cx))))
+                .child(small(("file-as", i), "save", "Save as…", p).size(px(32.)).on_click(cx.listener(move |this, _, window, cx| this.save_file_as(other.clone(), window, cx))))
         }))
     }
 
