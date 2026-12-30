@@ -1,52 +1,61 @@
 # Varco Chat
 
-An independent Linux Telegram client preview built with Rust, GPUI and
-[Grammers](https://docs.rs/grammers-client/0.12.0/grammers_client/).
-The UI is in Italian. The client connects directly to Telegram using its API.
-There is no embedded browser or TDLib installation.
+A person's own Telegram conversations in a native window, built with Rust, GPUI and
+[Grammers](https://docs.rs/grammers-client/0.12.0/grammers_client/). It is an independent client that talks to
+Telegram directly, with no embedded browser and no TDLib.
 
 ## Run
 
-Install the [native desktop dependencies](../../README.md#build), plus CMake and
-libclang development files for the local SQLite backend. From the repository root run
+Install the [native desktop dependencies](../../README.md#build), plus CMake and libclang development files, which the
+reader of earlier session files needs. From the repository root run
 
 ```sh
 cargo run --locked -p varco-chat
 ```
 
-1. [Register your own application with Telegram](https://core.telegram.org/api/obtaining_api_id).
-   Follow the [API terms](https://core.telegram.org/api/terms). Use a test account.
-2. Enter the numeric API ID and press **Connetti a Telegram**. This starts the connection.
-   An authorized session reopens here. Otherwise enter your international phone number
-   and API hash. Enter the code, then your two-step password if prompted.
-3. Filter the latest 100 conversations by name. Enter opens the first match.
-   Opening a conversation fetches its last 50 messages and marks the chat read.
-   Use Enter or **Invia** to send text to a user or group. Channels are read-only.
-4. Refresh the list or chat with the circular arrows. With the window active and
-   the composer empty, the app polls the list every 20 seconds. At the bottom of
-   the open conversation it fetches unread messages. Drafts are held in memory.
+Telegram wants every app to sign in with an API ID and hash of its own. The first window walks through it once: it opens
+[my.telegram.org](https://my.telegram.org/apps), and **Paste what I copied** finds both values in the copied page.
+Follow the [API terms](https://core.telegram.org/api/terms). After that come the phone number, the code Telegram sends
+and the account's password if it has one. From then on Chat opens straight on the conversations.
 
-Media playback, file transfers, notifications, calls, secret chats, creating
-conversations and multiple accounts are outside this preview. A network timeout
-during sending can leave delivery uncertain. Refresh before sending again.
+To look at the window without an account, with invented people:
 
-## Session privacy
+```sh
+cargo run --locked -p varco-chat --features demo
+```
 
-The app creates a private directory under `$XDG_DATA_HOME/varco-chat`
-(default `~/.local/share/varco-chat`) with mode 0700. Its `session.sqlite` database
-has mode 0600 and **is not encrypted**. It contains active session credentials
-and peer metadata. Use a private, encrypted home directory and exclude the profile
-from unprotected backups. The app does not intentionally log messages or credentials.
-Do not paste personal details into bug reports.
+## What it does
 
-Closing the window keeps the session. Choose **Esci** and confirm to revoke
-the session on Telegram and then remove its local database. If the device is lost
-or inaccessible, review active sessions in Telegram Settings → Devices.
+- Messages arrive as they are sent, with a notification when the window is elsewhere. Read marks, typing and unread
+  counts follow the other devices.
+- Older messages load while scrolling up. A line marks where the new ones start.
+- Reply, edit, delete and copy, from the buttons beside a message, its menu or the keyboard.
+- Send files and pictures with the paperclip, by dropping them on the conversation or by pasting them. Pictures show in
+  the conversation and open whole. Files are saved in Downloads.
+- Search finds a conversation in the list, and people and groups elsewhere on Telegram.
+- Pin, mute or mark a conversation as read from its menu.
+- A message that could not leave stays in the conversation with **Send again**.
+
+`Ctrl+/` lists the keyboard shortcuts.
+
+Channels are read-only unless you write there. Videos and voice messages are saved and open in another app. Forwarding,
+searching inside a conversation, calls, secret chats, reactions, creating groups and several accounts are not there yet.
+
+## What is kept
+
+The API ID and hash and the Telegram session are kept in the system's secret storage (Secret Service on Linux) and
+nowhere else. Without one, nothing is kept and Chat asks again the next time it opens. Messages, pictures and drafts are
+only in memory.
+
+Earlier versions kept the session in `$XDG_DATA_HOME/varco-chat/session.sqlite`, not encrypted. Chat still reads that
+file, and deletes it as soon as the secret storage has what it held.
+
+**Sign out** revokes the session on Telegram and removes it from this computer. The API ID stays for the next time. If
+the computer is lost, end its session in Telegram under Settings → Devices.
 
 ## Checks
 
-`cargo test --locked -p varco-chat` checks input handling, drafts, read state,
-profile permissions, exclusive access, SQLite persistence and cleanup offline.
-Live sign-in and delivery require a separate test account. The optional
+`cargo test --locked -p varco-chat` checks what is read from Telegram, the sign-in fields, the session's round trip and
+the move from an earlier session file, all offline. Live sign-in and delivery need an account. The optional
 [desktop image](../../os/ROADMAP.md) includes the launcher entry when staged with
 `os/prepare target/release/varco-shell --with-chat`.

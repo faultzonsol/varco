@@ -16,6 +16,10 @@ pub trait Conversation {
     fn set_preview(&mut self, text: String);
     /// Everything in it has been seen.
     fn set_read(&mut self);
+    /// Stays above the others whatever arrives.
+    fn pinned(&self) -> bool {
+        false
+    }
 
     fn matches(&self, query: &str) -> bool {
         self.name().to_lowercase().contains(&query.trim().to_lowercase())
@@ -25,6 +29,10 @@ pub trait Conversation {
 /// A message in the open conversation.
 pub trait Line {
     fn text(&self) -> &str;
+    /// Its place in the conversation, growing with time. A host that only ever shows whole histories needs none.
+    fn id(&self) -> i64 {
+        0
+    }
 }
 
 pub struct Inbox<C: Conversation, L> {
@@ -92,6 +100,43 @@ impl<C: Conversation, L: Line> Inbox<C, L> {
             }
         }
         self.current = Some(id);
+    }
+
+    /// A line that arrived or changed: it takes the place of the one with its id, or its own among the others.
+    /// The answer is where it is, and whether it is new.
+    pub fn put(&mut self, line: L) -> (usize, bool) {
+        match self.messages.binary_search_by_key(&line.id(), L::id) {
+            Ok(at) => {
+                self.messages[at] = line;
+                (at, false)
+            }
+            Err(at) => {
+                self.messages.insert(at, line);
+                (at, true)
+            }
+        }
+    }
+
+    /// Lines from before the ones here. The answer is how many were not here already.
+    pub fn put_older(&mut self, mut lines: Vec<L>) -> usize {
+        if let Some(first) = self.messages.first().map(L::id) {
+            lines.retain(|l| l.id() < first);
+        }
+        let added = lines.len();
+        self.messages.splice(0..0, lines);
+        added
+    }
+
+    /// Brings a conversation where something happened to the top, under the pinned ones.
+    pub fn raise(&mut self, id: &C::Id) {
+        let Some(from) = self.chats.iter().position(|c| c.id() == *id) else { return };
+        if self.chats[from].pinned() {
+            return;
+        }
+        let to = self.chats.iter().take_while(|c| c.pinned()).count();
+        if to < from {
+            self.chats[to..=from].rotate_right(1);
+        }
     }
 
     pub fn save_draft(&mut self, draft: String) {
@@ -185,6 +230,30 @@ mod tests {
         assert!(inbox.set_chats(chats(&[2]), "Draft".into()));
         assert!(inbox.current.is_none() && inbox.messages.is_empty());
         assert_eq!(inbox.draft(&1), Some("Draft"));
+    }
+
+    struct Said(i64, &'static str);
+
+    impl Line for Said {
+        fn text(&self) -> &str {
+            self.1
+        }
+        fn id(&self) -> i64 {
+            self.0
+        }
+    }
+
+    #[test]
+    fn lines_find_their_place_and_a_conversation_rises() {
+        let mut inbox: Inbox<Chat, Said> = Inbox { chats: chats(&[0, 1, 2]), ..Default::default() };
+        assert_eq!(inbox.put(Said(5, "five")), (0, true));
+        assert_eq!(inbox.put(Said(9, "nine")), (1, true));
+        assert_eq!(inbox.put(Said(7, "seven")), (1, true));
+        assert_eq!(inbox.put(Said(9, "edited")), (2, false));
+        assert_eq!(inbox.put_older(vec![Said(3, "three"), Said(5, "again")]), 1);
+        assert_eq!(inbox.messages.iter().map(|l| (l.0, l.1)).collect::<Vec<_>>(), [(3, "three"), (5, "five"), (7, "seven"), (9, "edited")]);
+        inbox.raise(&2);
+        assert_eq!(inbox.chats.iter().map(|c| c.0).collect::<Vec<_>>(), [2, 0, 1]);
     }
 
     #[test]

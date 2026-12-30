@@ -14232,13 +14232,16 @@ name = "varco-chat"
 version = "0.4.1"
 dependencies = [
  "async-channel",
+ "dirs 6.0.0",
  "gpui-kit",
  "grammers-client",
  "grammers-session",
- "jiff 0.2.46",
+ "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "varco-chat-core",
+ "varco-documents",
  "varco-ui",
 ]
 

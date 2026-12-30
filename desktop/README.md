@@ -16,6 +16,7 @@ varco-notepad
 | Monitor | Ctrl+Shift+Escape shows processor, memory, disk and network over the last minutes, and the programs using them. Switch between programs and single processes, search by name or PID, sort by any column, pause, and end one: it is asked to close first and forced only if it does not. |
 | Mail | Open Mail from Start or run `varco-mail`. An address and a password are enough for most providers. |
 | Terminal | Super+Enter. Tabs, search in what scrolled away, links with Ctrl+click, and a context menu. `varco-terminal --directory FOLDER` starts in a folder and `-e COMMAND` runs a program. |
+| [Chat](chat/README.md) | Telegram conversations. |
 
 ## The session
 
@@ -155,7 +156,7 @@ Run `cargo test --locked --workspace` in the Brains workspace after updating the
 | [varco-player](../crates/player) | FFmpeg decoding and playback timing for web and native media |
 | [varco-documents](../crates/documents) | Note storage, file types, table and notebook parsing, comparisons and optional PDF pages |
 | [varco-metrics](../crates/metrics) | Process monitor history and display units |
-| [varco-chat-core](../crates/chat) | Conversation list, open conversation, unread state and drafts for chat windows |
+| [varco-chat-core](../crates/chat) | Conversation list, open conversation, its lines in order, unread state and drafts for chat windows |
 | [varco-mail-core](../crates/mail) | IMAP folders, server search, message text, drafts and SMTP submission |
 
 The OS apps other than the browser build without Servo. The Brains desktop always embeds Varco.

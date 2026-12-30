@@ -37,7 +37,7 @@ corner to show the desktop. See the [complete shortcut list](compositor/README.m
 
 Files does not search inside files yet, nor open archives with a password.
 Terminal programs that ask for the mouse receive its events. Hold Shift to select text over them.
-The image has no Secret Service provider yet, so Mail keeps no account there and asks again each time it opens.
+The image has no Secret Service provider yet, so Mail and Chat keep no account there and ask again each time they open.
 Sound goes through WirePlumber. Wi-Fi needs NetworkManager and Bluetooth BlueZ: the image has neither,
 as a VM has no device for them, and the session shows those controls only where they answer. Suspend, restart
 and shut down appear where logind allows them without an administrator. Bluetooth devices that ask
