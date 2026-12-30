@@ -17,4 +17,5 @@ varco-documents.workspace = true
 varco-ui.workspace = true
 
 [dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

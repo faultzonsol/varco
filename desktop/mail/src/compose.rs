@@ -1,5 +1,5 @@
 //! Writing a message, beside the list it may answer.
-use crate::{Mail, Notice, Undo, day_line};
+use crate::{Mail, Notice, Page, Undo, day_line};
 use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -33,6 +33,8 @@ pub struct Start {
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
     pub files: Vec<Attachment>,
+    /// A draft with more than plain text says.
+    pub formatted: bool,
 }
 
 fn join(people: &[Person]) -> String {
@@ -91,6 +93,10 @@ pub fn start(kind: Kind, mail: &Message, own: &str) -> Start {
 }
 
 pub struct Compose {
+    /// Names it, for what comes back to it later.
+    number: u64,
+    /// The account it was written with.
+    pub from: String,
     kind: Kind,
     to: Entity<InputState>,
     cc: Entity<InputState>,
@@ -103,6 +109,9 @@ pub struct Compose {
     in_reply_to: Option<String>,
     references: Vec<String>,
     files: Vec<Attachment>,
+    /// Files on their way in.
+    reading: usize,
+    formatted: bool,
     draft: Option<(String, Id)>,
     /// As it was opened: an untouched message is not worth a draft.
     first: String,
@@ -110,7 +119,7 @@ pub struct Compose {
 }
 
 impl Compose {
-    pub fn new(kind: Kind, start: Start, draft: Option<(String, Id)>, signature: &str, window: &mut Window, cx: &mut Context<Mail>) -> Self {
+    pub fn new(number: u64, kind: Kind, start: Start, draft: Option<(String, Id)>, from: String, signature: &str, window: &mut Window, cx: &mut Context<Mail>) -> Self {
         let mut line = |value: &str| {
             let input = cx.new(|cx| InputState::new(window, cx).default_value(value.to_owned()));
             cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
@@ -140,6 +149,8 @@ impl Compose {
             });
         }
         let mut this = Self {
+            number,
+            from,
             kind,
             copies: !start.cc.is_empty() || !start.bcc.is_empty(),
             to,
@@ -152,6 +163,8 @@ impl Compose {
             in_reply_to: start.in_reply_to,
             references: start.references,
             files: start.files,
+            reading: 0,
+            formatted: start.formatted,
             draft,
             first: String::new(),
             error: None,
@@ -183,7 +196,8 @@ impl Compose {
             in_reply_to: self.in_reply_to.clone(),
             references: self.references.clone(),
             sent,
-            draft: self.draft.clone(),
+            // The formatted one is not replaced by its plain text.
+            draft: self.draft.clone().filter(|_| !self.formatted),
         }
     }
 }
@@ -200,9 +214,11 @@ fn last(text: &str) -> &str {
     text.rsplit([',', ';']).next().unwrap_or_default().trim()
 }
 
+/// None once the address is whole: Enter would put someone else in its place.
 fn suggest<'a>(people: &'a [Person], text: &str) -> Vec<&'a Person> {
     let word = last(text).to_lowercase();
-    if word.is_empty() || people.iter().any(|p| p.to_string().to_lowercase() == word || p.address.to_lowercase() == word) {
+    let whole = word.rsplit_once('@').is_some_and(|(_, place)| place.contains('.')) && valid_people(&word);
+    if word.is_empty() || whole || people.iter().any(|p| p.to_string().to_lowercase() == word || p.address.to_lowercase() == word) {
         return Vec::new();
     }
     people.iter().filter(|p| p.address.to_lowercase().contains(&word) || p.name.to_lowercase().contains(&word)).take(5).collect()
@@ -221,49 +237,78 @@ impl Mail {
     pub fn open_compose(&mut self, kind: Kind, start: Start, draft: Option<(String, Id)>, window: &mut Window, cx: &mut Context<Self>) {
         self.put_away(cx);
         let signature = self.account.as_ref().map(|a| a.settings().signature.clone()).unwrap_or_default();
-        self.compose = Some(Compose::new(kind, start, draft, &signature, window, cx));
+        self.composes += 1;
+        self.compose = Some(Compose::new(self.composes, kind, start, draft, self.address(), &signature, window, cx));
         self.menu = None;
         cx.notify();
     }
 
     /// Closes what is being written. What is worth keeping goes to Drafts.
     pub fn put_away(&mut self, cx: &mut Context<Self>) {
-        let Some(compose) = self.compose.take() else { return };
+        let Some(mut compose) = self.compose.take() else { return };
         if compose.state(cx) != compose.first {
+            compose.reading = 0;
             self.save_draft(compose, cx);
         }
         cx.notify();
     }
 
+    /// All that is written here and nowhere else.
+    pub fn unsaved(&self, cx: &App) -> String {
+        let open = self.compose.as_ref().filter(|c| c.state(cx) != c.first);
+        open.into_iter().chain(&self.kept).map(|c| c.state(cx)).collect::<Vec<_>>().join("\n")
+    }
+
+    /// What could not leave opens again. When its account is not the open one, or something else is being written,
+    /// it waits aside.
+    fn bring_back(&mut self, compose: Compose, why: &'static str, cx: &mut Context<Self>) {
+        let (quitting, staying) = (std::mem::take(&mut self.quitting), self.signing_out.take().is_some());
+        let compose = Compose { error: Some(why), ..compose };
+        let mut text = why.to_owned();
+        if self.compose.is_none() && self.page == Page::Mail && compose.from.eq_ignore_ascii_case(&self.address()) {
+            self.compose = Some(compose);
+            self.fail(why);
+        } else {
+            text = format!("A message from {} could not leave. {why}", compose.from);
+            self.kept.push(compose);
+            self.offer(text.clone());
+        }
+        if staying {
+            text += " You are still signed in.";
+        }
+        if quitting {
+            text += " Close again to leave without it.";
+            self.asked = Some(self.unsaved(cx));
+        }
+        if let Some(notice) = &mut self.notice {
+            notice.text = text.into();
+        }
+    }
+
     fn save_draft(&mut self, compose: Compose, cx: &mut Context<Self>) {
         let folder = self.folder_for(Role::Drafts);
         let draft = Box::new(compose.outgoing(None, cx));
-        let open = folder == self.folder;
+        let (into, epoch) = (folder.clone(), self.epoch);
         self.say("Saving the draft…", cx);
         self.closing += 1;
-        self.ask(Action::SaveDraft { folder, draft }, cx, move |this, result, cx| {
+        self.ask_anyway(Action::SaveDraft { folder, draft }, cx, move |this, result, cx| {
             this.closing -= 1;
             match result {
                 Ok(_) => {
                     this.say("Saved in Drafts.", cx);
-                    if open {
+                    if this.epoch == epoch && this.folder == into {
                         this.reload(cx);
                     }
                 }
-                Err(why) => {
-                    // Still here, and not lost.
-                    if this.compose.is_none() {
-                        this.compose = Some(compose);
-                    }
-                    this.fail(why);
-                }
+                Err(why) => this.bring_back(compose, why, cx),
             }
             this.leave(cx);
         });
     }
 
     pub fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(compose) = self.compose.take() else { return };
+        let Some(mut compose) = self.compose.take() else { return };
+        compose.reading = 0;
         if compose.state(cx) != compose.first {
             self.say("Discarded.", cx);
             if let Some(notice) = &mut self.notice {
@@ -283,6 +328,8 @@ impl Mail {
             Some("Add at least one recipient.")
         } else if ![&mail.to, &mail.cc, &mail.bcc].iter().all(|l| valid_people(l)) {
             Some("One of the addresses is not complete.")
+        } else if compose.reading > 0 {
+            Some("A file is still being added. Try again in a moment.")
         } else {
             None
         };
@@ -332,12 +379,12 @@ impl Mail {
                     Ok(_) => {}
                     Err(why) => {
                         // Nothing written is lost: it comes back, or waits in Drafts when something else is being written.
-                        if this.compose.is_none() {
-                            this.compose = Some(Compose { error: Some(why), ..compose });
-                        } else {
+                        if this.compose.is_some() && compose.from.eq_ignore_ascii_case(&this.address()) {
                             this.save_draft(compose, cx);
+                            this.fail(why);
+                        } else {
+                            this.bring_back(compose, why, cx);
                         }
-                        this.fail(why);
                     }
                 }
                 this.leave(cx);
@@ -357,18 +404,29 @@ impl Mail {
         }
     }
 
-    pub fn attach(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
-        let Some(compose) = &mut self.compose else { return };
+    /// To the message they were chosen for, which may be closed by now.
+    fn attach(&mut self, to: u64, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        const CLOSED: &str = "The message is closed: the files were not attached.";
+        if paths.is_empty() {
+            return;
+        }
+        cx.notify();
+        let Some(compose) = self.compose.as_mut().filter(|c| c.number == to) else { return self.fail(CLOSED) };
+        compose.reading += 1;
         let already: usize = compose.files.iter().map(|f| f.bytes.len()).sum();
         let job = cx.background_executor().spawn(async move { read(paths, already) });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(compose) = &mut this.compose {
-                    compose.error = result.1;
-                    compose.files.extend(result.0);
-                    cx.notify();
+                match this.compose.as_mut().filter(|c| c.number == to) {
+                    Some(compose) => {
+                        compose.reading = compose.reading.saturating_sub(1);
+                        compose.error = result.1;
+                        compose.files.extend(result.0);
+                    }
+                    None => this.fail(CLOSED),
                 }
+                cx.notify();
             });
         })
         .detach();
@@ -376,6 +434,7 @@ impl Mail {
     }
 
     fn choose_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(to) = self.compose.as_ref().map(|c| c.number) else { return };
         cx.spawn_in(window, async move |this, cx| {
             let mut answer = cx.background_executor().spawn(async { choose(Choice::Files, None) }).await;
             // Without Varco Files, the window of the desktop this runs on.
@@ -384,7 +443,7 @@ impl Mail {
             }
             let _ = this.update_in(cx, |this, window, cx| {
                 match answer {
-                    Ok(paths) => this.attach(paths, cx),
+                    Ok(paths) => this.attach(to, paths, cx),
                     Err(_) => this.fail("No window to choose files could be opened. Drop them on the message instead."),
                 }
                 if let Some(compose) = &this.compose {
@@ -463,7 +522,10 @@ impl Mail {
             }))
         });
         div().id("compose").flex_1().min_w_0().h_full().flex().flex_col().bg(p.card)
-            .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| this.attach(files.paths().to_vec(), cx)))
+            .on_drop(cx.listener({
+                let to = compose.number;
+                move |this, files: &ExternalPaths, _, cx| this.attach(to, files.paths().to_vec(), cx)
+            }))
             .child(div().flex().flex_none().items_center().h(px(52.)).pl(px(20.)).pr(px(12.)).gap(px(8.)).border_b_1().border_color(p.line)
                 .child(div().flex_1().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(tool("close-compose", "x", "Close and keep in Drafts (Esc)", true, p).on_click(cx.listener(|this, _, window, cx| {
@@ -496,6 +558,8 @@ impl Mail {
                         }))))
             })
             .children(files)
+            .when(compose.formatted, |el| el.child(div().flex_none().px(px(20.)).pb(px(10.)).text_size(px(12.5)).text_color(p.muted)
+                .child("This draft has formatting from another app, and Mail writes plain text. The formatted one stays in Drafts.")))
             .children(compose.error.map(|why| div().flex_none().px(px(20.)).pb(px(10.)).text_color(p.danger).child(why)))
             .child(div().flex().flex_none().items_center().gap(px(8.)).h(px(56.)).px(px(20.)).border_t_1().border_color(p.line)
                 .child(button("send", "Send", true, p).tooltip(move |window, cx| tip_owned(keys("Ctrl+Enter"), window, cx)).on_click(cx.listener(|this, _, window, cx| this.send(window, cx))))
@@ -555,6 +619,13 @@ fn read(paths: Vec<std::path::PathBuf>, mut total: usize) -> (Vec<Attachment>, O
 mod tests {
     use super::{Attachment, Kind, MAX_ATTACHED, Message, Person, read, start, suggest};
 
+    #[test]
+    fn a_whole_address_is_not_taken_for_a_longer_one() {
+        let people = [person("Joann", "joann@example.org")];
+        assert!(suggest(&people, "ann@example.org").is_empty());
+        assert_eq!(suggest(&people, "Ada <ada@example.org>, joann@ex").len(), 1);
+    }
+
     fn person(name: &str, address: &str) -> Person {
         Person { name: name.into(), address: address.into() }
     }
@@ -607,5 +678,130 @@ mod tests {
         assert_eq!((files[0].name.as_str(), files[0].kind.as_str(), &files[0].bytes[..], why), ("Note.TXT", "text/plain", &b"hello"[..], None));
         assert!(read(vec![dir.path().into()], 0).1.is_some());
         assert!(read(vec![file], MAX_ATTACHED).0.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod leaving {
+    use super::{Kind, Mail, Start};
+    use crate::Ask;
+    use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext, WindowOptions};
+    use varco_mail_core::{Account, Settings, Submission};
+
+    /// Of a server on this computer that does not answer.
+    fn account(address: &str) -> Account {
+        Account::new(Settings {
+            address: address.into(),
+            name: String::new(),
+            username: String::new(),
+            password: "invented".into(),
+            imap: "127.0.0.1".into(),
+            port: 1,
+            smtp: "127.0.0.1".into(),
+            smtp_port: 1,
+            submission: Submission::Tls465,
+            signature: String::new(),
+        })
+        .unwrap()
+    }
+
+    fn window(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Mail>) {
+        cx.executor().allow_parking();
+        let opened = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| cx.new(|cx| Mail::new(window, cx))).unwrap()
+        });
+        settle(cx);
+        opened
+    }
+
+    /// The servers refuse at once, on threads of their own.
+    fn settle(cx: &mut TestAppContext) {
+        for _ in 0..40 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_message_that_could_not_leave_is_not_taken_by_another_account(cx: &mut TestAppContext) {
+        let (window, mail) = window(cx);
+        cx.update_window(window, |_, window, cx| {
+            mail.update(cx, |mail, cx| {
+                mail.open_account(account("one@example.org"), window, cx);
+                let start = Start { to: "ada@example.org".into(), subject: "From one".into(), ..Default::default() };
+                mail.open_compose(Kind::New, start, None, window, cx);
+                mail.send(window, cx);
+                assert!(mail.leaving.is_some());
+                mail.open_account(account("two@example.org"), window, cx);
+            })
+        })
+        .unwrap();
+        settle(cx);
+        mail.read_with(cx, |mail, _| assert!(mail.compose.is_none() || mail.address() == "one@example.org", "it would now leave from {}", mail.address()));
+        // It waits aside, comes back with its account, and holds the window until the person was told.
+        assert!(mail.read_with(cx, |mail, _| mail.kept.len() == 1 && mail.closing == 0));
+        cx.update_window(window, |_, window, cx| mail.update(cx, |mail, cx| {
+            assert!(!mail.may_close(cx) && mail.may_close(cx), "the window closes when asked twice, not at once");
+            mail.open_account(account("one@example.org"), window, cx);
+            assert_eq!(mail.compose.as_ref().map(|c| c.subject.read(cx).value().to_string()).as_deref(), Some("From one"));
+        }))
+        .unwrap();
+    }
+
+    /// Signs out with a draft that no server takes.
+    fn sign_out(window: AnyWindowHandle, mail: &Entity<Mail>, cx: &mut TestAppContext) {
+        cx.update_window(window, |_, window, cx| {
+            mail.update(cx, |mail, cx| {
+                mail.vault.put(account("one@example.org").settings().clone());
+                mail.open_account(account("one@example.org"), window, cx);
+                mail.open_compose(Kind::New, Start::default(), None, window, cx);
+                let body = mail.compose.as_ref().unwrap().body.clone();
+                body.update(cx, |body, cx| body.set_value("two pages of text", window, cx));
+                mail.question = Some(Ask::SignOut);
+                mail.confirm(window, cx);
+            })
+        })
+        .unwrap();
+        settle(cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_draft_that_could_not_be_saved_at_the_sign_out_is_said(cx: &mut TestAppContext) {
+        let (window, mail) = window(cx);
+        sign_out(window, &mail, cx);
+        mail.read_with(cx, |mail, _| {
+            assert!(mail.compose.is_some() && mail.notice.as_ref().is_some_and(|n| n.error), "the draft was not saved and nothing says so");
+            assert_eq!(mail.address(), "one@example.org", "the account goes only once the draft is safe");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_window_closes_after_a_sign_out_with_something_half_written(cx: &mut TestAppContext) {
+        let (window, mail) = window(cx);
+        sign_out(window, &mail, cx);
+        // The first time it tries to save the draft again, and says that closing once more loses it.
+        cx.update(|cx| mail.update(cx, |mail, cx| assert!(!mail.may_close(cx))));
+        settle(cx);
+        cx.update(|cx| mail.update(cx, |mail, cx| assert!(mail.may_close(cx), "the window does not close any more")));
+    }
+
+    #[gpui_kit::test]
+    fn files_are_attached_to_the_message_they_were_chosen_for(cx: &mut TestAppContext) {
+        let (window, mail) = window(cx);
+        let file = tempfile::NamedTempFile::new().unwrap();
+        cx.update_window(window, |_, window, cx| {
+            mail.update(cx, |mail, cx| {
+                mail.open_account(account("one@example.org"), window, cx);
+                mail.open_compose(Kind::New, Start::default(), None, window, cx);
+                let first = mail.compose.as_ref().unwrap().number;
+                mail.open_compose(Kind::New, Start::default(), None, window, cx);
+                mail.attach(first, vec![file.path().into()], cx);
+            })
+        })
+        .unwrap();
+        settle(cx);
+        mail.read_with(cx, |mail, _| assert!(mail.compose.as_ref().unwrap().files.is_empty() && mail.notice.as_ref().is_some_and(|n| n.error)));
     }
 }

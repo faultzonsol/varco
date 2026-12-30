@@ -51,6 +51,8 @@ impl Mail {
         let mut rows = Vec::new();
         let mut own = false;
         for (i, folder) in self.folders.iter().enumerate() {
+            // By its name: the list may change between a press and its release.
+            let name = SharedString::from(format!("folder-{}", folder.path));
             if folder.role == Role::Other && !own {
                 own = true;
                 if i > 0 {
@@ -60,7 +62,7 @@ impl Mail {
             let active = folder.path == self.folder;
             let path = folder.path.clone();
             rows.push(
-                side_row(("folder", i), glyph(folder.role), folder.name.clone(), active, p).pl(px(10. + 14. * folder.depth.min(3) as f32))
+                side_row(name, glyph(folder.role), folder.name.clone(), active, p).pl(px(10. + 14. * folder.depth.min(3) as f32))
                     .when(folder.unread > 0, |el| el.child(div().flex_none().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(if active { p.accent } else { p.muted }).child(folder.unread.to_string())))
                     .on_click(cx.listener(move |this, _, window, cx| this.enter(path.clone(), window, cx)))
                     .into_any_element(),
@@ -88,7 +90,7 @@ impl Mail {
                 })))
     }
 
-    fn row(&self, header: &Header, index: usize, p: Palette, cx: &Context<Self>) -> Stateful<Div> {
+    fn row(&self, header: &Header, p: Palette, cx: &Context<Self>) -> Stateful<Div> {
         let id = header.id;
         let chosen = self.selected.contains(&id);
         // In the folders of one's own messages the other side is who had it.
@@ -102,7 +104,7 @@ impl Mail {
         };
         let new = !header.seen;
         let mark = |name: &'static str, color: Hsla| icon(name, 13., color);
-        div().id(("message", index)).w_full().flex().h(px(ROW)).pl(px(8.)).pr(px(14.)).py(px(11.)).gap(px(6.)).cursor_pointer().border_b_1().border_color(p.line)
+        div().id(("message", id.uid as usize)).w_full().flex().h(px(ROW)).pl(px(8.)).pr(px(14.)).py(px(11.)).gap(px(6.)).cursor_pointer().border_b_1().border_color(p.line)
             .when(chosen, |el| el.bg(p.wash)).when(!chosen, |el| el.hover(move |s| s.bg(p.hover)))
             .child(div().flex_none().w(px(10.)).pt(px(6.)).when(new, |el| el.child(div().size(px(8.)).rounded_full().bg(p.accent))))
             .child(div().flex().flex_col().flex_1().min_w_0().gap(px(2.)).line_height(px(18.))
@@ -151,7 +153,7 @@ impl Mail {
                 cx.defer_in_view(|this, cx| this.read_more(cx));
             }
             range.map(|i| match this.rows.get(i) {
-                Some(header) => this.row(header, i, palette, cx).into_any_element(),
+                Some(header) => this.row(header, palette, cx).into_any_element(),
                 None => div().w_full().h(px(ROW)).flex().items_center().justify_center().child(spinner("more", 18., palette.accent)).into_any_element(),
             }).collect()
         })).track_scroll(&self.list).size_full();
@@ -324,12 +326,12 @@ impl Mail {
                 let current = self.address();
                 plate
                     .children(self.vault.accounts.iter().enumerate().map(|(i, account)| {
-                        let open = account.address == current;
+                        let (open, address) = (account.address == current, account.address.clone());
                         menu_row(("account", i), Some(if open { "check" } else { "user" }), account.address.clone(), "", p).cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
                             this.menu = None;
                             if !open {
-                                this.vault.current = i;
-                                this.keep(cx);
+                                let address = address.clone();
+                                this.keep(move |vault| vault.choose(&address), cx);
                                 this.open_current(window, cx);
                             }
                             cx.notify();
@@ -342,8 +344,8 @@ impl Mail {
                         this.open_setup(settings, window, cx);
                     }))
                     .child(row("notifications", if self.vault.silent { "bell" } else { "check" }, "Notify me of new mail", "", |this, _, cx| {
-                        this.vault.silent = !this.vault.silent;
-                        this.keep(cx);
+                        let silent = !this.vault.silent;
+                        this.keep(move |vault| vault.silent = silent, cx);
                     }))
                     .child(row("shortcuts", "info", "Keyboard shortcuts", "?", |this, _, _| this.help = true))
                     .child(rule(p))
@@ -352,9 +354,9 @@ impl Mail {
             Menu::Folders => plate.children(self.folder_rows(p, cx)).child(rule(p)).child(row("more-account", "user", "Accounts and settings", "", |this, window, _| {
                 this.menu = Some((Menu::Account, window.mouse_position()));
             })),
-            Menu::MoveTo => plate.children(self.folders.iter().enumerate().filter(|(_, f)| f.path != self.folder && f.role != Role::Drafts).map(|(i, folder)| {
+            Menu::MoveTo => plate.children(self.folders.iter().filter(|f| f.path != self.folder && f.role != Role::Drafts).map(|folder| {
                 let path = folder.path.clone();
-                menu_row(("to", i), Some(glyph(folder.role)), folder.name.clone(), "", p).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.move_to(path.clone(), "Moved.", cx)))
+                menu_row(SharedString::from(format!("to-{path}")), Some(glyph(folder.role)), folder.name.clone(), "", p).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.move_to(path.clone(), "Moved.", cx)))
             })),
             Menu::Row => {
                 let chosen = self.chosen();
@@ -387,6 +389,7 @@ impl Mail {
         let sign_in = notice.error && notice.text.starts_with("Sign-in failed");
         let undo = match notice.undo {
             Some(Undo::Compose(_)) => Some("Bring back"),
+            Some(Undo::Kept) => Some("Open it"),
             Some(_) => Some("Undo"),
             None => None,
         };

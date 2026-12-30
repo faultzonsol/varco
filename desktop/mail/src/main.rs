@@ -37,6 +37,8 @@ struct Opened {
 enum Undo {
     Send,
     Compose(Box<Compose>),
+    /// Opens what could not leave, with the account it is of.
+    Kept,
     Move { from: String, to: String, message_ids: Vec<String> },
 }
 
@@ -98,6 +100,14 @@ struct Mail {
     /// Messages on their way out. The window waits for them.
     closing: usize,
     quitting: bool,
+    /// What could neither be sent nor saved, while another account or another message was open.
+    kept: Vec<Compose>,
+    /// What was unsaved when the person was told that closing again loses it.
+    asked: Option<String>,
+    /// The account to leave once nothing of it is on its way.
+    signing_out: Option<String>,
+    composes: u64,
+    keeps: u64,
     people: Vec<Person>,
     search: Entity<InputState>,
     list: UniformListScrollHandle,
@@ -179,6 +189,11 @@ impl Mail {
             leavings: 0,
             closing: 0,
             quitting: false,
+            kept: Vec::new(),
+            asked: None,
+            signing_out: None,
+            composes: 0,
+            keeps: 0,
             people: Vec::new(),
             search,
             list: UniformListScrollHandle::new(),
@@ -230,15 +245,32 @@ impl Mail {
         cx.notify();
     }
 
-    fn keep(&mut self, cx: &mut Context<Self>) {
-        let save = self.vault.save(cx);
+    /// Makes a change here and in what the system keeps, which may hold more than this window has read:
+    /// another window adds accounts too, and the storage may not have answered at the start.
+    fn keep(&mut self, change: impl Fn(&mut Vault) + Send + 'static, cx: &mut Context<Self>) {
+        change(&mut self.vault);
+        self.keeps += 1;
+        let number = self.keeps;
+        let unsaved = if self.can_keep { Vec::new() } else { self.vault.accounts.clone() };
+        let save = Vault::change(
+            move |vault| {
+                vault.add_missing(unsaved);
+                change(vault);
+            },
+            cx,
+        );
         cx.spawn(async move |this, cx| {
             let kept = save.await;
             let _ = this.update(cx, |this, cx| {
-                if this.can_keep && !kept {
+                if this.can_keep && kept.is_none() {
                     this.fail("Your system's secret storage did not keep the account. Mail will ask for it again next time.");
                 }
-                this.can_keep = kept;
+                this.can_keep = kept.is_some();
+                if let Some(vault) = kept && this.keeps == number {
+                    let address = this.address();
+                    this.vault = vault;
+                    this.vault.choose(&address);
+                }
                 cx.notify();
             });
         })
@@ -246,8 +278,11 @@ impl Mail {
     }
 
     fn open_account(&mut self, account: Account, window: &mut Window, cx: &mut Context<Self>) {
+        // What it would undo is of the account before.
+        self.notice = self.notice.take().filter(|n| !matches!(n.undo, Some(Undo::Move { .. } | Undo::Compose(_))));
         self.put_away(cx);
         self.flush(cx);
+        self.signing_out = None;
         let account = Arc::new(account);
         let (jobs, queue) = async_channel::unbounded::<Job>();
         let worker = account.clone();
@@ -259,7 +294,6 @@ impl Mail {
         self.account = Some(account);
         self.jobs = Some(jobs);
         self.epoch += 1;
-        self.closing = 0;
         self.setup = None;
         self.page = Page::Mail;
         self.folders.clear();
@@ -272,25 +306,34 @@ impl Mail {
         self.ask_folders(cx);
         self.fresh(cx);
         self.look(cx);
+        let address = self.address();
+        if let Some(at) = self.kept.iter().position(|c| c.from.eq_ignore_ascii_case(&address)) {
+            self.compose = Some(self.kept.remove(at));
+        }
     }
 
-    /// One request after another, away from the window.
+    /// One request after another, away from the window. The answer counts while its account is open.
     fn ask(&mut self, action: Action, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, Answer, &mut Context<Self>) + 'static) {
-        let Some(jobs) = &self.jobs else { return };
-        let (tx, rx) = async_channel::bounded(1);
         let epoch = self.epoch;
-        if jobs.try_send((action, tx)).is_err() {
-            return;
+        self.ask_anyway(action, cx, move |this, result, cx| {
+            if this.epoch == epoch {
+                then(this, result, cx);
+            }
+        });
+    }
+
+    /// The answer comes whatever is open by then.
+    fn ask_anyway(&mut self, action: Action, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, Answer, &mut Context<Self>) + 'static) {
+        let (tx, rx) = async_channel::bounded(1);
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.try_send((action, tx));
         }
         cx.spawn(async move |this, cx| {
-            if let Ok(result) = rx.recv().await {
-                let _ = this.update(cx, |this, cx| {
-                    if this.epoch == epoch {
-                        then(this, result, cx);
-                        cx.notify();
-                    }
-                });
-            }
+            let result = rx.recv().await.unwrap_or(Err("Mail could not do this. Try again."));
+            let _ = this.update(cx, |this, cx| {
+                then(this, result, cx);
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -324,7 +367,6 @@ impl Mail {
 
     /// Stays until it is read.
     fn fail(&mut self, why: &'static str) {
-        self.quitting = false;
         self.notice = Some(Notice { error: true, ..Notice::new(why) });
     }
 
@@ -559,6 +601,7 @@ impl Mail {
             in_reply_to: message.references.last().cloned(),
             references: message.references,
             files: message.attachments,
+            formatted: message.formatted,
         };
         let draft = Some((self.folder.clone(), id));
         let (window, view) = (self.window, cx.entity());
@@ -701,19 +744,32 @@ impl Mail {
                 });
             }
             Some(Ask::SignOut) => {
-                let address = self.address();
-                self.put_away(cx);
-                self.flush(cx);
-                self.vault.remove(&address);
-                self.keep(cx);
-                (self.account, self.jobs) = (None, None);
-                self.epoch += 1;
-                self.rows.clear();
-                self.opened = None;
-                self.open_current(window, cx);
+                self.sign_out(window, cx);
             }
             None => {}
         }
+        cx.notify();
+    }
+
+    /// Once what was being written is safe on the server.
+    fn sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let address = self.address();
+        self.put_away(cx);
+        self.flush(cx);
+        if self.closing > 0 {
+            self.signing_out = Some(address);
+            return cx.notify();
+        }
+        if self.kept.iter().any(|c| c.from.eq_ignore_ascii_case(&address)) {
+            return self.offer("A message of this account could neither be sent nor saved. Send or discard it before you sign out.");
+        }
+        let gone = address.clone();
+        self.keep(move |vault| vault.remove(&gone), cx);
+        (self.account, self.jobs) = (None, None);
+        self.epoch += 1;
+        self.rows.clear();
+        self.opened = None;
+        self.open_current(window, cx);
         cx.notify();
     }
 
@@ -724,6 +780,19 @@ impl Mail {
             Undo::Compose(compose) => {
                 self.put_away(cx);
                 self.compose = Some(*compose);
+            }
+            Undo::Kept => {
+                let Some(compose) = self.kept.pop() else { return };
+                if compose.from.eq_ignore_ascii_case(&self.address()) && self.page == Page::Mail {
+                    self.put_away(cx);
+                    self.compose = Some(compose);
+                } else {
+                    let address = compose.from.clone();
+                    self.kept.insert(0, compose);
+                    // It comes back with its account.
+                    self.keep(move |vault| vault.choose(&address), cx);
+                    self.open_current(window, cx);
+                }
             }
             Undo::Move { from, to, message_ids } => {
                 let back = from.clone();
@@ -796,18 +865,46 @@ impl Mail {
     }
 
     fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let unsaved = self.unsaved(cx);
+        if self.closing == 0 && self.leaving.is_none() && !unsaved.is_empty() && self.asked.as_ref() == Some(&unsaved) {
+            return true;
+        }
         self.put_away(cx);
         self.flush(cx);
         self.quitting = self.closing > 0;
+        if !self.quitting && !self.kept.is_empty() {
+            self.offer("A message could neither be sent nor saved. Close again to leave without it.");
+            self.asked = Some(self.unsaved(cx));
+            return false;
+        }
         !self.quitting
     }
 
-    /// Ends the wait of a window that was closed while something was on its way.
+    /// Says that something waits here, and opens it.
+    fn offer(&mut self, why: impl Into<SharedString>) {
+        self.notice = Some(Notice { error: true, undo: Some(Undo::Kept), ..Notice::new(why) });
+    }
+
+    /// Ends the wait of a window that was closed, or of an account that was left, while something was on its way.
     fn leave(&mut self, cx: &mut Context<Self>) {
-        if self.quitting && self.closing == 0 {
-            let window = self.window;
+        if self.closing > 0 {
+            return;
+        }
+        let (window, view) = (self.window, cx.entity());
+        if self.quitting {
             cx.defer(move |cx| {
-                let _ = window.update(cx, |_, window, _| window.remove_window());
+                let _ = window.update(cx, |_, window, cx| {
+                    // Something new may have been written meanwhile.
+                    if view.update(cx, |this, cx| this.may_close(cx)) {
+                        window.remove_window();
+                    }
+                });
+            });
+        } else if let Some(address) = self.signing_out.take()
+            && address == self.address()
+        {
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| view.update(cx, |this, cx| this.sign_out(window, cx)));
             });
         }
     }

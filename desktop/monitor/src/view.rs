@@ -232,7 +232,7 @@ impl Monitor {
                         };
                         Some(
                             div()
-                                .id(("row", i))
+                                .id(("row", id.0 as usize))
                                 .w_full()
                                 .flex()
                                 .h(px(32.))

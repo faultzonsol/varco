@@ -147,8 +147,8 @@ impl Mail {
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(account) => {
-                        this.vault.put(account.settings().clone());
-                        this.keep(cx);
+                        let settings = account.settings().clone();
+                        this.keep(move |vault| vault.put(settings.clone()), cx);
                         this.open_account(account, window, cx);
                     }
                     Err(why) => {

@@ -1,6 +1,8 @@
 //! The accounts, kept in the system's secret storage and nowhere else.
+use async_channel::{Receiver, Sender};
 use gpui_kit::{App, Task};
 use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
 use varco_mail_core::Settings;
 
 const PLACE: &str = "varco-mail";
@@ -16,28 +18,49 @@ pub struct Vault {
     pub silent: bool,
 }
 
+/// Taken while the storage is read, changed and written: one change at a time.
+static TURN: LazyLock<(Sender<()>, Receiver<()>)> = LazyLock::new(|| async_channel::bounded(1));
+
 impl Vault {
     /// The accounts, and whether the system has a place to keep them.
     pub fn load(cx: &App) -> Task<(Self, bool)> {
         let read = cx.read_credentials(PLACE);
         cx.background_executor().spawn(async move {
-            match read.await {
-                Ok(Some((_, secret))) => (serde_json::from_slice(&secret).unwrap_or_default(), true),
-                Ok(None) => (Self::default(), true),
-                Err(_) => (Self::default(), false),
+            match read.await.ok().and_then(|found| Self::held(found.as_ref().map(|(_, secret)| &secret[..]))) {
+                Some(vault) => (vault, true),
+                None => (Self::default(), false),
             }
         })
     }
 
-    /// Whether it could be kept.
-    pub fn save(&self, cx: &App) -> Task<bool> {
-        let task = if self.accounts.is_empty() {
-            cx.delete_credentials(PLACE)
-        } else {
-            let Ok(secret) = serde_json::to_vec(self) else { return Task::ready(false) };
-            cx.write_credentials(PLACE, NAME, &secret)
-        };
-        cx.background_executor().spawn(async move { task.await.is_ok() })
+    /// None: something is there that cannot be read. It is not taken for nothing, or the next change would erase it.
+    fn held(secret: Option<&[u8]>) -> Option<Self> {
+        secret.map_or_else(|| Some(Self::default()), |secret| serde_json::from_slice(secret).ok())
+    }
+
+    /// Changes what the system keeps now, whoever wrote it. The answer is all it holds after, or None when it
+    /// could not be read or written: then nothing in it has changed.
+    pub fn change(change: impl FnOnce(&mut Self) + 'static, cx: &App) -> Task<Option<Self>> {
+        cx.spawn(async move |cx| {
+            let _ = TURN.0.send(()).await;
+            let done = async {
+                let found = cx.update(|cx| cx.read_credentials(PLACE)).await.ok()?;
+                let mut vault = Self::held(found.as_ref().map(|(_, secret)| &secret[..]))?;
+                change(&mut vault);
+                if vault.accounts.is_empty() {
+                    if found.is_some() {
+                        cx.update(|cx| cx.delete_credentials(PLACE)).await.ok()?;
+                    }
+                } else {
+                    let secret = serde_json::to_vec(&vault).ok()?;
+                    cx.update(|cx| cx.write_credentials(PLACE, NAME, &secret)).await.ok()?;
+                }
+                Some(vault)
+            }
+            .await;
+            let _ = TURN.1.try_recv();
+            done
+        })
     }
 
     /// A new account, or new settings for one that is here.
@@ -57,6 +80,22 @@ impl Vault {
     pub fn remove(&mut self, address: &str) {
         self.accounts.retain(|a| a.address != address);
         self.current = 0;
+    }
+
+    /// The one that opens first, when it is here.
+    pub fn choose(&mut self, address: &str) {
+        if let Some(i) = self.accounts.iter().position(|a| a.address.eq_ignore_ascii_case(address)) {
+            self.current = i;
+        }
+    }
+
+    /// The ones the storage did not take before.
+    pub fn add_missing(&mut self, accounts: Vec<Settings>) {
+        for account in accounts {
+            if !self.accounts.iter().any(|a| a.address.eq_ignore_ascii_case(&account.address)) {
+                self.accounts.push(account);
+            }
+        }
     }
 }
 
@@ -91,5 +130,19 @@ mod tests {
         assert!(kept.accounts == vault.accounts);
         vault.remove("bob@example.org");
         assert_eq!(vault.accounts.len(), 1);
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_not_taken_for_nothing() {
+        assert!(Vault::held(None).is_some_and(|v| v.accounts.is_empty()));
+        assert!(Vault::held(Some(b"of a later version")).is_none());
+    }
+
+    #[test]
+    fn accounts_the_storage_missed_join_the_ones_it_has() {
+        let mut held = Vault { accounts: vec![account("ada@example.org", "one")], ..Default::default() };
+        held.add_missing(vec![account("Ada@example.org", "old"), account("bob@example.org", "two")]);
+        held.choose("bob@example.org");
+        assert_eq!((held.accounts.len(), held.accounts[0].password.as_str(), held.current), (2, "one", 1));
     }
 }
