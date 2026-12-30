@@ -193,7 +193,7 @@ def boot(args, image):
         variables = Path(work) / "vars.fd"
         shutil.copyfile(args.ovmf / "OVMF_VARS_4M.fd", variables)
         display = "none" if niri else ("std" if args.test_home or args.persistent else "virtio")
-        cmd = ["qemu-system-x86_64", "-name", "Varco OS", "-machine", "q35", "-m", "4096", "-smp", "4",
+        cmd = ["qemu-system-x86_64", "-name", "Varco OS", "-machine", "q35", "-m", "6144", "-smp", "4",
                *network_options(args),
                "-vga", display, "-device", "qemu-xhci", "-device", "usb-tablet", "-no-reboot",
                "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={args.ovmf.resolve()}/OVMF_CODE_4M.fd",

@@ -86,7 +86,7 @@ without running maintainer scripts and creates the partition and FAT filesystem 
 file without mounting anything. The disk is for VM development only.
 
 [run-live](run-live) boots `target/varco-vm/varco.img` with QEMU and OVMF, four virtual CPUs,
-4 GiB of RAM, a virtual display and a virtio network adapter. It uses KVM when available and otherwise
+6 GiB of RAM, half of which is the most the live system can fill, a virtual display and a virtio network adapter. It uses KVM when available and otherwise
 requests software emulation. Pass `--ovmf DIRECTORY` if `OVMF_CODE_4M.fd` and `OVMF_VARS_4M.fd`
 are outside `/usr/share/OVMF`. Each boot uses a fresh variable store and a temporary disk overlay.
 
