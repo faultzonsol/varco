@@ -3,7 +3,7 @@
 // `probe`: only whether there is one.
 (probe => {
   const OUT = 'nav,aside,footer,form,button,input,select,textarea,script,style,noscript,template,iframe,object,svg,canvas,video,audio,dialog,[hidden],[aria-hidden="true"],[role="navigation"],[role="complementary"],[role="banner"],[role="dialog"],[role="search"]';
-  const NOISE = /(^|[-_\s])(comments?|promo|related|recommended|shar(e|ing)|social|sidebar|newsletter|subscribe|cookies?|consent|adverts?|ads?|sponsored|breadcrumbs?|pager|pagination|popup|modal|toc|editsection|reflist|navbox|catlinks)([-_\s]|$)/i;
+  const NOISE = /(^|[-_\s])(comments?|promo|related|recommended|shar(e|ing)|social|sidebar|newsletter|subscribe|cookies?|consent|adverts?|ads?|sponsored|breadcrumbs?|pager|pagination|popup|modal|toc|editsection|reflist|navbox|catlinks|hatnote|ambox|infobox)([-_\s]|$)/i;
   const noise = e => e.matches(OUT) || (e.tagName !== 'BODY' && e.tagName !== 'ARTICLE' && NOISE.test(e.id + ' ' + (e.getAttribute('class') || '')));
   const inNoise = (e, top) => { for (; e && e !== top; e = e.parentElement) if (noise(e)) return true; return false; };
   const size = e => e.textContent.trim().length;
@@ -35,7 +35,7 @@
   while (best.parentElement && best !== document.body && within(best) < total * 0.6) best = best.parentElement;
   if (probe) return 'yes';
 
-  const blocks = [];
+  const blocks = [], whole = size(best);
   let line = null, left = 400000;
   const clean = s => s.replace(/\s+/g, ' ');
   const end = () => {
@@ -65,6 +65,8 @@
       const tag = child.tagName, look = getComputedStyle(child);
       if (look.display === 'none' || look.visibility === 'hidden') continue;
       if (tag === 'BR') { end(); continue; }
+      // One that holds most of the text is there to place it; of any other the cells say little alone.
+      if (tag === 'TABLE' && size(child) < whole / 2) continue;
       if (tag === 'PRE') { end(); const t = child.textContent.replace(/\s+$/, '').slice(0, left); left -= t.length; if (t) blocks.push({ t: 'code', s: [[t, 4, '']] }); continue; }
       let next = kind;
       const h = /^H([1-6])$/.exec(tag);
@@ -90,7 +92,10 @@
   walk(best, 0, '', { t: 'text' });
   end();
   const meta = name => { const e = document.querySelector(`meta[name="${name}"],meta[property="${name}"]`); return e ? e.content || '' : ''; };
-  const first = [...document.querySelectorAll('h1')].find(e => size(e) && !inNoise(e, document.body));
+  // A site can have its own name in a heading above the article's: the page's title begins with the right one.
+  const heads = [...document.querySelectorAll('h1'), ...best.querySelectorAll('h2')].filter(e => size(e) && !inNoise(e, document.body));
+  const named = document.title.trim().toLowerCase();
+  const first = heads.find(e => named.startsWith(clean(e.textContent).trim().toLowerCase())) || heads.find(e => e.tagName === 'H1');
   return JSON.stringify({
     title: clean(first ? first.textContent : meta('og:title') || document.title).trim().slice(0, 400),
     by: clean(meta('author') || meta('article:author')).trim().slice(0, 200),

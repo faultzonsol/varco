@@ -21,7 +21,7 @@ use crate::import::Source;
 use crate::history::Rows;
 use crate::panels::SAVES;
 use crate::reading::{Article, script};
-use crate::store::{Appearance, Download, ONCE_IN, Saved, Session, TabLayout, free_name, now, store};
+use crate::store::{Appearance, Download, ONCE_IN, Saved, Session, TabLayout, free_name, now, store, whole_name};
 use crate::suggest::{Act, Suggestion, complete, suggest, usual};
 use crate::theme::{self, Palette};
 use crate::{address, brand, notes};
@@ -894,7 +894,8 @@ impl Shell {
             PageEvent::NotifyAskGone(id) => self.tabs[at].asks.retain(|ask| ask.kind != PermissionKind::Notifications || ask.id != id),
             PageEvent::Notify(note) => notes::show(note, page, cx.weak_entity(), window.window_handle(), cx),
             PageEvent::NotifyClose(id) => notes::close(id, page, cx),
-            PageEvent::Download { id, url, name, .. } => {
+            PageEvent::Download { id, url, name, mime, .. } => {
+                let name = whole_name(name, &mime);
                 let acts = page.read(cx).acts();
                 let tab = &mut self.tabs[at];
                 // The second that nobody clicked for: a page could fill the folder.

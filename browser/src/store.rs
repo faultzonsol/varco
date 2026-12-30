@@ -846,6 +846,13 @@ fn grouped(n: usize) -> String {
     digits.chars().enumerate().flat_map(cut).collect()
 }
 
+/// A page is often sent under a name that says nothing of its kind, and no program would open it.
+pub fn whole_name(name: String, mime: &str) -> String {
+    let page = mime.split(';').next().is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/html"));
+    let known = [".html", ".htm", ".xhtml"].iter().any(|end| name.to_ascii_lowercase().ends_with(end));
+    if page && !known { format!("{}.html", if name.is_empty() { "page" } else { &name }) } else { name }
+}
+
 /// A name in `dir` that nothing has: `a.pdf`, then `a (1).pdf`.
 pub fn free_name(dir: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> PathBuf {
     // Never a path: a server's name for a file stays in the folder.
@@ -955,6 +962,9 @@ mod tests {
         assert_eq!(free_name(dir, "report.pdf", none), Path::new("/d/report.pdf"));
         assert_eq!(free_name(dir, "../../etc/passwd", none), Path::new("/d/passwd"));
         assert_eq!(free_name(dir, "..", none), Path::new("/d/download"));
+        assert_eq!(whole_name("Arch_bridge".into(), "text/html; charset=utf-8"), "Arch_bridge.html");
+        assert_eq!(whole_name("index.HTM".into(), "text/html"), "index.HTM");
+        assert_eq!(whole_name("a.tar".into(), "application/x-tar"), "a.tar");
         assert_eq!(free_name(dir, "C:\\x\\.bashrc", none), Path::new("/d/bashrc"));
         let taken = |p: &Path| p == Path::new("/d/a.zip") || p == Path::new("/d/a (1).zip");
         assert_eq!(free_name(dir, "a.zip", taken), Path::new("/d/a (2).zip"));
