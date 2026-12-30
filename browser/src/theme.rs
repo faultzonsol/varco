@@ -1,7 +1,7 @@
 //! A private window keeps its own colours even when the system changes theme.
 
 use gpui_kit::*;
-pub use varco_ui::theme::{Palette, apply};
+pub use varco_ui::theme::{Palette, apply, size};
 
 pub fn private() -> Palette {
     Palette {

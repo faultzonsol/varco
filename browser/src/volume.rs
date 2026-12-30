@@ -5,10 +5,9 @@ use varco_extensions::volume::STANDARD;
 use varco_view::api::Command;
 
 use crate::address;
-use crate::panels::switch;
 use crate::shell::{Panel, Shell, Tab};
 use crate::store::store;
-use crate::ui::{button, icon, panel, rule, small, tip};
+use crate::ui::{button, icon, panel, rule, small, switch, tip};
 
 impl Tab {
     fn send_volume(&self, cx: &mut App) {
@@ -21,6 +20,11 @@ impl Tab {
 }
 
 impl Shell {
+    /// Whether the tab on screen has a volume to set.
+    pub fn has_volume(&self, cx: &App) -> bool {
+        cfg!(feature = "engine") && self.page().is_some() && store(cx).read(cx).settings.volume.enabled
+    }
+
     pub fn disable_volume(&mut self, cx: &mut Context<Self>) {
         if self.panel == Some(Panel::Volume) {
             self.panel = None;
@@ -157,7 +161,7 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, _, cx| this.volume_to(level + 1, true, cx)))))
             .child(row().children(presets))
             .child(row().child(label("Extreme mode · up to 1000%"))
-                .child(switch("volume-extreme", extreme, &p).on_click(cx.listener(|this, _, _, cx| {
+                .child(switch("volume-extreme", "Extreme mode", extreme, &p).on_click(cx.listener(|this, _, _, cx| {
                     let boost = &mut this.tabs[this.active].boost;
                     let old = boost.percent();
                     boost.toggle_extreme();
@@ -172,7 +176,7 @@ impl Shell {
         if site.is_some() && !self.private {
             content = content.child(rule(&p).my(px(0.0)))
                 .child(row().child(label("Auto-apply on this site · max 600%"))
-                    .child(switch("volume-auto", automatic, &p)
+                    .child(switch("volume-auto", "Auto-apply on this site", automatic, &p)
                         .on_click(cx.listener(move |this, _, _, cx| this.save_volume(Some(!automatic), cx)))));
             if let Some(saved) = saved && saved.percent != level {
                 content = if saved.percent <= max {

@@ -1,6 +1,8 @@
 //! The menus a page opens: the options of a `<select>`, the times of a time field, and what
 //! the right button offers.
 
+use std::rc::Rc;
+
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -107,7 +109,12 @@ pub(crate) struct ContextMenu {
     pub image: Option<String>,
     pub selection: String,
     pub editable: bool,
+    /// The one the arrows are on.
+    pub chosen: Option<usize>,
 }
+
+type Act = Rc<dyn Fn(&mut PageView, &mut Context<PageView>)>;
+type Offer = (&'static str, &'static str, bool, Act);
 
 impl PageView {
     pub(crate) fn choose(&mut self, chosen: Option<usize>, cx: &mut Context<Self>) {
@@ -178,33 +185,39 @@ impl PageView {
         Some(floating(menu.at, card))
     }
 
-    pub(crate) fn render_context_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        type Act = Box<dyn Fn(&mut PageView, &mut Context<PageView>)>;
-        let menu = self.context.as_ref()?;
-        let theme = cx.theme().clone();
-        let command = |command: Command| -> Act { Box::new(move |this, cx| this.send(command.clone(), cx)) };
+    /// What the menu offers, in groups: the label, the key, whether it can be done, and doing it.
+    fn context_groups(&self) -> Vec<Vec<Offer>> {
+        let Some(menu) = &self.context else { return Vec::new() };
+        let command = |command: Command| -> Act { Rc::new(move |this, cx| this.send(command.clone(), cx)) };
         let copy = |text: &str| -> Act {
             let text = text.to_owned();
-            Box::new(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
+            Rc::new(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
         };
-        let open = |url: &str, background: bool| -> Act {
+        let open = |url: &str| -> Act {
             let url = url.to_owned();
-            Box::new(move |_, cx| cx.emit(PageEvent::OpenTab { url: url.clone(), sandbox: 0, background }))
+            Rc::new(move |_, cx| cx.emit(PageEvent::OpenTab { url: url.clone(), sandbox: 0, background: true }))
+        };
+        let apart = |url: &str, private: bool| -> Act {
+            let url = url.to_owned();
+            Rc::new(move |_, cx| cx.emit(PageEvent::OpenWindow { url: url.clone(), private }))
         };
         let opens = |url: &str| may_open(self.url(), url);
         let tab = self.tab;
         let edit = |action| command(Command::Edit { tab, action });
-        let mut groups: Vec<Vec<(&str, &str, bool, Act)>> = Vec::new();
+        let mut groups: Vec<Vec<Offer>> = Vec::new();
         if let Some(link) = &menu.link {
-            groups.push(vec![
-                ("Open link in new tab", "", opens(link), open(link, true)),
-                ("Save link as…", "", true, command(Command::Download { tab, url: link.clone() })),
-                ("Copy link address", "", true, copy(link)),
-            ]);
+            let mut group = vec![("Open link in new tab", "", opens(link), open(link))];
+            if self.opens_windows {
+                group.push(("Open link in new window", "", opens(link), apart(link, false)));
+                group.push(("Open link in private window", "", opens(link), apart(link, true)));
+            }
+            group.push(("Save link as…", "", true, command(Command::Download { tab, url: link.clone() })));
+            group.push(("Copy link address", "", true, copy(link)));
+            groups.push(group);
         }
         if let Some(image) = &menu.image {
             groups.push(vec![
-                ("Open image in new tab", "", opens(image), open(image, true)),
+                ("Open image in new tab", "", opens(image), open(image)),
                 ("Save image as…", "", true, command(Command::Download { tab, url: image.clone() })),
                 ("Copy image address", "", true, copy(image)),
             ]);
@@ -222,29 +235,62 @@ impl PageView {
             let text = menu.selection.clone();
             groups.push(vec![
                 ("Copy", "C", true, edit(EditAction::Copy)),
-                ("Search for selected text", "", true, Box::new(move |_, cx| cx.emit(PageEvent::Search(text.clone())))),
+                ("Search for selected text", "", true, Rc::new(move |_, cx| cx.emit(PageEvent::Search(text.clone())))),
             ]);
         }
         if groups.is_empty() {
             groups.push(vec![
-                ("Back", "", self.can_back, Box::new(|this, cx| this.back(cx))),
-                ("Forward", "", self.can_forward, Box::new(|this, cx| this.forward(cx))),
+                ("Back", "", self.can_back, Rc::new(|this, cx| this.back(cx))),
+                ("Forward", "", self.can_forward, Rc::new(|this, cx| this.forward(cx))),
                 ("Reload", "R", true, command(Command::Reload { tab })),
             ]);
-            groups.push(vec![("Select all", "A", true, edit(EditAction::SelectAll))]);
+            let mut group: Vec<Offer> = vec![("Copy page address", "", true, copy(self.url())), ("Select all", "A", true, edit(EditAction::SelectAll))];
+            if self.saves_pages {
+                group.insert(0, ("Save page", "S", true, Rc::new(|this, cx| this.save(cx))));
+            }
+            groups.push(group);
         }
+        groups
+    }
+
+    /// The arrows go through what can be done, Enter does it.
+    pub(crate) fn context_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        let offers: Vec<Offer> = self.context_groups().into_iter().flatten().collect();
+        let free: Vec<usize> = (0..offers.len()).filter(|n| offers[*n].2).collect();
+        let Some(menu) = &mut self.context else { return };
+        let at = menu.chosen.and_then(|chosen| free.iter().position(|n| *n == chosen));
+        match key {
+            "escape" => self.context = None,
+            "down" => menu.chosen = free.get(at.map_or(0, |at| (at + 1) % free.len())).copied(),
+            "up" => menu.chosen = free.get(at.map_or(free.len(), |at| at + free.len()).wrapping_sub(1) % free.len().max(1)).copied(),
+            "enter" | "space" => {
+                if let Some(chosen) = menu.chosen {
+                    self.context = None;
+                    (offers[chosen].3)(self, cx);
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn render_context_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (at, chosen) = self.context.as_ref().map(|menu| (menu.at, menu.chosen))?;
+        let theme = cx.theme().clone();
         let mut card = card(&theme).min_w(px(220.0)).on_mouse_down_out(cx.listener(|this, _, _, cx| {
             this.context = None;
             cx.notify();
         }));
-        for (n, group) in groups.into_iter().enumerate() {
-            if n > 0 {
+        let mut n = 0;
+        for (g, group) in self.context_groups().into_iter().enumerate() {
+            if g > 0 {
                 card = card.child(div().h(px(1.0)).mx(px(-5.0)).my(px(5.0)).bg(theme.border));
             }
-            for (i, (label, key, enabled, act)) in group.into_iter().enumerate() {
+            for (label, key, enabled, act) in group {
                 card = card.child(
-                    row(("context", n * 10 + i), &theme)
+                    row(("context", n), &theme)
                         .justify_between()
+                        .when(chosen == Some(n), |el| el.bg(theme.accent))
                         .child(label.to_owned())
                         .when(!key.is_empty(), |el| {
                             let keys = if cfg!(target_os = "macos") { format!("⌘{key}") } else { format!("Ctrl+{key}") };
@@ -259,9 +305,10 @@ impl PageView {
                             }))
                         }),
                 );
+                n += 1;
             }
         }
-        Some(floating(menu.at, card))
+        Some(floating(at, card))
     }
 }
 

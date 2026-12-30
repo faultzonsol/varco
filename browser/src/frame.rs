@@ -36,6 +36,11 @@ pub fn corners(window: &Window) -> Corners<Pixels> {
     })
 }
 
+/// Where the window's own left edge is in it, after the room for the shadow.
+pub fn left(window: &Window) -> Pixels {
+    px(if free(window).is_some_and(|free| free.left) { SHADOW } else { 0.0 })
+}
+
 pub fn round<E: Styled>(el: E, corners: Corners<Pixels>) -> E {
     el.rounded_tl(corners.top_left).rounded_tr(corners.top_right).rounded_bl(corners.bottom_left).rounded_br(corners.bottom_right)
 }

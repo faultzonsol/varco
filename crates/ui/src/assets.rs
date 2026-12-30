@@ -14,6 +14,8 @@ macro_rules! icons {
 }
 
 icons!(
+    "a-arrow-down",
+    "a-arrow-up",
     "accessibility",
     "activity",
     "app-window",
@@ -62,12 +64,16 @@ icons!(
     "cpu",
     "download",
     "ellipsis",
+    "eraser",
     "ethernet-port",
     "external-link",
     "eye",
     "eye-off",
     "file",
+    "file-archive",
+    "file-down",
     "file-text",
+    "film",
     "folder",
     "folder-filled",
     "folder-open",
@@ -112,6 +118,7 @@ icons!(
     "music",
     "network",
     "notebook-pen",
+    "package",
     "palette",
     "panel-bottom",
     "panel-left",

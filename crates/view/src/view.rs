@@ -35,6 +35,8 @@ pub enum PageEvent {
     Navigated(String),
     /// The page opens another: in a tab, behind this one if `background`.
     OpenTab { url: String, sandbox: u32, background: bool },
+    /// The person wants this address in a window of its own, a private one if `private`.
+    OpenWindow { url: String, private: bool },
     /// Search the web for this (the menu of a selection).
     Search(String),
     /// A file to keep: answer with [`PageView::download_to`].
@@ -52,6 +54,8 @@ pub enum PageEvent {
     Notify(SiteNote),
     /// The page took this notification back.
     NotifyClose(u64),
+    /// The answer to [`PageView::ask`].
+    Answered { id: u64, answer: Result<String, String> },
     /// How many places a search found, and which one is shown (from 1).
     Found { current: usize, total: usize },
     Fullscreen(bool),
@@ -111,6 +115,8 @@ pub struct PageView {
     covered: bool,
     /// How many times the person did something in the page.
     acts: u64,
+    /// How many questions it was asked.
+    asked: u64,
     /// Back or Forward was asked, and the page is not there yet.
     moving: bool,
     pub(crate) can_back: bool,
@@ -121,6 +127,8 @@ pub struct PageView {
     window_hidden: bool,
     sandbox: u32,
     private: bool,
+    pub(crate) opens_windows: bool,
+    pub(crate) saves_pages: bool,
     dark: Option<bool>,
     // The picture.
     frame: Option<Page>,
@@ -228,6 +236,7 @@ impl PageView {
             arrived_at: None,
             covered: false,
             acts: 0,
+            asked: 0,
             moving: false,
             can_back: false,
             can_forward: false,
@@ -236,6 +245,8 @@ impl PageView {
             window_hidden: false,
             sandbox: 0,
             private: false,
+            opens_windows: false,
+            saves_pages: false,
             dark: None,
             frame: None,
             pictures: Vec::new(),
@@ -278,6 +289,18 @@ impl PageView {
     /// Its cookies and storage stay in memory, apart from those of the other pages.
     pub fn private(mut self, private: bool) -> Self {
         self.private = private;
+        self
+    }
+
+    /// The app answers [`PageEvent::OpenWindow`]: a link's menu offers windows too.
+    pub fn opens_windows(mut self) -> Self {
+        self.opens_windows = true;
+        self
+    }
+
+    /// The engine can keep a page as a file ([`PageView::save`]): the page's menu offers it.
+    pub fn saves_pages(mut self, saves: bool) -> Self {
+        self.saves_pages = saves;
         self
     }
 
@@ -376,6 +399,20 @@ impl PageView {
         self.loading = false;
         self.stay();
         self.changed(cx);
+    }
+
+    /// Runs `script` in the page. Its value, or why it has none, comes under the number given here
+    /// with [`PageEvent::Answered`]. The page's own scripts can change it: it is to be believed as
+    /// much as the page.
+    pub fn evaluate(&mut self, script: String, cx: &mut Context<Self>) -> u64 {
+        self.asked += 1;
+        self.send(Command::Eval { tab: self.tab, id: self.asked, script }, cx);
+        self.asked
+    }
+
+    /// Keeps the page as a file: [`PageEvent::Download`] asks where.
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        self.send(Command::Download { tab: self.tab, url: self.url.clone() }, cx);
     }
 
     /// The corners of the page, for a window that has round ones.
@@ -771,6 +808,7 @@ impl PageView {
                 self.moving = back;
                 cx.emit(PageEvent::File { url, mime })
             }
+            Event::Evaluated { id, result, .. } => cx.emit(PageEvent::Answered { id, answer: result }),
             Event::Found { current, total, .. } => cx.emit(PageEvent::Found { current, total }),
             Event::NoPlayer { .. } => cx.emit(PageEvent::NoPlayer),
             Event::Moves { width, height, .. } => self.give_pictures(width, height, cx),
@@ -789,7 +827,7 @@ impl PageView {
             Event::SignIn { id, host, realm, proxy, .. } => self.ask(Ask::SignIn { id, host, realm, proxy }, window, cx),
             Event::Menu { x, y, link, image, selection, editable, .. } => {
                 if let Some(at) = self.under(x, y, 0) {
-                    self.context = Some(ContextMenu { at, link, image, selection, editable });
+                    self.context = Some(ContextMenu { at, link, image, selection, editable, chosen: None });
                 }
             }
             Event::Select { options, selected, x, y, width, height, .. } => {
@@ -914,9 +952,8 @@ impl PageView {
             self.color_key(&stroke.key, window, cx);
         } else if self.select.is_some() {
             self.select_key(&stroke.key, cx);
-        } else if self.context.is_some() && stroke.key == "escape" {
-            self.context = None;
-            cx.notify();
+        } else if self.context.is_some() {
+            self.context_key(&stroke.key, cx);
         } else if let Some(action) = edit_action(stroke) {
             self.send(Command::Edit { tab: self.tab, action }, cx);
         } else {

@@ -16,7 +16,13 @@ use varco_view::api::{AskId, DownloadState, PermissionKind, TabId};
 
 use crate::shell::Shell;
 use crate::update::{Looked, Looking};
+use crate::address::Engine;
 use crate::{address, brand, import, notes};
+
+/// The width the expanded sidebar begins with.
+pub const SIDEBAR: f32 = 220.0;
+/// The downloads kept for the next run.
+const DOWNLOADS_MOST: usize = 500;
 
 /// How often what a page makes the browser do is done: written on the disk, or taken for a click.
 pub const ONCE_IN: Duration = Duration::from_secs(1);
@@ -45,12 +51,25 @@ pub struct Settings {
     /// Choices keyed by extension ID, shared by all windows.
     pub extensions: BTreeMap<String, bool>,
     pub volume: varco_extensions::volume::Settings,
+    pub reading: crate::reading::Reading,
     pub appearance: Appearance,
     pub tab_layout: TabLayout,
+    /// How wide the expanded sidebar is.
+    pub sidebar: f32,
+    /// The name of the engine words are searched with.
     pub search: String,
+    /// The person's own engines, beside [`address::SEARCH`].
+    pub engines: Vec<Engine>,
     /// Open the last tabs again at the start.
     pub restore: bool,
     pub bookmarks_bar: bool,
+    /// What a new tab shows under its field.
+    pub start_sites: bool,
+    pub start_closed: bool,
+    /// The zoom of the sites that have none of their own.
+    pub zoom: f32,
+    /// Keep the pages visited.
+    pub keep_history: bool,
     pub downloads: Option<PathBuf>,
     /// Ask where to keep each file.
     pub ask_where: bool,
@@ -65,17 +84,43 @@ impl Default for Settings {
         Settings {
             extensions: BTreeMap::new(),
             volume: Default::default(),
+            reading: Default::default(),
             appearance: Appearance::System,
             tab_layout: TabLayout::default(),
+            sidebar: SIDEBAR,
             search: address::SEARCH[0].0.to_owned(),
+            engines: Vec::new(),
             restore: true,
             bookmarks_bar: false,
+            start_sites: true,
+            start_closed: true,
+            zoom: 1.0,
+            keep_history: true,
             downloads: None,
             ask_where: false,
             updates: None,
             import_offered: false,
         }
     }
+}
+
+impl Settings {
+    /// The engine words are searched with.
+    pub fn engine(&self) -> Engine {
+        let mut all = address::engines(&self.engines);
+        let at = all.iter().position(|engine| engine.name == self.search).unwrap_or(0);
+        all.swap_remove(at)
+    }
+}
+
+/// What a new tab shows besides the sites gone to most.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Start {
+    /// The person's own shortcuts, before the others.
+    pub pinned: Vec<Bookmark>,
+    /// Sites not to be offered.
+    pub hidden: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -90,6 +135,9 @@ pub struct Visit {
 pub struct Bookmark {
     pub url: String,
     pub title: String,
+    /// The folder it is in; "" for none. A folder is there as long as something is in it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
 }
 
 /// A tab as it is opened again.
@@ -150,7 +198,24 @@ impl Windows {
     }
 }
 
+/// A download that is over, as it is kept.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Kept {
+    url: String,
+    path: PathBuf,
+    size: u64,
+    at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed: Option<String>,
+}
+
 pub struct Download {
+    /// Of an earlier run: the engine knows nothing of it.
+    pub old: bool,
+    /// From a private window: not kept on the disk.
+    pub private: bool,
+    /// When it began, in seconds since 1970.
+    pub at: i64,
     pub id: AskId,
     /// The page that began it, for the engine.
     pub tab: TabId,
@@ -191,8 +256,13 @@ pub struct Store {
     pub bookmarks: Vec<Bookmark>,
     /// Oldest first.
     pub history: Vec<Visit>,
+    /// Changes when the history does.
+    pub history_count: u64,
     pub known: HashMap<String, Known>,
-    /// Newest first; of this run.
+    pub start: Start,
+    /// The windows of the last time, when they were not opened again.
+    pub last: Vec<Session>,
+    /// Newest first.
     pub downloads: Vec<Download>,
     /// By origin, what the person answered.
     pub permissions: BTreeMap<String, BTreeMap<String, bool>>,
@@ -207,6 +277,8 @@ pub struct Store {
     icons_kept: HashMap<String, Instant>,
     /// The window used last, not a private one.
     pub front: Option<(WeakEntity<Shell>, AnyWindowHandle)>,
+    /// All of them.
+    pub shells: Vec<(WeakEntity<Shell>, AnyWindowHandle)>,
     icons: HashMap<String, Arc<RenderImage>>,
     pub looked: Looked,
     pub looking: Looking,
@@ -270,13 +342,17 @@ impl Store {
             choices: notes::Choices::default(),
             zooms: read(&dir.join("zooms.json")),
             history: Vec::new(),
+            history_count: 0,
             known: HashMap::new(),
-            downloads: Vec::new(),
+            start: read(&dir.join("start.json")),
+            last: Vec::new(),
+            downloads: kept_downloads(read(&dir.join("downloads.json"))),
             windows: Windows::default(),
             quitting: false,
             windows_due: false,
             icons_kept: HashMap::new(),
             front: None,
+            shells: Vec::new(),
             icons: HashMap::new(),
             looked: read(&dir.join("updates.json")),
             looking: Looking::No,
@@ -405,7 +481,7 @@ impl Store {
 
     /// The windows of the last time.
     pub fn load_windows(&self) -> Vec<Session> {
-        read::<Sessions>(&self.dir.join("session.json")).windows
+        read::<Sessions>(&self.dir.join("session.json")).windows.into_iter().filter(|session| !session.tabs.is_empty()).collect()
     }
 
     /// Soon, and once for many changes: a page can change its address without end.
@@ -440,6 +516,7 @@ impl Store {
     }
 
     fn index(&mut self) {
+        self.history_count += 1;
         self.known.clear();
         for i in 0..self.history.len() {
             let visit = self.history[i].clone();
@@ -458,6 +535,7 @@ impl Store {
     }
 
     fn know(&mut self, visit: &Visit) {
+        self.history_count += 1;
         let known = self.known.entry(visit.url.clone()).or_insert_with(|| Known {
             url: visit.url.clone(),
             title: String::new(),
@@ -473,6 +551,9 @@ impl Store {
     }
 
     pub fn visited(&mut self, url: &str, title: &str) {
+        if !self.settings.keep_history {
+            return;
+        }
         let visit = Visit { url: url.to_owned(), title: title.to_owned(), at: now() };
         self.know(&visit);
         let line = serde_json::to_string(&visit).unwrap_or_default();
@@ -503,16 +584,110 @@ impl Store {
         self.bookmarks.iter().any(|b| b.url == url)
     }
 
-    /// Keep the page, or not any more.
-    pub fn toggle_bookmark(&mut self, url: &str, title: &str) {
-        if self.is_bookmarked(url) {
-            self.bookmarks.retain(|b| b.url != url);
-        } else {
-            let title = if title.is_empty() { address::short(url) } else { title.to_owned() };
-            self.bookmarks.push(Bookmark { url: url.to_owned(), title });
-        }
+    fn save_bookmarks(&mut self) {
         self.write("bookmarks.json", &self.bookmarks);
         self.index();
+    }
+
+    /// Keep the page, last of its folder.
+    pub fn add_bookmark(&mut self, url: &str, title: &str, folder: &str) {
+        if !self.is_bookmarked(url) {
+            let title = if title.is_empty() { address::short(url) } else { title.to_owned() };
+            self.bookmarks.push(Bookmark { url: url.to_owned(), title, folder: folder.trim().to_owned() });
+            self.save_bookmarks();
+        }
+    }
+
+    /// Those `gone` says go away; each comes back with [`Store::put_back`].
+    pub fn remove_bookmarks(&mut self, gone: impl Fn(&Bookmark) -> bool) -> Vec<(usize, Bookmark)> {
+        let mut removed = Vec::new();
+        for (n, bookmark) in std::mem::take(&mut self.bookmarks).into_iter().enumerate() {
+            if gone(&bookmark) { removed.push((n, bookmark)) } else { self.bookmarks.push(bookmark) }
+        }
+        self.save_bookmarks();
+        removed
+    }
+
+    pub fn put_back(&mut self, removed: Vec<(usize, Bookmark)>) {
+        for (n, bookmark) in removed {
+            if !self.is_bookmarked(&bookmark.url) {
+                self.bookmarks.insert(n.min(self.bookmarks.len()), bookmark);
+            }
+        }
+        self.save_bookmarks();
+    }
+
+    /// The bookmark of `url` becomes `new`.
+    pub fn edit_bookmark(&mut self, url: &str, new: Bookmark) {
+        if new.url != url && self.is_bookmarked(&new.url) {
+            self.bookmarks.retain(|b| b.url != url);
+        } else if let Some(bookmark) = self.bookmarks.iter_mut().find(|b| b.url == url) {
+            *bookmark = new;
+        }
+        self.save_bookmarks();
+    }
+
+    /// Puts the bookmark of `url` at the place of `there`'s, in its folder too.
+    pub fn move_bookmark(&mut self, url: &str, there: &str) {
+        let at = |list: &[Bookmark], url: &str| list.iter().position(|b| b.url == url);
+        let (Some(from), Some(to)) = (at(&self.bookmarks, url), at(&self.bookmarks, there)) else { return };
+        if from != to {
+            let mut bookmark = self.bookmarks.remove(from);
+            bookmark.folder = self.bookmarks[at(&self.bookmarks, there).unwrap_or(0)].folder.clone();
+            self.bookmarks.insert(to, bookmark);
+            self.save_bookmarks();
+        }
+    }
+
+    pub fn rename_folder(&mut self, folder: &str, name: &str) {
+        for bookmark in self.bookmarks.iter_mut().filter(|b| b.folder == folder) {
+            bookmark.folder = name.trim().to_owned();
+        }
+        self.save_bookmarks();
+    }
+
+    /// The folders, in the order of their first bookmarks.
+    pub fn folders(&self) -> Vec<String> {
+        let mut folders: Vec<String> = Vec::new();
+        for bookmark in self.bookmarks.iter().filter(|b| !b.folder.is_empty()) {
+            if !folders.contains(&bookmark.folder) {
+                folders.push(bookmark.folder.clone());
+            }
+        }
+        folders
+    }
+
+    /// The bookmarks of a file, beside those there are; how many were new.
+    pub fn take_bookmarks(&mut self, found: Vec<Bookmark>) -> usize {
+        self.take_in(import::Found { bookmarks: found, ..Default::default() }).0
+    }
+
+    pub fn save_start(&self) {
+        self.write("start.json", &self.start);
+    }
+
+    /// The downloads that are over, for the next run.
+    pub fn save_downloads(&self) {
+        let kept: Vec<Kept> = self
+            .downloads
+            .iter()
+            .filter(|d| !d.private && d.state != DownloadState::Running)
+            .take(DOWNLOADS_MOST)
+            .map(|d| Kept {
+                url: d.url.clone(),
+                path: d.path.clone(),
+                size: d.received,
+                at: d.at,
+                failed: if let DownloadState::Failed(why) = &d.state { Some(why.clone()) } else { None },
+            })
+            .collect();
+        self.write("downloads.json", &kept);
+    }
+
+    /// Takes the downloads that are over off the list; the files stay.
+    pub fn forget_downloads(&mut self, gone: impl Fn(&Download) -> bool) {
+        self.downloads.retain(|d| d.state == DownloadState::Running || !gone(d));
+        self.save_downloads();
     }
 
     pub fn permission(&self, origin: &str, kind: PermissionKind) -> Option<bool> {
@@ -538,12 +713,12 @@ impl Store {
     }
 
     pub fn zoom(&self, url: &str) -> f32 {
-        self.zooms.get(&address::host(url)).copied().unwrap_or(1.0)
+        self.zooms.get(&address::host(url)).copied().unwrap_or(self.settings.zoom)
     }
 
     pub fn set_zoom(&mut self, url: &str, zoom: f32) {
         let host = address::host(url);
-        if zoom == 1.0 {
+        if zoom == self.settings.zoom {
             self.zooms.remove(&host);
         } else {
             self.zooms.insert(host, zoom);
@@ -601,20 +776,48 @@ impl Store {
         self.settings.downloads.clone().unwrap_or_else(system_downloads)
     }
 
+    /// The places of the downloads a window shows: those of private windows only in one.
+    pub fn downloads_in(&self, private: bool) -> impl Iterator<Item = usize> + '_ {
+        self.downloads.iter().enumerate().filter(move |(_, d)| private || !d.private).map(|(n, _)| n)
+    }
+
     pub fn downloading(&self) -> bool {
         self.downloads.iter().any(|d| d.state == DownloadState::Running)
     }
 
     pub fn progress(&mut self, now: DownloadProgress, cx: &mut Context<Self>) {
         let DownloadProgress { id, received, total, state } = now;
-        if let Some(download) = self.downloads.iter_mut().find(|d| d.id == id) {
-            if download.state != state {
+        if let Some(download) = self.downloads.iter_mut().find(|d| d.id == id && !d.old) {
+            let over = download.state != state;
+            if over {
                 download.changed = Instant::now();
             }
             (download.received, download.total, download.state) = (received, total, state);
+            if over {
+                self.save_downloads();
+            }
             cx.notify();
         }
     }
+}
+
+fn kept_downloads(kept: Vec<Kept>) -> Vec<Download> {
+    kept.into_iter()
+        .map(|Kept { url, path, size, at, failed }| Download {
+            old: true,
+            private: false,
+            at,
+            id: 0,
+            tab: Default::default(),
+            url,
+            path,
+            received: size,
+            total: None,
+            state: failed.map_or(DownloadState::Done, DownloadState::Failed),
+            since: Instant::now(),
+            changed: Instant::now(),
+        })
+        .collect()
 }
 
 // PNG uses RGBA and GPUI stores BGRA. The same swap works in both directions.
@@ -794,7 +997,7 @@ mod tests {
         store.visited("https://a.org/", "A");
         store.visited("https://a.org/", "");
         store.visited("https://b.org/", "B");
-        store.toggle_bookmark("https://a.org/", "A");
+        store.add_bookmark("https://a.org/", "A", "");
         let known = &store.known["https://a.org/"];
         assert_eq!((known.visits, known.title.as_str(), known.bookmark), (2, "A", true));
         store.forget(|visit| visit.url.contains("a.org"));
@@ -804,7 +1007,7 @@ mod tests {
         // Out of another browser, twice: what is there already is not there twice.
         for (n, new) in [(1, (1, 2)), (2, (0, 0))] {
             let visit = |url: &str, at| Visit { url: url.into(), title: String::new(), at };
-            let bookmark = |url: &str| Bookmark { url: url.into(), title: String::new() };
+            let bookmark = |url: &str| Bookmark { url: url.into(), title: String::new(), folder: String::new() };
             let found = import::Found { bookmarks: vec![bookmark("https://a.org/"), bookmark("https://c.org/")], visits: vec![visit("https://c.org/", 5), visit("https://a.org/", 9)], ..Default::default() };
             assert_eq!(store.take_in(found), new, "time {n}");
         }
@@ -812,5 +1015,43 @@ mod tests {
         assert_eq!(store.history.iter().map(|v| v.url.as_str()).collect::<Vec<_>>(), ["https://c.org/", "https://a.org/", "https://b.org/"]);
         assert_eq!(store.bookmarks.iter().map(|b| b.title.as_str()).collect::<Vec<_>>(), ["A", "c.org"]);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bookmarks_go_in_folders_and_come_back() {
+        // As the versions before folders wrote them.
+        let old: Vec<Bookmark> = serde_json::from_str(r#"[{"url":"https://a.org/","title":"A"}]"#).unwrap();
+        assert_eq!(old[0].folder, "");
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(dir.path().to_owned());
+        for (url, folder) in [("a", ""), ("b", "Work"), ("c", "Play"), ("d", "Work")] {
+            store.add_bookmark(url, "", folder);
+        }
+        assert_eq!(store.folders(), ["Work", "Play"]);
+        store.move_bookmark("a", "c");
+        assert_eq!(store.bookmarks.iter().map(|b| (b.url.as_str(), b.folder.as_str())).collect::<Vec<_>>(), [("b", "Work"), ("c", "Play"), ("a", "Play"), ("d", "Work")]);
+        let before = store.bookmarks.clone();
+        let gone = store.remove_bookmarks(|b| b.folder == "Work");
+        assert_eq!(store.folders(), ["Play"]);
+        store.put_back(gone);
+        assert_eq!(store.bookmarks, before);
+        store.rename_folder("Work", " Job ");
+        assert_eq!(Store::load(dir.path().to_owned()).folders(), ["Job", "Play"]);
+    }
+
+    #[test]
+    fn downloads_are_kept_and_the_private_ones_are_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(dir.path().to_owned());
+        let download = |url: &str, private, state| Download { private, state, url: url.into(), ..kept_downloads(vec![Kept { url: String::new(), path: "/d/a.zip".into(), size: 7, at: 5, failed: None }]).remove(0) };
+        store.downloads = vec![
+            download("a", false, DownloadState::Done),
+            download("b", true, DownloadState::Done),
+            download("c", false, DownloadState::Running),
+            download("d", false, DownloadState::Failed("No room".into())),
+        ];
+        store.save_downloads();
+        let kept: Vec<_> = Store::load(dir.path().to_owned()).downloads.into_iter().map(|d| (d.url, d.received, d.state)).collect();
+        assert_eq!(kept, [("a".to_owned(), 7, DownloadState::Done), ("d".to_owned(), 7, DownloadState::Failed("No room".into()))]);
     }
 }

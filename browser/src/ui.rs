@@ -7,8 +7,43 @@ use std::sync::Arc;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 pub use varco_ui::controls::*;
+use varco_ui::controls;
 
 use crate::theme::Palette;
+
+/// [`controls::reachable`], in a chain: a stop of the Tab key that leaves the keys in the page when
+/// the mouse presses it.
+pub trait Reach {
+    fn reach(self, p: &Palette) -> Self;
+}
+
+impl Reach for Stateful<Div> {
+    fn reach(self, p: &Palette) -> Self {
+        controls::reachable(self, p)
+    }
+}
+
+/// A button of a row, seen when the pointer is on the row or the keys on the button.
+pub fn quiet(button: Stateful<Div>, group: &'static str, p: &Palette) -> Stateful<Div> {
+    let (wash, accent) = (p.wash, p.accent);
+    button.opacity(0.0).group_hover(group, |s| s.opacity(1.0)).focus_visible(move |s| s.opacity(1.0).bg(wash).text_color(accent))
+}
+
+/// A row of a menu for what has a face of its own.
+pub fn face_row(id: impl Into<ElementId>, p: &Palette) -> Stateful<Div> {
+    let hover = p.hover;
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(10.0))
+        .h(px(32.0))
+        .px(px(10.0))
+        .rounded(px(7.0))
+        .hover(move |s| s.bg(hover))
+        .reach(p)
+}
 
 /// `text` with what was typed in it stronger.
 pub fn marked(typed: &str, text: String, p: &Palette) -> StyledText {

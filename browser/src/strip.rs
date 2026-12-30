@@ -7,7 +7,7 @@ use gpui_kit::*;
 use crate::shell::{Panel, Place, Shell, Tab};
 use crate::store::{TabLayout, store};
 use crate::theme::Palette;
-use crate::ui::{icon, site_icon, small, spinner, tip};
+use crate::ui::{icon, shadow, site_icon, small, spinner, tip};
 use crate::address;
 
 pub const TITLEBAR_HEIGHT: f32 = 42.0;
@@ -17,12 +17,17 @@ const TAB_LEAST: f32 = 72.0;
 /// The least of the one on screen, that always has its name and its button.
 const TAB_SHOWN: f32 = 132.0;
 const PINNED: f32 = 42.0;
+/// The compact sidebar.
+const RAIL: f32 = 52.0;
+const SIDE_LEAST: f32 = 160.0;
+const SIDE_MOST: f32 = 400.0;
 
 impl TabLayout {
-    pub fn sidebar_width(self, window_width: Pixels) -> Pixels {
+    /// `wide`: how the person left the expanded one.
+    pub fn sidebar_width(self, window_width: Pixels, wide: f32) -> Pixels {
         match self {
-            Self::Compact => px(52.0),
-            Self::Expanded => px(220.0).min(window_width * 0.30),
+            Self::Compact => px(RAIL),
+            Self::Expanded => px(wide.clamp(SIDE_LEAST, SIDE_MOST)).min(window_width * 0.30),
             Self::Horizontal => px(0.0),
         }
     }
@@ -51,6 +56,15 @@ impl Render for Dragged {
             .text_size(px(12.5))
             .font_family(crate::assets::FONT)
             .child(div().truncate().child(self.title.clone()))
+    }
+}
+
+/// The sidebar's edge, on its way.
+pub struct Edge;
+
+impl Render for Edge {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
     }
 }
 
@@ -102,19 +116,48 @@ impl Shell {
                     .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
             )
             .child(div().flex_1().min_w(px(40.0)))
+            .when(self.tabs.len() > 1, |el| {
+                el.child(small("search-tabs", "chevron-down", "Search tabs", &p).size(px(28.0)).mr(px(6.0)).occlude().on_click(cx.listener(|this, _, window, cx| this.search_tabs(window, cx))))
+            })
             .when(has_captions(window), |el| el.child(captions(window, &p, TITLEBAR_HEIGHT)))
     }
 
-    pub fn render_tab_sidebar(&self, layout: TabLayout, width: Pixels, cx: &Context<Self>) -> impl IntoElement {
+    /// `width`: what it takes of the window; `wide`: how the expanded one is.
+    pub fn render_tab_sidebar(&self, layout: TabLayout, width: Pixels, wide: f32, cx: &Context<Self>) -> AnyElement {
+        if layout == TabLayout::Expanded {
+            return self.render_side(layout, width, cx).into_any_element();
+        }
+        // The rail keeps its place; open, it lies over the page.
+        let peeking = self.peeking;
+        let shown = if peeking { TabLayout::Expanded } else { layout };
+        let side = self.render_side(shown, if peeking { px(wide.clamp(SIDE_LEAST, SIDE_MOST)) } else { width }, cx);
+        div()
+            .id("rail")
+            .relative()
+            .flex_none()
+            .w(width)
+            .when(!peeking, |el| el.on_hover(cx.listener(|this, on: &bool, _, cx| this.peek(*on, cx))))
+            .child(if peeking {
+                let side = side.id("rail-open").on_hover(cx.listener(|this, on: &bool, _, cx| this.peek(*on, cx)));
+                deferred(side.absolute().top_0().left_0().bottom_0().bg(self.palette.bar).shadow(shadow(&self.palette)).occlude()).with_priority(1).into_any_element()
+            } else {
+                side.size_full().into_any_element()
+            })
+            .into_any_element()
+    }
+
+    fn render_side(&self, layout: TabLayout, width: Pixels, cx: &Context<Self>) -> Div {
         let p = self.palette;
         let expanded = layout == TabLayout::Expanded;
-        let (chevron, label, next) = if expanded {
+        let kept = store(cx).read(cx).settings.tab_layout == TabLayout::Expanded;
+        let (chevron, label, next) = if kept {
             ("chevron-left", "Collapse tab sidebar", TabLayout::Compact)
         } else {
-            ("chevron-right", "Expand tab sidebar", TabLayout::Expanded)
+            ("pin", "Keep tab sidebar open", TabLayout::Expanded)
         };
         let tabs = (0..self.tabs.len()).map(|at| self.render_tab(at, layout, cx));
         div()
+            .relative()
             .flex()
             .flex_col()
             .flex_none()
@@ -137,26 +180,61 @@ impl Shell {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
+                    .gap(px(2.0))
                     .px(px(6.0))
                     .overflow_y_scroll()
                     .track_scroll(&self.strip)
                     .children(tabs),
             )
             .child(
-                div().flex().px(px(6.0)).py(px(6.0)).when(expanded, |el| el.justify_end()).child(
-                    small("tab-sidebar-toggle", chevron, label, &p)
-                        .h(px(32.0))
-                        .when(!expanded, |el| el.w_full())
-                        .on_click(move |_, _, cx| {
+                div()
+                    .flex()
+                    .p(px(6.0))
+                    .gap(px(4.0))
+                    .when(!expanded, |el| el.flex_col())
+                    .child(small("search-tabs", "search", "Search tabs", &p).size(px(32.0)).when(!expanded, |el| el.w_full()).on_click(cx.listener(|this, _, window, cx| this.search_tabs(window, cx))))
+                    .when(expanded, |el| {
+                        el.child(div().flex_1()).child(small("tab-sidebar-toggle", chevron, label, &p).size(px(32.0)).on_click(cx.listener(move |this, _, _, cx| {
+                            this.peeking = false;
                             store(cx).update(cx, |store, cx| {
                                 store.settings.tab_layout = next;
                                 store.save_settings();
                                 cx.notify();
                             });
-                        }),
-                ),
+                        })))
+                    }),
             )
+            // Its edge moves with the pointer.
+            .when(expanded && kept, |el| {
+                el.child(
+                    div()
+                        .id("side-edge")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(px(-3.0))
+                        .w(px(6.0))
+                        .cursor(CursorStyle::ResizeLeftRight)
+                        .on_drag(Edge, |_, _, _, cx| cx.new(|_| Edge))
+                        .on_drag_move(cx.listener(|_, event: &DragMoveEvent<Edge>, window, cx| {
+                            let left = crate::frame::left(window);
+                            let wide = f32::from(event.event.position.x - left).clamp(SIDE_LEAST, SIDE_MOST);
+                            store(cx).update(cx, |store, cx| {
+                                store.settings.sidebar = wide;
+                                cx.notify();
+                            });
+                        }))
+                        .on_click(cx.listener(|_, event: &ClickEvent, _, cx| {
+                            store(cx).update(cx, |store, cx| {
+                                if event.click_count() == 2 {
+                                    store.settings.sidebar = crate::store::SIDEBAR;
+                                }
+                                store.save_settings();
+                                cx.notify();
+                            });
+                        })),
+                )
+            })
     }
 
     fn render_tab(&self, at: usize, layout: TabLayout, cx: &Context<Self>) -> AnyElement {
@@ -192,9 +270,11 @@ impl Shell {
                 }
             })
             .when(show_title, |el| el.pl(px(10.0)).pr(px(5.0)).gap(px(8.0)))
-            .when(!show_title, |el| {
-                let title = title.clone();
-                el.justify_center().tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+            .when(!show_title, |el| el.justify_center())
+            .when(self.panel.is_none() && (!show_title || horizontal), |el| {
+                let site = address::host(&tab.url);
+                let words: SharedString = if site.is_empty() || !show_title { title.clone() } else { format!("{title}\n{site}").into() };
+                el.tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx))
             })
             .map(|el| {
                 if on_screen {
@@ -248,10 +328,10 @@ impl Shell {
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    this.panel = Some(Panel::Tab { id, at: event.position });
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.open_panel(Panel::Tab { id, at: event.position }, window, cx);
+                    window.prevent_default();
                     cx.stop_propagation();
-                    cx.notify();
                 }),
             )
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))

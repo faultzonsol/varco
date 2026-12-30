@@ -1,8 +1,11 @@
 //! The browser.
 //!
 //! - `shell.rs`: a window, its tabs and what they do; `strip.rs`, `toolbar.rs`, `panels.rs`,
-//!   `start.rs`, `own.rs`, `failure.rs` draw its parts.
-//! - `store.rs`: what is kept between runs; `address.rs`, `suggest.rs`: the address field.
+//!   `start.rs`, `failure.rs`, `switcher.rs` draw its parts; `own.rs` its own pages, with
+//!   `history.rs`, `bookmarks.rs` and `settings.rs`.
+//! - `reading.rs`, `reading.js`: the reading view.
+//! - `store.rs`: what is kept between runs; `address.rs`, `suggest.rs`: the address field;
+//!   `bookmarks_file.rs`: bookmarks in and out of a file.
 //! - `import.rs`: what other browsers have; `default.rs`: links of other programs; `update.rs`:
 //!   newer versions.
 //! - `brand.rs`: the name.
@@ -15,6 +18,8 @@
 
 mod actions;
 mod address;
+mod bookmarks;
+mod bookmarks_file;
 mod brand;
 #[cfg(target_os = "linux")]
 mod bus;
@@ -22,10 +27,13 @@ mod default;
 mod failure;
 mod extensions;
 mod frame;
+mod history;
 mod import;
 mod notes;
 mod own;
 mod panels;
+mod reading;
+mod settings;
 mod shell;
 mod single;
 #[cfg(not(any(feature = "engine", feature = "native")))]
@@ -34,6 +42,7 @@ mod start;
 mod store;
 mod strip;
 mod suggest;
+mod switcher;
 mod theme;
 mod toolbar;
 mod ui;
@@ -104,7 +113,11 @@ fn main() {
             async {}
         })
         .detach();
-        let mut windows = if !private && store(cx).read(cx).settings.restore { store(cx).read(cx).load_windows() } else { Vec::new() };
+        let mut windows = if private { Vec::new() } else { store(cx).read(cx).load_windows() };
+        if !store(cx).read(cx).settings.restore {
+            let last = std::mem::take(&mut windows);
+            store(cx).update(cx, |store, _| store.last = last);
+        }
         if windows.is_empty() {
             windows.push(Session::default());
         }
@@ -128,7 +141,7 @@ fn main() {
 
 fn add_tabs(session: &mut Session, urls: &[String], cx: &App) {
     for typed in urls {
-        let url = address::resolve(typed, &store(cx).read(cx).settings.search);
+        let url = address::resolve(typed, &store(cx).read(cx).settings.engine());
         session.tabs.push(Saved { url, title: String::new(), pinned: false });
         session.active = session.tabs.len() - 1;
     }
@@ -158,7 +171,7 @@ fn answer(request: Request, cx: &mut App) {
     let opened = front.is_some_and(|(shell, window)| {
         window
             .update(cx, |_, window, cx| {
-                let search = store(cx).read(cx).settings.search.clone();
+                let search = store(cx).read(cx).settings.engine();
                 let opened = shell.update(cx, |shell, cx| {
                     for typed in &request.urls {
                         shell.open_tab(&address::resolve(typed, &search), 0, false, window, cx);

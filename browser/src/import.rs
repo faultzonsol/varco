@@ -185,15 +185,17 @@ fn opens(url: &str) -> bool {
 fn firefox(places: &Connection, found: &mut Found) -> rusqlite::Result<()> {
     // The bar, the menu, the others and the phone's, each in its order.
     let mut bookmarks = places.prepare(
-        "WITH RECURSIVE tree(id, type, fk, title, path) AS (
-            SELECT id, type, fk, title, CASE guid WHEN 'toolbar_____' THEN '0' WHEN 'menu________' THEN '1' WHEN 'unfiled_____' THEN '2' ELSE '3' END
+        "WITH RECURSIVE tree(id, type, fk, title, folder, path) AS (
+            SELECT id, type, fk, title, '', CASE guid WHEN 'toolbar_____' THEN '0' WHEN 'menu________' THEN '1' WHEN 'unfiled_____' THEN '2' ELSE '3' END
             FROM moz_bookmarks WHERE guid IN ('toolbar_____', 'menu________', 'unfiled_____', 'mobile______')
             UNION ALL
-            SELECT b.id, b.type, b.fk, b.title, tree.path || printf('/%08d', b.position) FROM moz_bookmarks b JOIN tree ON b.parent = tree.id
+            SELECT b.id, b.type, b.fk, b.title,
+                CASE WHEN b.type <> 2 THEN tree.folder WHEN tree.folder = '' THEN coalesce(b.title, '') ELSE tree.folder || ' / ' || coalesce(b.title, '') END,
+                tree.path || printf('/%08d', b.position) FROM moz_bookmarks b JOIN tree ON b.parent = tree.id
         )
-        SELECT p.url, coalesce(tree.title, p.title, '') FROM tree JOIN moz_places p ON p.id = tree.fk WHERE tree.type = 1 ORDER BY tree.path",
+        SELECT p.url, coalesce(tree.title, p.title, ''), tree.folder FROM tree JOIN moz_places p ON p.id = tree.fk WHERE tree.type = 1 ORDER BY tree.path",
     )?;
-    found.bookmarks = bookmarks.query_map([], |row| Ok(Bookmark { url: row.get(0)?, title: row.get(1)? }))?.collect::<Result<_, _>>()?;
+    found.bookmarks = bookmarks.query_map([], |row| Ok(Bookmark { url: row.get(0)?, title: row.get(1)?, folder: row.get(2)? }))?.collect::<Result<_, _>>()?;
     // Not what was inside a page (4, 8), nor files (7).
     found.visits = visits(
         places,
@@ -219,16 +221,21 @@ fn visits(from: &Connection, query: &str) -> rusqlite::Result<Vec<Visit>> {
 }
 
 fn chromium_bookmarks(file: &Value, found: &mut Vec<Bookmark>) {
-    fn walk(node: &Value, found: &mut Vec<Bookmark>) {
+    /// `folder`: the one the node is in. A folder in a folder is one named after both.
+    fn walk(node: &Value, folder: &str, found: &mut Vec<Bookmark>) {
+        let name = node["name"].as_str().unwrap_or_default();
         if let Some(url) = node["url"].as_str() {
-            found.push(Bookmark { url: url.to_owned(), title: node["name"].as_str().unwrap_or_default().to_owned() });
+            return found.push(Bookmark { url: url.to_owned(), title: name.to_owned(), folder: folder.to_owned() });
         }
+        let inside = if folder.is_empty() { name.to_owned() } else { format!("{folder} / {name}") };
         for child in node["children"].as_array().into_iter().flatten() {
-            walk(child, found);
+            walk(child, &inside, found);
         }
     }
     for root in ["bookmark_bar", "other", "synced"] {
-        walk(&file["roots"][root], found);
+        for node in file["roots"][root]["children"].as_array().into_iter().flatten() {
+            walk(node, "", found);
+        }
     }
 }
 
@@ -266,6 +273,7 @@ mod tests {
         let before = fs::read(at.join("places.sqlite")).unwrap();
         let found = read(&firefox, at).unwrap();
         assert_eq!(names(&found), (vec!["A", "last of the bar", "in the menu"], vec![("A", 1700000001), ("", 1700000002)]));
+        assert_eq!(found.bookmarks.iter().map(|b| b.folder.as_str()).collect::<Vec<_>>(), ["folder", "", ""]);
         assert_eq!(fs::read(at.join("places.sqlite")).unwrap(), before);
 
         let history = Connection::open(at.join("History")).unwrap();
@@ -284,7 +292,9 @@ mod tests {
         )
         .unwrap();
         let chrome = Source { name: "Chrome".into(), family: Family::Chromium, dir: at.to_owned() };
-        assert_eq!(names(&read(&chrome, at).unwrap()), (vec!["A", "B"], vec![("A", 1700000000)]));
+        let found = read(&chrome, at).unwrap();
+        assert_eq!(names(&found), (vec!["A", "B"], vec![("A", 1700000000)]));
+        assert_eq!(found.bookmarks.iter().map(|b| b.folder.as_str()).collect::<Vec<_>>(), ["folder", ""]);
 
         let left: Vec<_> = fs::read_dir(at).unwrap().flatten().filter(|file| file.file_name().to_string_lossy().starts_with("import-")).collect();
         assert!(left.is_empty());

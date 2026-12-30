@@ -20,6 +20,8 @@ struct Page {
     picture: String,
     dark: String,
     icon: String,
+    /// The text a script finds in it: a file as `reading.js` answers.
+    article: String,
     /// What it does once loaded: `alert`, `prompt`, `sign-in`, `permission`, `download`,
     /// `unreachable`, `certificate`, `crash`, `menu`, `link`.
     then: String,
@@ -104,6 +106,10 @@ impl Standin {
                 let total = text.len() * 3;
                 let current = if !again { 1 } else if forward { 2 } else { total };
                 self.say(Event::Found { tab, current, total });
+            }
+            Command::Eval { id, .. } => {
+                let article = std::fs::read_to_string(self.dir.join(self.page(tab).article)).unwrap_or_default();
+                self.say(Event::Evaluated { tab, id, result: Ok(article) });
             }
             Command::DownloadTo { id, path: Some(_), .. } => {
                 for part in 0..6 {

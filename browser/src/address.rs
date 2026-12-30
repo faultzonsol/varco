@@ -1,25 +1,63 @@
 //! What is typed in the address field: where it goes, and what it may mean.
 
+use serde::{Deserialize, Serialize};
 use url::Url;
 
-/// The engines one can search with: the name, and the address with `%s` for the words.
-pub const SEARCH: &[(&str, &str)] = &[
+/// A site one searches with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Engine {
+    pub name: String,
+    /// `@keyword words` in the address field searches there.
+    pub keyword: String,
+    /// The address with `%s` for the words.
+    pub url: String,
+}
+
+impl Engine {
+    /// The search for `words`.
+    pub fn search(&self, words: &str) -> String {
+        let words: String = url::form_urlencoded::byte_serialize(words.trim().as_bytes()).collect();
+        self.url.replace("%s", &words)
+    }
+
+    /// One the person adds, or why it can't be. `url` may come without its scheme.
+    pub fn made(name: &str, keyword: &str, url: &str) -> Result<Engine, &'static str> {
+        let (name, keyword, url) = (name.trim(), keyword.trim().trim_start_matches('@').to_lowercase(), url.trim());
+        if name.is_empty() {
+            return Err("Give it a name");
+        }
+        if !url.contains("%s") {
+            return Err("Put %s in the address, where the words go");
+        }
+        let url = if url.contains("://") { url.to_owned() } else { format!("https://{url}") };
+        // The words are never part of the site's name.
+        let site = Url::parse(&url.replace("%s", "words")).ok().filter(|u| matches!(u.scheme(), "http" | "https") && !u.host_str().unwrap_or_default().contains("words"));
+        if site.is_none() {
+            return Err("That is not a web address");
+        }
+        let keyword = if keyword.is_empty() { name.to_lowercase() } else { keyword };
+        Ok(Engine { name: name.to_owned(), keyword: keyword.split_whitespace().collect(), url })
+    }
+}
+
+/// The engines that are always there: the name, the keyword, and the address with `%s` for the words.
+pub const SEARCH: &[(&str, &str, &str)] = &[
     #[cfg(all(feature = "reader", not(feature = "engine"), target_os = "linux"))]
-    ("DuckDuckGo", "https://html.duckduckgo.com/html/?q=%s"),
+    ("DuckDuckGo", "duckduckgo", "https://html.duckduckgo.com/html/?q=%s"),
     #[cfg(not(all(feature = "reader", not(feature = "engine"), target_os = "linux")))]
-    ("DuckDuckGo", "https://duckduckgo.com/?q=%s"),
-    ("Google", "https://www.google.com/search?q=%s"),
-    ("Bing", "https://www.bing.com/search?q=%s"),
-    ("Brave Search", "https://search.brave.com/search?q=%s"),
-    ("Startpage", "https://www.startpage.com/do/search?q=%s"),
-    ("Ecosia", "https://www.ecosia.org/search?q=%s"),
-    ("Wikipedia", "https://en.wikipedia.org/w/index.php?search=%s"),
+    ("DuckDuckGo", "duckduckgo", "https://duckduckgo.com/?q=%s"),
+    ("Google", "google", "https://www.google.com/search?q=%s"),
+    ("Bing", "bing", "https://www.bing.com/search?q=%s"),
+    ("Brave Search", "brave", "https://search.brave.com/search?q=%s"),
+    ("Startpage", "startpage", "https://www.startpage.com/do/search?q=%s"),
+    ("Ecosia", "ecosia", "https://www.ecosia.org/search?q=%s"),
+    ("Wikipedia", "wikipedia", "https://en.wikipedia.org/w/index.php?search=%s"),
 ];
 
-pub fn search_url(engine: &str, words: &str) -> String {
-    let template = SEARCH.iter().find(|(name, _)| *name == engine).unwrap_or(&SEARCH[0]).1;
-    let words: String = url::form_urlencoded::byte_serialize(words.trim().as_bytes()).collect();
-    template.replace("%s", &words)
+/// Those, and then the person's own.
+pub fn engines(own: &[Engine]) -> Vec<Engine> {
+    let ours = SEARCH.iter().map(|(name, keyword, url)| Engine { name: (*name).into(), keyword: (*keyword).into(), url: (*url).into() });
+    ours.chain(own.iter().cloned()).collect()
 }
 
 /// The address `typed` is, if it is one; words to search for are not. `localhost`, an IP address
@@ -56,9 +94,9 @@ pub fn as_url(typed: &str) -> Option<String> {
     Url::parse(&format!("{scheme}://{typed}")).ok().map(|u| u.to_string())
 }
 
-/// Where `typed` goes: an address, or a search.
-pub fn resolve(typed: &str, engine: &str) -> String {
-    as_url(typed).unwrap_or_else(|| search_url(engine, typed.trim().trim_start_matches('?')))
+/// Where `typed` goes: an address, or a search with `engine`.
+pub fn resolve(typed: &str, engine: &Engine) -> String {
+    as_url(typed).unwrap_or_else(|| engine.search(typed.trim().trim_start_matches('?')))
 }
 
 /// The site's name, without `www.`; "" for none.
@@ -153,8 +191,20 @@ mod tests {
         } else {
             "https://duckduckgo.com/"
         };
-        assert_eq!(resolve("caffè & tè", "DuckDuckGo"), format!("{search}?q=caff%C3%A8+%26+t%C3%A8"));
-        assert_eq!(resolve("?servo.org", "Google"), "https://www.google.com/search?q=servo.org");
+        let engine = |n: usize| engines(&[]).swap_remove(n);
+        assert_eq!(resolve("caffè & tè", &engine(0)), format!("{search}?q=caff%C3%A8+%26+t%C3%A8"));
+        assert_eq!(resolve("?servo.org", &engine(1)), "https://www.google.com/search?q=servo.org");
+    }
+
+    #[test]
+    fn a_search_engine_of_ones_own() {
+        let crates = Engine::made(" Crates ", "@Cr", "crates.io/search?q=%s").unwrap();
+        assert_eq!((crates.name.as_str(), crates.keyword.as_str()), ("Crates", "cr"));
+        assert_eq!(crates.search("web view"), "https://crates.io/search?q=web+view");
+        assert_eq!(Engine::made("My Docs", "", "http://nas:80/?q=%s").unwrap().keyword, "mydocs");
+        for (name, url) in [("", "https://a.org/%s"), ("A", "https://a.org/"), ("A", "https://%s.org/"), ("A", "file:///%s"), ("A", "javascript://%s")] {
+            assert!(Engine::made(name, "", url).is_err(), "{name} {url}");
+        }
     }
 
     #[test]
