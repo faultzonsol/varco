@@ -4,10 +4,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::controls::{icon, tip};
-use crate::{theme::Palette, wm};
+use crate::{theme::{Palette, size}, wm};
 
 pub const HEIGHT: f32 = 40.;
-const BUTTON_WIDTH: f32 = 44.;
+const BUTTON_WIDTH: f32 = 40.;
 
 fn desktop_session() -> bool {
     cfg!(target_os = "linux") && std::env::var_os("VARCO_SESSION").is_some()
@@ -58,18 +58,20 @@ fn toggle_maximized(window: &mut Window) {
 fn captions(window: &Window, p: &Palette, close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
     let restore = window.is_maximized() || window.is_fullscreen();
     let (glyph, label) = if restore { ("copy", "Restore") } else { ("square", "Maximize") };
-    let button = |id: &'static str, name: &str, label, area, size| {
+    let button = |id: &'static str, name: &str, label, area, glyph_size| {
         let (bg, fg) = if area == WindowControlArea::Close {
             (hsla(0.99, 0.72, 0.5, 1.), white())
         } else {
             (p.pressed, p.text)
         };
+        // The whole height answers, up to the corner of the screen. What lights up is smaller.
         div().id(id).group(id).flex().items_center().justify_center()
-            .w(px(BUTTON_WIDTH)).h_full().occlude().window_control_area(area)
-            .hover(move |el| el.bg(bg)).tooltip(tip(label))
-            .child(icon(name, size, p.muted).group_hover(id, move |el| el.text_color(fg)))
+            .w(px(BUTTON_WIDTH)).h_full().occlude().window_control_area(area).tooltip(tip(label))
+            .child(div().flex().items_center().justify_center().w(px(32.)).h(px(28.)).rounded(px(size::RADIUS))
+                .group_hover(id, move |el| el.bg(bg))
+                .child(icon(name, glyph_size, p.muted).group_hover(id, move |el| el.text_color(fg))))
     };
-    div().flex().flex_none().h_full()
+    div().flex().flex_none().h_full().pl(px(4.))
         .child(button("window-min", "minus", "Minimize", WindowControlArea::Min, 15.)
             .on_click(|_, window, _| if !wm::minimize() { window.minimize_window(); }))
         .child(button("window-max", glyph, label, WindowControlArea::Max, 12.)
@@ -78,10 +80,11 @@ fn captions(window: &Window, p: &Palette, close: impl Fn(&ClickEvent, &mut Windo
             .on_click(close))
 }
 
-/// Keep tools outside the drag target so clicks never move the window.
+/// `title` says what is open: `notes.txt - Notepad`. Give the same to `Window::set_window_title`,
+/// for the panel. Keep tools outside the drag target so clicks never move the window.
 pub fn bar(
     window: &mut Window, cx: &mut App, p: &Palette, glyph: &str,
-    title: &'static str, tools: Option<AnyElement>,
+    title: impl Into<SharedString>, tools: Option<AnyElement>,
 ) -> Div {
     bar_with_close(window, cx, p, glyph, title, tools, |_, w, _| w.remove_window())
 }
@@ -89,7 +92,7 @@ pub fn bar(
 /// Editors may need to flush a draft or ask about unsaved changes.
 pub fn bar_with_close(
     window: &mut Window, cx: &mut App, p: &Palette, glyph: &str,
-    title: &'static str, tools: Option<AnyElement>,
+    title: impl Into<SharedString>, tools: Option<AnyElement>,
     close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
     let pending = window.use_state(cx, |_, _| false);
@@ -109,8 +112,8 @@ pub fn bar_with_close(
             }
         }))
         .on_mouse_down(MouseButton::Right, |event, window, _| window.show_window_menu(event.position))
-        .child(icon(glyph, 18., p.accent))
-        .child(div().truncate().font_weight(FontWeight::MEDIUM).child(title));
+        .child(icon(glyph, 17., p.accent))
+        .child(div().truncate().font_weight(FontWeight::MEDIUM).child(title.into()));
     div().flex().items_center().flex_none().h(px(HEIGHT)).w_full()
         .bg(p.bar).border_b_1().border_color(p.line)
         .font_family(crate::assets::FONT).text_color(p.text).text_size(px(13.))

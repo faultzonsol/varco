@@ -32,7 +32,7 @@ on a separate virtual disk. Installation on physical hardware, atomic updates, r
 | [**Varco Chat**](desktop/chat) | Optional native GPUI preview for Telegram. Sign in with your own API credentials and browse recent text conversations. | [Setup, limits and local session storage](desktop/chat/README.md) |
 | [**Varco Browser**](browser) | A standalone browser with tabs, private windows and downloads. Built-in extensions include AdBlock and Volume Booster. | [Install and use the browser](browser/README.md) |
 | [**Varco Engine**](crates/engine) | The default backend uses [Servo](https://servo.org) with [local patches](vendor/README.md). The independent Rust backend handles local interactive pages and a Linux HTTPS reader. | [Embed a page in Rust](crates/engine/README.md) |
-| **Varco UI** | The browser and launcher share controls, light and dark palettes, icons and fonts. | [UI source](crates/ui/src) |
+| **Varco UI** | Every window shares controls, sizes, light and dark palettes, icons and fonts. | [Guide to the look](crates/ui/README.md) |
 
 ## Install
 

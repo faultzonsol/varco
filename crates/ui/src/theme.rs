@@ -1,5 +1,9 @@
+//! The colours and the sizes of every Varco window. `crates/ui/README.md` says how to use them.
+//!
 //! Text reaches 4.5 to 1 on what is behind it (WCAG AA), `faint` left out: that is for icons and
 //! lines alone.
+
+use std::sync::LazyLock;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
@@ -36,6 +40,34 @@ pub struct Palette {
     pub success: Hsla,
 }
 
+/// Sizes in pixels. Few of them, so that two windows side by side line up.
+pub mod size {
+    /// Text of notes, captions and counters.
+    pub const SMALL: f32 = 12.0;
+    /// Text of controls, lists and menus.
+    pub const TEXT: f32 = 13.5;
+    /// The name of a section or a dialog.
+    pub const TITLE: f32 = 15.0;
+    /// The name of a page.
+    pub const PAGE: f32 = 21.0;
+
+    /// Between things that belong together, and between groups.
+    pub const GAP: f32 = 8.0;
+    pub const PAD: f32 = 16.0;
+
+    /// A button, a field, a choice.
+    pub const CONTROL: f32 = 32.0;
+    /// A line of a list.
+    pub const ROW: f32 = 36.0;
+    /// The list of places or pages beside the content.
+    pub const SIDE: f32 = 200.0;
+
+    /// Corners of controls, of cards, and of what floats over a window.
+    pub const RADIUS: f32 = 8.0;
+    pub const CARD: f32 = 12.0;
+    pub const FLOAT: f32 = 14.0;
+}
+
 fn c(hex: u32) -> Hsla {
     rgb(hex).into()
 }
@@ -48,52 +80,61 @@ impl Palette {
     pub fn light() -> Self {
         Palette {
             dark: false,
-            bar: c(0xe9ebf0),
+            bar: c(0xf0f1f4),
             tab: c(0xffffff),
-            field: c(0xf8f9fb),
-            page: c(0xf7f8fa),
+            field: c(0xffffff),
+            page: c(0xf9f9fb),
             card: c(0xffffff),
             over: c(0xffffff),
-            text: c(0x1b1d23),
-            muted: c(0x565c6a),
+            text: c(0x191b20),
+            muted: c(0x5b606d),
             faint: c(0x8b919e),
-            line: ca(0x0a10201a),
-            hover: ca(0x0a10200f),
-            pressed: ca(0x0a10201c),
-            accent: c(0x2852de),
+            line: ca(0x0a102017),
+            hover: ca(0x0a10200d),
+            pressed: ca(0x0a102019),
+            accent: c(0x2f56dc),
             on_accent: c(0xffffff),
-            wash: ca(0x2852de1a),
+            wash: ca(0x2f56dc17),
             danger: c(0xbf2534),
             warning: c(0x8a5000),
-            success: c(0x17824c),
+            success: c(0x127343),
         }
     }
 
     pub fn dark() -> Self {
         Palette {
             dark: true,
-            bar: c(0x17181c),
-            tab: c(0x2d2f37),
-            field: c(0x23252b),
-            page: c(0x1c1d22),
-            card: c(0x25272e),
-            over: c(0x282a31),
+            bar: c(0x18191d),
+            tab: c(0x2c2e35),
+            field: c(0x26282e),
+            page: c(0x1d1e23),
+            card: c(0x26282e),
+            over: c(0x2a2c33),
             text: c(0xf0f1f4),
-            muted: c(0xa3a8b5),
+            muted: c(0xadb2be),
             faint: c(0x757b89),
             line: ca(0xffffff17),
             hover: ca(0xffffff12),
             pressed: ca(0xffffff1f),
-            accent: c(0x7ea0ff),
+            accent: c(0x8aa8ff),
             on_accent: c(0x0d1633),
-            wash: ca(0x7ea0ff24),
+            wash: ca(0x8aa8ff22),
             danger: c(0xff7b84),
             warning: c(0xf0b355),
             success: c(0x5fd39a),
         }
     }
 
+    /// What the desktop asks for. `VARCO_APPEARANCE=light` or `dark` decides for one program.
     pub fn system(appearance: WindowAppearance) -> Self {
+        static FORCED: LazyLock<Option<bool>> = LazyLock::new(|| match std::env::var("VARCO_APPEARANCE").ok()?.as_str() {
+            "dark" => Some(true),
+            "light" => Some(false),
+            _ => None,
+        });
+        if let Some(dark) = *FORCED {
+            return if dark { Self::dark() } else { Self::light() };
+        }
         match appearance {
             WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark(),
             _ => Self::light(),
@@ -118,8 +159,8 @@ pub fn apply(p: &Palette, cx: &mut App) {
     Theme::change(if p.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
     Theme::update(cx, |t| {
         t.font_family = assets::FONT.into();
-        t.font_size = px(14.0);
-        t.radius = px(8.0);
+        t.font_size = px(size::TEXT);
+        t.radius = px(size::RADIUS);
         t.focus_ring = false;
         let k = &mut t.colors;
         k.background = p.page;
@@ -156,7 +197,41 @@ impl Global for Made {}
 #[cfg(test)]
 mod tests {
     use super::Palette;
-    use gpui_kit::WindowAppearance;
+    use gpui_kit::{Hsla, Rgba, WindowAppearance};
+
+    /// `ink` over `ground`, both opaque or not, as WCAG measures it.
+    fn contrast(ink: Hsla, wash: Option<Hsla>, ground: Hsla) -> f32 {
+        let mix = |over: Rgba, under: Rgba| {
+            let one = |a: f32, b: f32| a * over.a + b * (1.0 - over.a);
+            Rgba { r: one(over.r, under.r), g: one(over.g, under.g), b: one(over.b, under.b), a: 1.0 }
+        };
+        let ground = wash.map_or(ground.into(), |wash| mix(wash.into(), ground.into()));
+        let light = |c: Rgba| {
+            let one = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * one(c.r) + 0.7152 * one(c.g) + 0.0722 * one(c.b)
+        };
+        let (a, b) = (light(mix(ink.into(), ground)) + 0.05, light(ground) + 0.05);
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn text_can_be_read_on_every_surface() {
+        for p in [Palette::light(), Palette::dark()] {
+            for ground in [p.bar, p.tab, p.field, p.page, p.card, p.over] {
+                for wash in [None, Some(p.hover), Some(p.wash)] {
+                    for (name, ink) in [("text", p.text), ("muted", p.muted), ("accent", p.accent)] {
+                        let seen = contrast(ink, wash, ground);
+                        assert!(seen >= 4.5, "{name} at {seen:.2} on {ground:?} with {wash:?}, dark: {}", p.dark);
+                    }
+                }
+                for (name, ink) in [("danger", p.danger), ("warning", p.warning), ("success", p.success)] {
+                    let seen = contrast(ink, None, ground);
+                    assert!(seen >= 4.5, "{name} at {seen:.2} on {ground:?}, dark: {}", p.dark);
+                }
+            }
+            assert!(contrast(p.on_accent, None, p.accent) >= 4.5);
+        }
+    }
 
     #[test]
     fn native_appearances_use_the_same_two_palettes() {
