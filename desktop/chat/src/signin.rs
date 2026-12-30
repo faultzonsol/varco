@@ -124,8 +124,7 @@ impl ChatWindow {
                     None => Err("The API ID is a number."),
                     Some(_) if hash.len() != 32 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) => Err("The API hash is 32 letters and digits long."),
                     Some(id) => {
-                        (self.vault.api_id, self.vault.api_hash) = (id, hash);
-                        self.keep(cx);
+                        self.keep(move |vault| (vault.api_id, vault.api_hash) = (id, hash.clone()), cx);
                         return self.connect(window, cx);
                     }
                 }

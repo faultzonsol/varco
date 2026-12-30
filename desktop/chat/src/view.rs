@@ -18,6 +18,11 @@ const ROW: f32 = 64.;
 const TOGETHER: i64 = 5 * 60;
 const PICTURE: f32 = 320.;
 
+/// Names a row by whose it is: the lists move between a press and its release.
+fn place(list: &str, peer: PeerId) -> SharedString {
+    format!("{list}-{peer:?}").into()
+}
+
 fn color(peer: PeerId) -> u32 {
     tint(peer.bare_id().unwrap_or_default().unsigned_abs() as usize)
 }
@@ -128,7 +133,7 @@ impl ChatWindow {
         }
     }
 
-    fn row(&self, chat: &Chat, index: usize, p: &Palette, cx: &Context<Self>) -> Stateful<Div> {
+    fn row(&self, chat: &Chat, p: &Palette, cx: &Context<Self>) -> Stateful<Div> {
         let active = self.here(chat.peer.id);
         let (hover, id, target) = (p.hover, chat.peer.id, chat.clone());
         let draft = (!active).then(|| self.inbox.draft(&id)).flatten();
@@ -136,6 +141,8 @@ impl ChatWindow {
             div().text_color(p.accent).child("typing…")
         } else if let Some(draft) = draft {
             div().child(format!("Draft: {}", varco_chat_core::preview(draft)))
+        } else if let Some(files) = self.apart.get(&id) {
+            div().child(if files.len() == 1 { format!("Draft: {}", files[0].name()) } else { format!("Draft: {} files", files.len()) })
         } else {
             div().child(chat.preview.replace(['\r', '\n'], " "))
         };
@@ -158,7 +165,7 @@ impl ChatWindow {
                     } else {
                         el
                     })));
-        div().id(("chat", index)).w_full().h(px(ROW)).px(px(8.)).cursor_pointer().child(plate)
+        div().id(place("chat", id)).w_full().h(px(ROW)).px(px(8.)).cursor_pointer().child(plate)
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                 this.menu = Some((Menu::Chat(id), event.position));
                 cx.notify();
@@ -180,7 +187,7 @@ impl ChatWindow {
                     i => &beyond[i - count - 1],
                 };
                 this.wants_face(chat);
-                this.row(chat, i, &palette, cx).into_any_element()
+                this.row(chat, &palette, cx).into_any_element()
             }).collect()
         })).track_scroll(&self.list).size_full();
         let focused = self.search.read(cx).focus_handle(cx).is_focused(window);
@@ -286,9 +293,9 @@ impl ChatWindow {
     /// What a line was answered with, under it.
     fn answered(&self, line: &Line, p: &Palette, cx: &Context<Self>) -> Div {
         let id = line.id;
-        div().flex().flex_wrap().gap(px(5.)).pt(px(2.)).children(line.reactions.iter().enumerate().map(|(i, r)| {
+        div().flex().flex_wrap().gap(px(5.)).pt(px(2.)).children(line.reactions.iter().map(|r| {
             let (hover, mine) = (p.pressed, r.mine);
-            let plate = div().id(SharedString::from(format!("reaction-{id}-{i}"))).flex().items_center().gap(px(5.)).h(px(24.)).px(px(8.)).rounded_full().border_1()
+            let plate = div().id(SharedString::from(format!("reaction-{id}-{}", r.emoji.as_deref().unwrap_or_default()))).flex().items_center().gap(px(5.)).h(px(24.)).px(px(8.)).rounded_full().border_1()
                 .border_color(if mine { p.accent } else { p.line }).bg(if mine { p.accent.opacity(0.16) } else { p.hover })
                 .text_size(px(12.)).text_color(if mine { p.accent } else { p.muted });
             let count = div().font_weight(FontWeight::MEDIUM).child(r.count.to_string());
@@ -524,8 +531,8 @@ impl ChatWindow {
         let plate = match menu {
             Menu::Account => plate
                 .child(row("notify", if self.vault.silent { "bell-off" } else { "check" }, "Notify me of new messages", "", Box::new(|this, _, cx| {
-                    this.vault.silent = !this.vault.silent;
-                    this.keep(cx);
+                    let silent = !this.vault.silent;
+                    this.keep(move |vault| vault.silent = silent, cx);
                 })))
                 .child(row("shortcuts", "info", "Keyboard shortcuts", "Ctrl+/", Box::new(|this, _, _| this.help = true)))
                 .child(rule(p))
@@ -543,7 +550,7 @@ impl ChatWindow {
                     let shown = emoji(face, 24.);
                     let face = face.clone();
                     let mine = self.line(id).is_some_and(|l| l.reactions.iter().any(|r| r.mine && r.emoji.as_ref() == Some(&face)));
-                    div().id(("pick", row * ACROSS + i)).flex().items_center().justify_center().size(px(38.)).rounded(px(9.)).border_1().border_color(if chosen { p.accent } else { transparent_black() })
+                    div().id(SharedString::from(format!("pick-{face}"))).flex().items_center().justify_center().size(px(38.)).rounded(px(9.)).border_1().border_color(if chosen { p.accent } else { transparent_black() })
                         .cursor_pointer().when(mine, |el| el.bg(p.wash)).hover(move |s| s.bg(hover)).child(shown)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.menu = None;
@@ -600,6 +607,7 @@ impl ChatWindow {
         let (title, detail, yes, harmful) = match question {
             Ask::Delete(_) => ("Delete this message?", "It goes away for everyone in the conversation and cannot be brought back.".to_owned(), "Delete", true),
             Ask::SignOut => ("Sign out of Telegram?", "This computer forgets your chats and can no longer open them. Your messages stay on Telegram, and your API ID stays here for the next time.".into(), "Sign out", true),
+            Ask::Close(names) => ("Close without sending?", format!("What you wrote to {names} was not sent, and Chat keeps it only while it is open."), "Close", true),
             Ask::Open(url) => ("Open this link?", format!("The text hides where it goes: {url}"), "Open", false),
         };
         shade().child(
@@ -615,7 +623,7 @@ impl ChatWindow {
         )
     }
 
-    fn forwarding_view(&self, id: i64, at: usize, p: &Palette, window: &Window, cx: &Context<Self>) -> Div {
+    fn forwarding_view(&self, id: i64, at: Option<PeerId>, p: &Palette, window: &Window, cx: &Context<Self>) -> Div {
         let targets = self.targets(cx);
         let focused = self.to.read(cx).focus_handle(cx).is_focused(window);
         let said = self.line(id).map(Line::summary).unwrap_or_default();
@@ -631,10 +639,11 @@ impl ChatWindow {
                 .child(div().id("targets").track_scroll(&self.targets).flex().flex_col().h(px(336.)).min_h_0().overflow_y_scroll().mx(px(-8.)).map(|el| if targets.is_empty() {
                     el.items_center().justify_center().text_color(p.muted).child("No conversation has this name.")
                 } else {
-                    el.children(targets.iter().enumerate().map(|(i, chat)| {
+                    el.children(targets.iter().map(|chat| {
                         let (hover, to) = (p.hover, chat.peer);
-                        div().id(("target", i)).flex().flex_none().items_center().gap(px(11.)).h(px(48.)).px(px(8.)).rounded(px(9.)).cursor_pointer()
-                            .when(i == at, |el| el.bg(p.wash)).when(i != at, |el| el.hover(move |s| s.bg(hover)))
+                        let on = at == Some(to.id);
+                        div().id(place("target", to.id)).flex().flex_none().items_center().gap(px(11.)).h(px(48.)).px(px(8.)).rounded(px(9.)).cursor_pointer()
+                            .when(on, |el| el.bg(p.wash)).when(!on, |el| el.hover(move |s| s.bg(hover)))
                             .child(self.face(chat, 34.)).child(div().min_w_0().truncate().child(chat.name.clone()))
                             .on_click(cx.listener(move |this, _, window, cx| this.forward(to, window, cx)))
                     }))

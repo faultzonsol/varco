@@ -50,7 +50,7 @@ forwarded one at a time. Calls, secret chats, creating groups and several accoun
 
 The API ID and hash and the Telegram session are kept in the system's secret storage (Secret Service on Linux) and
 nowhere else. Without one, nothing is kept and Chat asks again the next time it opens. Messages, pictures and drafts are
-only in memory.
+only in memory: Chat asks before it closes on something you wrote and did not send.
 
 Earlier versions kept the session in `$XDG_DATA_HOME/varco-chat/session.sqlite`, not encrypted. Chat still reads that
 file, and deletes it as soon as the secret storage has what it held.

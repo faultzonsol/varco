@@ -62,6 +62,8 @@ enum Ask {
     SignOut,
     /// A link whose text says something else.
     Open(String),
+    /// To close with something not sent, to these people.
+    Close(String),
 }
 
 struct Notice {
@@ -106,6 +108,8 @@ struct ChatWindow {
     lines: ListState,
     write: Entity<TextareaState>,
     parcels: Vec<Parcel>,
+    /// The files to send in the conversations that are not open.
+    apart: HashMap<PeerId, Vec<Parcel>>,
     reply: Option<i64>,
     editing: Option<i64>,
     /// What was being written before a message was edited.
@@ -129,8 +133,8 @@ struct ChatWindow {
     find: Entity<InputState>,
     finding: Option<Finding>,
     to: Entity<InputState>,
-    /// The line to forward, and the conversation the keys are on.
-    forwarding: Option<(i64, usize)>,
+    /// The line to forward, and the conversation the keys are on: the list moves when someone writes.
+    forwarding: Option<(i64, Option<PeerId>)>,
     targets: ScrollHandle,
     uncovered: HashSet<i64>,
     leaving: Vec<Leaving>,
@@ -258,8 +262,8 @@ impl ChatWindow {
         .detach();
         let to = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         cx.subscribe(&to, |this, _, event: &InputEvent, cx| {
-            if let (InputEvent::Change, Some((_, at))) = (event, &mut this.forwarding) {
-                *at = 0;
+            if let (InputEvent::Change, Some((id, _))) = (event, this.forwarding) {
+                this.forwarding = Some((id, this.targets(cx).first().map(|c| c.peer.id)));
                 this.targets.scroll_to_item(0);
                 cx.notify();
             }
@@ -299,6 +303,7 @@ impl ChatWindow {
             lines,
             write,
             parcels: Vec::new(),
+            apart: HashMap::new(),
             reply: None,
             editing: None,
             aside: String::new(),
@@ -374,16 +379,18 @@ impl ChatWindow {
     }
 
     /// Keeps the way in where the system keeps secrets, and only then lets go of the file it was in before.
-    fn keep(&mut self, cx: &mut Context<Self>) {
-        let save = self.vault.save(cx);
-        let earlier = self.vault.session.is_some().then(|| self.earlier.as_ref().map(|(file, _)| file.clone())).flatten();
+    fn keep(&mut self, change: impl Fn(&mut Vault) + 'static, cx: &mut Context<Self>) {
+        change(&mut self.vault);
+        let session = self.vault.session.clone();
+        let earlier = self.earlier.as_ref().map(|(file, _)| file.clone());
+        let save = Vault::change(change, cx);
         cx.spawn(async move |this, cx| {
             let kept = save.await;
             let _ = this.update(cx, |this, cx| {
-                if kept && let Some(file) = earlier && storage::remove(&file).is_ok() {
+                if session.is_some() && kept.as_ref().is_some_and(|k| k.session == session) && let Some(file) = earlier && storage::remove(&file).is_ok() {
                     this.earlier = None;
                 }
-                this.can_keep = kept;
+                this.can_keep = kept.is_some();
                 cx.notify();
             });
         })
@@ -434,9 +441,9 @@ impl ChatWindow {
         }
         // A message half edited is not a draft.
         let written = if self.editing.take().is_some() { std::mem::take(&mut self.aside) } else { self.write.read(cx).value().to_string() };
+        self.set_apart();
         if let Some(draft) = self.inbox.switch(peer.id, written) {
             self.write.update(cx, |w, cx| w.set_value(draft, window, cx));
-            self.parcels.clear();
             self.uncovered.clear();
             (self.reply, self.chosen, self.news, self.below, self.looking) = (None, None, None, 0, None);
             (self.more, self.newer, self.taken, self.finding) = (false, false, None, None);
@@ -444,6 +451,7 @@ impl ChatWindow {
             self.loading = true;
             self.ask(Request::Open(peer));
         }
+        self.parcels = self.apart.remove(&peer.id).unwrap_or_default();
         if chat.writable {
             self.write.update(cx, |w, cx| w.focus(window, cx));
         } else {
@@ -452,9 +460,18 @@ impl ChatWindow {
         cx.notify();
     }
 
+    /// The files to send stay with their conversation, as what is written does.
+    fn set_apart(&mut self) {
+        let parcels = std::mem::take(&mut self.parcels);
+        if let Some(peer) = self.inbox.current && !parcels.is_empty() {
+            self.apart.insert(peer, parcels);
+        }
+    }
+
     fn close_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let written = if self.editing.take().is_some() { std::mem::take(&mut self.aside) } else { self.write.read(cx).value().to_string() };
         self.inbox.save_draft(written);
+        self.set_apart();
         self.inbox.current = None;
         self.inbox.messages.clear();
         self.finding = None;
@@ -617,12 +634,12 @@ impl ChatWindow {
 
     fn start_forwarding(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         if self.line(id).is_some_and(|l| l.state == State::Sent && !l.event && !l.held) {
-            self.forwarding = Some((id, 0));
-            self.targets.scroll_to_item(0);
             self.to.update(cx, |t, cx| {
                 t.set_value("", window, cx);
                 t.focus(window, cx);
             });
+            self.forwarding = Some((id, self.targets(cx).first().map(|c| c.peer.id)));
+            self.targets.scroll_to_item(0);
             cx.notify();
         }
     }
@@ -646,8 +663,8 @@ impl ChatWindow {
         match reply {
             Reply::Step(step) => self.show(Page::Step(step), window, cx),
             Reply::Session(session) => {
-                self.vault.session = Some(session);
-                self.keep(cx);
+                let (id, hash) = (self.vault.api_id, self.vault.api_hash.clone());
+                self.keep(move |vault| (vault.api_id, vault.api_hash, vault.session) = (id, hash.clone(), Some(session.clone())), cx);
             }
             Reply::SignedIn => {
                 self.show(Page::Chats, window, cx);
@@ -655,11 +672,12 @@ impl ChatWindow {
                 self.ask(Request::List);
             }
             Reply::SignedOut => {
-                self.vault.session = None;
+                let gone = self.vault.session.clone();
                 if let Some((file, _)) = self.earlier.take() {
                     let _ = storage::remove(&file);
                 }
-                self.keep(cx);
+                // Not the one another window may have signed in with since.
+                self.keep(move |vault| vault.session = vault.session.take().filter(|s| gone.as_ref().is_some_and(|g| !g.akin(s))), cx);
                 self.forget(window, cx);
                 self.connect(window, cx);
             }
@@ -696,7 +714,15 @@ impl ChatWindow {
             }
             Reply::Taken(peer, some) => {
                 if self.here(peer) {
+                    let face = self.reactions().get(self.pointed).cloned();
                     self.taken = Some(some);
+                    // The one the keys are on stays, or the menu goes.
+                    if matches!(self.menu, Some((Menu::React(_), _))) {
+                        match self.reactions().iter().position(|r| Some(r) == face.as_ref()) {
+                            Some(at) => self.pointed = at,
+                            None => self.menu = None,
+                        }
+                    }
                 }
             }
             Reply::Forwarded { to, line } => {
@@ -833,6 +859,7 @@ impl ChatWindow {
         self.faces.clear();
         self.leaving.clear();
         self.parcels.clear();
+        self.apart.clear();
         self.found = Default::default();
         self.listed = false;
         (self.menu, self.question, self.notice, self.looking, self.editing, self.reply) = (None, None, None, None, None, None);
@@ -1224,18 +1251,24 @@ impl ChatWindow {
     }
 
     fn attach(&mut self, parcels: Vec<Parcel>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.inbox.selected().is_none_or(|c| !c.writable) || self.editing.is_some() {
-            return;
-        }
-        for parcel in parcels {
-            if let Parcel::File(path) = &parcel && path.is_dir() {
-                self.fail("A folder cannot be sent. Make an archive of it first.");
-                continue;
-            }
-            self.parcels.push(parcel);
-        }
+        let Some(peer) = self.inbox.selected().filter(|c| c.writable && self.editing.is_none()).map(|c| c.peer.id) else { return };
+        self.attach_to(peer, parcels);
         self.write.update(cx, |w, cx| w.focus(window, cx));
         cx.notify();
+    }
+
+    /// To the conversation they were chosen for, open or not.
+    fn attach_to(&mut self, peer: PeerId, mut parcels: Vec<Parcel>) {
+        let count = parcels.len();
+        parcels.retain(|p| !matches!(p, Parcel::File(path) if path.is_dir()));
+        if parcels.len() < count {
+            self.fail("A folder cannot be sent. Make an archive of it first.");
+        }
+        if self.here(peer) {
+            self.parcels.extend(parcels);
+        } else if !parcels.is_empty() {
+            self.apart.entry(peer).or_default().extend(parcels);
+        }
     }
 
     /// Whether what was copied is something to send and not words.
@@ -1255,9 +1288,7 @@ impl ChatWindow {
     }
 
     fn pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.inbox.selected().is_none_or(|c| !c.writable) || self.editing.is_some() {
-            return;
-        }
+        let Some(to) = self.inbox.selected().filter(|c| c.writable && self.editing.is_none()).cloned() else { return };
         cx.spawn_in(window, async move |this, cx| {
             let mut answer = cx.background_executor().spawn(async { choose(Choice::Files, None) }).await;
             // Without Varco Files, the window of the desktop this runs on.
@@ -1266,7 +1297,15 @@ impl ChatWindow {
             }
             let _ = this.update_in(cx, |this, window, cx| {
                 match answer {
-                    Ok(files) => this.attach(files.into_iter().map(Parcel::File).collect(), window, cx),
+                    Ok(files) => {
+                        let any = !files.is_empty();
+                        this.attach_to(to.peer.id, files.into_iter().map(Parcel::File).collect());
+                        if this.here(to.peer.id) {
+                            this.write.update(cx, |w, cx| w.focus(window, cx));
+                        } else if any && this.apart.contains_key(&to.peer.id) {
+                            this.say(format!("What you chose waits in {}.", to.name), cx);
+                        }
+                    }
                     Err(_) => this.fail("No window to choose files could be opened. Drop them on the conversation instead."),
                 }
                 cx.notify();
@@ -1302,6 +1341,7 @@ impl ChatWindow {
                 self.ask(Request::SignOut);
             }
             Some(Ask::Open(url)) => cx.open_url(&url),
+            Some(Ask::Close(_)) => window.remove_window(),
             None => {}
         }
         cx.notify();
@@ -1354,22 +1394,51 @@ impl ChatWindow {
         self.notice = Some(Notice { text: why.into(), error: true, file: None });
     }
 
-    /// A message on its way holds the window until it is sent. Closing again does not wait.
+    /// The conversations with something written, chosen or refused that Telegram does not have.
+    fn unsent(&self, cx: &App) -> Vec<&str> {
+        let text = self.write.read(cx).value();
+        let open = match self.editing {
+            Some(id) => !self.aside.trim().is_empty() || self.line(id).is_some_and(|l| l.text != text.trim()),
+            None => !text.trim().is_empty(),
+        };
+        let waits = |c: &&Chat| {
+            let id = c.peer.id;
+            let written = if self.here(id) { open || !self.parcels.is_empty() } else { self.inbox.draft(&id).is_some_and(|d| !d.trim().is_empty()) || self.apart.contains_key(&id) };
+            written || self.leaving.iter().any(|l| l.peer.id == id)
+        };
+        self.inbox.chats.iter().filter(waits).map(|c| c.name.as_str()).collect()
+    }
+
+    /// A message on its way holds the window until it is sent. What was not sent is only here, so it asks.
     fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
         let waiting = self.leaving.iter().any(|l| l.line.state == State::Leaving);
-        if !waiting || self.quitting {
-            return true;
+        if waiting && !self.quitting {
+            self.quitting = true;
+            self.say("Sending what is left. Close again to leave now.", cx);
+            return false;
         }
-        self.quitting = true;
-        self.say("Sending what is left. Close again to leave now.", cx);
+        let names = match &self.unsent(cx)[..] {
+            [] => return true,
+            [one] => (*one).to_owned(),
+            [some @ .., last] if some.len() < 3 => format!("{} and {last}", some.join(", ")),
+            [one, two, rest @ ..] => format!("{one}, {two} and {} more", rest.len()),
+        };
+        self.quitting = false;
+        self.menu = None;
+        self.question = Some(Ask::Close(names));
+        cx.notify();
         false
     }
 
     fn leave(&mut self, cx: &mut Context<Self>) {
         if self.quitting && !self.leaving.iter().any(|l| l.line.state == State::Leaving) {
-            let window = self.window;
+            let (window, view) = (self.window, cx.entity());
             cx.defer(move |cx| {
-                let _ = window.update(cx, |_, window, _| window.remove_window());
+                let _ = window.update(cx, |_, window, cx| {
+                    if view.update(cx, |this, cx| this.may_close(cx)) {
+                        window.remove_window();
+                    }
+                });
             });
         }
     }
@@ -1383,21 +1452,23 @@ impl ChatWindow {
         }
         if self.forwarding.is_some() {
             let targets = self.targets(cx);
-            let Some((_, at)) = &mut self.forwarding else { return };
+            let Some((id, to)) = self.forwarding else { return };
+            let at = to.and_then(|to| targets.iter().position(|c| c.peer.id == to));
+            let step = |to: usize| Some((id, targets.get(to.min(targets.len().saturating_sub(1))).map(|c| c.peer.id)));
             match key {
                 "escape" => {
                     self.forwarding = None;
                     self.write.update(cx, |w, cx| w.focus(window, cx));
                 }
-                "up" => *at = at.saturating_sub(1),
-                "down" => *at = (*at + 1).min(targets.len().saturating_sub(1)),
-                "enter" => match targets.get(*at) {
+                "up" => self.forwarding = step(at.map_or(0, |at| at.saturating_sub(1))),
+                "down" => self.forwarding = step(at.map_or(0, |at| at + 1)),
+                "enter" => match at.and_then(|at| targets.get(at)) {
                     Some(chat) => self.forward(chat.peer, window, cx),
                     None => return,
                 },
                 _ => return,
             }
-            if let Some((_, at)) = self.forwarding {
+            if let Some((_, Some(to))) = self.forwarding && let Some(at) = targets.iter().position(|c| c.peer.id == to) {
                 self.targets.scroll_to_item(at);
             }
             cx.stop_propagation();
@@ -1508,4 +1579,97 @@ fn main() {
         .expect("open chat");
         cx.activate(true);
     });
+}
+
+#[cfg(all(test, feature = "demo"))]
+mod kept {
+    use super::{ChatWindow, Reply};
+    use gpui_kit::{AnyWindowHandle, AppContext, Entity, KeyDownEvent, Keystroke, TestAppContext, WindowOptions};
+
+    /// The window with the invented people, who arrive from a thread of their own.
+    fn window(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<ChatWindow>) {
+        cx.executor().allow_parking();
+        let opened = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| cx.new(|cx| ChatWindow::new(window, cx))).unwrap()
+        });
+        settle(cx);
+        opened
+    }
+
+    fn settle(cx: &mut TestAppContext) {
+        for _ in 0..80 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn closing_the_window_does_not_lose_what_was_being_written(cx: &mut TestAppContext) {
+        let (window, view) = window(cx);
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |this, cx| {
+                let person = this.inbox.chats.iter().find(|c| c.writable).expect("the invented people").clone();
+                this.open(person, window, cx);
+                this.write.update(cx, |write, cx| write.set_value("a long answer, not sent yet", window, cx));
+                assert!(!this.may_close(cx), "the window closes at once: the text is only in it, and nothing was asked");
+            })
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_message_that_arrives_does_not_change_who_a_forward_goes_to(cx: &mut TestAppContext) {
+        let (window, view) = window(cx);
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |this, cx| {
+                this.vault.silent = true;
+                let person = this.inbox.chats.iter().find(|c| c.writable).unwrap().clone();
+                this.open(person, window, cx);
+            })
+        })
+        .unwrap();
+        settle(cx);
+        let chosen = cx
+            .update_window(window, |_, window, cx| {
+                view.update(cx, |this, cx| {
+                    let line = this.inbox.messages.iter().find(|l| !l.event && !l.held).expect("something to forward").clone();
+                    this.start_forwarding(line.id, window, cx);
+                    // The keys go down to the first one that is not pinned.
+                    let targets = this.targets(cx);
+                    let at = targets.iter().position(|c| !c.pinned).unwrap();
+                    this.forwarding.as_mut().unwrap().1 = Some(targets[at].peer.id);
+                    // Someone else writes in that moment.
+                    let other = targets[at + 1..].iter().find(|c| c.kind == super::Kind::Person).expect("another person").clone();
+                    let news = super::Line { id: 1 << 30, mine: false, date: targets[at].date + 60, ..line };
+                    this.receive(Reply::Arrived(other.peer.id, news), window, cx);
+                    let enter = KeyDownEvent { keystroke: Keystroke::parse("enter").unwrap(), is_held: false, prefer_character_input: false };
+                    this.key(&enter, window, cx);
+                    targets[at].name.clone()
+                })
+            })
+            .unwrap();
+        settle(cx);
+        view.read_with(cx, |this, _| assert_eq!(this.notice.as_ref().map(|n| n.text.to_string()), Some(format!("Forwarded to {chosen}."))));
+    }
+
+    #[gpui_kit::test]
+    fn files_go_to_the_conversation_they_were_chosen_for(cx: &mut TestAppContext) {
+        let (window, view) = window(cx);
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |this, cx| {
+                let people: Vec<_> = this.inbox.chats.iter().filter(|c| c.writable).take(2).cloned().collect();
+                this.open(people[0].clone(), window, cx);
+                this.open(people[1].clone(), window, cx);
+                // The window to choose them was opened in the first one, and answers now.
+                this.attach_to(people[0].peer.id, vec![super::Parcel::File("/invented/plan.pdf".into())]);
+                assert!(this.parcels.is_empty(), "they would leave for the wrong person");
+                assert_eq!(this.unsent(cx), [people[0].name.as_str()]);
+                this.open(people[0].clone(), window, cx);
+                assert_eq!(this.parcels.len(), 1);
+            })
+        })
+        .unwrap();
+    }
 }
