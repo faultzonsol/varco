@@ -393,7 +393,8 @@ impl Mail {
             Some(_) => Some("Undo"),
             None => None,
         };
-        div().absolute().bottom(px(18.)).left_0().right_0().flex().justify_center().child(
+        // Above the bar that holds Send, while a message is being written.
+        div().absolute().bottom(px(if self.compose.is_some() { 72. } else { 18. })).left_0().right_0().flex().justify_center().child(
             panel(p).flex_row().items_center().gap(px(12.)).pl(px(16.)).pr(px(8.)).h(px(44.)).max_w(relative(0.9))
                 .when(notice.error, |el| el.child(icon("circle-alert", 17., p.danger)))
                 .child(div().min_w_0().truncate().child(notice.text.clone()))
