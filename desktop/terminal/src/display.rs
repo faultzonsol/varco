@@ -1,33 +1,60 @@
 use crate::session::GridSize;
-use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
+use alacritty_terminal::Term;
+use alacritty_terminal::grid::Dimensions as _;
+use alacritty_terminal::index::{Boundary, Column, Line, Point as GridPoint, Side};
 use alacritty_terminal::term::RenderableContent;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::{COUNT, Colors};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 use gpui_kit::*;
-use varco_ui::titlebar::HEIGHT as BAR;
 
 const PAD: f32 = 14.0;
-const ANSI: [u32; 16] = [
-    0x24272f, 0xf57c87, 0x67d3a1, 0xf2c66e, 0x82a6ff, 0xd59af2, 0x64ceda, 0xcad1de,
-    0x798398, 0xff9a9f, 0x98e7b5, 0xffdf8f, 0xa2bdff, 0xe9b7ff, 0x8fe6ed, 0xffffff,
-];
+
+/// The colors a program names without saying what they are.
+pub struct Scheme {
+    ansi: [u32; 16],
+    background: u32,
+    text: u32,
+    bright: u32,
+    quiet: u32,
+    cursor: u32,
+    selected: u32,
+}
+
+pub const DARK: Scheme = Scheme {
+    ansi: [
+        0x24272f, 0xf57c87, 0x67d3a1, 0xf2c66e, 0x82a6ff, 0xd59af2, 0x64ceda, 0xcad1de,
+        0x798398, 0xff9a9f, 0x98e7b5, 0xffdf8f, 0xa2bdff, 0xe9b7ff, 0x8fe6ed, 0xffffff,
+    ],
+    background: 0x111318, text: 0xe3e6ee, bright: 0xffffff, quiet: 0x9197a6, cursor: 0xa2bdff, selected: 0x354e81,
+};
+
+/// Every color but the two whites reads on the page: programs write with yellow and cyan as if it were dark.
+pub const LIGHT: Scheme = Scheme {
+    ansi: [
+        0x1b1d23, 0xb3202e, 0x136c3f, 0x7f4c00, 0x2450d6, 0x8a2aa8, 0x0b6673, 0xd9dde5,
+        0x5b6272, 0xcc2f3d, 0x1a7d4b, 0x935a00, 0x3a63e6, 0xa13fc0, 0x0f7482, 0xf3f5f9,
+    ],
+    background: 0xfbfbfd, text: 0x1b1d23, bright: 0x000000, quiet: 0x626979, cursor: 0x2852de, selected: 0xc4d3fb,
+};
 
 impl GridSize {
-    pub fn fit(view: Size<Pixels>, font_size: u16) -> Self {
+    /// `top` is what the title and the tabs take.
+    pub fn fit(view: Size<Pixels>, top: f32, font_size: u16) -> Self {
         let width = (font_size * 3 + 2) / 5;
         let height = font_size + 5;
         Self {
             columns: (((f32::from(view.width) - 2. * PAD) / width as f32) as u16).max(2),
-            rows: (((f32::from(view.height) - BAR - 2. * PAD) / height as f32) as u16).max(1),
+            rows: (((f32::from(view.height) - top - 2. * PAD) / height as f32) as u16).max(1),
             width,
             height,
         }
     }
 
+    /// `pos` is from the corner of the text area.
     pub fn hit(self, pos: Point<Pixels>, offset: usize) -> (GridPoint, Side) {
         let x = (f32::from(pos.x) - PAD) / self.width as f32;
-        let y = (f32::from(pos.y) - BAR - PAD) / self.height as f32;
+        let y = (f32::from(pos.y) - PAD) / self.height as f32;
         let column = (x as usize).min(self.columns as usize - 1);
         let row = (y as usize).min(self.rows as usize - 1);
         let side = if x < column as f32 + 0.5 { Side::Left } else { Side::Right };
@@ -35,41 +62,107 @@ impl GridSize {
     }
 }
 
-fn dim(color: u32) -> u32 {
-    (color >> 1) & 0x7f7f7f
+/// Half way to the page.
+fn dim(color: u32, scheme: &Scheme) -> u32 {
+    ((color >> 1) & 0x7f7f7f) + ((scheme.background >> 1) & 0x7f7f7f)
 }
 
 fn pack(Rgb { r, g, b }: Rgb) -> u32 {
     (r as u32) << 16 | (g as u32) << 8 | b as u32
 }
 
-pub fn indexed(index: usize, colors: &Colors) -> u32 {
+pub fn indexed(index: usize, colors: &Colors, scheme: &Scheme) -> u32 {
     if index < COUNT && let Some(color) = colors[index] {
         return pack(color);
     }
     match index {
-        0..16 => ANSI[index],
+        0..16 => scheme.ansi[index],
         16..232 => {
             let i = index - 16;
             let ramp = [0, 95, 135, 175, 215, 255];
             pack(Rgb { r: ramp[i / 36], g: ramp[i / 6 % 6], b: ramp[i % 6] })
         }
         232..=255 => (8 + 10 * (index as u32 - 232)) * 0x010101,
-        257 => 0x111318,
-        258 => 0xa2bdff,
-        259..267 => dim(ANSI[index - 259]),
-        267 => 0xffffff,
-        268 => 0x9197a6,
-        _ => 0xe3e6ee,
+        257 => scheme.background,
+        258 => scheme.cursor,
+        259..267 => dim(scheme.ansi[index - 259], scheme),
+        267 => scheme.bright,
+        268 => scheme.quiet,
+        _ => scheme.text,
     }
 }
 
-fn resolve(color: Color, colors: &Colors) -> u32 {
+fn resolve(color: Color, colors: &Colors, scheme: &Scheme) -> u32 {
     match color {
         Color::Spec(rgb) => pack(rgb),
-        Color::Named(name) => indexed(name as usize, colors),
-        Color::Indexed(index) => indexed(index as usize, colors),
+        Color::Named(name) => indexed(name as usize, colors, scheme),
+        Color::Indexed(index) => indexed(index as usize, colors, scheme),
     }
+}
+
+/// An address in the text, and where it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Link {
+    pub url: String,
+    pub from: GridPoint,
+    pub to: GridPoint,
+}
+
+/// The web address at a place, also when it goes on to the next line.
+pub fn link_at<T>(term: &Term<T>, point: GridPoint) -> Option<Link> {
+    let grid = term.grid();
+    if let Some(link) = grid[point].hyperlink() {
+        let url = link.uri().to_owned();
+        let same = |p: GridPoint| grid[p].hyperlink().is_some_and(|l| l.uri() == url);
+        let (mut from, mut to) = (point, point);
+        while from != GridPoint::new(term.topmost_line(), Column(0)) && same(from.sub(term, Boundary::Grid, 1)) {
+            from = from.sub(term, Boundary::Grid, 1);
+        }
+        while to != GridPoint::new(term.bottommost_line(), term.last_column()) && same(to.add(term, Boundary::Grid, 1)) {
+            to = to.add(term, Boundary::Grid, 1);
+        }
+        return web(&url).then_some(Link { url, from, to });
+    }
+    let (start, end) = (term.line_search_left(point), term.line_search_right(point));
+    // A screen without a break is not an address.
+    if end.line.0 - start.line.0 > 24 {
+        return None;
+    }
+    let mut cells = Vec::new();
+    let mut at = start;
+    loop {
+        if !grid[at].flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+            cells.push((at, grid[at].c));
+        }
+        if at == end {
+            break;
+        }
+        at = at.add(term, Boundary::Grid, 1);
+    }
+    let here = cells.iter().position(|(p, _)| *p == point)?;
+    let stop = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '<' | '>' | '`' | '|' | '{' | '}' | '\\' | '│');
+    if stop(cells[here].1) {
+        return None;
+    }
+    let from = cells[..here].iter().rposition(|(_, c)| stop(*c)).map_or(0, |i| i + 1);
+    let to = cells[here..].iter().position(|(_, c)| stop(*c)).map_or(cells.len(), |i| here + i);
+    let word: Vec<char> = cells[from..to].iter().map(|(_, c)| *c).collect();
+    let begin = (0..word.len()).find(|i| ["https://", "http://"].iter().any(|s| word[*i..].iter().take(s.len()).collect::<String>() == *s))?;
+    let mut last = word.len();
+    let many = |last: usize, wanted: char| word[begin..last].iter().filter(|c| **c == wanted).count();
+    // A bracket closed but never opened belongs to the sentence around the address.
+    while last > begin && (matches!(word[last - 1], '.' | ',' | ';' | ':' | '!' | '?' | ']') || word[last - 1] == ')' && many(last, ')') > many(last, '(')) {
+        last -= 1;
+    }
+    if !(from + begin..from + last).contains(&here) {
+        return None;
+    }
+    let url: String = word[begin..last].iter().collect();
+    web(&url).then(|| Link { url, from: cells[from + begin].0, to: cells[from + last - 1].0 })
+}
+
+fn web(url: &str) -> bool {
+    url.split_once("://").is_some_and(|(scheme, rest)| (scheme == "https" || scheme == "http") && !rest.is_empty())
 }
 
 struct Run {
@@ -90,8 +183,8 @@ pub struct Frame {
 }
 
 impl Frame {
-    pub fn read(content: RenderableContent<'_>) -> Self {
-        let background = indexed(NamedColor::Background as usize, content.colors);
+    pub fn read(content: RenderableContent<'_>, scheme: &Scheme, focused: bool, link: Option<&Link>) -> Self {
+        let background = indexed(NamedColor::Background as usize, content.colors, scheme);
         let mut frame = Self { background, offset: content.display_offset, runs: Vec::new(), cursor: None };
         for cell in content.display_iter {
             if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
@@ -99,22 +192,24 @@ impl Frame {
             }
             let row = (cell.point.line.0 + frame.offset as i32) as usize;
             let column = cell.point.column.0;
-            let mut fg = resolve(cell.fg, content.colors);
-            let mut bg = resolve(cell.bg, content.colors);
+            let mut fg = resolve(cell.fg, content.colors, scheme);
+            let mut bg = resolve(cell.bg, content.colors, scheme);
             if cell.flags.contains(Flags::DIM) {
-                fg = dim(fg);
+                fg = dim(fg, scheme);
             }
             if cell.flags.contains(Flags::INVERSE) {
                 std::mem::swap(&mut fg, &mut bg);
             }
             if content.selection.as_ref().is_some_and(|s| s.contains(cell.point)) {
-                fg = 0xffffff;
-                bg = 0x354e81;
+                fg = scheme.bright;
+                bg = scheme.selected;
             }
             if cell.point == content.cursor.point {
-                let color = indexed(NamedColor::Cursor as usize, content.colors);
+                let color = indexed(NamedColor::Cursor as usize, content.colors, scheme);
                 match content.cursor.shape {
                     CursorShape::Hidden => {}
+                    // Keys go elsewhere.
+                    CursorShape::Block if !focused => frame.cursor = Some((row, column, CursorShape::HollowBlock, color)),
                     CursorShape::Block => {
                         fg = background;
                         bg = color;
@@ -125,7 +220,10 @@ impl Frame {
 
             // Batch plain text on a row. Wide characters and combining marks
             // get their own origin to preserve the cursor's column alignment.
-            let flags = cell.flags & (Flags::BOLD_ITALIC | Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
+            let mut flags = cell.flags & (Flags::BOLD_ITALIC | Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
+            if link.is_some_and(|l| (l.from..=l.to).contains(&cell.point)) {
+                flags |= Flags::UNDERLINE;
+            }
             let hidden = cell.flags.contains(Flags::HIDDEN) || cell.c.is_control();
             let ch = if hidden { ' ' } else { cell.c };
             let cells = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
@@ -197,6 +295,10 @@ impl Frame {
         }
         if let Some((row, column, shape, color)) = self.cursor {
             let at = origin(row, column);
+            if shape == CursorShape::HollowBlock {
+                window.paint_quad(outline(Bounds::new(at, size(w, h)), rgb(color), BorderStyle::Solid));
+                return;
+            }
             let rect = match shape {
                 CursorShape::Underline => Bounds::new(at + point(px(0.), h - px(2.)), size(w, px(2.))),
                 _ => Bounds::new(at, size(px(2.), h)),
@@ -208,28 +310,33 @@ impl Frame {
 
 #[cfg(test)]
 mod tests {
-    use super::{Frame, GridPoint, GridSize, Line, Column, Side, Flags, BAR, PAD, px, point, size};
+    use super::{Column, DARK, Flags, Frame, GridPoint, GridSize, LIGHT, Line, PAD, Side, link_at, point, px, size};
     use alacritty_terminal::{Term, event::VoidListener, grid::Scroll, vte::ansi::Processor};
+
+    fn written(columns: u16, rows: u16, text: &str) -> Term<VoidListener> {
+        let grid = GridSize { columns, rows, width: 9, height: 20 };
+        let mut term = Term::new(Default::default(), &grid, VoidListener);
+        let mut vt: Processor = Processor::new();
+        vt.advance(&mut term, text.as_bytes());
+        term
+    }
 
     #[test]
     fn geometry_and_hit_testing_include_scrollback() {
-        let grid = GridSize::fit(size(px(748.), px(552.)), 15);
+        let grid = GridSize::fit(size(px(748.), px(552.)), 40., 15);
         assert_eq!((grid.columns, grid.rows), (80, 24));
-        let (point, side) = grid.hit(point(px(PAD + 15.), px(BAR + PAD)), 4);
+        let (point, side) = grid.hit(point(px(PAD + 15.), px(PAD)), 4);
         assert_eq!(point, GridPoint::new(Line(-4), Column(1)));
         assert_eq!(side, Side::Right);
-        let tiny = GridSize::fit(size(px(0.), px(0.)), 15);
+        let tiny = GridSize::fit(size(px(0.), px(0.)), 40., 15);
         assert_eq!((tiny.columns, tiny.rows), (2, 1));
     }
 
     #[test]
     fn vt_sequences_update_colors_text_and_scrollback() {
-        let grid = GridSize { columns: 20, rows: 2, width: 9, height: 20 };
-        let mut term = Term::new(Default::default(), &grid, VoidListener);
-        let mut vt: Processor = Processor::new();
-        vt.advance(&mut term, "\x1b[1;38;5;202;48;2;1;2;3mOK\x1b[0m界e\u{301}!\r\n2\r\n3".as_bytes());
+        let mut term = written(20, 2, "\x1b[1;38;5;202;48;2;1;2;3mOK\x1b[0m界e\u{301}!\r\n2\r\n3");
         term.scroll_display(Scroll::Delta(1));
-        let frame = Frame::read(term.renderable_content());
+        let frame = Frame::read(term.renderable_content(), &DARK, true, None);
         assert_eq!(frame.offset, 1);
         let first = &frame.runs[0];
         assert_eq!(first.text, "OK");
@@ -238,5 +345,40 @@ mod tests {
         assert_eq!(frame.runs[1].cells, 2);
         assert_eq!(frame.runs[2].text, "e\u{301}");
         assert_eq!(frame.runs[3].column, 5);
+    }
+
+    #[test]
+    fn addresses_are_found_across_lines_and_without_their_punctuation() {
+        let term = written(20, 4, "(see https://example.org/a_long(1)). no");
+        let link = link_at(&term, GridPoint::new(Line(1), Column(2))).unwrap();
+        assert_eq!(link.url, "https://example.org/a_long(1)");
+        assert_eq!((link.from, link.to), (GridPoint::new(Line(0), Column(5)), GridPoint::new(Line(1), Column(13))));
+        assert_eq!(link_at(&term, GridPoint::new(Line(0), Column(2))), None);
+        assert_eq!(link_at(&term, GridPoint::new(Line(1), Column(18))), None);
+        let term = written(30, 2, "\x1b]8;;https://example.org/x\x1b\\here\x1b]8;;\x1b\\ \x1b]8;;file:///etc\x1b\\no\x1b]8;;\x1b\\");
+        assert_eq!(link_at(&term, GridPoint::new(Line(0), Column(3))).unwrap().url, "https://example.org/x");
+        assert_eq!(link_at(&term, GridPoint::new(Line(0), Column(5))), None);
+    }
+
+    /// Contrast as WCAG measures it.
+    #[test]
+    fn named_colors_read_on_both_pages() {
+        let light = |c: u32| {
+            let part = |shift: u32| {
+                let v = (c >> shift & 0xff) as f64 / 255.;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0)
+        };
+        let contrast = |a: u32, b: u32| {
+            let (a, b) = (light(a), light(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        for (name, scheme, page_like) in [("dark", DARK, [0, 0]), ("light", LIGHT, [7, 15])] {
+            for (i, color) in scheme.ansi.iter().enumerate().filter(|(i, _)| !page_like.contains(i)) {
+                assert!(contrast(*color, scheme.background) >= 4.5, "{name} {i}");
+            }
+            assert!(contrast(scheme.bright, scheme.selected) >= 4.5 && contrast(scheme.quiet, scheme.background) >= 4.5);
+        }
     }
 }

@@ -1,308 +1,230 @@
-//! Read-only local monitor. The sampler owns sysinfo and never runs on a frame.
-use gpui_kit::{
-    component::input::{InputEvent, InputState},
-    *,
-};
-use std::time::Duration;
-use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
-use varco_metrics::{Series, bytes, duration, pct};
-use varco_ui::{
-    controls::{button, field},
-    theme::{self, Palette},
-    titlebar,
-};
+//! What the computer is doing, and a way to end what should not go on.
+mod sample;
+mod view;
+
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::*;
+use sample::{EVERY, Order, Row, Sample, Sampler};
+use std::time::{Duration, Instant};
+use varco_metrics::{History, pct};
+use varco_ui::titlebar;
 
 const TITLE: &str = "Varco Monitor";
 
-struct Process {
-    pid: u32,
-    name: String,
-    cpu: f32,
-    ram: u64,
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Gauge {
+    Cpu,
+    Memory,
+    Network,
+    Disk,
 }
 
-#[derive(Default)]
-struct Sample {
-    cpu: f32,
-    used: u64,
-    total: u64,
-    uptime: u64,
-    procs: Vec<Process>,
-}
-
-impl Sample {
-    fn take(system: &mut System) -> Self {
-        system.refresh_memory();
-        system.refresh_cpu_usage();
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            ProcessRefreshKind::new().with_cpu().with_memory(),
-        );
-        let procs = system
-            .processes()
-            .iter()
-            .map(|(pid, p)| Process {
-                pid: pid.as_u32(),
-                name: p.name().to_string_lossy().into_owned(),
-                cpu: p.cpu_usage(),
-                ram: p.memory(),
-            })
-            .collect();
-        Self {
-            cpu: system.global_cpu_usage(),
-            used: system.used_memory(),
-            total: system.total_memory(),
-            uptime: System::uptime(),
-            procs,
-        }
-    }
+/// The end of a program goes in two steps: it is asked first, and forced only if it stays.
+enum Ending {
+    Asking(Row),
+    Waiting(Row, Instant),
+    Stuck(Row),
 }
 
 struct Monitor {
     sample: Sample,
-    cpu: Series,
-    ram: Series,
+    history: History,
+    open: Option<Gauge>,
     query: Entity<InputState>,
-    rows: Vec<usize>,
-    by_ram: bool,
+    filter: String,
+    rows: Vec<Row>,
+    apps: bool,
+    order: Order,
+    reverse: bool,
+    /// The first process of the row, which names it from one sample to the next.
+    selected: Option<(u32, u64)>,
+    ending: Option<Ending>,
+    notice: Option<String>,
     paused: bool,
-    _poll: Task<()>,
+    hovered: bool,
+    list: UniformListScrollHandle,
+    focus: FocusHandle,
 }
 
 impl Monitor {
-    fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| InputState::new(w, cx).placeholder("Process name or PID"));
-        cx.subscribe(&query, |this, _, event, cx| {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search by name or PID"));
+        cx.subscribe(&query, |this, query, event, cx| {
             if matches!(event, InputEvent::Change) {
-                this.sort(cx)
+                this.filter = query.read(cx).value().to_string();
+                this.arrange(false);
+                cx.notify();
             }
         })
         .detach();
-        let poll = cx.spawn(async move |this, cx| {
-            let mut system = System::new();
-            loop {
-                if this.update(cx, |this, _| !this.paused).unwrap_or(false) {
-                    let (sys, sample) = cx
-                        .background_executor()
-                        .spawn(async move {
-                            let sample = Sample::take(&mut system);
-                            (system, sample)
-                        })
-                        .await;
-                    system = sys;
-                    if this
-                        .update(cx, |this, cx| {
-                            if !this.paused {
-                                this.cpu.push(sample.cpu);
-                                this.ram.push(pct(sample.used, sample.total));
-                                this.sample = sample;
-                                this.sort(cx);
-                            }
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                cx.background_executor().timer(Duration::from_secs(2)).await;
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let mut sampler = Sampler::new();
+            // Use of the processor is measured between two readings.
+            std::thread::sleep(Duration::from_millis(400));
+            while tx.send_blocking(sampler.take()).is_ok() {
+                std::thread::sleep(EVERY);
             }
         });
+        cx.spawn(async move |this, cx| {
+            while let Ok(sample) = rx.recv().await {
+                if this.update(cx, |this, cx| this.receive(sample, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
         Self {
             sample: Sample::default(),
-            cpu: Series::default(),
-            ram: Series::default(),
+            history: History::default(),
+            open: None,
             query,
-            rows: vec![],
-            by_ram: false,
+            filter: String::new(),
+            rows: Vec::new(),
+            apps: true,
+            order: Order::default(),
+            reverse: false,
+            selected: None,
+            ending: None,
+            notice: None,
             paused: false,
-            _poll: poll,
+            hovered: false,
+            list: UniformListScrollHandle::new(),
+            focus,
         }
     }
 
-    fn sort(&mut self, cx: &mut Context<Self>) {
-        let q = self.query.read(cx).value().trim().to_lowercase();
-        let procs = &self.sample.procs;
-        self.rows = procs
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| {
-                q.is_empty() || r.name.to_lowercase().contains(&q) || r.pid.to_string() == q
-            })
-            .map(|(i, _)| i)
-            .collect();
-        self.rows.sort_by(|&i, &j| {
-            let (a, b) = (&procs[i], &procs[j]);
-            (if self.by_ram {
-                b.ram.cmp(&a.ram)
-            } else {
-                b.cpu.total_cmp(&a.cpu)
-            })
-            .then(a.pid.cmp(&b.pid))
-        });
+    fn receive(&mut self, sample: Sample, cx: &mut Context<Self>) {
+        self.watch(&sample, cx);
+        if self.paused {
+            return;
+        }
+        let h = &mut self.history;
+        h.cpu.push(sample.cpu);
+        h.mem.push(pct(sample.used, sample.total));
+        h.rx.push(sample.received as f32);
+        h.tx.push(sample.sent as f32);
+        h.read.push(sample.read as f32);
+        h.write.push(sample.written as f32);
+        self.sample = sample;
+        self.arrange(self.hovered);
         cx.notify();
     }
-}
 
-fn graph(label: String, history: &Series, color: Hsla, p: Palette) -> Div {
-    div()
-        .flex_1()
-        .min_w_0()
-        .p(px(12.))
-        .rounded(px(10.))
-        .bg(p.card)
-        .child(
-            div()
-                .truncate()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(label),
-        )
-        .child(
-            div()
-                .flex()
-                .h(px(50.))
-                .items_end()
-                .justify_end()
-                .overflow_hidden()
-                .gap(px(1.))
-                .children(history.values().into_iter().map(|value| {
-                    div()
-                        .w(px(4.))
-                        .h(px((value * 0.46).clamp(2., 46.)))
-                        .bg(color)
-                })),
-        )
-}
+    /// Whether what was asked to end has ended.
+    fn watch(&mut self, sample: &Sample, cx: &mut Context<Self>) {
+        let (Some(Ending::Waiting(row, _)) | Some(Ending::Stuck(row))) = &self.ending else { return };
+        let left = sample.processes.iter().any(|p| row.pids.contains(&p.pids[0]));
+        if !left {
+            self.notice = Some(format!("{} has ended.", row.name));
+            self.ending = None;
+        } else if let Some(Ending::Waiting(row, since)) = &self.ending && since.elapsed() > Duration::from_secs(4) {
+            self.ending = Some(Ending::Stuck(row.clone()));
+        }
+        cx.notify();
+    }
 
-impl Render for Monitor {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::system(w.appearance());
-        theme::apply(&p, cx);
-        let sample = &self.sample;
-        let list = uniform_list(
-            "procs",
-            self.rows.len(),
-            cx.processor(move |this, range: std::ops::Range<usize>, _, _| {
-                range
-                    .map(|i| {
-                        let r = &this.sample.procs[this.rows[i]];
-                        div()
-                            .flex()
-                            .h(px(34.))
-                            .items_center()
-                            .px(px(12.))
-                            .border_b_1()
-                            .border_color(p.line)
-                            .child(div().min_w_0().flex_1().truncate().child(r.name.clone()))
-                            .child(
-                                div()
-                                    .w(px(70.))
-                                    .text_right()
-                                    .text_color(p.muted)
-                                    .child(r.pid.to_string()),
-                            )
-                            .child(
-                                div()
-                                    .w(px(94.))
-                                    .text_right()
-                                    .child(format!("{:.1}%", r.cpu)),
-                            )
-                            .child(div().w(px(106.)).text_right().child(bytes(r.ram as f64)))
-                    })
-                    .collect()
-            }),
-        )
-        .size_full();
-        let bar = titlebar::visible(w).then(|| titlebar::bar(w, cx, &p, "monitor", TITLE, None));
-        let order = |name: &'static str, ram: bool| {
-            button(name, name, ram == self.by_ram, &p).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.by_ram = ram;
-                    this.sort(cx)
-                },
-            ))
-        };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(p.page)
-            .text_color(p.text)
-            .font_family(varco_ui::assets::FONT)
-            .text_size(px(14.))
-            .children(bar)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .p(px(14.))
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(12.))
-                            .child(graph(
-                                format!("CPU    {:.1}%", sample.cpu),
-                                &self.cpu,
-                                p.accent,
-                                p,
-                            ))
-                            .child(graph(
-                                format!(
-                                    "Memory    {} / {}",
-                                    bytes(sample.used as f64),
-                                    bytes(sample.total as f64)
-                                ),
-                                &self.ram,
-                                p.success,
-                                p,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                field(&self.query, Some("search"), false, &p)
-                                    .flex_1()
-                                    .min_w_0(),
-                            )
-                            .child(
-                                button(
-                                    "pause",
-                                    if self.paused { "Resume" } else { "Pause" },
-                                    false,
-                                    &p,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.paused = !this.paused;
-                                        cx.notify()
-                                    },
-                                )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .px(px(12.))
-                            .gap(px(12.))
-                            .text_color(p.muted)
-                            .child(div().flex_1().truncate().child(format!(
-                                "{} processes   ·   Up {}",
-                                self.rows.len(),
-                                duration(sample.uptime as f64)
-                            )))
-                            .child("PID")
-                            .child(order("CPU", false).w(px(82.)))
-                            .child(order("Memory", true).w(px(94.))),
-                    )
-                    .child(div().flex_1().min_h_0().bg(p.card).child(list)),
-            )
-            .children(titlebar::resize_handles(w))
+    /// `hold`: the rows stay where they are.
+    fn arrange(&mut self, hold: bool) {
+        let all = if self.apps { sample::apps(&self.sample.processes) } else { self.sample.processes.clone() };
+        let mut rows: Vec<Row> = all.into_iter().filter(|r| sample::matches(r, &self.filter)).collect();
+        sample::sort(&mut rows, self.order, self.reverse);
+        if hold {
+            sample::hold(&mut rows, &self.rows);
+        }
+        self.rows = rows;
+    }
+
+    fn sort_by(&mut self, order: Order, cx: &mut Context<Self>) {
+        self.reverse = self.order == order && !self.reverse;
+        self.order = order;
+        self.arrange(false);
+        cx.notify();
+    }
+
+    fn group(&mut self, apps: bool, cx: &mut Context<Self>) {
+        self.apps = apps;
+        self.arrange(false);
+        cx.notify();
+    }
+
+    fn row(&self) -> Option<(usize, &Row)> {
+        let selected = self.selected?;
+        self.rows.iter().enumerate().find(|(_, r)| r.pids.contains(&selected))
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let at = self.row().map(|(i, _)| i);
+        let next = at.map_or(0, |i| i.saturating_add_signed(by).min(self.rows.len() - 1));
+        self.selected = Some(self.rows[next].pids[0]);
+        self.list.scroll_to_item(next, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn ask_end(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, row)) = self.row() {
+            if row.mine {
+                self.ending = Some(Ending::Asking(row.clone()));
+            } else {
+                self.notice = Some(format!("{} belongs to {}. Only that user can end it.", row.name, if row.user.is_empty() { "the system" } else { &row.user }));
+            }
+            cx.notify();
+        }
+    }
+
+    fn end(&mut self, force: bool, cx: &mut Context<Self>) {
+        let Some(Ending::Asking(row) | Ending::Stuck(row)) = self.ending.take() else { return };
+        self.notice = None;
+        let pids = row.pids.clone();
+        self.ending = Some(Ending::Waiting(row, Instant::now()));
+        let job = cx.background_executor().spawn(async move { sample::end(&pids, force) });
+        cx.spawn(async move |this, cx| {
+            let refused = job.await;
+            let _ = this.update(cx, |this, cx| {
+                if refused > 0 && let Some(Ending::Waiting(row, _)) = this.ending.take() {
+                    this.notice = Some(format!("The system did not allow ending {}.", row.name));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        let m = event.keystroke.modifiers;
+        let writing = self.query.read(cx).focus_handle(cx).is_focused(window);
+        match key {
+            "escape" if matches!(self.ending, Some(Ending::Asking(_) | Ending::Stuck(_))) => self.ending = None,
+            "enter" if matches!(self.ending, Some(Ending::Asking(_))) => self.end(false, cx),
+            "enter" if matches!(self.ending, Some(Ending::Stuck(_))) => self.end(true, cx),
+            "escape" if writing => {
+                self.query.update(cx, |q, cx| q.set_value("", window, cx));
+                self.filter.clear();
+                self.arrange(false);
+                self.focus.focus(window, cx);
+            }
+            "escape" if self.selected.is_some() => self.selected = None,
+            "escape" => self.open = None,
+            "f" if m.control => self.query.update(cx, |q, cx| q.focus(window, cx)),
+            "down" => self.step(1, cx),
+            "up" => self.step(-1, cx),
+            "pagedown" => self.step(10, cx),
+            "pageup" => self.step(-10, cx),
+            "delete" if !writing => self.ask_end(cx),
+            "space" if self.focus.is_focused(window) => self.paused = !self.paused,
+            "1" if m.control => self.group(true, cx),
+            "2" if m.control => self.group(false, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
     }
 }
 
@@ -310,21 +232,16 @@ fn main() {
     varco_ui::run(|cx| {
         let options = WindowOptions {
             app_id: Some("varco-monitor".into()),
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(780.), px(584.)),
-                cx,
-            ))),
-            window_min_size: Some(size(px(490.), px(340.))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(860.), px(640.)), cx))),
+            window_min_size: Some(size(px(520.), px(420.))),
             ..titlebar::options(TITLE)
         };
         cx.on_window_closed(|cx, _| cx.quit()).detach();
-        open_window(options, cx, |w, cx| {
-            w.set_window_title(TITLE);
+        open_window(options, cx, |window, cx| {
+            window.set_window_title(TITLE);
             cx.new(|cx| {
-                cx.observe_window_appearance(w, |_, _, cx| cx.notify())
-                    .detach();
-                Monitor::new(w, cx)
+                cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
+                Monitor::new(window, cx)
             })
         })
         .expect("open monitor");

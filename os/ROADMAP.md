@@ -28,15 +28,15 @@ corner to show the desktop. See the [complete shortcut list](compositor/README.m
 | [Files](../desktop/files) | Super+E opens the home folder. Copy, move, rename and throw away files; what is thrown away waits in the trash and Ctrl+Z undoes the last action. Space looks at a file without opening it. [All its keys](../desktop/README.md#files). |
 | [Notepad](../desktop/notepad) | Super+N toggles quick notes. Open files in tabs, preview Markdown, tables or notebooks and see what changed. A text that was not saved is offered again. |
 | [Viewer](../desktop/viewer) | Open a picture and walk its folder, read a PDF page after page, play video and audio. Media uses FFmpeg. |
-| [Monitor](../desktop/monitor) | Ctrl+Shift+Escape shows CPU, memory and active processes. |
+| [Monitor](../desktop/monitor) | Ctrl+Shift+Escape shows processor, memory, disk and network, and ends the program that uses too much of them. |
 | [Mail](../desktop/mail) | Search Start for Mail. [Configure IMAP and SMTP](../desktop/README.md#mail). |
-| [Terminal](../desktop/terminal) | Super+Enter starts Bash on a pseudoterminal using [Alacritty's Rust terminal library](https://github.com/alacritty/alacritty/tree/master/alacritty_terminal). Drag to select and use Ctrl+Shift+C or Ctrl+Shift+V to copy or paste. |
+| [Terminal](../desktop/terminal) | Super+Enter starts Bash on a pseudoterminal using [Alacritty's Rust terminal library](https://github.com/alacritty/alacritty/tree/master/alacritty_terminal). Tabs, search and links. Drag to select and use Ctrl+Shift+C or Ctrl+Shift+V to copy or paste. |
 | [Settings](../desktop/settings) | Super+I. Light, dark or automatic colours for every app, backgrounds, panel, clock, notifications, sound, network, Bluetooth, lock screen, keyboard layout. Preferences are saved in `$XDG_CONFIG_HOME/varco/desktop.json` or `~/.config/varco/desktop.json`. |
 | [Panel](../desktop/panel) | On every display: apps, windows, the state of the computer and the clock. Super+A or the icons at the right open quick settings; Super+V or the clock the notifications and the month. |
 | [Lock screen](../desktop/lock) | Super+L. Choose its password in Settings: it then also locks after some minutes away. |
 
 Files does not search inside files yet, nor open archives with a password.
-The terminal handles local selection and scrolling. Terminal programs do not receive mouse events.
+Terminal programs that ask for the mouse receive its events. Hold Shift to select text over them.
 Sound goes through WirePlumber. Wi-Fi needs NetworkManager and Bluetooth BlueZ: the image has neither,
 as a VM has no device for them, and the session shows those controls only where they answer. Suspend, restart
 and shut down appear where logind allows them without an administrator. Bluetooth devices that ask

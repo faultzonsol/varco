@@ -13,8 +13,9 @@ varco-notepad
 | Notepad | Super+N shows the quick notes and puts them away. Ctrl+N opens a new text, Ctrl+O a file. See [Notepad](#notepad). |
 | Files | Super+E opens the home folder. Right-click for what can be done with an item. See [Files](#files). |
 | Viewer | Open a picture, a PDF, a sound or a video from Files, or run `varco-viewer FILE`. See [Viewer](#viewer). |
-| Monitor | Ctrl+Shift+Escape shows a local read-only process list with CPU and memory history. Search by process name or PID, sort by CPU or memory, or pause updates. |
+| Monitor | Ctrl+Shift+Escape shows processor, memory, disk and network over the last minutes, and the programs using them. Switch between programs and single processes, search by name or PID, sort by any column, pause, and end one: it is asked to close first and forced only if it does not. |
 | Mail | Open Mail from Start or run `varco-mail`. Enter the incoming IMAP and outgoing SMTP settings from your provider. |
+| Terminal | Super+Enter. Tabs, search in what scrolled away, links with Ctrl+click, and a context menu. `varco-terminal --directory FOLDER` starts in a folder and `-e COMMAND` runs a program. |
 
 ## The session
 

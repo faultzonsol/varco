@@ -6,6 +6,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::{Term, tty};
 use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -49,7 +50,7 @@ impl EventListener for Listener {
         // Never allow escape sequences to read or overwrite the user's clipboard.
         match event {
             Event::Wakeup if !self.0.is_empty() => {}
-            Event::Wakeup | Event::Exit | Event::PtyWrite(_) |
+            Event::Wakeup | Event::Exit | Event::PtyWrite(_) | Event::Title(_) | Event::ResetTitle | Event::Bell |
             Event::ColorRequest(..) | Event::TextAreaSizeRequest(_) => {
                 let _ = self.0.try_send(event);
             }
@@ -62,6 +63,41 @@ pub struct Session {
     pub term: Arc<FairMutex<Term<Listener>>>,
     pub size: GridSize,
     sender: EventLoopSender,
+    /// The terminal's own end, to ask which program is in front.
+    pty: std::fs::File,
+    shell: u32,
+}
+
+/// What a new tab or window runs, and where.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Start {
+    pub folder: Option<PathBuf>,
+    pub command: Vec<String>,
+}
+
+impl Start {
+    /// `[--directory FOLDER] [-e COMMAND ARGUMENTS…]`, the folder also by itself.
+    pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Self, String> {
+        let mut start = Self::default();
+        let mut arguments = arguments.into_iter();
+        while let Some(argument) = arguments.next() {
+            match argument.as_str() {
+                "-e" => {
+                    start.command = arguments.by_ref().collect();
+                    if start.command.is_empty() {
+                        return Err("-e needs a command".into());
+                    }
+                }
+                "--directory" => start.folder = Some(arguments.next().ok_or("--directory needs a folder")?.into()),
+                option if option.starts_with('-') => return Err(format!("unknown option {option}")),
+                folder => start.folder = Some(folder.into()),
+            }
+        }
+        if let Some(folder) = start.folder.take() {
+            start.folder = Some(folder.canonicalize().ok().filter(|f| f.is_dir()).ok_or_else(|| format!("{} is not a folder", folder.display()))?);
+        }
+        Ok(start)
+    }
 }
 
 // VARCO_SESSION also exists on host distributions running our desktop.
@@ -102,9 +138,32 @@ fn user_tools(options: &mut tty::Options, path: &std::ffi::OsStr) {
 }
 
 impl Session {
-    pub fn bash(size: GridSize) -> io::Result<(Self, async_channel::Receiver<Event>)> {
+    pub fn open(size: GridSize, what: &Start) -> io::Result<(Self, async_channel::Receiver<Event>)> {
         let guest = std::fs::read_to_string("/etc/os-release").is_ok_and(|s| is_guest(&s));
-        Self::start(size, bash_options(guest))
+        let mut options = bash_options(guest);
+        if let Some(folder) = &what.folder {
+            options.working_directory = Some(folder.clone());
+        }
+        if let [program, arguments @ ..] = &what.command[..] {
+            options.shell = Some(tty::Shell::new(program.clone(), arguments.to_vec()));
+        }
+        Self::start(size, options)
+    }
+
+    /// The program in front, when it is not the shell itself.
+    pub fn running(&self) -> Option<String> {
+        let front = self.front().filter(|pid| *pid != self.shell)?;
+        let name = std::fs::read_to_string(format!("/proc/{front}/comm")).ok()?;
+        Some(name.trim().to_owned()).filter(|name| !name.is_empty())
+    }
+
+    /// The folder the person is in.
+    pub fn folder(&self) -> Option<PathBuf> {
+        [self.front(), Some(self.shell)].into_iter().flatten().find_map(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).ok()).filter(|f| f.is_dir())
+    }
+
+    fn front(&self) -> Option<u32> {
+        rustix::termios::tcgetpgrp(&self.pty).ok().map(|pid| pid.as_raw_nonzero().get() as u32)
     }
 
     fn start(size: GridSize, options: tty::Options) -> io::Result<(Self, async_channel::Receiver<Event>)> {
@@ -112,10 +171,11 @@ impl Session {
         let listener = Listener(tx);
         let term = Arc::new(FairMutex::new(Term::new(Default::default(), &size, listener.clone())));
         let pty = tty::new(&options, size.window_size(), 0)?;
+        let (end, shell) = (pty.file().try_clone()?, pty.child().id());
         let reader = EventLoop::new(term.clone(), listener, pty, true, false)?;
         let sender = reader.channel();
         reader.spawn();
-        Ok((Self { term, size, sender }, rx))
+        Ok((Self { term, size, sender, pty: end, shell }, rx))
     }
 
     pub fn resize(&mut self, size: GridSize) {
@@ -176,6 +236,42 @@ mod tests {
         options.env.clear();
         user_tools(&mut options, "/nonexistent/varco/.local/bin:/usr/bin".as_ref());
         assert!(options.env.is_empty());
+    }
+
+    #[test]
+    fn a_folder_and_a_command_can_be_asked_for() {
+        let parse = |line: &str| Start::parse(line.split(' ').filter(|w| !w.is_empty()).map(str::to_owned));
+        assert_eq!(parse("").unwrap(), Start::default());
+        let start = parse("/usr -e less -N").unwrap();
+        assert_eq!((start.folder.unwrap(), start.command), ("/usr".into(), vec!["less".to_owned(), "-N".into()]));
+        assert_eq!(parse("--directory /").unwrap().folder, Some("/".into()));
+        for bad in ["/nonexistent/varco", "--wrong", "-e", "--directory"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_program_in_front_and_its_folder_are_known() {
+        let size = GridSize { columns: 80, rows: 24, width: 9, height: 20 };
+        let (shell, _events) = Session::start(size, tty::Options {
+            shell: Some(tty::Shell::new("/bin/bash".into(), vec!["--noprofile".into(), "--norc".into(), "-i".into()])),
+            env: [("HISTFILE".into(), "/dev/null".into())].into(),
+            ..Default::default()
+        }).unwrap();
+        let wait = |done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        assert_eq!(shell.running(), None);
+        shell.input(b"cd /usr; sleep 60\r".to_vec());
+        wait(&|| shell.running().as_deref() == Some("sleep"));
+        assert_eq!(shell.folder(), Some("/usr".into()));
+        shell.input(vec![3]);
+        wait(&|| shell.running().is_none());
     }
 
     #[test]

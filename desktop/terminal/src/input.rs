@@ -1,5 +1,5 @@
 use alacritty_terminal::term::TermMode;
-use gpui_kit::Keystroke;
+use gpui_kit::{Keystroke, Modifiers};
 
 /// Encode the xterm key sequences expected by readline and full-screen programs.
 pub fn key_bytes(stroke: &Keystroke, mode: TermMode) -> Option<Vec<u8>> {
@@ -88,9 +88,46 @@ pub fn paste(text: &str, mode: TermMode) -> Vec<u8> {
     }
 }
 
+/// Tells the program about the mouse, in the form it asked for. The wheel is buttons 64 and 65, a move adds 32.
+pub fn mouse(button: u8, pressed: bool, m: Modifiers, column: usize, row: usize, mode: TermMode) -> Option<Vec<u8>> {
+    let code = button + 4 * u8::from(m.shift) + 8 * u8::from(m.alt) + 16 * u8::from(m.control);
+    if mode.contains(TermMode::SGR_MOUSE) {
+        return Some(format!("\x1b[<{code};{};{}{}", column + 1, row + 1, if pressed { 'M' } else { 'm' }).into_bytes());
+    }
+    // The older form has one byte for each place, and does not say which button was let go.
+    let code = if pressed { code } else { code | 3 };
+    let place = |at: usize| u8::try_from(at + 33).ok();
+    Some(vec![27, b'[', b'M', 32 + code, place(column)?, place(row)?])
+}
+
+/// A file's path as one word of a command.
+pub fn word(path: &str) -> String {
+    if !path.is_empty() && path.chars().all(|c| c.is_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | '+' | ',' | '@' | '%')) {
+        path.into()
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mouse_in_both_forms() {
+        let none = Modifiers::default();
+        assert_eq!(mouse(0, true, none, 4, 9, TermMode::SGR_MOUSE).unwrap(), b"\x1b[<0;5;10M");
+        assert_eq!(mouse(2, false, Modifiers { control: true, ..none }, 0, 0, TermMode::SGR_MOUSE).unwrap(), b"\x1b[<18;1;1m");
+        assert_eq!(mouse(0, true, none, 0, 1, TermMode::empty()).unwrap(), b"\x1b[M !\"");
+        assert_eq!(mouse(0, false, none, 0, 1, TermMode::empty()).unwrap(), b"\x1b[M#!\"");
+        assert_eq!(mouse(0, true, none, 400, 1, TermMode::empty()), None);
+    }
+
+    #[test]
+    fn a_dropped_file_is_one_word() {
+        assert_eq!(word("/home/ada/notes.md"), "/home/ada/notes.md");
+        assert_eq!(word("/tmp/it's here; ls"), "'/tmp/it'\\''s here; ls'");
+    }
 
     #[test]
     fn readline_and_application_modes() {

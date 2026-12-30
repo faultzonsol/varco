@@ -14408,6 +14408,7 @@ version = "0.4.1"
 name = "varco-monitor"
 version = "0.4.1"
 dependencies = [
+ "async-channel",
  "gpui-kit",
  "sysinfo",
  "varco-metrics",
@@ -14507,6 +14508,7 @@ dependencies = [
  "alacritty_terminal",
  "async-channel",
  "gpui-kit",
+ "rustix 1.1.4",
  "varco-ui",
 ]
 
@@ -14515,7 +14517,9 @@ name = "varco-ui"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "jiff 0.2.46",
  "varco-windows",
+ "zbus",
 ]
 
 [[package]]
