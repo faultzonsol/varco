@@ -80,7 +80,7 @@ impl Render for Toasts {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shared = desk(cx);
         let desk: &Desk = shared.read(cx);
-        let p = desk.palette();
+        let (p, bottom) = (desk.palette(), desk.prefs.bottom);
         // A size asked for while the compositor still confirms the last one is lost, and what is
         // drawn after that is of the old size: ask again, but not for ever.
         if let Some((high, _)) = desk.floats.toasts && window.viewport_size().height != high {
@@ -91,7 +91,11 @@ impl Render for Toasts {
                 window.request_animation_frame();
             }
         }
-        let cards: Vec<_> = desk.toasts.iter().map(|(note, _)| {
+        // A new card that the surface has no room for yet would be cut: it waits for the size asked
+        // above, and those that are there do not move meanwhile.
+        let mut room = f32::from(window.viewport_size().height) - 14.;
+        let fit = desk.toasts.iter().rev().take_while(|(note, _)| { room -= height(note, cx) + 10.; room >= -1. }).count();
+        let cards: Vec<_> = desk.toasts.iter().skip(desk.toasts.len() - fit).map(|(note, _)| {
             let app = desk.apps.iter().find(|app| app.id == note.entry || app.name == note.app);
             let image = app.map_or_else(|| app_icon("", 30.).into_any_element(), |app| bar::picture(app, 30.));
             // The card lights up under the pointer: what is behind it stays opaque.
@@ -99,7 +103,7 @@ impl Render for Toasts {
                 .child(card(note, String::new(), Some(image), &p).h(px(height(note, cx))).border_1().border_color(p.line))
         }).collect();
         theme::apply(&p, cx);
-        div().child(varco_ui::titlebar::pointer_watch()).size_full().flex().flex_col().gap(px(10.)).pt(px(10.)).pl(px(14.)).text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(sizes::TEXT)).children(cards)
+        div().child(varco_ui::titlebar::pointer_watch()).size_full().flex().flex_col().when(bottom, |el| el.justify_end()).gap(px(10.)).pt(px(10.)).pb(px(14.)).pl(px(14.)).text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(sizes::TEXT)).children(cards)
     }
 }
 

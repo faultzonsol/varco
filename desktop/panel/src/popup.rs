@@ -44,8 +44,13 @@ pub fn toggle(popup: Popup, display: Option<DisplayId>, cx: &mut App) {
     let open = close(cx);
     if open.as_ref() == Some(&popup) { return }
     let shared = desk(cx);
-    if matches!(popup, Popup::Center) {
-        shared.update(cx, |desk, cx| { desk.unread = 0; desk.toasts.clear(); cx.notify(); });
+    // Both open where the notifications float. Quick settings leaves them in the list, still counted.
+    if matches!(popup, Popup::Center | Popup::Quick) {
+        shared.update(cx, |desk, cx| {
+            if popup == Popup::Center { desk.unread = 0; }
+            desk.toasts.clear();
+            cx.notify();
+        });
         crate::float::toasts(cx);
     }
     let options = WindowOptions {
