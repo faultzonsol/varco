@@ -155,7 +155,7 @@ Press `?` for the keyboard shortcuts. To try the window with invented mail, run
 
 ## Sharing code with Brains
 
-The Rust workspace in `brainscodes/apps` pins the shared Varco packages to one Git revision.
+The Rust workspace of Brains pins the shared Varco packages to one Git revision.
 To test local changes use Cargo path overrides in that workspace. UI bindings stay in the host toolkit.
 Run `cargo test --locked --workspace` in the Brains workspace after updating the pin and lockfile.
 
