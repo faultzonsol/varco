@@ -364,7 +364,7 @@ impl Shell {
                 self.carries(item(("bookmark", n).into()), &bookmark, cx)
                     .child(site_icon(store(cx).read(cx).icon(&url), &address::host(&url), 15.0, &p))
                     .child(div().min_w_0().truncate().child(bookmark.title))
-                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(words.clone()).build(window, cx))
+                    .tooltip(tip(words))
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| this.follow(&url, event, window, cx)))
                     .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| if event.is_middle_click() { this.follow(&aside, event, window, cx) }))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| {

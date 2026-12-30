@@ -223,7 +223,7 @@ impl Render for Bar {
             .child(if unread > 0 && !desk.prefs.quiet { count(unread, &p).into_any_element() }
                 else { icon(if desk.prefs.quiet { "bell-off" } else { "bell" }, 17., if unread > 0 { p.accent } else { p.muted }).into_any_element() })
             .on_click(cx.listener(|this, _, _, cx| this.press(Popup::Center, cx)));
-        div().child(varco_ui::titlebar::pointer_left()).size_full().flex().items_center().gap(px(4.)).pl(px(6.)).bg(p.bar).text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(13.))
+        div().child(varco_ui::titlebar::pointer_watch()).size_full().flex().items_center().gap(px(4.)).pl(px(6.)).bg(p.bar).text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(13.))
             .map(|el| if desk.prefs.bottom { el.border_t_1() } else { el.border_b_1() }).border_color(p.line)
             .child(self.named(Self::part("start", open(&Popup::Start), &p), "Apps, files and search", cx).gap(px(8.)).pl(px(9.)).pr(px(12.))
                 .child(icon("mark", 22., p.accent)).child(div().font_weight(FontWeight::MEDIUM).child("Start"))

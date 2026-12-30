@@ -99,7 +99,7 @@ impl Render for Toasts {
                 .child(card(note, String::new(), Some(image), &p).h(px(height(note, cx))).border_1().border_color(p.line))
         }).collect();
         theme::apply(&p, cx);
-        div().child(varco_ui::titlebar::pointer_left()).size_full().flex().flex_col().gap(px(10.)).pt(px(10.)).pl(px(14.)).text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(sizes::TEXT)).children(cards)
+        div().child(varco_ui::titlebar::pointer_watch()).size_full().flex().flex_col().gap(px(10.)).pt(px(10.)).pl(px(14.)).text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(sizes::TEXT)).children(cards)
     }
 }
 

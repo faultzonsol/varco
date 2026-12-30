@@ -463,7 +463,7 @@ fn shade() -> Div {
 }
 
 fn hint(text: String, window: &mut Window, cx: &mut App) -> AnyView {
-    gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
+    varco_ui::controls::tip(text)(window, cx)
 }
 
 trait DeferInView {

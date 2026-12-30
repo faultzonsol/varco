@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -35,9 +35,33 @@ pub fn keys(key: &str) -> String {
     }
 }
 
+thread_local! {
+    /// The last press of the mouse: when, where, and whether the pointer is still there.
+    static PRESSED: Cell<Option<(Instant, Point<Pixels>, bool)>> = const { Cell::new(None) };
+}
+
+/// Every window tells of a press and of the pointer's moves, through
+/// [`pointer_watch`](crate::titlebar::pointer_watch).
+pub(crate) fn pressed(at: Point<Pixels>) {
+    PRESSED.set(Some((Instant::now(), at, true)));
+}
+
+pub(crate) fn moved(to: Point<Pixels>) {
+    if let Some((when, at, true)) = PRESSED.get() && at != to {
+        PRESSED.set(Some((when, at, false)));
+    }
+}
+
+/// The name of a control, when the pointer rests on it. GPUI shows it half a second after the pointer
+/// came, even if the control was pressed meanwhile: it would lie over what the press opened. So it says
+/// nothing just after a press, nor while the pointer has not moved from there.
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    const JUST: Duration = Duration::from_millis(600);
     let text = text.into();
-    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+    move |window, cx| match PRESSED.get() {
+        Some((when, _, still)) if still || when.elapsed() < JUST => cx.new(|_| EmptyView).into(),
+        _ => Tooltip::new(text.clone()).build(window, cx),
+    }
 }
 
 /// Makes `el` a stop of the Tab key with a ring at its edge. A click leaves the focus where it was:

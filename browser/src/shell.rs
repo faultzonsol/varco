@@ -1706,6 +1706,7 @@ impl Render for Shell {
                             }),
                     ),
             )
+            .child(varco_ui::titlebar::pointer_watch())
             .children(self.render_permission(cx))
             .children(self.render_sheet(window, cx))
             .children(self.render_panel(sidebar, window, cx))

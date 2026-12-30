@@ -82,7 +82,7 @@ impl Render for Wall {
         let files = desk.desktop.chunks(rows).enumerate().map(|(column, files)| {
             div().flex().flex_col().gap(px(4.)).children(files.iter().enumerate().map(|(row, path)| self.file(column * rows + row, path, cx)))
         });
-        div().id("background").child(varco_ui::titlebar::pointer_left()).relative().size_full().font_family(varco_ui::assets::FONT).text_size(px(12.5)).font_weight(FontWeight::MEDIUM)
+        div().id("background").child(varco_ui::titlebar::pointer_watch()).relative().size_full().font_family(varco_ui::assets::FONT).text_size(px(12.5)).font_weight(FontWeight::MEDIUM)
             .text_color(if light { rgb(0x191b20).into() } else { white() })
             .child(div().absolute().inset_0().child(background(&desk.prefs)))
             .child(div().absolute().inset_0().p(px(12.)).flex().gap(px(4.)).map(|el| if desk.prefs.bottom { el.pb(px(HEIGHT + 12.)) } else { el.pt(px(HEIGHT + 12.)) }).children(files))

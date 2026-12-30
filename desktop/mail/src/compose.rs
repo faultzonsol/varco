@@ -507,7 +507,7 @@ impl Mail {
 }
 
 fn tip_owned(text: String, window: &mut Window, cx: &mut App) -> AnyView {
-    gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
+    varco_ui::controls::tip(text)(window, cx)
 }
 
 fn kind_of(path: &std::path::Path) -> &'static str {

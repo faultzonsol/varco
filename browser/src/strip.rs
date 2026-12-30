@@ -1,6 +1,5 @@
 //! The window's title bar and its horizontal or vertical tabs.
 
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -274,7 +273,7 @@ impl Shell {
             .when(self.panel.is_none() && (!show_title || horizontal), |el| {
                 let site = address::host(&tab.url);
                 let words: SharedString = if site.is_empty() || !show_title { title.clone() } else { format!("{title}\n{site}").into() };
-                el.tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx))
+                el.tooltip(tip(words))
             })
             .map(|el| {
                 if on_screen {
