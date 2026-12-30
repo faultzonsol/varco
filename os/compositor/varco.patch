@@ -1,0 +1,62 @@
+Two changes of Varco to niri.
+
+A maximized window belongs to the tiled layer of niri, which is drawn below every floating window. On
+a desktop of floating windows it would stay behind the others even while it is the one in use. As
+niri does for a fullscreen one, the floating windows are hidden while a maximized one has the focus.
+
+niri asks before it ends the session, and Enter is a yes on the lock screen too. The question is taken
+away when the session locks, and cannot be asked until it is open again.
+
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index f1ad493..7bda1dd 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -4589,7 +4589,8 @@ fn should_reset_pointer_inactivity_timer<I: InputBackend>(event: &InputEvent<I>)
+ fn allowed_when_locked(action: &Action) -> bool {
+     matches!(
+         action,
+-        Action::Quit(_)
++        // The one that asks first would let who passes by answer.
++        Action::Quit(true)
+             | Action::ChangeVt(_)
+             | Action::Suspend
+             | Action::PowerOffMonitors
+diff --git a/src/layout/workspace.rs b/src/layout/workspace.rs
+index 49548a8..4878bb6 100644
+--- a/src/layout/workspace.rs
++++ b/src/layout/workspace.rs
+@@ -1680,11 +1680,12 @@ impl<W: LayoutElement> Workspace<W> {
+     }
+ 
+     pub fn is_floating_visible(&self) -> bool {
+-        // If the focus is on a fullscreen scrolling window, hide the floating windows.
++        // If the focus is on a fullscreen or maximized scrolling window, hide the floating windows.
++        let maximized = self.scrolling.active_window().is_some_and(|window| window.sizing_mode().is_maximized());
+         matches!(
+             self.floating_is_active,
+             FloatingActive::Yes | FloatingActive::NoButRaised
+-        ) || !self.render_above_top_layer()
++        ) || !(maximized || self.render_above_top_layer())
+     }
+ 
+     pub fn store_unmap_snapshot_if_empty(
+diff --git a/src/niri.rs b/src/niri.rs
+index ec40e01..ce5ca5d 100644
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -5860,6 +5860,7 @@ impl Niri {
+ 
+         if self.output_state.is_empty() {
+             // There are no outputs, lock the session right away.
++            self.exit_confirm_dialog.hide();
+             self.screenshot_ui.close();
+             self.cursor_manager
+                 .set_cursor_image(CursorImageStatus::default_named());
+@@ -5920,6 +5921,7 @@ impl Niri {
+             } => {
+                 self.event_loop.remove(deadline_token);
+ 
++                self.exit_confirm_dialog.hide();
+                 self.screenshot_ui.close();
+                 self.cursor_manager
+                     .set_cursor_image(CursorImageStatus::default_named());

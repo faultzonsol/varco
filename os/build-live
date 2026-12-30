@@ -124,7 +124,7 @@ def add_niri(root):
     files = [
         (TARGET / "rust-compositor/bin/niri", "usr/bin/niri"),
         (TARGET / "rust-compositor/niri/LICENSE", "usr/share/doc/niri/LICENSE"),
-        (HERE / "compositor/maximized.patch", "usr/share/doc/niri/maximized.patch"),
+        (HERE / "compositor/varco.patch", "usr/share/doc/niri/varco.patch"),
         (HERE / "compositor/config.kdl", "etc/varco/config.kdl"),
         (HERE / "compositor/varco.desktop", "usr/share/wayland-sessions/varco.desktop"),
         (HERE / "live/niri.conf", "etc/systemd/system/varco-live.service.d/niri.conf"),

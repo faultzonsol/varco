@@ -322,11 +322,18 @@ def session(hands):
     waits = lambda: "Varco" in login("org.freedesktop.login1.Manager.ListInhibitors")
     sleeps = lambda now: login("org.freedesktop.DBus.Mock.EmitSignal", "sssav", "org.freedesktop.login1.Manager", "PrepareForSleep", "b", "1", "b", now)
     until("the lock's wait before a sleep", waits)
+    # Someone was asked whether to end the session, and left.
+    hands.press("Ctrl+Alt+Delete")
+    picture("end-left")
     sleeps("true")
     until("the end of the wait before a sleep", lambda: not waits(), 5)
     if not locked():
         raise SystemExit("The computer sleeps with the session open")
     picture("lock-sleep", 0)
+    hands.press("Return")
+    time.sleep(1)
+    if running[1].poll() is not None:
+        raise SystemExit("Enter on the lock screen ended the session: it answered the question left open")
     sleeps("false")
     until("the wait before the next sleep", waits)
     hands.type(PASSWORD)

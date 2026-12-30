@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 work=$PWD/target/rust-compositor
 config=$PWD/os/compositor/config.kdl
-patch=$PWD/os/compositor/maximized.patch
+patch=$PWD/os/compositor/varco.patch
 tag=v26.04
 revision=8ed0da44d974c32c6877d2f4630c314da0717ecb
 

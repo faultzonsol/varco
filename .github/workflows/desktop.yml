@@ -61,7 +61,7 @@ jobs:
         id: niri
         with:
           path: target/rust-compositor/bin
-          key: niri-${{ runner.os }}-${{ hashFiles('os/compositor/build', 'os/compositor/maximized.patch', 'rust-toolchain.toml') }}
+          key: niri-${{ runner.os }}-${{ hashFiles('os/compositor/build', 'os/compositor/varco.patch', 'rust-toolchain.toml') }}
       - name: Build the pinned compositor
         if: steps.niri.outputs.cache-hit != 'true'
         run: os/compositor/build

@@ -23,7 +23,7 @@ From the Varco root, run `os/compositor/build` for a stripped development
 binary or `os/compositor/build --release` for an optimized one. The first
 build needs network access to GitHub and crates.io. The script checks out
 [the pinned commit](https://github.com/niri-wm/niri/commit/8ed0da44d974c32c6877d2f4630c314da0717ecb),
-applies [maximized.patch](maximized.patch) and builds with niri's own Cargo.lock. It disables
+applies [varco.patch](varco.patch) and builds with niri's own Cargo.lock. It disables
 the optional D-Bus, systemd and screencast features. The image starts the
 session and supplies its environment.
 
@@ -64,7 +64,8 @@ use niri IPC to focus a window by ID or park it on the named `Minimized` workspa
 without switching away from `Desktop`. The process keeps running. The taskbar
 uses workspace membership to distinguish minimized windows after a restart.
 A maximized window covers the others while it is in use: niri alone would leave them in front of it,
-which is what the patch changes. Alt+Tab cycles through visible windows. Show desktop hides all visible windows,
+which the patch changes. The patch also takes the question of Ctrl+Alt+Delete away when the screen locks: Enter would answer it there.
+Alt+Tab cycles through visible windows. Show desktop hides all visible windows,
 then brings back all minimized windows when used on an empty desktop.
 
 | Shortcut | Action |
