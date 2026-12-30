@@ -16,6 +16,31 @@ varco-notepad
 | Monitor | Ctrl+Shift+Escape shows a local read-only process list with CPU and memory history. Search by process name or PID, sort by CPU or memory, or pause updates. |
 | Mail | Open Mail from Start or run `varco-mail`. Enter the incoming IMAP and outgoing SMTP settings from your provider. |
 
+## The session
+
+`varco-panel` is the desktop: one process with the panel and the background of every display, Start, quick settings,
+notifications and the calendar. A second one in the same session refuses to start. Applications and the lock screen are
+programs of their own.
+
+| To | Mouse | Keys |
+| --- | --- | --- |
+| Find an app, a file, a page of Settings, a sum | Start | Super+Space |
+| Keep an app in the panel, take it away | right click on it | Ctrl+P in Start, then Super+1 to 9 |
+| Sound, network, Bluetooth, brightness, dark mode | the icons beside the clock | Super+A |
+| Read what arrived, answer it, see the month | the clock | Super+V |
+| Lock, log out, suspend, restart, shut down | the last button of quick settings or Start | Super+Shift+E |
+
+A notification shows for some seconds with the buttons its app gave it, then waits in the list until it is read. **Do not disturb**
+sends it to the list at once; urgent ones still show. The list lasts as long as the session.
+
+The panel answers `org.freedesktop.Notifications`, and the light or dark choice through `org.freedesktop.portal.Settings`,
+so that open windows follow it. Sound, network, Bluetooth and power come from [`varco-system`](system). A control
+whose service is not there is not shown.
+
+The lock screen uses the compositor's session lock: if it fails, the screen stays locked. Its password is
+not the one of the account and is kept as an Argon2 hash in `lock.json`, beside the preferences. Without one any key opens
+the screen, and it does not lock by itself.
+
 ## Files
 
 The side has the home, the folders that `user-dirs.dirs` names (or Desktop, Documents, Downloads, Pictures, Music and

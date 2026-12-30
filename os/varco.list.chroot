@@ -15,3 +15,7 @@ fontconfig
 seatd
 ffmpeg
 libasound2t64
+pipewire
+pipewire-alsa
+pipewire-pulse
+wireplumber

@@ -1,24 +1,42 @@
-//! Varco's panel and wallpaper are separate Wayland layer surfaces on the VM display.
+//! The Varco desktop in one process: the panel and the background of every display, Start, quick
+//! settings, notifications and what floats for a moment. Applications are processes of their own.
 #[cfg(target_os = "linux")]
-mod notice;
+mod bar;
 #[cfg(target_os = "linux")]
-mod paint;
+mod bus;
 #[cfg(target_os = "linux")]
-mod wayland;
+mod center;
+#[cfg(target_os = "linux")]
+mod desk;
+#[cfg(target_os = "linux")]
+mod float;
+#[cfg(target_os = "linux")]
+mod popup;
+#[cfg(target_os = "linux")]
+mod quick;
+#[cfg(target_os = "linux")]
+mod wall;
 
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if let Some(action) = std::env::args().nth(1) {
-        let session = varco_windows::Session::current().ok_or("Missing Varco session")?;
-        match action.as_str() {
-            "--minimize" => session.minimize_focused()?,
-            "--show-desktop" => session.show_desktop()?,
-            "--snap-left" | "--snap-right" => session.snap(action == "--snap-right")?,
-            _ => return Err(format!("Unknown panel operation: {action}").into()),
-        }
+    let Some(action) = std::env::args().nth(1) else {
+        if varco_windows::talk::ask("panel", "shown").is_ok() { return Err("The panel is already running".into()) }
+        desk::run();
         return Ok(());
+    };
+    // Windows first: they answer even without a panel.
+    let session = || varco_windows::Session::current().ok_or("Missing Varco session");
+    match action.as_str() {
+        "--shown" => println!("{}", varco_windows::talk::ask("panel", "shown")?),
+        "--minimize" => session()?.minimize_focused()?,
+        "--show-desktop" => session()?.show_desktop()?,
+        "--snap-left" | "--snap-right" => session()?.snap(action == "--snap-right")?,
+        _ => match action.strip_prefix("--").filter(|name| desk::COMMANDS.contains(name)) {
+            Some(command) => varco_windows::talk::tell("panel", command)?,
+            None => return Err(format!("Unknown panel operation: {action}. Known: {}", desk::COMMANDS.join(", ")).into()),
+        },
     }
-    wayland::run()
+    Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]

@@ -14,16 +14,16 @@ The [browser and engine](../ROADMAP.md) continue to ship independently.
 The [niri session](compositor/README.md) runs a Rust Wayland compositor and the following
 Rust applications. The [Sway session](sway.conf) uses the same applications with software rendering.
 
-The VM starts on a desktop with a taskbar along the bottom. Double-click a desktop shortcut
-or click its pinned icon once to open an app. Drag a title bar to move the window, drag a border
-to resize it and double-click the title bar to maximize or restore it. Click a running window's
-button on the taskbar to focus it, minimize it or bring it back. Use Alt+Tab to switch windows,
-Super+Left and Super+Right to put two windows side by side, and Super+D or the strip beside the
-power button to show the desktop. See the [complete shortcut list](compositor/README.md#run-and-inspect-the-session).
+The VM starts on a desktop with a panel along the bottom. Click an app's icon in the panel to open
+it, or **Start** for all of them. Drag a title bar to move the window, drag a border
+to resize it and double-click the title bar to maximize or restore it. Click a window's
+button in the panel to focus it, minimize it or bring it back; the right button has its menu. Use Alt+Tab to switch windows,
+Super+Left and Super+Right to put two windows side by side, and Super+D or the strip in the
+corner to show the desktop. See the [complete shortcut list](compositor/README.md#run-and-inspect-the-session).
 
 | Program | Try it |
 | --- | --- |
-| [Start](../desktop/shell) | Click **Start** or press Super+Space or Ctrl+Esc. Search by name and press Enter. XDG desktop entries use GIO. |
+| [Start](../desktop/shell) | Click **Start** or press Super+Space or Ctrl+Esc. It has every app, the files used last, and one search over apps, files of the home folder, pages of Settings, sums and the web. Ctrl+P keeps the chosen app in the panel. |
 | [Browser](../crates/engine/src/reader) | With `--with-native-browser`, use Ctrl+L to enter an HTTPS address and Alt+Left to go back. |
 | [Files](../desktop/files) | Super+E opens the home folder. Copy, move, rename and throw away files; what is thrown away waits in the trash and Ctrl+Z undoes the last action. Space looks at a file without opening it. [All its keys](../desktop/README.md#files). |
 | [Notepad](../desktop/notepad) | Super+N toggles quick notes. Open files in tabs, preview Markdown, tables or notebooks and see what changed. A text that was not saved is offered again. |
@@ -31,13 +31,16 @@ power button to show the desktop. See the [complete shortcut list](compositor/RE
 | [Monitor](../desktop/monitor) | Ctrl+Shift+Escape shows CPU, memory and active processes. |
 | [Mail](../desktop/mail) | Search Start for Mail. [Configure IMAP and SMTP](../desktop/README.md#mail). |
 | [Terminal](../desktop/terminal) | Super+Enter starts Bash on a pseudoterminal using [Alacritty's Rust terminal library](https://github.com/alacritty/alacritty/tree/master/alacritty_terminal). Drag to select and use Ctrl+Shift+C or Ctrl+Shift+V to copy or paste. |
-| [Settings](../desktop/settings) | Super+Comma opens the wallpaper, panel, clock and notification controls. Preferences are saved in `$XDG_CONFIG_HOME/varco/desktop.json` or `~/.config/varco/desktop.json`. |
-| [Panel](../desktop/panel) | Switch windows, check the home mode and clock, or use the power button. It uses [Smithay Client Toolkit](https://github.com/Smithay/client-toolkit) for the bar and [wallpaper](../docs/arches.md). |
+| [Settings](../desktop/settings) | Super+I. Light, dark or automatic colours for every app, backgrounds, panel, clock, notifications, sound, network, Bluetooth, lock screen, keyboard layout. Preferences are saved in `$XDG_CONFIG_HOME/varco/desktop.json` or `~/.config/varco/desktop.json`. |
+| [Panel](../desktop/panel) | On every display: apps, windows, the state of the computer and the clock. Super+A or the icons at the right open quick settings; Super+V or the clock the notifications and the month. |
+| [Lock screen](../desktop/lock) | Super+L. Choose its password in Settings: it then also locks after some minutes away. |
 
 Files does not search inside files yet, nor open archives with a password.
 The terminal handles local selection and scrolling. Terminal programs do not receive mouse events.
-The panel targets one display and shows one short plain-text D-Bus notification at a time.
-It does not keep a history, display action buttons or provide a full notification server.
+Sound goes through WirePlumber. Wi-Fi needs NetworkManager and Bluetooth BlueZ: the image has neither,
+as a VM has no device for them, and the session shows those controls only where they answer. Suspend, restart
+and shut down appear where logind allows them without an administrator. Bluetooth devices that ask
+for a code cannot be paired yet.
 
 ![Varco Settings over Terminal and Files on niri](../docs/varco-settings.png)
 
@@ -62,7 +65,7 @@ As an ordinary user, run these commands at the repository root. The builder incl
 Use a release build to keep the boot image small.
 
 ```sh
-cargo build --locked --release -p varco-shell -p varco-panel -p varco-files -p varco-terminal -p varco-settings -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad
+cargo build --locked --release -p varco-shell -p varco-panel -p varco-lock -p varco-files -p varco-terminal -p varco-settings -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad
 os/prepare
 os/compositor/build
 os/build-live --with-niri --with-native-browser
@@ -183,8 +186,8 @@ the development disk. Rebuild an older disk with `os/build-live` first. The runn
 `~/.local/share`. Only the guest mounts it. The OS still runs from RAM. Starting `os/run-live`
 without options leaves the data disk detached.
 
-**To shut down, click the power icon and then Log out.** You can also press Super+Shift+E and
-confirm with Enter on niri or **Log out** on Sway. Wait for the VM to power off.
+**To shut down, open Start, click the power icon and then Log out.** You can also press Super+Shift+E and
+choose **Log out**. Wait for the VM to power off.
 Closing QEMU directly can interrupt writes. If the file is unclean, damaged or unexpected,
 the runner refuses to boot with it. Keep a copy and inspect it offline. The runner never
 repairs or reformats an existing file.
@@ -219,8 +222,8 @@ From the repository root, with Sway, dbus-run-session, gdbus, desktop-file-utils
 driver installed, run the same checks as [desktop CI](../.github/workflows/desktop.yml).
 
 ```sh
-cargo test --locked -p varco-documents -p varco-mail-core -p varco-metrics -p varco-player -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad
-cargo build --locked -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad
+cargo test --locked -p varco-documents -p varco-mail-core -p varco-metrics -p varco-player -p varco-system -p varco-lock -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad
+cargo build --locked -p varco-shell -p varco-panel -p varco-lock -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad
 python3 -B -m unittest discover -s os
 os/prepare target/debug/varco-shell
 dbus-run-session -- os/test-session
@@ -239,7 +242,7 @@ Keep personal accounts off this development image.
 The [VM builder](#boot-the-development-disk) adds the kernel, system tools and boot configuration.
 
 [os/test-session](test-session) checks the session entry and Sway configuration. It waits for
-the launcher, Files, Terminal, Settings, Mail, Notepad, Viewer and Monitor to map on a headless output and sends a D-Bus
+Start, Files, Terminal, Settings, Mail, Notepad, Viewer and Monitor to map on a headless output and sends a D-Bus
 notification to Varco Panel. Use `os/run-live --test` for the separate guest boot test.
 
 ### Record the Debian session packages

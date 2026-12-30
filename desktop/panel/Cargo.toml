@@ -1,17 +1,21 @@
 [package]
 name = "varco-panel"
-description = "Varco Wayland panel and background"
+description = "The Varco desktop: panel, Start, quick settings, notifications and background"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ab_glyph = "0.2"
+async-channel = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
-smithay-client-toolkit = { version = "0.19", default-features = false, features = ["calloop"] }
+gpui-kit.workspace = true
 varco-preferences = { path = "../preferences" }
-wayland-client = "0.31"
-zbus = "5"
+varco-shell = { path = "../shell" }
+varco-system = { path = "../system" }
+varco-ui.workspace = true
 varco-windows = { path = "../windows" }
+zbus = "5"
+
+[dev-dependencies]
+tempfile.workspace = true

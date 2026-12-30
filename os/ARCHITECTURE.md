@@ -22,9 +22,9 @@ when an installed system can be called ready for everyday use.
 | Kernel, drivers and firmware | Use maintained Linux and redistributable firmware. Record versions and security updates in each image. | Debian amd64 kernel and modules in the live disk. OVMF runs outside the disk. |
 | System base | Use Debian 13 packages from a recorded snapshot for the initial image. Keep package resolution in the image build. | `prepare` stages files for Debian live-build. The VM builder assembles a RAM root from verified packages. |
 | Boot and service management | Reuse a maintained UEFI bootloader, systemd, udev and D-Bus. Do not write a Rust PID 1 or bootloader for language uniformity. | systemd-boot, systemd, udev and D-Bus run inside the guest. |
-| Device and session services | Integrate NetworkManager, BlueZ, PipeWire/WirePlumber, UPower, logind and polkit through their supported interfaces. | Not integrated into the launcher yet. |
+| Device and session services | Integrate NetworkManager, BlueZ, PipeWire/WirePlumber, UPower, logind and polkit through their supported interfaces. | The panel and Settings share [varco-system](../desktop/system): PipeWire through `wpctl`, NetworkManager, BlueZ and logind over D-Bus, battery and backlight from the kernel. The live image carries PipeWire and WirePlumber only. UPower and polkit prompts are open. |
 | Display server | Build a Rust Wayland compositor with Smithay. Keep Sway as the development and comparison session until the replacement qualifies. | The [niri build](compositor) uses Smithay on DRM/KMS through VirGL. Sway remains available for software rendering. |
-| Desktop and applications | Use Rust and shared Varco UI for the shell, panel, notifications, Files, Settings and terminal. Keep each application's lifetime independent. | The Rust launcher, Files, Terminal and Settings use GPUI. The Rust panel uses Smithay Client Toolkit and zbus. |
+| Desktop and applications | Use Rust and shared Varco UI for the shell, panel, notifications, Files, Settings and terminal. Keep each application's lifetime independent. | The panel, Start, Files, Terminal and Settings use GPUI. The panel serves notifications and the light or dark preference over D-Bus. The [lock screen](../desktop/lock) is a separate program on the session-lock protocol. |
 | Installation and updates | Build Rust tools around complete, versioned system images, atomic activation and a recoverable previous deployment. | Not implemented. |
 | Application distribution | Keep application installation separate from the OS deployment. Integrate Flatpak and desktop entries; build host system packages into the OS image. | [varco-pkg](packages) installs standalone Debian commands in the guest home. npm supports project and user-local installs. Flatpak integration remains open. |
 | Browser and engine | Keep independent release and process boundaries. A browser failure must not end the desktop session. | The default browser uses Servo. The VM uses the Rust engine for interactive built-in pages and an HTTPS reader with basic CSS. Restricted child processes extract HTML blocks and decode same-origin images. |
@@ -47,7 +47,8 @@ udev, D-Bus, the GLib schema cache and seatd. The [session service](live/varco-l
 runs the desktop as user `varco`. seatd manages access to the guest display and input devices for
 the video group. The [niri override](live/niri.conf) selects the Rust compositor and enables
 accelerated rendering. The software-rendered Sway session uses the same Rust applications.
-Both configurations keep the launcher, panel and browser in separate processes.
+The panel draws Start itself. Both configurations keep the panel, the lock screen, the browser and
+every application in separate processes.
 
 The [VM packages](live.list) and [desktop packages](varco.list.chroot) come from the same
 Debian main and security snapshots. Advance those indexes and rebuild to change package

@@ -3,8 +3,8 @@
 The VM runs [niri v26.04](https://github.com/niri-wm/niri/releases/tag/v26.04),
 a Rust Wayland compositor built on Smithay. It owns the DRM/KMS display and
 input devices through libseat. The Varco panel uses layer-shell for the bar
-and wallpaper. Applications open as overlapping Wayland windows. The Start menu opens
-above the lower left corner on demand.
+and wallpaper, and for Start, quick settings, notifications and the small messages that open over
+the windows. Applications open as overlapping Wayland windows.
 
 ## Build
 
@@ -55,8 +55,8 @@ niri msg --json windows
 ```
 
 Look for a non-null `current_mode` on an output, the panel surfaces in
-`layers`, and, after pressing Super+Space, a floating `varco-shell` entry in
-`windows`. The latter lists mapped windows. For an automated shutdown,
+`layers`, and, after pressing Super+Space, one more named `varco-start`.
+`windows` lists the mapped applications. For an automated shutdown,
 `niri msg action quit --skip-confirmation` ends the compositor immediately.
 
 Each task button represents one mapped window. The [window controls](../../desktop/windows)
@@ -68,7 +68,12 @@ then brings back all minimized windows when used on an empty desktop.
 
 | Shortcut | Action |
 | --- | --- |
-| Super+Space or Ctrl+Esc | Toggle Start |
+| Super+Space or Ctrl+Esc | Toggle Start and search |
+| Super+A | Toggle quick settings: sound, network, Bluetooth, appearance |
+| Super+V | Toggle notifications and the calendar |
+| Super+1 to Super+9 | Open or switch to that pinned app |
+| Super+L | Lock the screen |
+| Print, Ctrl+Print, Alt+Print | Picture of an area, the screen or the window |
 | Super+Return | Open the terminal |
 | Super+E | Open Files |
 | Super+N | Toggle Notepad |
@@ -82,4 +87,5 @@ then brings back all minimized windows when used on an empty desktop.
 | Super+Shift+F | Toggle fullscreen |
 | Super+Shift+/ | Show shortcuts |
 | Alt+F4 or Super+Shift+Q | Close the focused window |
-| Super+Shift+E, then Enter | End the session |
+| Super+Shift+E | Lock, log out, sleep, restart or shut down |
+| Ctrl+Alt+Delete | End the session, after a confirmation |

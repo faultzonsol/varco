@@ -7,7 +7,7 @@ SuccessAction=poweroff
 
 [Service]
 User=varco
-SupplementaryGroups=video
+SupplementaryGroups=video audio
 WorkingDirectory=/home/varco
 RuntimeDirectory=varco
 RuntimeDirectoryMode=0700

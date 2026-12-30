@@ -6,8 +6,8 @@ Varco's desktop, applications and system tools written in Rust. Linux supplies t
 drivers; Debian 13 supplies the initial system base. See the [OS architecture](os/ARCHITECTURE.md)
 for the boundary between Varco's code and the system components we reuse.
 
-The browser, launcher, file manager, terminal and settings window share native GPUI controls
-and run as separate programs. The [Rust panel](desktop/panel) draws directly on Wayland.
+The browser, panel, file manager, terminal and settings window share native GPUI controls
+and run as separate programs. The [panel](desktop/panel) holds the taskbar, Start and notifications.
 You can run the browser on another desktop or build the whole desktop without a web engine.
 
 The [development disk](os/ROADMAP.md#boot-the-development-disk) boots a live desktop
@@ -27,7 +27,7 @@ on a separate virtual disk. Installation on physical hardware, atomic updates, r
 | Component | Current state | Start here |
 | --- | --- | --- |
 | [**Varco OS**](os) | An x86-64 UEFI disk boots Debian 13 into a Wayland session. Use [niri](os/compositor) with VirGL or Sway with software rendering. | [Boot in QEMU](os/ROADMAP.md#boot-the-development-disk) |
-| [**Varco Desktop**](desktop/shell) | Use the Start menu, taskbar and overlapping windows for [Files](desktop/files), [Terminal](desktop/terminal) and [Settings](desktop/settings). The panel shows notifications and controls the session. | [Desktop and shortcuts](os/ROADMAP.md#what-runs-now) |
+| [**Varco Desktop**](desktop/shell) | Use the Start menu, taskbar and overlapping windows for [Files](desktop/files), [Terminal](desktop/terminal) and [Settings](desktop/settings). The panel has quick settings, notifications with a history, a calendar and the session controls; the screen can lock with a password. | [Desktop and shortcuts](os/ROADMAP.md#what-runs-now) |
 | [**Desktop apps**](desktop/README.md) | Write quick notes, edit documents, view PDFs and media, monitor processes or read and send email with IMAP and SMTP. | [Shared components and setup](desktop/README.md) |
 | [**Varco Chat**](desktop/chat) | Optional native GPUI preview for Telegram. Sign in with your own API credentials and browse recent text conversations. | [Setup, limits and local session storage](desktop/chat/README.md) |
 | [**Varco Browser**](browser) | A standalone browser with tabs, private windows and downloads. Built-in extensions include AdBlock and Volume Booster. | [Install and use the browser](browser/README.md) |

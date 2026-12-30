@@ -53,6 +53,25 @@ for app in "${apps[@]}"; do
     wait_for_app "$app"
 done
 
+# Start belongs to the panel, which answers for what it shows.
+WAYLAND_DISPLAY=$(basename "$(find "$runtime" -maxdepth 1 -name 'wayland-*' ! -name '*.lock' | head -1)")
+export WAYLAND_DISPLAY
+shows() {
+    for _ in {1..200}; do
+        if [[ "$(varco-panel --shown)" == "$1" ]]; then return; fi
+        sleep 0.1
+    done
+    echo "The panel shows '$(varco-panel --shown)' in place of '$1'" >&2
+    exit 1
+}
+varco-shell --toggle
+shows start
+varco-panel --quick
+shows quick
+varco-panel --quick
+shows ""
+echo "Start and quick settings open and close"
+
 # A separate session bus keeps this check away from the host notification daemon.
 gdbus call --session --dest org.freedesktop.Notifications --object-path /org/freedesktop/Notifications \
     --method org.freedesktop.Notifications.GetServerInformation | grep "Varco Panel"

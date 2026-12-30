@@ -1,11 +1,12 @@
-//! Small antialiased primitives for a little-endian ARGB8888 Wayland buffer.
+//! Small antialiased primitives for a little-endian ARGB8888 Wayland buffer. The lock screen draws
+//! by itself: it must come up when nothing else does.
 use ab_glyph::{Font, FontRef, ScaleFont, point};
 
-pub(super) fn color(rgb: u32) -> [u8; 4] {
+pub(crate) fn color(rgb: u32) -> [u8; 4] {
     (rgb | 0xff000000).to_le_bytes()
 }
 
-pub(super) struct Canvas<'a> {
+pub(crate) struct Canvas<'a> {
     pixels: &'a mut [u8],
     width: i32,
     height: i32,
@@ -14,7 +15,7 @@ pub(super) struct Canvas<'a> {
 
 impl<'a> Canvas<'a> {
     pub fn new(pixels: &'a mut [u8], width: i32, height: i32) -> Self {
-        let font = FontRef::try_from_slice(include_bytes!("../../../../crates/ui/assets/fonts/Inter-Medium.ttf")).unwrap();
+        let font = FontRef::try_from_slice(include_bytes!("../../../crates/ui/assets/fonts/Inter-Medium.ttf")).unwrap();
         Self { pixels, width, height, font }
     }
 
@@ -44,31 +45,10 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn label(&mut self, text: &str, center: i32, y: i32, available: i32, size: f32, ink: u32) {
-        self.text(text, (center, y), available, size, ink, true);
+        self.text(text, (center, y), available, size, ink);
     }
 
-    pub fn left_label(&mut self, text: &str, left: i32, y: i32, available: i32, size: f32, ink: u32) {
-        self.text(text, (left, y), available, size, ink, false);
-    }
-
-    pub fn message(&mut self, text: &str, x: i32, available: i32, ink: u32) {
-        let font = self.font.as_scaled(14.5);
-        let mut width = 0.;
-        let mut split = 0;
-        for (i, c) in text.char_indices() {
-            if c.is_whitespace() { split = i }
-            width += font.h_advance(font.glyph_id(c));
-            if width > available as f32 {
-                if split == 0 { split = i }
-                self.left_label(&text[..split], x, 17, available, 14.5, ink);
-                self.left_label(text[split..].trim_start(), x, 35, available, 14.5, ink);
-                return;
-            }
-        }
-        self.left_label(text, x, 26, available, 14.5, ink);
-    }
-
-    fn text(&mut self, text: &str, (x, y): (i32, i32), available: i32, size: f32, ink: u32, centered: bool) {
+    fn text(&mut self, text: &str, (x, y): (i32, i32), available: i32, size: f32, ink: u32) {
         if available < size as i32 { return }
         let font = self.font.clone();
         let scaled = font.as_scaled(size);
@@ -90,7 +70,7 @@ impl<'a> Canvas<'a> {
             glyphs.push((id, width));
             width += scaled.h_advance(id);
         }
-        let left = x as f32 - if centered { width * 0.5 } else { 0. };
+        let left = x as f32 - width * 0.5;
         let baseline = y as f32 + (scaled.ascent() + scaled.descent()) * 0.5;
         for (id, offset) in glyphs {
             let glyph = id.with_scale_and_position(size, point(left + offset, baseline.round()));

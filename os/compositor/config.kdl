@@ -1,11 +1,16 @@
-// The taskbar owns the wallpaper, desktop shortcuts and Start button.
+// The panel owns the wallpaper, Start, quick settings, notifications and the idle lock.
 spawn-at-startup "varco-panel"
+// Sound. Without a sound card they wait.
+spawn-at-startup "pipewire"
+spawn-at-startup "pipewire-pulse"
+spawn-at-startup "wireplumber"
 workspace "Desktop"
 workspace "Minimized"
 
 xwayland-satellite { off; }
 cursor { xcursor-theme "Adwaita"; }
 hotkey-overlay { skip-at-startup; }
+screenshot-path "~/Pictures/Screenshots/%Y-%m-%d %H-%M-%S.png"
 animations { off; }
 
 layout {
@@ -18,11 +23,6 @@ window-rule {
     open-floating true
     default-column-width {}
     default-window-height {}
-}
-
-window-rule {
-    match app-id="^varco-shell$"
-    default-floating-position x=8 y=8 relative-to="bottom-left"
 }
 
 window-rule {
@@ -50,8 +50,29 @@ recent-windows {
 }
 
 binds {
-    Super+Space repeat=false { spawn "varco-shell" "--toggle"; }
+    Super+Space repeat=false hotkey-overlay-title="Start and search" { spawn "varco-shell" "--toggle"; }
     Ctrl+Escape repeat=false { spawn "varco-shell" "--toggle"; }
+    Super+A repeat=false hotkey-overlay-title="Quick settings" { spawn "varco-panel" "--quick"; }
+    Super+V repeat=false hotkey-overlay-title="Notifications and calendar" { spawn "varco-panel" "--notifications"; }
+    Super+L repeat=false hotkey-overlay-title="Lock the screen" { spawn "varco-lock"; }
+    Super+1 repeat=false { spawn "varco-panel" "--pin-1"; }
+    Super+2 repeat=false { spawn "varco-panel" "--pin-2"; }
+    Super+3 repeat=false { spawn "varco-panel" "--pin-3"; }
+    Super+4 repeat=false { spawn "varco-panel" "--pin-4"; }
+    Super+5 repeat=false { spawn "varco-panel" "--pin-5"; }
+    Super+6 repeat=false { spawn "varco-panel" "--pin-6"; }
+    Super+7 repeat=false { spawn "varco-panel" "--pin-7"; }
+    Super+8 repeat=false { spawn "varco-panel" "--pin-8"; }
+    Super+9 repeat=false { spawn "varco-panel" "--pin-9"; }
+    Print repeat=false { screenshot; }
+    Ctrl+Print repeat=false { screenshot-screen; }
+    Alt+Print repeat=false { screenshot-window; }
+    XF86AudioRaiseVolume allow-when-locked=true { spawn "varco-panel" "--volume-up"; }
+    XF86AudioLowerVolume allow-when-locked=true { spawn "varco-panel" "--volume-down"; }
+    XF86AudioMute repeat=false allow-when-locked=true { spawn "varco-panel" "--mute"; }
+    XF86AudioMicMute repeat=false allow-when-locked=true { spawn "varco-panel" "--mute-microphone"; }
+    XF86MonBrightnessUp allow-when-locked=true { spawn "varco-panel" "--light-up"; }
+    XF86MonBrightnessDown allow-when-locked=true { spawn "varco-panel" "--light-down"; }
     Super+Return repeat=false { spawn "varco-terminal"; }
     Super+N repeat=false { spawn "varco-notepad" "--toggle"; }
     Ctrl+Shift+Escape repeat=false { spawn "varco-monitor"; }
@@ -69,5 +90,10 @@ binds {
 
     Alt+F4 repeat=false { close-window; }
     Super+Shift+Q repeat=false { close-window; }
-    Super+Shift+E repeat=false allow-inhibiting=false { quit; }
+    Super+Shift+E repeat=false allow-inhibiting=false hotkey-overlay-title="Leave the desktop" { spawn "varco-panel" "--power"; }
+    // Without a panel this still ends the session.
+    Ctrl+Alt+Delete repeat=false allow-inhibiting=false { quit; }
 }
+
+// The keyboard layout chosen in Settings.
+include optional=true "~/.config/varco/niri.kdl"

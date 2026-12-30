@@ -2,6 +2,8 @@
 //! Keep compositor identifiers separate from the (untrusted) window captions.
 #![cfg(target_os = "linux")]
 
+pub mod talk;
+
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -44,20 +46,31 @@ fn niri(request: Value) -> io::Result<Value> {
 // Sway uses the i3 IPC header and native-endian u32 fields.
 fn sway(kind: u32, payload: &str) -> io::Result<Value> {
     let mut stream = socket("SWAYSOCK")?;
+    sway_send(&mut stream, kind, payload)?;
+    let (answered, bytes) = sway_read(&mut stream)?;
+    if answered != kind { return Err(io::Error::other("Invalid Sway reply")) }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn sway_send(stream: &mut UnixStream, kind: u32, payload: &str) -> io::Result<()> {
     let mut header = [0; 14];
     header[..6].copy_from_slice(b"i3-ipc");
     header[6..10].copy_from_slice(&(payload.len() as u32).to_ne_bytes());
     header[10..].copy_from_slice(&kind.to_ne_bytes());
     stream.write_all(&header)?;
-    stream.write_all(payload.as_bytes())?;
+    stream.write_all(payload.as_bytes())
+}
+
+fn sway_read(stream: &mut UnixStream) -> io::Result<(u32, Vec<u8>)> {
+    let mut header = [0; 14];
     stream.read_exact(&mut header)?;
     let len = u32::from_ne_bytes(header[6..10].try_into().unwrap());
-    if &header[..6] != b"i3-ipc" || header[10..] != kind.to_ne_bytes() || u64::from(len) > LIMIT {
+    if &header[..6] != b"i3-ipc" || u64::from(len) > LIMIT {
         return Err(io::Error::other("Invalid Sway reply"));
     }
     let mut bytes = vec![0; len as usize];
     stream.read_exact(&mut bytes)?;
-    Ok(serde_json::from_slice(&bytes)?)
+    Ok((u32::from_ne_bytes(header[10..].try_into().unwrap()), bytes))
 }
 
 fn sway_action(id: u64, command: &str) -> io::Result<()> {
@@ -103,10 +116,30 @@ fn niri_tasks(workspaces: &Value, windows: &Value, own: bool) -> io::Result<Vec<
     }).collect())
 }
 
-fn separate_start(tasks: &mut Vec<Task>) -> Option<u64> {
-    let menu = tasks.iter().find(|t| t.app == "varco-shell").map(|t| t.id);
-    tasks.retain(|t| t.app != "varco-shell");
-    menu
+/// Waits on the compositor's own event stream and calls `changed` for every message about windows,
+/// until it says to stop or the connection ends.
+fn niri_events(changed: &mut dyn FnMut() -> bool) -> io::Result<()> {
+    let mut stream = socket("NIRI_SOCKET")?;
+    stream.write_all(b"\"EventStream\"\n")?;
+    stream.set_read_timeout(None)?;
+    let mut lines = BufReader::new(stream);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if lines.by_ref().take(LIMIT).read_until(b'\n', &mut line)? == 0 { return Err(io::ErrorKind::UnexpectedEof.into()) }
+        if line.starts_with(b"{\"W") && !changed() { return Ok(()) }
+    }
+}
+
+fn sway_events(changed: &mut dyn FnMut() -> bool) -> io::Result<()> {
+    let mut stream = socket("SWAYSOCK")?;
+    sway_send(&mut stream, 2, r#"["window","workspace"]"#)?;
+    stream.set_read_timeout(None)?;
+    // The first message is the reply to the subscription.
+    loop {
+        sway_read(&mut stream)?;
+        if !changed() { return Ok(()) }
+    }
 }
 
 impl Session {
@@ -129,47 +162,80 @@ impl Session {
         Ok(tasks)
     }
 
-    /// Start is a popup. It must never acquire a running-app button.
-    pub fn desktop(self) -> io::Result<(Vec<Task>, Option<u64>)> {
-        let mut tasks = self.list(false)?;
-        let menu = separate_start(&mut tasks);
-        Ok((tasks, menu))
-    }
+    /// Every window that is open, oldest first.
+    pub fn tasks(self) -> io::Result<Vec<Task>> { self.list(false) }
 
-    fn tasks(self) -> io::Result<Vec<Task>> { self.desktop().map(|(tasks, _)| tasks) }
+    /// The same with the place where Start was when it was a window.
+    pub fn desktop(self) -> io::Result<(Vec<Task>, Option<u64>)> { Ok((self.tasks()?, None)) }
 
-    pub fn dismiss_start(self) -> io::Result<()> {
-        if let (_, Some(id)) = self.desktop()? {
-            match self {
-                Self::Niri => { niri(json!({"Action":{"CloseWindow":{"id":id}}}))?; }
-                Self::Sway => sway_action(id, "kill")?,
-            }
+    /// Calls `changed` on this thread whenever windows open, close, move or take the focus, and
+    /// again after a lost connection. Ends when it returns false.
+    pub fn watch(self, mut changed: impl FnMut() -> bool) {
+        let mut going = true;
+        while going {
+            let mut tell = || { going = changed(); going };
+            let ended = match self {
+                Self::Niri => niri_events(&mut tell),
+                Self::Sway => sway_events(&mut tell),
+            };
+            if ended.is_ok() { return }
+            going = changed();
+            std::thread::sleep(Duration::from_secs(1));
         }
-        Ok(())
     }
 
-    pub fn place_start(self, id: u64, bottom: bool) -> io::Result<()> {
+    /// Brings the last window of an application forward.
+    pub fn show(self, app: &str) -> io::Result<()> {
+        match self.tasks()?.iter().rfind(|task| task.app == app) {
+            Some(task) => self.raise(task),
+            None => Err(io::ErrorKind::NotFound.into()),
+        }
+    }
+
+    /// Changes the keyboard layout, one of xkeyboard-config's names. niri reads it from `file`,
+    /// which its configuration includes.
+    pub fn keyboard(self, layout: &str, file: &std::path::Path) -> io::Result<()> {
+        if layout.is_empty() || !layout.bytes().all(|c| c.is_ascii_lowercase()) { return Err(io::Error::other("Unknown keyboard layout")) }
         match self {
-            Self::Niri if bottom => {} // The window rule places it at the bottom by default.
             Self::Niri => {
-                niri(json!({"Action":{"MoveFloatingWindow":{
-                    "id":id, "x":{"SetFixed":8}, "y":{"SetFixed":8}
-                }}}))?;
+                let text = format!("// Written by Varco Settings.\ninput {{ keyboard {{ xkb {{ layout \"{layout}\"; }}; }}; }}\n");
+                if std::fs::read_to_string(file).is_ok_and(|now| now == text) { return Ok(()) }
+                if let Some(dir) = file.parent() { std::fs::create_dir_all(dir)?; }
+                std::fs::write(file, text)
             }
             Self::Sway => {
-                let workspaces = sway(1, "")?;
-                let height = workspaces.as_array().and_then(|list| list.iter().find(|w| w["focused"] == true))
-                    .and_then(|w| w["rect"]["height"].as_i64()).ok_or_else(|| io::Error::other("Missing workspace"))?;
-                let y = if bottom { (height - 424 - 8).max(0) } else { 8 };
-                sway_action(id, &format!("move position 8 px {y} px"))?;
+                let response = sway(0, &format!("input type:keyboard xkb_layout {layout}"))?;
+                if response[0]["success"] == true { Ok(()) } else { Err(io::Error::other(response.to_string())) }
             }
         }
-        Ok(())
+    }
+
+    pub fn close(self, id: u64) -> io::Result<()> {
+        match self {
+            Self::Niri => { niri(json!({"Action":{"CloseWindow":{"id":id}}}))?; Ok(()) }
+            Self::Sway => sway_action(id, "kill"),
+        }
+    }
+
+    /// Ends the session. The compositor may leave before it answers.
+    pub fn quit(self) {
+        let _ = match self {
+            Self::Niri => niri(json!({"Action":{"Quit":{"skip_confirmation":true}}})),
+            Self::Sway => sway(0, "exit"),
+        };
+    }
+
+    /// Lets the person choose a part of the screen, where the compositor can. The picture goes to
+    /// the clipboard and to the folder in its configuration.
+    pub fn screenshot(self) -> io::Result<()> {
+        match self {
+            Self::Niri => { niri(json!({"Action":{"Screenshot":{"show_pointer":false,"path":null}}}))?; Ok(()) }
+            Self::Sway => Err(io::Error::other("This session has no screenshot tool")),
+        }
     }
 
     pub fn minimize_focused(self) -> io::Result<()> {
         if let Some(task) = self.tasks()?.iter().find(|t| t.focused) { self.hide(task.id)?; }
-        else { self.dismiss_start()?; }
         Ok(())
     }
 
@@ -184,7 +250,7 @@ impl Session {
         sway_action(self.own_id()?, "fullscreen toggle")
     }
 
-    fn hide(self, id: u64) -> io::Result<()> {
+    pub fn hide(self, id: u64) -> io::Result<()> {
         match self {
             Self::Niri => move_window(id, "Minimized")?,
             Self::Sway => sway_action(id, "move scratchpad")?,
@@ -232,7 +298,6 @@ impl Session {
     }
 
     pub fn show_desktop(self) -> io::Result<()> {
-        self.dismiss_start()?;
         let tasks = self.tasks()?;
         if tasks.iter().any(|task| !task.minimized) {
             for task in tasks.iter().filter(|task| !task.minimized) { self.hide(task.id)?; }
@@ -257,15 +322,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn niri_tracks_distinct_windows_and_excludes_start() {
+    fn niri_tracks_distinct_windows() {
         let spaces = json!({"Workspaces":[{"id":91,"name":"Minimized"}]});
         let windows = json!({"Windows":[
-            {"id":5,"workspace_id":1,"app_id":"varco-shell"},
             {"id":7,"workspace_id":1,"app_id":"varco","title":"A\nB","is_focused":true,"pid":std::process::id()},
             {"id":8,"workspace_id":91,"app_id":"varco","title":"Second"}
         ]});
-        let mut tasks = niri_tasks(&spaces, &windows, false).unwrap();
-        assert_eq!(separate_start(&mut tasks), Some(5));
+        let tasks = niri_tasks(&spaces, &windows, false).unwrap();
         assert_eq!(tasks.len(), 2);
         assert!(tasks[0].focused && !tasks[0].minimized);
         assert_eq!(tasks[0].title, "AB");

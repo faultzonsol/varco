@@ -10,3 +10,9 @@ publish.workspace = true
 gpui-kit.workspace = true
 varco-ui.workspace = true
 varco-preferences = { path = "../preferences" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+async-channel = "2"
+varco-shell = { path = "../shell" }
+varco-system = { path = "../system" }
+varco-windows = { path = "../windows" }

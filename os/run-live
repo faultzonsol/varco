@@ -80,7 +80,7 @@ def check(vm, log, browser, display_socket, *, network=False, packages=False):
     if not network:
         capture("workspace")
     send("sendkey meta_l-spc")
-    wait_for("varco-shell")
+    wait_for("varco-start")
     time.sleep(0.5)
     if network:
         wait_for_marker("Varco OS: verified https://example.com/ as uid 1000")

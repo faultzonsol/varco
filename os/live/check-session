@@ -17,7 +17,7 @@ if [ -x /usr/bin/niri ]; then
         export NIRI_SOCKET=$1
         count=$((count + 1))
         if [ "$count" -ge 100 ]; then
-            echo "Varco OS: timed out waiting for varco-shell"
+            echo "Varco OS: timed out waiting for niri"
             exit 1
         fi
         sleep 0.3
@@ -63,7 +63,17 @@ if [ "$mode" = VarcoPackages ]; then
     exit 0
 fi
 if [ "$mode" = VarcoTest ] || [ "$mode" = VarcoNetwork ]; then
-    wait_for_app varco-shell
+    # Start is a surface of the panel over the desktop, not a window.
+    if [ -n "${NIRI_SOCKET:-}" ]; then
+        windows() { niri msg --json layers | sed 's/"namespace"/"app_id"/g'; }
+        wait_for_app varco-start
+        windows() { niri msg --json windows; }
+    else
+        # Sway lists no layer surfaces: the panel says what it has drawn.
+        windows() { printf '"app_id":"varco-%s"' "$(varco-panel --shown)"; }
+        wait_for_app varco-start
+        windows() { swaymsg -rt get_tree; }
+    fi
 fi
 if [ "$mode" = VarcoNetwork ]; then
     fail() {
