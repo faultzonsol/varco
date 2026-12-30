@@ -1058,9 +1058,11 @@ is unreadable to who runs it. *It takes a server, or an agreement with who has o
 
 **What you get.** An article without its noise, a page in your language, a line under a word that is wrong.
 
-**Now.** None of the three.
+**Now.** The [reading view](browser/src/reading.js) finds an article by short rules of our own and shows it in the
+window's own text. It drops tables and forms. Translation and spelling: nothing.
 
-**Know first.** For the first, Mozilla's `Readability.js` finds the article, by the rules everybody expects. For the
+**Know first.** For the first, Mozilla's `Readability.js` has the rules everybody expects, where ours
+miss an article. For the
 second, the models of Bergamot translate on the computer itself, so nothing of the page is sent; each pair of languages
 is a download of some tens of megabytes. For the third, Hunspell's dictionaries are what others use, by the crate
 `spellbook`; the engine has to draw the line and say where the word is.
@@ -1069,11 +1071,12 @@ is a download of some tens of megabytes. For the third, Hunspell's dictionaries 
 
 ### Small things of the window
 
-- **Downloads** (`panels.rs`, `store.rs`): pause, and go on after a restart. Many at once in one list.
-- **Bookmarks** (`own.rs`, `store.rs`): folders one makes, a search, going out as an HTML file.
-- **Tabs** (`strip.rs`): dragged into another window; in groups; at the side; asleep when not used for long.
-- **Search engines** (`address.rs`): a list in the code; add your own, and those a site offers.
-- **The page**: save it, see its source, a picture of it whole, picture in picture for a video.
+- **Downloads** (`panels.rs`, `store.rs`): pause, and go on after a restart. The list is kept; a download is not.
+- **Bookmarks** (`bookmarks.rs`): folders inside folders. There is one level now.
+- **Tabs** (`strip.rs`): dragged into another window, where a menu moves them now; in groups; asleep when not used for
+  long.
+- **Search engines** (`address.rs`): those a site offers. Your own are added by hand in Settings.
+- **The page**: save it whole, where now its HTML is downloaded again without images; see its source, a picture of it whole, picture in picture for a video.
 - **Several people on one computer**: `VARCO_PROFILE` gives another folder, and nothing in the window does.
 - **History** at a hundred thousand rows: the file is written whole each time, and was not measured there.
 - **Settings of a site**: what it may do, how much it keeps, all in one place; its data deleted alone.

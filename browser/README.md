@@ -37,13 +37,34 @@ The browser supports tabs, multiple windows, private browsing, session restore, 
 downloads, find in page, zoom, themes and site notifications. It can handle links from other programs
 and import bookmarks and history from Firefox, Chrome, Edge and Chromium.
 
-In this source tree, **Settings → Appearance** offers compact or expanded sidebar tabs and a horizontal
-tab strip. **Settings → Extensions** controls AdBlock, Volume Booster and [local filter lists](../crates/extensions/README.md).
+**Tabs** sit in a narrow rail beside the page, in a wide sidebar or in a strip along the top: choose in
+**Settings → Appearance**. The rail opens over the page while the pointer rests on it. **Ctrl+Shift+A** finds
+an open or recently closed tab by a word of its title or address. Right-click **Back** for the pages
+visited earlier in a tab.
+
+**The address bar** opens on the sites you visit most. Type an address, words to search for, a sum to work
+out, or the name of something Varco does, such as “clear browsing data”. `@tabs`, `@bookmarks` and
+`@history` search one place alone, and `@` with a search engine's keyword searches there once.
+**Settings → Search** adds engines of your own.
+
+**Bookmarks** go in folders. The star names a page and files it, and the bookmarks page moves, edits and
+finds them. Import and export use the HTML file other browsers read. **History** is grouped by day, with
+a search, and can be cleared for the last hour, day, week or month. **Downloads** stay listed after a restart, unless
+they came from a private window.
+
+**Reading view** (F9) shows an article alone, in a size and width you choose. Varco takes it from the
+open page and sends nothing. The book in the address bar appears when a page seems to hold one.
+**Save page** (Ctrl+S) downloads the page's HTML again, without its images.
+
+Each window works from the keyboard. **Tab** moves through the controls, **F10** opens the menu and
+**Ctrl+/** lists the shortcuts.
+
+**Settings → Extensions** controls AdBlock, Volume Booster and [local filter lists](../crates/extensions/README.md).
 Both built-in extensions start enabled. The switches also apply to private windows. Reload an open
 page after changing its filters.
 
-Select the **speaker in the toolbar** on a web page to set that tab’s volume. Start at 100% and
-increase gradually. The [Volume Booster controls](../crates/extensions/README.md#volume-booster)
+The **speaker in the toolbar** appears while a page plays sound, or when its volume is not 100%. It sets
+that tab’s volume. Right-click a tab and choose **Volume…** at any time. Start at 100% and increase gradually. The [Volume Booster controls](../crates/extensions/README.md#volume-booster)
 include presets, per-site preferences and a separate Extreme mode. The speaker on a tab still
 toggles mute. Disabling Volume Booster restores 100% in every window immediately.
 Check the release notes for the features included in a particular download.
@@ -52,7 +73,7 @@ Check the release notes for the features included in a particular download.
 | --- | --- |
 | ![OpenStreetMap](../docs/map.jpg) | ![A private window](../docs/private.png) |
 
-These screenshots show earlier builds. *Big Buck Bunny* © Blender Foundation,
+The three sites are shown in earlier builds. *Big Buck Bunny* © Blender Foundation,
 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Map ©
 [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 
@@ -115,8 +136,8 @@ Set `VARCO_PROFILE` to choose another folder. The browser uses these [default lo
 | macOS | `~/Library/Application Support/Varco` |
 
 Import reads temporary copies of the other browser's files and imports bookmarks and up to 50,000
-visits. It skips passwords and cookies. Private windows keep site data separate and clear it when the
-last private window closes. Bookmarks and downloads persist. A crash can leave private data or media
+visits. It skips passwords and cookies. Private windows keep site data separate and clear it when you
+close your last private tab, in any window. Bookmarks you add there and the files you download remain. A crash can leave private data or media
 in temporary storage.
 
 Downloads and graphics driver caches can live outside the profile. Registering Varco as the default

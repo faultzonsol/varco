@@ -7,7 +7,8 @@ playback. It uses the same controls for existing players and players created lat
 It needs FFmpeg and makes no network requests. The offline preview and HTTPS reader have no
 media playback. This control does not adjust the system volume or implement Web Audio.
 
-- Select the toolbar speaker. Drag the slider, scroll over it in steps of 5%, or use **−** and
+- Select the toolbar speaker, shown while a page plays sound, or right-click the tab and
+  choose **Volume…**. Drag the slider, scroll over it in steps of 5%, or use **−** and
   **+** for 1% steps. Presets select 0%, 100%, 200% or 400%. Double-click the percentage to reset.
 - **100%** preserves the player’s volume. The normal limit is 600%. **Extreme mode** unlocks
   1000% for this tab on the current site. Start low. Amplification can sound distorted even
