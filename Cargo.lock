@@ -14378,6 +14378,7 @@ dependencies = [
  "image",
  "smithay-client-toolkit",
  "varco-preferences",
+ "varco-system",
  "wayland-client",
  "wayland-protocols",
 ]

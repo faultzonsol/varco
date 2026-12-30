@@ -1,6 +1,7 @@
-use std::{process::Command, thread, time::{Duration, Instant}};
+use std::{io::{BufRead, BufReader}, path::Path, process::{Command, Stdio}, thread, time::{Duration, Instant}};
 
 use varco_preferences::{Preferences, password};
+use varco_system::power;
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop, globals::{GlobalListContents, registry_queue_init}, protocol::{wl_registry::WlRegistry, wl_seat::WlSeat}};
 use wayland_protocols::ext::idle_notify::v1::client::{ext_idle_notification_v1::{Event, ExtIdleNotificationV1}, ext_idle_notifier_v1::ExtIdleNotifierV1};
 
@@ -15,6 +16,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Asked once: after an update of this program the kernel names the file that was deleted, while
     // the new one is at the same path.
     let program = std::env::current_exe()?;
+    let ours = program.clone();
+    thread::spawn(move || {
+        if let Err(error) = power::before_sleep(|| if password::is_set() { cover(&ours) }) { eprintln!("The screen does not lock before the computer sleeps: {error}"); }
+    });
     let connection = Connection::connect_to_env()?;
     let (globals, mut queue) = registry_queue_init::<Idle>(&connection)?;
     let handle = queue.handle();
@@ -39,6 +44,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
+}
+
+/// Starts the lock screen and returns once nothing else can be seen, or when it could not lock.
+fn cover(program: &Path) {
+    let mut lock = match Command::new(program).stdout(Stdio::piped()).spawn() {
+        Ok(lock) => lock,
+        Err(error) => return eprintln!("Could not start the lock screen: {error}"),
+    };
+    if let Some(says) = lock.stdout.take() { let _ = BufReader::new(says).read_line(&mut String::new()); }
+    // It stays for as long as nobody types the password.
+    thread::spawn(move || lock.wait());
 }
 
 fn read() -> Preferences {

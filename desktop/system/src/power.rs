@@ -136,6 +136,27 @@ pub fn actions() -> Vec<Action> {
     }).collect()
 }
 
+/// Calls `cover` each time the computer is about to sleep, by the lid, a key or a menu, and has it
+/// wait for the end of it: logind gives five seconds. Returns only when the login service is not there.
+pub fn before_sleep(mut cover: impl FnMut()) -> Result<()> {
+    let Some(bus) = running(LOGIN) else { return Ok(()) };
+    let manager = proxy(&bus, LOGIN, "/org/freedesktop/login1", MANAGER)?;
+    let signals = manager.receive_signal("PrepareForSleep")?;
+    // Sleep waits while this is open. Without it the call still comes, but nothing waits for it.
+    let wait = || manager.call::<_, _, zbus::zvariant::OwnedFd>("Inhibit", &("sleep", "Varco", "The screen locks first", "delay"))
+        .map_err(|error| eprintln!("The computer may sleep before the screen is locked: {error}")).ok();
+    let mut waits = wait();
+    for signal in signals {
+        if signal.body().deserialize::<bool>()? {
+            cover();
+            waits = None;
+        } else if waits.is_none() {
+            waits = wait();
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

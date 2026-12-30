@@ -423,8 +423,7 @@ pub fn ask(what: start::Ask, cx: &mut App) {
         Ask::Lock => lock(cx),
         Ask::LogOut => windows(cx, |session| { session.quit(); Ok(()) }),
         Ask::Power(i) => if let Some(action) = desk(cx).read(cx).power.get(i).copied() {
-            // Whoever opens the lid finds it locked.
-            if action == power::Action::Suspend && config::password::is_set() { lock(cx); }
+            // Before a suspend `varco-lock --watch` locks, as it does for the lid.
             work(cx, move || action.run());
         },
     }

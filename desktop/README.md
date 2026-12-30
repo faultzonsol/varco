@@ -42,7 +42,8 @@ whose service is not there is not shown.
 
 The lock screen uses the compositor's session lock: if it fails, the screen stays locked. Its password is
 not the one of the account and is kept as an Argon2 hash in `lock.json`, beside the preferences. Without one any key opens
-the screen, and it does not lock by itself. With one it locks after the minutes in Settings without a key or the mouse.
+the screen, and it does not lock by itself. With one it locks after the minutes in Settings without a key or the mouse,
+and before the computer sleeps, by the lid or by the menu: logind waits for it, for five seconds at most and only where polkit runs.
 
 The files of the Desktop folder take the keyboard when no window is in front, or after a click on the background.
 Shift+F10 or the menu key opens the menu of the chosen one.

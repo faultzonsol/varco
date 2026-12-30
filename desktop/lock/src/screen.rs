@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::{io::Write, time::{Duration, Instant}};
 
 use chrono::Local;
 use image::{DynamicImage, imageops::FilterType};
@@ -178,6 +178,8 @@ fn paint(pixels: &mut [u8], (w, h): (i32, i32), s: i32, [clock, day, note]: [&st
 
 impl SessionLockHandler for Screen {
     fn locked(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: SessionLock) {
+        // Nothing of the session is on a display any more: `--watch` lets the computer sleep now.
+        let _ = writeln!(std::io::stdout(), "Locked");
         for output in self.outputs.outputs().collect::<Vec<_>>() { self.cover(output, qh); }
     }
 

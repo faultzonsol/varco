@@ -1,6 +1,6 @@
 //! Covers every display until the password of the lock screen is typed. The compositor keeps the
 //! session locked even if this program ends. `--watch` waits, and locks after the minutes without a
-//! key or the mouse that are chosen in Settings.
+//! key or the mouse that are chosen in Settings, and before the computer sleeps.
 #[cfg(target_os = "linux")]
 mod canvas;
 #[cfg(target_os = "linux")]

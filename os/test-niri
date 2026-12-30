@@ -317,6 +317,23 @@ def session(hands):
     picture("unlocked")
     print("The lock screen keeps shortcuts and wrong passwords out")
 
+    # The computer sleeps, as when the lid is closed, and logind waits for who asked it to.
+    login = lambda method, *words: ask("busctl", "--system", "call", "org.freedesktop.login1", "/org/freedesktop/login1", *method.rsplit(".", 1), *words)
+    waits = lambda: "Varco" in login("org.freedesktop.login1.Manager.ListInhibitors")
+    sleeps = lambda now: login("org.freedesktop.DBus.Mock.EmitSignal", "sssav", "org.freedesktop.login1.Manager", "PrepareForSleep", "b", "1", "b", now)
+    until("the lock's wait before a sleep", waits)
+    sleeps("true")
+    until("the end of the wait before a sleep", lambda: not waits(), 5)
+    if not locked():
+        raise SystemExit("The computer sleeps with the session open")
+    picture("lock-sleep", 0)
+    sleeps("false")
+    until("the wait before the next sleep", waits)
+    hands.type(PASSWORD)
+    hands.press("Return")
+    until("the desktop after the sleep", lambda: not locked())
+    print("The screen is locked before the computer sleeps")
+
     # An update puts new programs in place of those that run.
     program = STAGE / "usr/bin/varco-lock"
     shutil.copy2(program, program.with_suffix(".new"))
@@ -376,8 +393,14 @@ subprocess.run(["dbus-update-activation-environment", "HOME", "XDG_RUNTIME_DIR"]
 PREFERENCES = {}
 prefer(lock_after=0)
 (home / "host.conf").write_text(f"output * mode --custom {SIZE[0]}x{SIZE[1]}\ndefault_border none\n")
-running = []
+running, services = [], []
+# The login service of this check, in place of the computer's own.
+os.environ["DBUS_SYSTEM_BUS_ADDRESS"] = f"unix:path={home}/system.sock"
 try:
+    services.append(subprocess.Popen(["dbus-daemon", "--session", "--nofork", f"--address={os.environ['DBUS_SYSTEM_BUS_ADDRESS']}"]))
+    until("the system bus of this check", (home / "system.sock").exists)
+    services.append(subprocess.Popen(["/usr/bin/python3", "-m", "dbusmock", "--system", "--template", "logind"], stdout=subprocess.DEVNULL))
+    until("its login service", lambda: "login1" in ask("busctl", "--system", "list", "--acquired"))
     with (home / "sway.log").open("w") as log:
         running.append(subprocess.Popen(["sway", "--config", home / "host.conf"], stdout=log, stderr=log, env=os.environ | {"WLR_BACKENDS": "headless", "WLR_RENDERER": "pixman"}))
     display = until("the headless display", lambda: next((path for path in glob.glob(f"{runtime}/wayland-*") if not path.endswith(".lock")), None))
@@ -397,7 +420,7 @@ except BaseException:
         picture("failed", 0)
     raise
 finally:
-    for process in reversed(running):
+    for process in reversed(services + running):
         process.terminate()
         process.wait(20)
     shutil.rmtree(home, ignore_errors=True)
