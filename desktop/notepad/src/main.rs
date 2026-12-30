@@ -196,7 +196,7 @@ impl Pad {
         }
         if !tab.dirty { return }
         if tab.draft.is_none() { tab.draft = drafts().and_then(|dir| Draft::new(&dir).ok()) }
-        let written = tab.draft.as_ref().map(|draft| draft.write(tab.doc.as_ref().map(Document::path), &text));
+        let written = tab.draft.as_ref().map(|draft| draft.write(tab.doc.as_ref(), &text));
         if !matches!(written, Some(Ok(()))) {
             self.note = Some((Tone::Warning, "This text is not being kept in case of a crash. Save it soon".into()));
         }
@@ -266,9 +266,14 @@ impl Pad {
     fn recover(&mut self, index: usize, left: store::Left, w: &mut Window, cx: &mut Context<Self>) {
         let same = self.text_of(index, cx).as_ref() == left.text;
         if same { return left.draft.discard() }
-        self.tabs[index].editor.update(cx, |editor, cx| editor.replace_all(left.text, w, cx));
-        self.tabs[index].dirty = true;
-        self.tabs[index].draft = Some(left.draft);
+        let tab = &mut self.tabs[index];
+        tab.editor.update(cx, |editor, cx| editor.replace_all(left.text, w, cx));
+        (tab.dirty, tab.draft) = (true, Some(left.draft));
+        if let Some(doc) = &mut tab.doc {
+            // Another program may have written the file since: then saving asks first.
+            doc.since(left.base.as_deref());
+            if doc.changed() { tab.ask = Some(Ask::Changed { gone: false }) }
+        }
         self.note = Some((Tone::Info, "This is the text you had not saved. Undo brings back the file's".into()));
         self.draw(index, cx);
     }

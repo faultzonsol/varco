@@ -172,6 +172,12 @@ impl Document {
         }
     }
 
+    /// For a text found again after a crash: what the file held when that text was begun. If it holds
+    /// something else by now, saving fails as for any change of another program's. `None`: not known.
+    pub fn since(&mut self, base: Option<&str>) {
+        self.saved = Some(base.unwrap_or_default().into());
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

@@ -36,6 +36,8 @@ pub struct Draft {
 pub struct Left {
     /// The file it was for; `None`: it had no name yet.
     pub file: Option<PathBuf>,
+    /// What that file held when the text was begun, for `Document::since`. Older drafts do not say.
+    pub base: Option<String>,
     pub text: String,
     pub draft: Draft,
 }
@@ -54,8 +56,9 @@ impl Draft {
         Ok(Self { lock: hold(&path)?, path })
     }
 
-    pub fn write(&self, file: Option<&Path>, text: &str) -> io::Result<()> {
-        write(&self.path, &serde_json::to_vec(&json!({ "file": file.and_then(Path::to_str), "text": text }))?)
+    pub fn write(&self, file: Option<&crate::Document>, text: &str) -> io::Result<()> {
+        let (path, base) = (file.and_then(|file| file.path().to_str()), file.map(crate::Document::text));
+        write(&self.path, &serde_json::to_vec(&json!({ "file": path, "base": base, "text": text }))?)
     }
 
     /// Its program is still open, or was until now, and wants it no more.
@@ -75,6 +78,7 @@ impl Draft {
             let value: Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
             Some(Left {
                 file: value["file"].as_str().map(PathBuf::from),
+                base: value["base"].as_str().map(str::to_owned),
                 text: value["text"].as_str()?.to_owned(),
                 draft: Self { path, lock },
             })
@@ -87,11 +91,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_draft_found_again_does_not_save_over_what_was_written_since() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (file, drafts) = (tmp.path().join("a.txt"), tmp.path().join("drafts"));
+        for (theirs, old) in [(false, false), (true, false), (true, true)] {
+            fs::write(&file, "first").unwrap();
+            let draft = Draft::new(&drafts).unwrap();
+            draft.write(Some(&crate::Document::open(&file).unwrap()), "first, and mine").unwrap();
+            // As the first drafts were, which did not say what the file held.
+            if old { write(&draft.path, &serde_json::to_vec(&json!({ "file": file, "text": "first, and mine" })).unwrap()).unwrap() }
+            drop(draft);
+            if theirs { fs::write(&file, "first, and theirs").unwrap() }
+            let left = Draft::left(&drafts).remove(0);
+            let mut again = crate::Document::open(left.file.as_ref().unwrap()).unwrap();
+            again.since(left.base.as_deref());
+            assert_eq!((again.changed(), again.save(&left.text).is_err()), (theirs, theirs));
+            assert_eq!(fs::read_to_string(&file).unwrap(), if theirs { "first, and theirs" } else { "first, and mine" });
+            left.draft.discard();
+        }
+    }
+
+    #[test]
     fn a_draft_is_found_only_when_its_program_is_gone() {
         let tmp = tempfile::tempdir().unwrap();
         let draft = Draft::new(tmp.path()).unwrap();
         assert!(Draft::left(tmp.path()).is_empty());
-        draft.write(Some(Path::new("/home/me/a.txt")), "one").unwrap();
+        draft.write(Some(&crate::Document::new("/home/me/a.txt".into())), "one").unwrap();
         draft.write(None, "caffè\n").unwrap();
         assert!(Draft::left(tmp.path()).is_empty(), "it is in use");
         drop(draft);
