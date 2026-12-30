@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use varco_metrics::{History, pct};
 use varco_ui::titlebar;
 
-const TITLE: &str = "Varco Monitor";
+const TITLE: &str = "Monitor";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Gauge {

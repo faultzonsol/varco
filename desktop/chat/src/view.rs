@@ -717,9 +717,17 @@ impl Render for ChatWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::system(window.appearance());
         theme::apply(&p, cx);
+        let title = match self.inbox.selected() {
+            Some(chat) if matches!(self.page, Page::Chats) => format!("{} - {TITLE}", chat.name),
+            _ => TITLE.to_owned(),
+        };
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title = title.clone();
+        }
         let bar = titlebar::visible(window).then(|| {
             let view = cx.entity();
-            titlebar::bar_with_close(window, cx, &p, "chat", TITLE, None, move |_, window, cx| {
+            titlebar::bar_with_close(window, cx, &p, "chat", title, None, move |_, window, cx| {
                 if view.update(cx, |this, cx| this.may_close(cx)) {
                     window.remove_window();
                 }

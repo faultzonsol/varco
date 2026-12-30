@@ -14,7 +14,7 @@ use varco_mail_core::{Account, Action, Attachment, Find, Folder, Header, Id, Lis
 use varco_ui::{notify, time, titlebar};
 use vault::Vault;
 
-const TITLE: &str = "Varco Mail";
+const TITLE: &str = "Mail";
 const LOOK: Duration = Duration::from_secs(60);
 
 type Answer = Result<Outcome, &'static str>;
@@ -68,6 +68,7 @@ enum Ask {
 }
 
 struct Mail {
+    title: String,
     page: Page,
     vault: Vault,
     can_keep: bool,
@@ -153,6 +154,7 @@ impl Mail {
         let view = cx.entity();
         window.on_window_should_close(cx, move |_, cx| view.update(cx, |this, cx| this.may_close(cx)));
         let mut this = Self {
+            title: TITLE.into(),
             page: Page::Opening,
             vault: Vault::default(),
             can_keep: true,

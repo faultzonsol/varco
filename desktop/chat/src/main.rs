@@ -25,7 +25,7 @@ use varco_documents::choose::{Choice, choose, landed};
 use varco_ui::{notify, titlebar};
 use vault::{Session, Vault};
 
-const TITLE: &str = "Varco Chat";
+const TITLE: &str = "Chat";
 /// Above every id Telegram gives.
 const LEAVING: i64 = 1 << 40;
 /// A caption is shorter than a message.
@@ -88,6 +88,7 @@ struct Finding {
 }
 
 struct ChatWindow {
+    title: String,
     requests: async_channel::Sender<Request>,
     page: Page,
     vault: Vault,
@@ -282,6 +283,7 @@ impl ChatWindow {
         let view = cx.entity();
         window.on_window_should_close(cx, move |_, cx| view.update(cx, |this, cx| this.may_close(cx)));
         let mut this = Self {
+            title: TITLE.into(),
             requests,
             page: Page::Opening,
             vault: Vault::default(),

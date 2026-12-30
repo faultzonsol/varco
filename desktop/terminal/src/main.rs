@@ -19,7 +19,7 @@ use varco_ui::controls::{button, danger, field, icon, menu_row, panel, rule, sma
 use varco_ui::theme::{self, Palette};
 use varco_ui::titlebar;
 
-const TITLE: &str = "Varco Terminal";
+const TITLE: &str = "Terminal";
 const FONT_SIZE: u16 = 15;
 const TABS: f32 = 36.;
 
@@ -49,7 +49,7 @@ impl Tab {
         if folder.is_some() && folder == std::env::home_dir() {
             return "Home".into();
         }
-        folder.and_then(|f| Some(f.file_name()?.to_string_lossy().into_owned())).unwrap_or_else(|| "Terminal".into()).into()
+        folder.and_then(|f| Some(f.file_name()?.to_string_lossy().into_owned())).unwrap_or_else(|| TITLE.into()).into()
     }
 }
 
@@ -726,6 +726,7 @@ impl Render for Terminal {
             (Frame::read(term.renderable_content(), scheme(p.dark), focused, self.link.as_ref()), term.history_size())
         };
         let label = self.tab().label();
+        let label = if label == TITLE { label } else { format!("{label} - {TITLE}").into() };
         window.set_window_title(&label);
         let offset = frame.offset;
         let tools = div().flex().flex_none().items_center().gap(px(4.)).pr(px(8.))
@@ -828,7 +829,7 @@ fn main() {
         let (shell, events) = match Session::open(GridSize::fit(initial, titlebar::HEIGHT, font_size), &start) {
             Ok(session) => session,
             Err(error) => {
-                eprintln!("Varco Terminal could not start: {error}");
+                eprintln!("Terminal could not start: {error}");
                 cx.quit();
                 return;
             }
@@ -846,7 +847,7 @@ fn main() {
             window.set_window_title(TITLE);
             cx.new(|cx| Terminal::new(shell, events, font_size, stays, window, cx))
         })
-        .expect("open Varco Terminal");
+        .expect("open Terminal");
         cx.activate(true);
     });
 }
