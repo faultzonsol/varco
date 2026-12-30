@@ -23,10 +23,9 @@ const FREE_TRIES: u32 = 3;
 
 pub fn lock() -> Result<(), Box<dyn std::error::Error>> {
     let connection = Connection::connect_to_env()?;
-    let (globals, queue) = registry_queue_init(&connection)?;
+    let (globals, mut queue) = registry_queue_init(&connection)?;
     let handle = queue.handle();
     let mut events: EventLoop<'static, Screen> = EventLoop::try_new()?;
-    WaylandSource::new(connection.clone(), queue).insert(events.handle())?;
     let shm = Shm::bind(&globals, &handle)?;
     let prefs = varco_preferences::path().and_then(|file| Preferences::load(&file)).unwrap_or_default();
     let mut screen = Screen {
@@ -36,7 +35,12 @@ pub fn lock() -> Result<(), Box<dyn std::error::Error>> {
         picture: prefs.picture().and_then(|path| image::open(path).ok()), secret: password::is_set(), prefs,
         typed: String::new(), wrong: 0, wait: None, capitals: false, shown: String::new(),
     };
+    // The displays are known before the lock: the compositor waits a second for what covers them, and
+    // without it shows a plain colour.
+    queue.roundtrip(&mut screen)?;
     screen.lock = Some(SessionLockState::new(&globals, &handle).lock(&handle)?);
+    screen.cover_all(&handle);
+    WaylandSource::new(connection.clone(), queue).insert(events.handle())?;
     while !screen.over {
         events.dispatch(Duration::from_millis(500), &mut screen)?;
         if screen.wait.is_some_and(|until| Instant::now() >= until) { screen.wait = None; }
@@ -113,6 +117,8 @@ impl Screen {
     }
 
     fn key(&mut self, event: KeyEvent) {
+        // It can be opened only once the compositor has locked, a moment after it is first seen.
+        if !self.lock.as_ref().is_some_and(SessionLock::is_locked) { return }
         if !self.secret { return self.open() }
         if self.wait.is_some() { return }
         match event.keysym {
@@ -126,6 +132,10 @@ impl Screen {
             _ => if let Some(text) = event.utf8 { self.typed.extend(text.chars().filter(|c| !c.is_control()).take(256usize.saturating_sub(self.typed.len()))); },
         }
         self.draw();
+    }
+
+    fn cover_all(&mut self, qh: &QueueHandle<Self>) {
+        for output in self.outputs.outputs().collect::<Vec<_>>() { self.cover(output, qh); }
     }
 
     fn cover(&mut self, output: WlOutput, qh: &QueueHandle<Self>) {
@@ -180,7 +190,7 @@ impl SessionLockHandler for Screen {
     fn locked(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: SessionLock) {
         // Nothing of the session is on a display any more: `--watch` lets the computer sleep now.
         let _ = writeln!(std::io::stdout(), "Locked");
-        for output in self.outputs.outputs().collect::<Vec<_>>() { self.cover(output, qh); }
+        self.cover_all(qh);
     }
 
     /// Another lock is there already, or the compositor has none.
