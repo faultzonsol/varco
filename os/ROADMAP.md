@@ -40,8 +40,8 @@ Terminal programs that ask for the mouse receive its events. Hold Shift to selec
 The image has no Secret Service provider yet, so Mail and Chat keep no account there and ask again each time they open.
 Sound goes through WirePlumber. Wi-Fi needs NetworkManager and Bluetooth BlueZ: the image has neither,
 as a VM has no device for them, and the session shows those controls only where they answer. Suspend, restart
-and shut down appear where logind allows them without an administrator. Bluetooth devices that ask
-for a code cannot be paired yet.
+and shut down appear where logind allows them without an administrator. A Bluetooth
+keyboard is paired by typing on it the code that Settings shows. Pairing with codes was tried with a stand-in for BlueZ, not yet with real devices.
 
 ![Settings, on the page for colours and backgrounds](../docs/varco-settings.png)
 

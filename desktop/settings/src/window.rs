@@ -5,7 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use varco_preferences::{self as config, Preferences};
 use varco_shell::find::SETTINGS;
-use varco_system::{bluetooth::{self, Bluetooth}, network::{self, Network, Spot}, sound::{self, Sound}};
+use varco_system::{bluetooth::{self, Bluetooth, Code, Device}, network::{self, Network, Spot}, sound::{self, Sound}};
 use varco_ui::controls::{Tone, banner, field, side, side_row, small};
 use varco_ui::theme::{self, Palette, size};
 use varco_ui::titlebar;
@@ -26,6 +26,14 @@ pub struct Seen {
     pub pictures: Vec<PathBuf>,
 }
 
+/// Dropping it gives the pairing up.
+pub struct Pairing {
+    pub device: Device,
+    /// What it wants from the person. Nothing while it is thinking.
+    pub wants: Option<Code>,
+    pub answer: async_channel::Sender<String>,
+}
+
 pub struct Settings {
     pub page: &'static str,
     pub prefs: Preferences,
@@ -39,6 +47,12 @@ pub struct Settings {
     pub secret: Entity<InputState>,
     pub again: Entity<InputState>,
     pub sure: bool,
+    /// The device that is being paired.
+    pub pairing: Option<Pairing>,
+    pub code: Entity<InputState>,
+    scroll: ScrollHandle,
+    /// The row of the page that is brought in sight.
+    pub row: ScrollAnchor,
     pub message: Option<(Tone, String)>,
     search: Entity<InputState>,
     reading: Option<Task<()>>,
@@ -65,6 +79,7 @@ impl Settings {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         let hidden = |words: &'static str, window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx).placeholder(words).masked(true));
         let (secret, again) = (hidden("Password", window, cx), hidden("The same again", window, cx));
+        let code = cx.new(|cx| InputState::new(window, cx).placeholder("Code"));
         let subscriptions = vec![
             cx.subscribe_in(&search, window, |this, _, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) && let Some((_, page, _)) = this.found(cx).first() { this.open(page, cx); }
@@ -72,14 +87,17 @@ impl Settings {
             }),
             cx.subscribe_in(&secret, window, |this, _, event: &InputEvent, window, cx| if matches!(event, InputEvent::PressEnter { .. }) { this.entered(window, cx) }),
             cx.subscribe_in(&again, window, |this, _, event: &InputEvent, window, cx| if matches!(event, InputEvent::PressEnter { .. }) { this.entered(window, cx) }),
+            cx.subscribe_in(&code, window, |this, _, event: &InputEvent, window, cx| if matches!(event, InputEvent::PressEnter { .. }) { this.entered(window, cx) }),
             cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
         ];
         let (prefs, message) = match config::path().and_then(|path| Preferences::load(&path)) {
             Ok(prefs) => (prefs, None),
             Err(error) => (Preferences::default(), Some((Tone::Bad, format!("The settings file cannot be read: {error}")))),
         };
+        let scroll = ScrollHandle::new();
         let mut this = Self {
-            page: "", prefs, seen: Seen::default(), ready: false, busy: None, asked: None, secret, again, sure: false, message, search, reading: None, _subscriptions: subscriptions,
+            row: ScrollAnchor::for_handle(scroll.clone()), scroll,
+            page: "", prefs, seen: Seen::default(), ready: false, busy: None, asked: None, secret, again, sure: false, pairing: None, code, message, search, reading: None, _subscriptions: subscriptions,
         };
         let message = this.message.take();
         this.open(page(first), cx);
@@ -97,6 +115,7 @@ impl Settings {
         if self.page == "bluetooth" && let Some(seen) = self.seen.bluetooth.take().filter(|seen| seen.searching) {
             cx.background_executor().spawn(async move { let _ = seen.search(false); }).detach();
         }
+        self.give_up(cx);
         (self.page, self.ready, self.busy, self.asked, self.message, self.sure) = (page, false, None, None, None, false);
         self.look(cx);
         cx.notify();
@@ -149,6 +168,7 @@ impl Settings {
         match self.page {
             "network" => self.join(window, cx),
             "lock" => self.protect(window, cx),
+            "bluetooth" => self.tell(cx),
             _ => {}
         }
     }
@@ -176,7 +196,7 @@ impl Render for Settings {
         }).collect();
         let name = SETTINGS.iter().find(|(_, page, _)| *page == self.page).map_or("", |(name, ..)| name);
         let body = self.body(&p, window, cx);
-        let content = div().id(self.page).flex_1().min_w_0().h_full().overflow_y_scroll().child(
+        let content = div().id(self.page).flex_1().min_w_0().h_full().overflow_y_scroll().track_scroll(&self.scroll).child(
             div().w_full().max_w(px(720.)).mx_auto().flex().flex_col().gap(px(14.)).px(px(26.)).pt(px(20.)).pb(px(30.))
                 .child(div().text_size(px(size::PAGE)).font_weight(FontWeight::SEMIBOLD).child(name))
                 .children(self.message.as_ref().map(|(tone, text)| banner(*tone, text.clone(), &p).child(

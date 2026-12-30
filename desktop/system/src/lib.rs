@@ -5,6 +5,7 @@
 
 pub mod bluetooth;
 pub mod network;
+mod pairing;
 pub mod power;
 pub mod sound;
 

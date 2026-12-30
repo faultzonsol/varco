@@ -1,8 +1,10 @@
-//! BlueZ. Pairing here is for what asks no code: headphones, speakers, mice.
-use std::collections::HashMap;
-use zbus::zvariant::OwnedObjectPath;
+//! BlueZ: the devices around, and those that are paired.
+use std::{collections::HashMap, time::Duration};
+use async_channel::{Receiver, Sender};
+use zbus::{blocking::connection::Builder, zvariant::{ObjectPath, OwnedObjectPath}};
 
-use crate::{Properties, Result, proxy, running, take};
+pub use crate::pairing::Code;
+use crate::{Properties, Result, pairing::{AGENT, Agent}, proxy, running, take};
 
 const BLUEZ: &str = "org.bluez";
 const ADAPTER: &str = "org.bluez.Adapter1";
@@ -26,6 +28,9 @@ pub struct Bluetooth {
     pub devices: Vec<Device>,
     adapter: OwnedObjectPath,
 }
+
+/// Longer than BlueZ itself waits for a person or a device.
+const PATIENCE: Duration = Duration::from_secs(90);
 
 type Objects = HashMap<OwnedObjectPath, HashMap<String, Properties>>;
 
@@ -79,15 +84,38 @@ impl Bluetooth {
 }
 
 impl Device {
-    /// Connects, after pairing the first time.
+    pub fn is(&self, other: &Self) -> bool { self.path == other.path }
+
     pub fn connect(&self) -> Result<()> {
-        let bus = running(BLUEZ).ok_or("Bluetooth is not running")?;
+        if running(BLUEZ).is_none() { return Err("Bluetooth is not running".into()) }
+        let bus = Builder::system()?.method_timeout(PATIENCE).build()?;
+        Ok(proxy(&bus, BLUEZ, &self.path, DEVICE)?.call("Connect", &())?)
+    }
+
+    /// Pairs and connects. What the device wants meanwhile goes to `ask`, what the person says comes
+    /// from `answer`: closing that one gives up, without an error.
+    pub fn pair(&self, ask: Sender<Code>, answer: Receiver<String>) -> Result<()> {
+        if running(BLUEZ).is_none() { return Err("Bluetooth is not running".into()) }
+        // BlueZ asks the agent of whoever wants to pair, and forgets it when this connection ends.
+        let bus = Builder::system()?.method_timeout(PATIENCE)
+            .serve_at(AGENT, Agent { device: self.path.clone(), ask, answer: answer.clone() })?.build()?;
+        let _: () = proxy(&bus, BLUEZ, "/org/bluez", "org.bluez.AgentManager1")?.call("RegisterAgent", &(ObjectPath::try_from(AGENT)?, "KeyboardDisplay"))?;
         let device = proxy(&bus, BLUEZ, &self.path, DEVICE)?;
-        if !self.paired {
-            let _: () = device.call("Pair", &())?;
-            device.set_property("Trusted", true)?;
+        let paired: zbus::Result<()> = device.call("Pair", &());
+        if let Err(error) = paired {
+            if answer.is_closed() { return Ok(()) }
+            return Err(if error.to_string().contains("Authentication") {
+                format!("{} did not pair. The code may be wrong, or time ran out. Put it in pairing mode and try again", self.name).into()
+            } else { error.into() });
         }
+        device.set_property("Trusted", true)?;
         Ok(device.call("Connect", &())?)
+    }
+
+    /// Ends a pairing that waits for the device.
+    pub fn cancel(&self) -> Result<()> {
+        let bus = running(BLUEZ).ok_or("Bluetooth is not running")?;
+        Ok(proxy(&bus, BLUEZ, &self.path, DEVICE)?.call("CancelPairing", &())?)
     }
 
     pub fn disconnect(&self) -> Result<()> {

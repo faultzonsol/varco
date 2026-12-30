@@ -14512,6 +14512,7 @@ dependencies = [
 name = "varco-system"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "tempfile",
  "zbus",
 ]

@@ -2,11 +2,11 @@
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use varco_system::{bluetooth, network::{self, Link, Spot}, sound::{self, Level}};
+use varco_system::{bluetooth::{self, Code}, network::{self, Link, Spot}, sound::{self, Level}};
 use varco_ui::controls::{Tone, button, card, empty, field, heading, icon, setting, slider, small, spinner, switch};
-use varco_ui::theme::Palette;
+use varco_ui::theme::{Palette, size};
 
-use crate::window::Settings;
+use crate::window::{Pairing, Settings};
 
 fn nothing(glyph: &str, title: &'static str, note: &'static str, p: &Palette) -> Vec<AnyElement> {
     vec![div().h(px(320.)).child(empty(glyph, title, note, p)).into_any_element()]
@@ -143,7 +143,7 @@ impl Settings {
         all
     }
 
-    pub fn bluetooth(&self, p: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
+    pub fn bluetooth(&self, p: &Palette, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
         let Some(seen) = &self.seen.bluetooth else {
             return if self.ready { nothing("bluetooth-off", "No Bluetooth here", "This computer has no Bluetooth adapter that the system can use.", p) } else { Vec::new() };
         };
@@ -169,12 +169,16 @@ impl Settings {
                     let (Some(seen), device) = (this.seen.bluetooth.clone(), forget.clone()) else { return };
                     this.work("", cx, move || seen.forget(&device));
                 }))))
-                .child(button(("act", i), if device.connected { "Disconnect" } else if device.paired { "Connect" } else { "Pair" }, false, p).on_click(cx.listener(move |this, _, _, cx| {
+                .child(button(("act", i), if device.connected { "Disconnect" } else if device.paired { "Connect" } else { "Pair" }, false, p).on_click(cx.listener(move |this, _, window, cx| {
                     let device = act.clone();
+                    if !device.paired { return this.pair(device, window, cx) }
                     this.work(device.name.clone(), cx, move || if device.connected { device.disconnect() } else { device.connect() });
                 })))
             });
-            setting(device.glyph(), device.name.clone(), note, controls, p)
+            let Some(pairing) = self.pairing.as_ref().filter(|pairing| pairing.device.is(device)) else {
+                return setting(device.glyph(), device.name.clone(), note, controls, p);
+            };
+            div().id("pairing").anchor_scroll(Some(self.row.clone())).child(setting(device.glyph(), device.name.clone(), "Pairing", controls, p)).child(self.wanted(pairing, p, window, cx)).into_any_element()
         };
         let (paired, near): (Vec<_>, Vec<_>) = seen.devices.iter().enumerate().partition(|(_, device)| device.paired);
         if !paired.is_empty() {
@@ -188,8 +192,74 @@ impl Settings {
                 this.work("", cx, move || seen.search(!searching));
             }))).into_any_element());
         all.push(if near.is_empty() {
-            div().text_color(p.muted).child("Put the device in pairing mode, then look for it. Devices that ask for a code cannot be paired yet.").into_any_element()
+            div().text_color(p.muted).child("Put the device in pairing mode, then look for it.").into_any_element()
         } else { card(near.into_iter().map(|(i, device)| row(i, device)), p).into_any_element() });
         all
+    }
+
+    fn pair(&mut self, device: bluetooth::Device, window: &mut Window, cx: &mut Context<Self>) {
+        self.give_up(cx);
+        let (ask, asked) = async_channel::unbounded();
+        let (answer, answers) = async_channel::unbounded();
+        self.code.update(cx, |input, cx| input.set_value("", window, cx));
+        self.pairing = Some(Pairing { device: device.clone(), wants: None, answer });
+        self.work(device.name.clone(), cx, move || device.pair(ask, answers));
+        // Its end is the end of the pairing, whichever it was.
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(wants) = asked.recv().await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let Some(pairing) = &mut this.pairing else { return };
+                    if wants == Code::Tell { this.code.update(cx, |input, cx| input.focus(window, cx)); }
+                    // Each key that arrives tells the same code again.
+                    if pairing.wants.is_none() { this.row.scroll_to(window, cx); }
+                    pairing.wants = Some(wants);
+                    cx.notify();
+                });
+            }
+            let _ = this.update(cx, |this, cx| { this.pairing = None; cx.notify(); });
+        }).detach();
+    }
+
+    /// Ends a pairing that has not finished.
+    pub fn give_up(&mut self, cx: &mut Context<Self>) {
+        let Some(pairing) = self.pairing.take() else { return };
+        cx.background_executor().spawn(async move { let _ = pairing.device.cancel(); }).detach();
+        cx.notify();
+    }
+
+    /// Sends the code that was typed.
+    pub fn tell(&mut self, cx: &mut Context<Self>) {
+        let code = self.code.read(cx).value().trim().to_owned();
+        let Some(pairing) = self.pairing.as_mut().filter(|pairing| !code.is_empty() && pairing.wants == Some(Code::Tell)) else { return };
+        let _ = pairing.answer.try_send(code);
+        pairing.wants = None;
+        cx.notify();
+    }
+
+    /// What the person has to do for the device that is pairing.
+    fn wanted(&self, pairing: &Pairing, p: &Palette, window: &Window, cx: &Context<Self>) -> Div {
+        let name = &pairing.device.name;
+        let stop = button("stop", "Cancel", false, p).on_click(cx.listener(|this, _, _, cx| this.give_up(cx)));
+        // Large and apart, to be read from the keyboard on the knees.
+        let digits = |code: &str, arrived: usize| div().flex().gap(px(5.)).children(code.chars().enumerate().map(|(i, digit)| {
+            div().flex().items_center().justify_center().w(px(30.)).h(px(38.)).rounded(px(size::RADIUS)).text_size(px(20.)).font_weight(FontWeight::SEMIBOLD)
+                .map(|el| if i < arrived { el.bg(p.accent).text_color(p.on_accent) } else { el.bg(p.hover) }).child(digit.to_string())
+        }));
+        let words = |text: String| div().flex_1().min_w_0().text_color(p.muted).child(text);
+        let row = div().flex().flex_wrap().items_center().gap(px(12.)).px(px(size::PAD)).pb(px(14.));
+        match &pairing.wants {
+            None => row.child(words("Waiting for the device".into())).child(stop),
+            Some(Code::Type(code, arrived)) => row.child(digits(code, *arrived)).child(words(format!("Type this on {name}, then press Enter there."))).child(stop),
+            Some(Code::Same(code)) => row.child(digits(code, 0)).child(words(format!("Does {name} show the same number?"))).child(stop)
+                .child(button("same", "Yes, pair", true, p).on_click(cx.listener(|this, _, _, cx| {
+                    let Some(pairing) = &mut this.pairing else { return };
+                    let _ = pairing.answer.try_send(String::new());
+                    pairing.wants = None;
+                    cx.notify();
+                }))),
+            Some(Code::Tell) => row.child(div().w_full().text_color(p.muted).child(format!("The code of {name}. It is on its display or in its papers, and often 0000 or 1234.")))
+                .child(div().flex_1().child(field(&self.code, Some("key-round"), self.code.read(cx).focus_handle(cx).is_focused(window), p)))
+                .child(stop).child(button("tell", "Pair", true, p).on_click(cx.listener(|this, _, _, cx| this.tell(cx)))),
+        }
     }
 }

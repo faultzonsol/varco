@@ -17,7 +17,7 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
     ]),
     ("Windows", &[
         ("Change window", "Alt+Tab"), ("Left half, right half", "Super+← →"), ("Fill the screen", "Super+↑"), ("Minimize", "Super+↓"),
-        ("Full screen", "Super+Shift+F"), ("Close", "Alt+F4"), ("Show the desktop", "Super+D"),
+        ("Full screen", "Super+Shift+F"), ("Close", "Alt+F4"), ("Show the desktop, then arrows for its files", "Super+D"),
     ]),
     ("Session", &[
         ("Lock the screen", "Super+L"), ("Take a screenshot", "Print"), ("Leave the desktop", "Super+Shift+E"), ("Every shortcut", "Super+Shift+/"),
@@ -53,7 +53,7 @@ impl Settings {
             "notifications" => self.notifications(p, cx),
             "sound" => self.sound(p, cx),
             "network" => self.network(p, window, cx),
-            "bluetooth" => self.bluetooth(p, cx),
+            "bluetooth" => self.bluetooth(p, window, cx),
             "lock" => self.lock(p, window, cx),
             "keyboard" => self.keyboard(p, cx),
             _ => self.about(p),

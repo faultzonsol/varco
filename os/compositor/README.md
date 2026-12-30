@@ -85,6 +85,7 @@ then brings back all minimized windows when used on an empty desktop.
 | Super+Down | Minimize |
 | Super+D | Show desktop or restore windows |
 | Super+Shift+F | Toggle fullscreen |
+| Arrows, a letter, Enter, Menu or Shift+F10 on the desktop | Choose a file, open it, open its menu |
 | Super+Shift+/ | Show shortcuts |
 | Alt+F4 or Super+Shift+Q | Close the focused window |
 | Super+Shift+E | Lock, log out, sleep, restart or shut down |

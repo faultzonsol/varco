@@ -30,6 +30,7 @@ programs of their own.
 | Keep an app in the panel, take it away | right click on it | Ctrl+P in Start, then Super+1 to 9 |
 | Sound, network, Bluetooth, brightness, dark mode | the icons beside the clock | Super+A |
 | Read what arrived, answer it, see the month | the clock | Super+V |
+| Open a file of the desktop | double click | Super+D, then the arrows or a letter, Enter |
 | Lock, log out, suspend, restart, shut down | the last button of quick settings or Start | Super+Shift+E |
 
 A notification shows for some seconds with the buttons its app gave it, then waits in the list until it is read. **Do not disturb**
@@ -41,7 +42,13 @@ whose service is not there is not shown.
 
 The lock screen uses the compositor's session lock: if it fails, the screen stays locked. Its password is
 not the one of the account and is kept as an Argon2 hash in `lock.json`, beside the preferences. Without one any key opens
-the screen, and it does not lock by itself.
+the screen, and it does not lock by itself. With one it locks after the minutes in Settings without a key or the mouse.
+
+The files of the Desktop folder take the keyboard when no window is in front, or after a click on the background.
+Shift+F10 or the menu key opens the menu of the chosen one.
+
+A Bluetooth device that wants a code says so in Settings: type the code on a keyboard, compare the number on a phone, or
+write the code the device has. BlueZ gives the codes, and only the device that is being paired is answered.
 
 ## Files
 
