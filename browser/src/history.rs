@@ -158,7 +158,7 @@ impl Shell {
             .gap(px(12.0))
             .child(div().text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).child("Clear browsing data"))
             .child(div().flex().child(since))
-            .child(line("c-history", "Browsing history", "The pages you visited", clear.history, |c| c.history = !c.history))
+            .child(line("c-history", "Browsing history", "The pages you visited, with the zoom and volume of their sites", clear.history, |c| c.history = !c.history))
             .child(line("c-downloads", "List of downloads", "The files stay where they are", clear.downloads, |c| c.downloads = !c.downloads))
             .child(line("c-sites", "Cookies and site data", "Of all time. Signs you out of most sites", clear.sites, |c| c.sites = !c.sites))
             .child(line("c-cache", "Saved copies of pages", "Of all time. Sites may load slower the next time", clear.cache, |c| c.cache = !c.cache))
@@ -178,23 +178,37 @@ impl Shell {
         let from = clear.since.map_or(i64::MIN, |since| now() - since);
         store(cx).update(cx, |store, cx| {
             if clear.history {
-                store.forget(|visit| visit.at >= from);
-                if clear.since.is_none() {
-                    // They name sites too.
-                    store.settings.volume.sites.clear();
-                    store.save_settings();
-                }
+                if clear.since.is_none() { store.forget_all() } else { store.forget(|visit| visit.at >= from) }
             }
             if clear.downloads {
                 store.forget_downloads(|download| download.at >= from);
             }
             cx.notify();
         });
+        if clear.history {
+            self.forget_closed(clear.since.is_none(), cx);
+        }
         if clear.sites || clear.cache {
             let _ = varco_view::send(Command::ClearData { cookies: clear.sites, storage: clear.sites, cache: clear.cache }, cx);
         }
         self.close_panel(window, cx);
         self.notify("Browsing data cleared".into(), cx);
+    }
+
+    /// The tabs closed whose page was forgotten, or all, are not offered again in any window.
+    fn forget_closed(&mut self, all: bool, cx: &mut Context<Self>) {
+        let known: HashSet<String> = if all { HashSet::new() } else { store(cx).read(cx).known.keys().cloned().collect() };
+        self.keep_closed(&known);
+        let me = cx.entity_id();
+        let others: Vec<_> = store(cx).read(cx).shells.iter().filter(|(shell, _)| shell.entity_id() != me).cloned().collect();
+        for (shell, _) in others {
+            let _ = shell.update(cx, |shell, cx| {
+                if !shell.private {
+                    shell.keep_closed(&known);
+                    cx.notify();
+                }
+            });
+        }
     }
 }
 

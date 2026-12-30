@@ -564,11 +564,54 @@ impl Store {
         self.history.push(visit);
     }
 
-    /// Forget the visits `gone` says.
+    /// Forget the visits `gone` says, and what else names a site none are left of.
     pub fn forget(&mut self, gone: impl Fn(&Visit) -> bool) {
-        self.history.retain(|visit| !gone(visit));
+        let (gone, left) = std::mem::take(&mut self.history).into_iter().partition::<Vec<_>, _>(|visit| gone(visit));
+        self.history = left;
         self.index();
         self.write_history();
+        let sites = gone.iter().map(|visit| address::host(&visit.url)).collect();
+        self.forget_sites(Some(sites));
+    }
+
+    /// Forget every visit, and all that names a site but for what the person keeps on purpose:
+    /// bookmarks, shortcuts, permissions, and the list of downloads, which is asked about apart.
+    pub fn forget_all(&mut self) {
+        self.history.clear();
+        self.index();
+        self.write_history();
+        self.last.clear();
+        self.forget_sites(None);
+        for name in ["session", "settings", "start", "zooms"] {
+            let _ = fs::remove_file(self.dir.join(name).with_extension("broken"));
+        }
+    }
+
+    /// The icon, the zoom, the volume and the place among the hidden shortcuts of `sites`, or of
+    /// all, go: not those of a site still in the history, the bookmarks or the shortcuts.
+    fn forget_sites(&mut self, sites: Option<HashSet<String>>) {
+        let named = self.history.iter().map(|v| &v.url).chain(self.bookmarks.iter().chain(&self.start.pinned).map(|b| &b.url));
+        let named: HashSet<String> = named.map(|url| address::host(url)).collect();
+        let stays = |host: &str| named.contains(host) || sites.as_ref().is_some_and(|sites| !sites.contains(host));
+
+        let files = |hosts: &HashSet<String>| hosts.iter().map(|host| self.icon_file(host)).collect::<HashSet<_>>();
+        let (named_files, gone_files) = (files(&named), sites.as_ref().map(files));
+        for file in fs::read_dir(self.dir.join("icons")).into_iter().flatten().flatten().map(|file| file.path()) {
+            if !named_files.contains(&file) && gone_files.as_ref().is_none_or(|gone| gone.contains(&file)) {
+                let _ = fs::remove_file(file);
+            }
+        }
+        // Those of the open tabs stay in memory, or the page would write them again.
+        let open: HashSet<String> = self.windows.open.values().flat_map(|session| &session.tabs).map(|tab| address::host(&tab.url)).collect();
+        self.icons.retain(|host, _| stays(host) || open.contains(host));
+        self.icons_kept.retain(|host, _| stays(host) || open.contains(host));
+
+        self.zooms.retain(|host, _| stays(host));
+        self.settings.volume.sites.retain(|origin, _| stays(&address::host(origin)));
+        self.start.hidden.retain(|host| stays(host));
+        self.write("zooms.json", &self.zooms);
+        self.save_settings();
+        self.save_start();
     }
 
     fn write_history(&self) {
@@ -688,6 +731,9 @@ impl Store {
     pub fn forget_downloads(&mut self, gone: impl Fn(&Download) -> bool) {
         self.downloads.retain(|d| d.state == DownloadState::Running || !gone(d));
         self.save_downloads();
+        if self.downloads.is_empty() {
+            let _ = fs::remove_file(self.dir.join("downloads.broken"));
+        }
     }
 
     pub fn permission(&self, origin: &str, kind: PermissionKind) -> Option<bool> {
@@ -913,6 +959,51 @@ fn profile_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_the_history_leaves_no_name_of_a_site() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("icons")).unwrap();
+        let mut store = Store::load(dir.path().to_owned());
+        let sites = ["clinic.example", "news.example", "kept.example", "unseen.example"];
+        for (at, site) in (1..).zip(sites) {
+            let url = format!("https://{site}/");
+            if site != "unseen.example" {
+                store.history.push(Visit { url: url.clone(), title: site.into(), at });
+            }
+            store.keep_icon(&url, Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(1, 1))])));
+            store.set_zoom(&url, 1.5);
+            let mut volume = varco_extensions::volume::Boost::default();
+            volume.visit(format!("https://{site}"), &store.settings.volume, false);
+            volume.remember(&mut store.settings.volume, false, true);
+            store.start.hidden.push(site.into());
+        }
+        assert_eq!(store.settings.volume.sites.len(), sites.len());
+        store.add_bookmark("https://kept.example/page", "", "");
+        fs::write(dir.path().join("zooms.broken"), "clinic.example").unwrap();
+        let named = |site: &str| {
+            let files = [dir.path().to_owned(), dir.path().join("icons")].into_iter().flat_map(|folder| fs::read_dir(folder).unwrap().flatten());
+            let mut names: Vec<String> = files
+                .filter(|file| file.path().is_file())
+                .filter(|file| file.file_name().to_string_lossy().contains(site) || String::from_utf8_lossy(&fs::read(file.path()).unwrap()).contains(site))
+                .map(|file| file.file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+
+        // Of one site, as "Last hour" may do.
+        store.forget(|visit| visit.url.contains("clinic"));
+        assert_eq!(named("clinic.example"), ["zooms.broken"]);
+        assert_eq!(named("news.example"), ["history.jsonl", "news.example.png", "settings.json", "start.json", "zooms.json"]);
+        assert_eq!(named("unseen.example").len(), 4);
+
+        store.forget_all();
+        for site in ["clinic.example", "news.example", "unseen.example"] {
+            assert!(named(site).is_empty(), "{:?} still name {site}", named(site));
+        }
+        assert_eq!(named("kept.example"), ["bookmarks.json", "kept.example.png", "settings.json", "start.json", "zooms.json"]);
+    }
 
     #[test]
     fn icon_colors_round_trip_between_png_and_gpui() {

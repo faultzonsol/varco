@@ -49,7 +49,8 @@ out, or the name of something Varco does, such as “clear browsing data”. `@t
 
 **Bookmarks** go in folders. The star names a page and files it, and the bookmarks page moves, edits and
 finds them. Import and export use the HTML file other browsers read. **History** is grouped by day, with
-a search, and can be cleared for the last hour, day or week, or all of it. **Downloads** stay listed after a restart, unless
+a search, and can be cleared for the last hour, day or week, or all of it. The icon, zoom and volume kept of a
+site go with its last visit, unless it is a bookmark or a shortcut. **Downloads** stay listed after a restart, unless
 they came from a private window.
 
 **Reading view** (F9) shows an article alone, in a size and width you choose. Varco takes it from the

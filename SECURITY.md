@@ -75,6 +75,9 @@ What you do in a private window is not written in the history, the list of downl
 levels of the volume. **What stays is what you keep yourself**: the files you download, the pages you save, the
 bookmarks you add and the settings you change there. Sites, your provider and whoever runs your network still see where you go.
 
+Clearing the browsing history of all time leaves no site named in the profile but those of your bookmarks and
+shortcuts, the open tabs, the permissions you gave, and the lists you clear apart: downloads, cookies and site data.
+
 Reading view runs a small script of ours in the page, in the page's own process, and shows what comes back as plain
 text and links to `http` and `https` addresses: a page can lie in it, as it can in itself, but gets nothing more by it.
 It loads nothing. The ad blocker is a list of addresses and a style sheet, and the lists you add are addresses alone: none

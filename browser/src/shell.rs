@@ -2,7 +2,7 @@
 //! part looks is in the modules beside this one.
 
 use std::cell::Cell;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -766,6 +766,10 @@ impl Shell {
 
     pub fn closed(&self) -> impl Iterator<Item = &Saved> {
         self.closed.iter().rev().map(|(_, saved)| saved)
+    }
+
+    pub fn keep_closed(&mut self, known: &HashSet<String>) {
+        self.closed.retain(|(_, saved)| known.contains(&saved.url));
     }
 
     pub fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
