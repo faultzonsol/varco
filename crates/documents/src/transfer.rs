@@ -194,11 +194,15 @@ pub fn clashes(sources: &[PathBuf], dir: &Path) -> Vec<PathBuf> {
     }).cloned().collect()
 }
 
-pub(crate) struct Stage(pub(crate) PathBuf);
+/// Held while its program works in it, so that one left behind by a crash can be told apart.
+pub(crate) struct Stage(pub(crate) PathBuf, #[allow(dead_code)] Option<File>);
 
 impl Stage {
     pub(crate) fn new(dir: &Path) -> io::Result<Self> {
-        Ok(Self(tempfile::Builder::new().prefix(".varco-").suffix(".part").tempdir_in(dir)?.keep()))
+        let path = tempfile::Builder::new().prefix(".varco-").suffix(".part").tempdir_in(dir)?.keep();
+        // Not every file system can hold a folder: the work goes on all the same.
+        let held = File::open(&path).ok().filter(|folder| folder.try_lock().is_ok());
+        Ok(Self(path, held))
     }
 }
 
@@ -206,6 +210,14 @@ impl Drop for Stage {
     fn drop(&mut self) {
         let _ = remove(&self.0);
     }
+}
+
+/// Whether this is where a copy or an archive is being made: `Some(true)` while it is, `Some(false)`
+/// if its program ended halfway. Nothing is ever only in there: it can be deleted.
+pub fn unfinished(path: &Path) -> Option<bool> {
+    let name = path.file_name()?.as_bytes();
+    if !(name.starts_with(b".varco-") && name.ends_with(b".part") && path.symlink_metadata().ok()?.is_dir()) { return None }
+    Some(File::open(path).is_ok_and(|folder| matches!(folder.try_lock(), Err(fs::TryLockError::WouldBlock))))
 }
 
 /// Removes for good. A link is removed, never what it points to.
@@ -621,6 +633,19 @@ pub fn move_back(done: &Done, bin: &Bin, progress: &Progress) -> io::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stage_is_in_use_until_its_program_ends() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut stage = Stage::new(tmp.path()).unwrap();
+        assert_eq!(unfinished(&stage.0), Some(true));
+        // As when the program is gone.
+        stage.1 = None;
+        assert_eq!(unfinished(&stage.0), Some(false));
+        let path = stage.0.clone();
+        drop(stage);
+        assert_eq!((path.exists(), unfinished(&path), unfinished(tmp.path())), (false, None, None));
+    }
 
     #[test]
     fn only_what_was_copied_is_taken_away() {

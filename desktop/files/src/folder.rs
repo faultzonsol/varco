@@ -6,7 +6,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::SystemTime;
-use varco_documents::transfer::{display_name, display_place, settled};
+use varco_documents::transfer::{display_name, display_place, settled, unfinished};
 use varco_documents::trash::{Bin, Trashed};
 use varco_documents::{Kind, archive, formats::{by_name, kind_of}};
 
@@ -147,10 +147,17 @@ pub fn list(at: &At, hidden: bool, bin: &Bin) -> io::Result<Listing> {
     let mut listing = Listing::default();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
+        match unfinished(&entry.path()) {
+            Some(true) => continue,
+            // Its program ended halfway. It takes room and nobody else will remove it: it is always shown.
+            Some(false) => {
+                listing.items.push(Item { name: "Unfinished copy".into(), ..Item::read(entry.path()) });
+                continue;
+            }
+            None => {}
+        }
         let name = entry.file_name();
         let name = name.as_encoded_bytes();
-        // A copy on its way.
-        if name.starts_with(b".varco-") && name.ends_with(b".part") { continue }
         if !hidden && name.starts_with(b".") {
             listing.hidden += 1;
             continue;
@@ -262,7 +269,7 @@ mod tests {
         let at = At::Folder(tmp.path().to_owned());
         let bin = Bin::at(tmp.path().join("work/Trash"));
         let mut listing = list(&at, false, &bin).unwrap();
-        assert_eq!(listing.hidden, 1);
+        assert_eq!(listing.hidden, 2);
         arrange(&mut listing.items, Sort::Name, false);
         let names = |items: &[Item]| items.iter().map(|item| item.name.clone()).collect::<Vec<_>>();
         assert_eq!(names(&listing.items), ["work", "alpha", "Photo 9.png", "photo 009.png", "photo 10.png"]);
@@ -270,7 +277,23 @@ mod tests {
         assert_eq!(names(&listing.items)[..2], ["work", "photo 009.png"]);
         arrange(&mut listing.items, Sort::Name, true);
         assert_eq!(names(&listing.items)[..2], ["work", "photo 10.png"]);
-        assert_eq!(list(&at, true, &bin).unwrap().items.len(), 6);
+        assert_eq!(list(&at, true, &bin).unwrap().items.len(), 7);
+    }
+
+    #[test]
+    fn a_copy_that_a_crash_left_halfway_is_shown() {
+        let tmp = tempdir().unwrap();
+        let part = tmp.path().join(".varco-ab.part");
+        fs::create_dir(&part).unwrap();
+        let names = || {
+            let listing = list(&At::Folder(tmp.path().to_owned()), false, &Bin::at(tmp.path().join("Trash"))).unwrap();
+            listing.items.into_iter().map(|item| (item.name, item.path)).collect::<Vec<_>>()
+        };
+        let held = fs::File::open(&part).unwrap();
+        held.lock().unwrap();
+        assert_eq!(names(), []);
+        drop(held);
+        assert_eq!(names(), [("Unfinished copy".to_owned(), part.clone())]);
     }
 
     #[test]

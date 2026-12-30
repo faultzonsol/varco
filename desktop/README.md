@@ -82,7 +82,8 @@ What the operations promise, tested in [`crates/documents/tests/files.rs`](../cr
 - Nothing is overwritten. When a name is taken, Files asks. What you replace goes to the trash.
 - Two folders with one name can be merged, at every depth. What was only in one of them stays, and Undo parts them again.
 - A copy is made under a hidden name beside its destination and gets its own name in one step, once it is whole. One that
-  fails or is stopped leaves nothing behind.
+  fails or is stopped leaves nothing behind. If the computer goes off halfway, what is left is shown as “Unfinished copy”,
+  to be deleted: nothing is only in there.
 - Between two disks the original is removed last, file by file, and only while it is still what was copied.
 - Links are copied, moved and deleted as links. What they point to is not touched.
 - The trash is the one [Linux desktops share](https://specifications.freedesktop.org/trash-spec/latest/), one on each disk.
