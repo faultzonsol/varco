@@ -1,0 +1,11 @@
+#!/bin/sh
+# The keyring of a session that opens without a password. There is no password to unlock it with, so
+# it has none: Mail and Chat find what they kept there, and it is as private as the home folder.
+# A keyring that is already there, with a password or not, stays as it is.
+set -eu
+dir=$HOME/.local/share/keyrings
+if [ -e "$dir/default" ] || [ -e "$dir/login.keyring" ]; then exit 0; fi
+umask 077
+mkdir -p "$dir"
+printf '[keyring]\ndisplay-name=Login\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n' > "$dir/login.keyring"
+printf login > "$dir/default"

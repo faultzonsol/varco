@@ -22,4 +22,5 @@ StandardError=journal+console
 NoNewPrivileges=yes
 ExecStartPre=/usr/bin/udevadm settle --timeout=20
 ExecStartPre=/usr/bin/mkdir -p /run/varco/apt/lists/partial /run/varco/apt/archives/partial
+ExecStartPre=/usr/lib/varco/open-keyring
 ExecStart=/usr/bin/dbus-run-session -- /usr/bin/sway --config /etc/varco/live.conf

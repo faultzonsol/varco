@@ -37,7 +37,7 @@ corner to show the desktop. See the [complete shortcut list](compositor/README.m
 
 Files does not search inside files yet, nor open archives with a password.
 Terminal programs that ask for the mouse receive its events. Hold Shift to select text over them.
-The image has no Secret Service provider yet, so Mail and Chat keep no account there and ask again each time they open.
+Mail and Chat keep their accounts in the [secret storage](#what-the-secret-storage-protects) of the session and open without asking again.
 Sound goes through WirePlumber. Wi-Fi needs NetworkManager and Bluetooth BlueZ: the image has neither,
 as a VM has no device for them, and the session shows those controls only where they answer. Suspend, restart
 and shut down appear where logind allows them without an administrator. A Bluetooth
@@ -245,6 +245,21 @@ The [VM builder](#boot-the-development-disk) adds the kernel, system tools and b
 [os/test-session](test-session) checks the session entry and Sway configuration. It waits for
 Start, Files, Terminal, Settings, Mail, Notepad, Viewer and Monitor to map on a headless output and sends a D-Bus
 notification to Varco Panel. Use `os/run-live --test` for the separate guest boot test.
+
+### What the secret storage protects
+
+`gnome-keyring` answers for `org.freedesktop.secrets`. The live session opens without a password, so there is none to
+unlock a keyring with, and [open-keyring](live/open-keyring) makes one that has no password, in `~/.local/share/keyrings`.
+A second question at each start would protect the accounts, and a key kept beside them would only look as if it did.
+
+- It keeps the accounts from other users of the computer: only their owner can read the file. Without
+  a data disk it is gone when the session ends.
+- It does not keep them from who holds the disk or a copy of the home folder, as the file is not encrypted, nor
+  from the programs of the same session, which may ask the storage as Mail does. The lock screen covers an open session and
+  does not lock the storage.
+
+When a login manager opens the session with a password, install `libpam-gnome-keyring`: the login unlocks a keyring encrypted
+with that password. `open-keyring` belongs to the live session only and never touches a keyring that is there.
 
 ### Record the Debian session packages
 
