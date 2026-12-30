@@ -69,6 +69,7 @@ icons!(
     "file",
     "file-text",
     "folder",
+    "folder-filled",
     "folder-open",
     "folder-plus",
     "forward",

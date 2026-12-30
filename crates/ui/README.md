@@ -26,6 +26,7 @@ for one program, any of them, without changing the desktop's.
 | --- | --- |
 | `button`, `danger` | An action with a name. One main button in a window. |
 | `tool`, `tool_on`, `small` | An action with an icon. `tool_on` stays lit while what it opens is open. |
+| `opener` | An icon that opens a menu. |
 | `segmented` | One of two to four choices, all in sight. |
 | `switch` | On or off, applied at once. |
 | `slider` | A quantity from 0 to 1. |

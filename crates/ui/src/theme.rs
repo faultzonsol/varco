@@ -183,6 +183,8 @@ pub fn apply(p: &Palette, cx: &mut App) {
         k.secondary_hover = p.pressed.opacity(1.4);
         k.secondary_foreground = p.text;
         k.window_border = p.line;
+        k.table_head = p.hover;
+        k.table_head_foreground = p.muted;
     });
     let made = (p, Theme::global(cx).clone(), cx.global::<base::Theme>().clone());
     cx.default_global::<Made>().0.push(made);

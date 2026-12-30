@@ -68,7 +68,19 @@ pub fn tool_on(id: impl Into<ElementId>, name: &str, label: &'static str, on: bo
     reachable(square(id, name, label, p.accent), p).aria_toggled(Toggled::True).bg(p.wash)
 }
 
+/// A tool that opens a menu. Its tooltip goes away while a menu is open, where it would cover it.
+pub fn opener(id: impl Into<ElementId>, name: &str, label: &'static str, open: bool, p: &Palette) -> Stateful<Div> {
+    if !open {
+        return tool(id, name, label, true, p);
+    }
+    reachable(bare(id, name, label, p.text.opacity(0.82)), p)
+}
+
 fn square(id: impl Into<ElementId>, name: &str, label: &'static str, ink: Hsla) -> Stateful<Div> {
+    bare(id, name, label, ink).tooltip(tip(label))
+}
+
+fn bare(id: impl Into<ElementId>, name: &str, label: &'static str, ink: Hsla) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)
@@ -81,7 +93,6 @@ fn square(id: impl Into<ElementId>, name: &str, label: &'static str, ink: Hsla) 
         .size(px(size::CONTROL))
         .rounded(px(size::RADIUS))
         .child(icon(name, 17.0, ink))
-        .tooltip(tip(label))
 }
 
 /// A small one, inside something else.
