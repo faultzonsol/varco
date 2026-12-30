@@ -402,3 +402,78 @@ fn a_document_replaced_on_purpose_keeps_the_other_in_the_trash() {
     saved_as.replace("through the link", &place.bin).unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), "through the link");
 }
+
+#[test]
+fn two_folders_become_one_and_undo_parts_them() {
+    for (keep, apart) in [(true, false), (false, false), (true, true), (false, true)] {
+        let place = Place::new();
+        let other = if apart { let Some(other) = other_disk(&place) else { continue }; Some(other) } else { None };
+        let to = other.as_ref().map_or(place.at("to"), |dir| dir.path().to_owned());
+        let put = |path: &str, text: &str| {
+            fs::create_dir_all(to.join(path).parent().unwrap()).unwrap();
+            fs::write(to.join(path), text).unwrap();
+        };
+        let source = place.at("from/album");
+        place.write("from/album/same.txt", "new");
+        place.write("from/album/only new.txt", "new");
+        place.write("from/album/deep/er/same.txt", "new deep");
+        place.write("from/album/whole/in.txt", "in");
+        place.write("from/album/file or folder", "a file");
+        symlink("same.txt", source.join("link")).unwrap();
+        fs::create_dir(place.at("outside")).unwrap();
+        // A link to a folder is not a folder to go into.
+        place.write("from/album/elsewhere/x", "x");
+        put("album/same.txt", "old");
+        put("album/only old.txt", "old");
+        put("album/deep/er/same.txt", "old deep");
+        put("album/file or folder/in", "a folder");
+        symlink(place.at("outside"), to.join("album/elsewhere")).unwrap();
+        fs::set_permissions(&source, Permissions::from_mode(0o750)).unwrap();
+        let (before, there) = (tree(&place.at("from")), tree(&to));
+
+        assert!(joins(&source, &to));
+        let run = if keep { copy_into } else { move_into };
+        let outcome = run(&[source.clone()], &to, Clash::Merge, &place.bin, &Progress::default());
+        assert!(outcome.failed.is_empty() && !outcome.cancelled, "{outcome:?}");
+        let read = |path: &str| fs::read_to_string(to.join("album").join(path)).unwrap();
+        assert_eq!((read("same.txt"), read("only old.txt"), read("only new.txt")), ("new".into(), "old".into(), "new".into()));
+        assert_eq!((read("deep/er/same.txt"), read("whole/in.txt")), ("new deep".into(), "in".into()));
+        assert_eq!((read("file or folder/in"), read("file or folder (2)")), ("a folder".into(), "a file".into()));
+        assert!(to.join("album/link").is_symlink() && to.join("album/elsewhere").is_symlink());
+        assert_eq!((read("elsewhere (2)/x"), fs::read_dir(place.at("outside")).unwrap().count()), ("x".into(), 0));
+        if keep { assert_eq!(tree(&place.at("from")), before) } else { assert!(!source.exists()) }
+
+        let back = outcome.done.iter().map(|done| if keep { copy_back(done, &place.bin) } else { move_back(done, &place.bin, &Progress::default()) });
+        for result in back { result.unwrap() }
+        assert_eq!(tree(&place.at("from")), before, "copied: {keep}, on another disk: {apart}");
+        assert_eq!(tree(&to), there, "copied: {keep}, on another disk: {apart}");
+        // What undoing a copy put in the trash of the other disk.
+        for item in place.bin.list() { if item.original.starts_with(&to) { place.bin.purge(&item).unwrap() } }
+    }
+}
+
+#[test]
+fn a_merge_that_fails_or_stops_leaves_every_file_in_one_place() {
+    let place = Place::new();
+    for name in ["a", "b", "c"] { place.write(&format!("from/album/{name}"), "new"); }
+    place.write("to/album/b", "old");
+    pipe(&place.at("from/album/pipe"));
+    let outcome = place.copy(&[place.at("from/album")], Clash::Merge);
+    assert_eq!((outcome.failed.len(), outcome.done.len()), (1, 1), "{outcome:?}");
+    copy_back(&outcome.done[0], &place.bin).unwrap();
+    assert_eq!(fs::read_to_string(place.at("to/album/b")).unwrap(), "old");
+    assert_eq!(fs::read_dir(place.at("to/album")).unwrap().count(), 1);
+
+    let progress = Progress::default();
+    progress.cancel.store(true, Relaxed);
+    let outcome = move_into(&[place.at("from/album")], &place.at("to"), Clash::Merge, &place.bin, &progress);
+    assert!(outcome.cancelled && outcome.done.is_empty());
+    assert_eq!(fs::read_dir(place.at("from/album")).unwrap().count(), 4);
+
+    // A folder is not merged with itself, nor with one that holds it.
+    place.write("to/one/two/one/deep", "deep");
+    for (source, dir) in [("to/one", "to"), ("to/one/two/one", "to"), ("to/one", "to/one/two")] { assert!(!joins(&place.at(source), &place.at(dir))) }
+    let before = tree(&place.at("to"));
+    assert_eq!(move_into(&[place.at("to/one/two/one")], &place.at("to"), Clash::Merge, &place.bin, &Progress::default()).failed.len(), 1);
+    assert_eq!(tree(&place.at("to")), before);
+}

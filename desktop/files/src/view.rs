@@ -594,10 +594,15 @@ impl Files {
             cx.notify();
         }));
         let (title, note, buttons) = match ask {
-            Ask::Clash { sources, dir, taken, keep } => (
+            Ask::Clash { sources, dir, taken, keep, folders } => (
                 if taken.len() == 1 { format!("{} is already in {}", quoted(taken), self.name_of(dir)) } else { format!("{} of {} names are already in {}", taken.len(), sources.len(), self.name_of(dir)) },
-                format!("Keep both gives {} a number. What you replace goes to the trash.", if *keep { "the copy" } else { "the one you move" }),
-                vec![cancel, button("skip", "Skip", false, p).on_click(answer(Some(Clash::Skip))), button("replace", "Replace", false, p).on_click(answer(Some(Clash::Replace))), button("both", "Keep both", true, p).on_click(answer(Some(Clash::KeepBoth)))],
+                if *folders { "Merge makes one folder of the two. In it, new files take the place of those with the same name, which go to the trash.".into() }
+                    else { format!("Keep both gives {} a number. What you replace goes to the trash.", if *keep { "the copy" } else { "the one you move" }) },
+                {
+                    let mut all = vec![cancel, button("skip", "Skip", false, p).on_click(answer(Some(Clash::Skip))), button("replace", "Replace", false, p).on_click(answer(Some(Clash::Replace))), button("both", "Keep both", !folders, p).on_click(answer(Some(Clash::KeepBoth)))];
+                    if *folders { all.push(button("merge", "Merge", true, p).on_click(answer(Some(Clash::Merge)))) }
+                    all
+                },
             ),
             Ask::Delete(items) => (
                 format!("Delete {} for good?", quoted(&items.iter().map(|item| item.trashed.as_ref().map_or(&item.path, |trashed| &trashed.original).clone()).collect::<Vec<_>>())),

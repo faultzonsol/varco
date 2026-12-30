@@ -34,7 +34,7 @@ power button to show the desktop. See the [complete shortcut list](compositor/RE
 | [Settings](../desktop/settings) | Super+Comma opens the wallpaper, panel, clock and notification controls. Preferences are saved in `$XDG_CONFIG_HOME/varco/desktop.json` or `~/.config/varco/desktop.json`. |
 | [Panel](../desktop/panel) | Switch windows, check the home mode and clock, or use the power button. It uses [Smithay Client Toolkit](https://github.com/Smithay/client-toolkit) for the bar and [wallpaper](../docs/arches.md). |
 
-Files does not open archives, search inside files or join two folders with the same name yet.
+Files does not open archives or search inside files yet.
 The terminal handles local selection and scrolling. Terminal programs do not receive mouse events.
 The panel targets one display and shows one short plain-text D-Bus notification at a time.
 It does not keep a history, display action buttons or provide a full notification server.

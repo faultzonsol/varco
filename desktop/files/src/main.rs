@@ -48,7 +48,7 @@ enum Edit {
 
 /// A question that stops the window until it is answered.
 enum Ask {
-    Clash { sources: Vec<PathBuf>, dir: PathBuf, keep: bool, taken: Vec<PathBuf> },
+    Clash { sources: Vec<PathBuf>, dir: PathBuf, keep: bool, taken: Vec<PathBuf>, folders: bool },
     Delete(Vec<Item>),
     EmptyTrash,
     Overwrite(PathBuf),
@@ -585,12 +585,16 @@ impl Files {
         self.note = None;
         if clash.is_none() {
             let (from, to) = (sources.clone(), dir.clone());
-            let task = cx.background_executor().spawn(async move { transfer::clashes(&from, &to) });
+            let task = cx.background_executor().spawn(async move {
+                let taken = transfer::clashes(&from, &to);
+                let folders = taken.iter().any(|path| transfer::joins(path, &to));
+                (taken, folders)
+            });
             cx.spawn(async move |this, cx| {
-                let taken = task.await;
+                let (taken, folders) = task.await;
                 let _ = this.update(cx, |this, cx| {
                     if taken.is_empty() { this.transfer(sources, dir, keep, Some(Clash::KeepBoth), cx) }
-                    else { this.ask = Some(Ask::Clash { sources, dir, keep, taken }) }
+                    else { this.ask = Some(Ask::Clash { sources, dir, keep, taken, folders }) }
                     cx.notify();
                 });
             }).detach();
@@ -685,9 +689,8 @@ impl Files {
                     let result = transfer::move_back(&done, bin, progress);
                     step(done.from, result);
                 },
-                // The trash, not nowhere: the copy may have been changed since.
                 Undo::Copied(all) => for done in all.into_iter().rev() {
-                    let result = bin.put(&done.to).and_then(|_| done.replaced.as_ref().map_or(Ok(()), |old| bin.restore(old).map(drop)));
+                    let result = transfer::copy_back(&done, bin);
                     step(done.from, result);
                 },
                 Undo::Trashed(all) => for item in all {
@@ -935,7 +938,7 @@ impl Files {
     fn reply(&mut self, clash: Option<Clash>, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         match self.ask.take() {
-            Some(Ask::Clash { sources, dir, keep, .. }) => self.transfer(sources, dir, keep, clash.or(Some(Clash::KeepBoth)), cx),
+            Some(Ask::Clash { sources, dir, keep, folders, .. }) => self.transfer(sources, dir, keep, clash.or(Some(if folders { Clash::Merge } else { Clash::KeepBoth })), cx),
             Some(Ask::Delete(items)) => self.delete(items, cx),
             Some(Ask::EmptyTrash) => {
                 let items = self.items.clone();

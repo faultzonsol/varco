@@ -23,6 +23,9 @@ pub enum Clash {
     /// What was there goes to the trash.
     Replace,
     Skip,
+    /// Two folders with one name become one. In it a file takes the place of the one with its name, which
+    /// goes to the trash. A file and a folder are both kept.
+    Merge,
 }
 
 /// Shared with the window that shows it. Only ever read there, except `cancel`.
@@ -55,6 +58,16 @@ pub struct Done {
     pub to: PathBuf,
     /// What had this name before, now in the trash.
     pub replaced: Option<Trashed>,
+    /// The folder went into one that was there: `to` holds other things too.
+    pub joined: Option<Joined>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Joined {
+    /// What came in, item by item.
+    pub inside: Vec<Done>,
+    /// The permissions and the time of the folder it left, which is there no more.
+    gone: Option<(u32, Option<std::time::SystemTime>)>,
 }
 
 #[derive(Default, Debug)]
@@ -356,6 +369,20 @@ pub fn plain(error: &io::Error) -> String {
     }
 }
 
+/// The folder a source would join in `dir`: one of its name, and neither of the two a link or within the other.
+fn pair(source: &Path, dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    let source = settled(source).ok()?;
+    let to = dir.canonicalize().ok()?.join(source.file_name()?);
+    let (a, b) = (source.symlink_metadata().ok()?, to.symlink_metadata().ok()?);
+    let one = (a.dev(), a.ino()) == (b.dev(), b.ino());
+    (a.is_dir() && b.is_dir() && !one && !to.starts_with(&source) && !source.starts_with(&to)).then_some((source, to))
+}
+
+/// Whether `Clash::Merge` has two folders to make one of.
+pub fn joins(source: &Path, dir: &Path) -> bool {
+    pair(source, dir).is_some()
+}
+
 struct Job<'a> {
     bin: &'a Bin,
     progress: &'a Progress,
@@ -367,14 +394,19 @@ impl Job<'_> {
     fn land(&self, item: &Path, dir: &Path, name: &OsStr) -> io::Result<Option<(PathBuf, Option<Trashed>)>> {
         let folder = item.symlink_metadata()?.is_dir();
         let mut to = dir.join(name);
+        let clash = match self.clash {
+            Clash::Merge if folder || to.symlink_metadata().is_ok_and(|meta| meta.is_dir()) => Clash::KeepBoth,
+            Clash::Merge => Clash::Replace,
+            other => other,
+        };
         for _ in 0..64 {
             match place(item, &to) {
                 Ok(()) => return Ok(Some((to, None))),
                 Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
-                Err(_) => match self.clash {
+                Err(_) => match clash {
                     Clash::Skip => return Ok(None),
                     Clash::KeepBoth => to = free_name(dir, name, folder),
-                    Clash::Replace => {
+                    Clash::Replace | Clash::Merge => {
                         let old = self.bin.put(&to)?;
                         return match place(item, &to) {
                             Ok(()) => Ok(Some((to, Some(old)))),
@@ -400,7 +432,7 @@ impl Job<'_> {
             return Err(io::Error::other("a folder cannot go inside itself"));
         }
         if to == source && !keep { return Ok(None) }
-        if self.clash == Clash::Replace && source != to && source.starts_with(&to) {
+        if matches!(self.clash, Clash::Replace | Clash::Merge) && source != to && source.starts_with(&to) {
             return Err(io::Error::other("it would replace the folder it is in"));
         }
         // A copy beside the original always gets a name of its own.
@@ -410,7 +442,7 @@ impl Job<'_> {
         if !keep {
             match own.land(&source, dir, name) {
                 Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {}
-                result => return Ok(result?.map(|(to, replaced)| Done { from: source, to, replaced })),
+                result => return Ok(result?.map(|(to, replaced)| Done { from: source, to, replaced, joined: None })),
             }
         }
         let stage = Stage::new(dir)?;
@@ -426,7 +458,7 @@ impl Job<'_> {
         }
         let Some((to, replaced)) = own.land(&item, dir, name)? else { return Ok(None) };
         if meta.is_dir() { finish_folder(&to, &meta) }
-        let done = Done { from: source, to, replaced };
+        let done = Done { from: source, to, replaced, joined: None };
         // The name must be on the disk too, or a power cut could take both.
         if !keep && !(File::open(dir).and_then(|dir| dir.sync_all()).is_ok() && clear(&read)) {
             return Err(Left(done).into());
@@ -434,13 +466,58 @@ impl Job<'_> {
         Ok(Some(done))
     }
 
+    /// What is in one folder goes into the other, item by item: each has the promises of a single one, and
+    /// what stops halfway leaves every file whole in one of the two.
+    fn join(&self, source: PathBuf, to: PathBuf, keep: bool, outcome: &mut Outcome) -> io::Result<Option<Done>> {
+        self.progress.check()?;
+        // Listed first: one folder may be seen at two paths.
+        let names = fs::read_dir(&source)?.map(|entry| Ok(entry?.file_name())).collect::<io::Result<Vec<_>>>()?;
+        let failed = outcome.failed.len();
+        let mut joined = Joined { inside: Vec::new(), gone: None };
+        for name in names {
+            if outcome.cancelled { break }
+            joined.inside.extend(self.each(&source.join(name), &to, keep, outcome));
+        }
+        if !keep && !outcome.cancelled {
+            let meta = source.symlink_metadata()?;
+            match fs::remove_dir(&source) {
+                Ok(()) => joined.gone = Some((meta.mode() & 0o777, meta.modified().ok())),
+                // Something in it has said already why it stays.
+                Err(_) if outcome.failed.len() > failed => {}
+                Err(e) => outcome.failed.push((source.clone(), plain(&e))),
+            }
+        }
+        let nothing = joined.inside.is_empty() && joined.gone.is_none() && (outcome.cancelled || outcome.failed.len() > failed);
+        Ok((!nothing).then_some(Done { from: source, to, replaced: None, joined: Some(joined) }))
+    }
+
+    /// One source; whatever is not done is said in the outcome.
+    fn each(&self, source: &Path, dir: &Path, keep: bool, outcome: &mut Outcome) -> Option<Done> {
+        let folders = if self.clash == Clash::Merge { pair(source, dir) } else { None };
+        let result = match folders {
+            Some((source, to)) => self.join(source, to, keep, outcome),
+            None => self.one(source, dir, keep).inspect(|done| if done.is_none() { outcome.skipped += 1 }),
+        };
+        match result {
+            Ok(done) => done,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                outcome.cancelled = true;
+                None
+            }
+            Err(e) => {
+                let left = e.get_ref().and_then(|e| e.downcast_ref::<Left>()).map(|left| left.0.clone());
+                outcome.failed.push((source.to_owned(), if left.is_some() { e.to_string() } else { plain(&e) }));
+                left
+            }
+        }
+    }
+
     fn all(&self, sources: &[PathBuf], dir: &Path, keep: bool) -> Outcome {
         let mut outcome = Outcome::default();
-        let fail = |outcome: &mut Outcome, path: &Path, e: io::Error| outcome.failed.push((path.to_owned(), plain(&e)));
         let dir = match dir.canonicalize() {
             Ok(dir) => dir,
             Err(e) => {
-                fail(&mut outcome, dir, e);
+                outcome.failed.push((dir.to_owned(), plain(&e)));
                 return outcome;
             }
         };
@@ -455,23 +532,9 @@ impl Job<'_> {
         }
         let mut seen = HashSet::new();
         for source in sources.iter().filter(|source| seen.insert(source.as_path())) {
-            match self.one(source, &dir, keep) {
-                Ok(Some(done)) => outcome.done.push(done),
-                Ok(None) => outcome.skipped += 1,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                    outcome.cancelled = true;
-                    break;
-                }
-                Err(e) => {
-                    match e.get_ref().and_then(|e| e.downcast_ref::<Left>()) {
-                        Some(left) => {
-                            outcome.failed.push((source.clone(), e.to_string()));
-                            outcome.done.push(left.0.clone());
-                        }
-                        None => fail(&mut outcome, source, e),
-                    }
-                }
-            }
+            if outcome.cancelled { break }
+            let done = self.each(source, &dir, keep, &mut outcome);
+            outcome.done.extend(done);
         }
         outcome
     }
@@ -516,8 +579,30 @@ pub fn move_into(sources: &[PathBuf], dir: &Path, clash: Clash, bin: &Bin, progr
     Job { bin, progress, clash }.all(sources, dir, false)
 }
 
+/// Every item, the last one first, whatever happens to the others. Then the first thing that went wrong.
+fn each_back(inside: &[Done], back: impl Fn(&Done) -> io::Result<()>) -> io::Result<()> {
+    inside.iter().rev().map(|done| back(done).map_err(|e| named(&done.to, e))).fold(Ok(()), |all, one| all.and(one))
+}
+
+/// Takes a copy away, into the trash since it may have been changed, and brings back what it replaced.
+pub fn copy_back(done: &Done, bin: &Bin) -> io::Result<()> {
+    if let Some(joined) = &done.joined { return each_back(&joined.inside, |done| copy_back(done, bin)) }
+    bin.put(&done.to)?;
+    if let Some(old) = &done.replaced { bin.restore(old)?; }
+    Ok(())
+}
+
 /// Back to where it was, also from another disk. The place must be free.
 pub fn move_back(done: &Done, bin: &Bin, progress: &Progress) -> io::Result<()> {
+    if let Some(joined) = &done.joined {
+        if joined.gone.is_some() && !done.from.is_dir() { fs::create_dir(&done.from)? }
+        let result = each_back(&joined.inside, |done| move_back(done, bin, progress));
+        if let Some((mode, time)) = joined.gone {
+            if let (Ok(dir), Some(time)) = (File::open(&done.from), time) { let _ = dir.set_modified(time); }
+            let _ = fs::set_permissions(&done.from, Permissions::from_mode(mode));
+        }
+        return result;
+    }
     match place(&done.to, &done.from) {
         Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
             if exists(&done.from) { return Err(io::ErrorKind::AlreadyExists.into()) }
