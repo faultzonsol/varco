@@ -329,14 +329,21 @@ fn hits(apps: &[Program], files: &[File], recent: &[File], query: &str) -> Vec<H
     if query.is_empty() {
         return (0..apps.len()).map(Hit::App).chain(recent.iter().cloned().map(Hit::File)).collect();
     }
-    let mut hits: Vec<_> = find::sum(query).into_iter().map(Hit::Sum).collect();
-    hits.extend(apps::matching(apps, query).into_iter().take(6).map(Hit::App));
+    let mut hits: Vec<_> = apps::matching(apps, query).into_iter().take(6).map(Hit::App).collect();
     let words: Vec<_> = query.to_lowercase().split_whitespace().map(str::to_owned).collect();
     if query.chars().count() > 1 && apps.iter().any(|app| app.id == "varco-settings") {
         hits.extend(find::SETTINGS.iter().enumerate()
             .filter(|(_, (name, _, more))| words.iter().all(|word| name.to_lowercase().contains(word.as_str()) || more.split(' ').any(|known| known.starts_with(word.as_str()))))
             .take(3).map(|(i, _)| Hit::Setting(i)));
     }
+    // A page of that name goes before an application that only has the word among its keywords.
+    let start = query.to_lowercase();
+    hits.sort_by_key(|hit| match hit {
+        Hit::App(i) => !apps[*i].name.to_lowercase().starts_with(&start),
+        Hit::Setting(i) => !find::SETTINGS[*i].0.to_lowercase().starts_with(&start),
+        _ => true,
+    });
+    if let Some(sum) = find::sum(query) { hits.insert(0, Hit::Sum(sum)); }
     hits.extend(find::named(files, query, 6).into_iter().map(Hit::File));
     if apps.iter().any(|app| app.id == "varco") { hits.push(Hit::Web(query.to_owned())); }
     hits
@@ -417,7 +424,7 @@ mod tests {
         let apps = apps::tests::own();
         let file = File { path: "/home/a/sound of rain.txt".into(), name: "sound of rain.txt".into(), changed: std::time::UNIX_EPOCH, folder: false };
         let found = hits(&apps, std::slice::from_ref(&file), &[], "sound");
-        assert!(found.contains(&Hit::Setting(3)) && found.contains(&Hit::File(file)));
+        assert!(found[0] == Hit::Setting(3) && found.contains(&Hit::File(file)));
         assert_eq!(found.last(), Some(&Hit::Web("sound".into())));
         assert_eq!(hits(&apps, &[], &[], "2*21")[0], Hit::Sum("42".into()));
         assert_eq!(hits(&apps, &[], &[], "").len(), apps.len());

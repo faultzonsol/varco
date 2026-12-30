@@ -42,7 +42,7 @@ as a VM has no device for them, and the session shows those controls only where 
 and shut down appear where logind allows them without an administrator. Bluetooth devices that ask
 for a code cannot be paired yet.
 
-![Varco Settings over Terminal and Files on niri](../docs/varco-settings.png)
+![Settings, on the page for colours and backgrounds](../docs/varco-settings.png)
 
 A development disk boots in QEMU from UEFI to this session. By default, all changes disappear
 at shutdown. You can [keep the guest home](#keep-the-guest-home-between-boots) on a separate

@@ -6,8 +6,8 @@ use std::time::Duration;
 use gpui_kit::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use varco_ui::controls::{app_icon, icon, shadow};
-use varco_ui::theme::{self, size as sizes};
+use varco_ui::controls::{app_icon, icon};
+use varco_ui::theme::{self, Palette, size as sizes};
 
 use crate::{bar, bus::Note, center::card, desk::{Desk, desk, shut}};
 
@@ -32,6 +32,11 @@ fn options(name: &str, display: Option<DisplayId>, size: Size<Pixels>, anchor: A
 
 const TOAST: f32 = 376.;
 
+/// A shadow that ends before the edge of these small surfaces, which would cut a wider one.
+fn near(p: &Palette) -> Vec<BoxShadow> {
+    vec![BoxShadow { blur_radius: px(10.), ..BoxShadow::new(px(0.), px(2.), black().opacity(if p.dark { 0.4 } else { 0.16 })) }]
+}
+
 /// How high the card is drawn: the surface is as large as what is on it, or it would take clicks
 /// meant for the windows behind.
 fn height(note: &Note, cx: &App) -> f32 {
@@ -40,7 +45,7 @@ fn height(note: &Note, cx: &App) -> f32 {
     let lines: usize = note.body.lines().map(|line| wrapper.wrap_line(&[LineFragment::text(line)], px(TOAST - 67.), Default::default()).count() + 1).sum();
     let body = if note.body.is_empty() { 0. } else { 3. + 18. * lines.clamp(1, 3) as f32 };
     let answers = if note.actions.iter().any(|(key, _)| key != "default") { 36. } else { 0. };
-    (24. + 20. + body + answers).max(58.)
+    (26. + 20. + body + answers).max(58.)
 }
 
 /// Shows, changes or takes away the cards after a change of the list.
@@ -90,11 +95,11 @@ impl Render for Toasts {
             let app = desk.apps.iter().find(|app| app.id == note.entry || app.name == note.app);
             let image = app.map_or_else(|| app_icon("", 30.).into_any_element(), |app| bar::picture(app, 30.));
             // The card lights up under the pointer: what is behind it stays opaque.
-            div().flex_none().rounded(px(sizes::CARD)).bg(p.over).shadow(shadow(&p))
+            div().flex_none().rounded(px(sizes::CARD)).bg(p.over).shadow(near(&p))
                 .child(card(note, String::new(), Some(image), &p).h(px(height(note, cx))).border_1().border_color(p.line))
         }).collect();
         theme::apply(&p, cx);
-        div().size_full().flex().flex_col().gap(px(10.)).pt(px(10.)).pl(px(14.)).text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(sizes::TEXT)).children(cards)
+        div().child(varco_ui::titlebar::pointer_left()).size_full().flex().flex_col().gap(px(10.)).pt(px(10.)).pl(px(14.)).text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(sizes::TEXT)).children(cards)
     }
 }
 
@@ -132,7 +137,7 @@ impl Render for Message {
             }));
         }
         let p = desk(cx).read(cx).palette();
-        let body = div().size_full().flex().items_center().gap(px(13.)).px(px(18.)).rounded(px(sizes::FLOAT)).border_1().border_color(p.line).bg(p.over).shadow(shadow(&p));
+        let body = div().size_full().flex().items_center().gap(px(13.)).px(px(18.)).rounded(px(sizes::FLOAT)).border_1().border_color(p.line).bg(p.over).shadow(near(&p));
         div().size_full().px(px(14.)).pt(px(6.)).pb(px(18.)).text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(sizes::TEXT)).child(match &self.what {
             Osd::Level(glyph, value) => body.child(icon(glyph, 20., p.text))
                 .child(div().flex_1().h(px(5.)).rounded_full().bg(p.pressed).child(div().h_full().rounded_full().bg(p.accent).w(relative(value.clamp(0., 1.)))))

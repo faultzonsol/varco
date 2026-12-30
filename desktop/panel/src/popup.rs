@@ -239,7 +239,7 @@ impl Render for Overlay {
                 _ => edge(div().absolute()).left(gap).child(self.menu(&p, cx)),
             },
         };
-        div().id("overlay").track_focus(&self.focus).relative().size_full().text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(size::TEXT))
+        div().id("overlay").child(varco_ui::titlebar::pointer_left()).track_focus(&self.focus).relative().size_full().text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(size::TEXT))
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
                     "escape" => { close(cx); }

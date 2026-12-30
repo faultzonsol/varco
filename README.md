@@ -18,7 +18,7 @@ on a separate virtual disk. Installation on physical hardware, atomic updates, r
 [Download Varco Browser](https://github.com/faultzonsol/varco/releases/latest) ·
 [Run from source](#build) · [Varco OS roadmap](os/ROADMAP.md) · [Engine roadmap](ROADMAP.md#moving-from-servo-to-varco-engine)
 
-![Varco OS running in QEMU with the Start menu and taskbar](docs/varco-live.png)
+![The Varco desktop with Start open: apps, recent files and the search](docs/varco-live.png)
 
 <a id="the-parts"></a>
 

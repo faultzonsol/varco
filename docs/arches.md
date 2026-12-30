@@ -2,7 +2,7 @@
 
 The live desktop uses [arches.png](../os/live/arches.png) as its wallpaper. It was generated
 with the built-in OpenAI imagegen tool and saved as a PNG. The [desktop screenshot](varco-live.png)
-shows it in a running QEMU guest.
+shows it behind Start.
 
 ## Generation prompt
 

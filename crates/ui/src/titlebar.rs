@@ -121,14 +121,27 @@ pub fn bar_with_close(
         .when(visible(window), |bar| bar.child(captions(window, p, close)))
 }
 
+/// Takes the light off what was under the pointer when it leaves the window. GPUI looks at that only
+/// when the pointer moves, and what it left for another window stayed lit.
+pub fn pointer_left() -> Stateful<Div> {
+    // The listener of an element answers only while the element is under the pointer: this is the window's.
+    let listen = canvas(|_, _, _| (), |_, _, window, _| window.on_mouse_event(|_: &MouseExitEvent, phase, window, cx| {
+        if phase != DispatchPhase::Bubble { return }
+        window.defer(cx, |window, cx| {
+            window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: point(px(-1.), px(-1.)), ..Default::default() }), cx);
+        });
+    }));
+    div().id("pointer-left").absolute().child(listen)
+}
+
 /// Sway may negotiate server decorations even for a borderless window.
 /// Supply resize targets just inside that window. Client-decorated windows
-/// already have them in GPUI Kit's frame.
+/// already have them in GPUI Kit's frame. Every window also gets [`pointer_left`] here.
 pub fn resize_handles(window: &Window) -> Vec<Stateful<Div>> {
     if !desktop_session() || !matches!(window.window_decorations(), Decorations::Server)
         || window.is_fullscreen() || window.is_maximized()
     {
-        return Vec::new();
+        return vec![pointer_left()];
     }
     let handle = |edge: ResizeEdge, cursor| {
         div().id(("resize", edge as usize)).absolute().occlude().cursor(cursor)
@@ -139,6 +152,7 @@ pub fn resize_handles(window: &Window) -> Vec<Stateful<Div>> {
     let (vertical, horizontal) = (CursorStyle::ResizeUpDown, CursorStyle::ResizeLeftRight);
     let (down, up) = (CursorStyle::ResizeUpLeftDownRight, CursorStyle::ResizeUpRightDownLeft);
     vec![
+        pointer_left(),
         handle(ResizeEdge::Top, vertical).top_0().left_0().right_0().h(side),
         handle(ResizeEdge::Bottom, vertical).bottom_0().left_0().right_0().h(side),
         handle(ResizeEdge::Left, horizontal).left_0().top_0().bottom_0().w(side),
