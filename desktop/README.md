@@ -10,22 +10,81 @@ varco-notepad
 
 | Application | Getting started |
 | --- | --- |
-| Notepad | Super+N toggles quick notes. Ctrl+N opens an untitled document. Ctrl+O opens a path. Ctrl+S saves and Ctrl+Shift+S saves a new copy. Ctrl+P toggles preview. Ctrl+Shift+D compares the buffer with the last save. Esc returns to editing. |
-| Files | Enter opens a folder, a text preview or Viewer for supported binary media. Ctrl+E opens the previewed text in Notepad. Use the toolbar to open an HTML file in Varco. The browser button and web links require the `varco` executable. |
-| Viewer | Run `varco-viewer FILE` for an image, PDF, audio or video. Left and Right change pages or seek by ten seconds. Space toggles fit or playback. Audio and video require FFmpeg. |
+| Notepad | Super+N shows the quick notes and puts them away. Ctrl+N opens a new text, Ctrl+O a file. See [Notepad](#notepad). |
+| Files | Super+E opens the home folder. Right-click for what can be done with an item. See [Files](#files). |
+| Viewer | Open a picture, a PDF, a sound or a video from Files, or run `varco-viewer FILE`. See [Viewer](#viewer). |
 | Monitor | Ctrl+Shift+Escape shows a local read-only process list with CPU and memory history. Search by process name or PID, sort by CPU or memory, or pause updates. |
 | Mail | Open Mail from Start or run `varco-mail`. Enter the incoming IMAP and outgoing SMTP settings from your provider. |
 
-## Notes and files
+## Files
 
-Quick notes save after 500 ms of inactivity and flush on window close. The file lives in
-`$XDG_DATA_HOME/varco/floating-notes.md` (normally `~/.local/share/varco/floating-notes.md`).
-Brains keeps its own existing `floating-notes.md` in the Brains data folder.
-The applications share the document implementation. Neither imports the other’s private data.
+The side has the home, the folders that `user-dirs.dirs` names (or Desktop, Documents, Downloads, Pictures, Music and
+Videos) as far as they exist, the folders you pin, the disks and the trash. The path at the top is made of folders to
+click. Click beside them, or press Ctrl+L, to type a path. The list follows changes made by other programs.
 
-Open a UTF-8 file of up to 2 MiB and 50,000 lines for manual saving. Files with mixed line endings are refused. Quick notes support larger existing journals.
-Saving compares the file with the snapshot from the last open or save. Use Save As to preserve a copy on conflict.
-Markdown, CSV, TSV and Jupyter previews are read-only. Notebook cells are never run.
+| To | Keys |
+| --- | --- |
+| Open, look inside without opening | Enter, Space |
+| Find a name by its first letters, search here and below | type it, Ctrl+F |
+| Select more | Ctrl+click, Shift+click, Shift+arrows, Ctrl+A |
+| Copy, cut, paste, duplicate | Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+D |
+| Rename, new folder, new text file | F2, Ctrl+Shift+N, Ctrl+Alt+N |
+| Move to the trash, delete for good | Delete, Shift+Delete |
+| Undo the last change | Ctrl+Z |
+| Back, forward, the folder above, home | Alt+Left, Alt+Right, Alt+Up or Backspace, Alt+Home |
+| List, grid with small pictures, hidden files | Ctrl+1, Ctrl+2, Ctrl+H |
+| Edit in Notepad, open Terminal here, copy the path | Ctrl+E, Ctrl+T, Ctrl+Shift+C |
+| Menu | right click, Shift+F10 |
+
+Drag items onto a folder, a place at the side or the path to move them. Between two disks they are copied, and so is what
+comes from another window. Ctrl copies and Shift moves in every case. Files on the clipboard are the text of their
+paths, so they can be pasted in a terminal too.
+
+What the operations promise, tested in [`crates/documents/tests/files.rs`](../crates/documents/tests/files.rs):
+
+- Nothing is overwritten. When a name is taken, Files asks. What you replace goes to the trash.
+- A copy is made under a hidden name beside its destination and gets its own name in one step, once it is whole. One that
+  fails or is stopped leaves nothing behind.
+- Between two disks the original is removed last, file by file, and only while it is still what was copied.
+- Links are copied, moved and deleted as links. What they point to is not touched.
+- The trash is the one [Linux desktops share](https://specifications.freedesktop.org/trash-spec/latest/), one on each disk.
+  A disk where it cannot be made says so, and deletes only with Shift+Delete.
+
+Copies keep permissions, times and `user.` attributes. They do not keep owners, access lists or holes in sparse files.
+Files does not open archives, search inside files, or connect to other computers.
+
+Another program can ask for a file with a window of Files, as Notepad does:
+`varco-files --choose-file | --choose-files | --choose-folder | --choose-save NAME [-- FOLDER]` writes the paths on its
+standard output, each followed by a NUL, or nothing if the person cancels. `varco_documents::choose` wraps it.
+
+## Notepad
+
+Quick notes save themselves while you write, in `$XDG_DATA_HOME/varco/floating-notes.md` (normally
+`~/.local/share/varco/floating-notes.md`).
+
+Files open in tabs. Ctrl+S saves, Ctrl+Shift+S saves elsewhere, Ctrl+W closes, Ctrl+Tab goes to the next tab, Ctrl+F finds,
+Ctrl+H replaces and Ctrl+G goes to a line. Ctrl+Plus, Ctrl+Minus and Ctrl+0 change the size of the text. Markdown, tables and Jupyter
+notebooks can be read formatted (Ctrl+P), also beside the text (Ctrl+Shift+P). Notebook cells are never run.
+Ctrl+Shift+D shows what changed since the last save.
+
+What is not saved yet is kept as a draft in `~/.local/share/varco/drafts` and offered again after a crash. One you do not
+want goes to the trash. If another
+program changes an open file, Notepad shows the new text, or asks when there is unsaved text of yours. If you save yours,
+the other version goes to the trash.
+
+A file must be UTF-8, up to 2 MiB and 50,000 lines, with one kind of line ending. Others are refused rather than changed.
+Quick notes may be longer.
+
+## Viewer
+
+The arrows go to the other pictures of the folder. Use the wheel, + and - to zoom, drag to move, 0 to fit the window, 1 for
+the actual size, R to turn (only on the screen, the file stays as it is). F11 is full screen. Delete moves the file to the
+trash and shows the next one, with Undo.
+
+A PDF scrolls from page to page. Ctrl+wheel zooms and Ctrl+G goes to a page. Its text cannot be selected or searched yet.
+
+For sound and video, Space plays and pauses, Left and Right go ten seconds back and on, Up and Down change the volume and M
+mutes. Music goes on with the next file of the folder. Both need FFmpeg. Ctrl+Left and Ctrl+Right change file in every case.
 
 ## Mail
 

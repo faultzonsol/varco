@@ -25,16 +25,16 @@ power button to show the desktop. See the [complete shortcut list](compositor/RE
 | --- | --- |
 | [Start](../desktop/shell) | Click **Start** or press Super+Space or Ctrl+Esc. Search by name and press Enter. XDG desktop entries use GIO. |
 | [Browser](../crates/engine/src/reader) | With `--with-native-browser`, use Ctrl+L to enter an HTTPS address and Alt+Left to go back. |
-| [Files](../desktop/files) | Super+E opens the home folder. Ctrl+L edits the path, Ctrl+H toggles hidden files, Ctrl+Shift+N creates a folder. Enter opens a folder or previews the first 64 KiB of a UTF-8 text file. Ctrl+E opens the text in Notepad. |
-| [Notepad](../desktop/notepad) | Super+N toggles quick notes. Open a file for editing, preview Markdown, tables or notebooks and compare changes. |
-| [Viewer](../desktop/viewer) | Open local pictures, PDF, video and audio files from Files. Media uses FFmpeg. |
+| [Files](../desktop/files) | Super+E opens the home folder. Copy, move, rename and throw away files; what is thrown away waits in the trash and Ctrl+Z undoes the last action. Space looks at a file without opening it. [All its keys](../desktop/README.md#files). |
+| [Notepad](../desktop/notepad) | Super+N toggles quick notes. Open files in tabs, preview Markdown, tables or notebooks and see what changed. A text that was not saved is offered again. |
+| [Viewer](../desktop/viewer) | Open a picture and walk its folder, read a PDF page after page, play video and audio. Media uses FFmpeg. |
 | [Monitor](../desktop/monitor) | Ctrl+Shift+Escape shows CPU, memory and active processes. |
 | [Mail](../desktop/mail) | Search Start for Mail. [Configure IMAP and SMTP](../desktop/README.md#mail). |
 | [Terminal](../desktop/terminal) | Super+Enter starts Bash on a pseudoterminal using [Alacritty's Rust terminal library](https://github.com/alacritty/alacritty/tree/master/alacritty_terminal). Drag to select and use Ctrl+Shift+C or Ctrl+Shift+V to copy or paste. |
 | [Settings](../desktop/settings) | Super+Comma opens the wallpaper, panel, clock and notification controls. Preferences are saved in `$XDG_CONFIG_HOME/varco/desktop.json` or `~/.config/varco/desktop.json`. |
 | [Panel](../desktop/panel) | Switch windows, check the home mode and clock, or use the power button. It uses [Smithay Client Toolkit](https://github.com/Smithay/client-toolkit) for the bar and [wallpaper](../docs/arches.md). |
 
-Files offers read-only text previews. Copying, moving and deleting files remain open.
+Files does not open archives, search inside files or join two folders with the same name yet.
 The terminal handles local selection and scrolling. Terminal programs do not receive mouse events.
 The panel targets one display and shows one short plain-text D-Bus notification at a time.
 It does not keep a history, display action buttons or provide a full notification server.
