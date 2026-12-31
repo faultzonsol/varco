@@ -1,0 +1,30 @@
+#!/bin/bash
+# Runs the web platform tests, or the folders of them that are named, on a build of examples/wpt.rs:
+#   cargo build --release -p varco-engine --features webdriver --example wpt
+#   crates/engine/wpt/run target/release/examples/wpt report.json css/css-grid dom
+# CHUNK=3/10 is the third part of ten. It needs git, Python 3 and a display (Xvfb will do).
+# The revision of the tests is that of Servo's own run which table.py compares with.
+set -euo pipefail
+here=$(dirname "$(realpath "$0")")
+program=$(realpath "$1") report=$(realpath -m "$2")
+shift 2
+wpt=${WPT:-$here/../../../target/wpt}
+revision=$(python3 -B "$here/table.py" --revision)
+if [ "$(git -C "$wpt" rev-parse HEAD 2>/dev/null)" != "$revision" ]; then
+    git init -q "$wpt"
+    git -C "$wpt" fetch -q --depth 1 https://github.com/web-platform-tests/wpt "$revision"
+    git -C "$wpt" checkout -q --force FETCH_HEAD
+fi
+cp "$here/preferences.json" "$wpt/resources/wpt-prefs.json"
+cd "$wpt"
+run() {
+    # As wpt.fyi runs them, but for the time: GitHub's machines are slower than its.
+    ./wpt run --yes --no-pause --install-fonts --no-fail-on-unexpected --no-restart-on-unexpected --timeout-multiplier 2 \
+        --test-types testharness reftest crashtest wdspec test262 --processes "$(nproc)" --binary "$program" --log-wptreport "$1" --log-mach - --log-mach-level error "${@:2}"
+}
+CHUNK=${CHUNK:-1/1}
+run "$report" --chunk-type id_hash --this-chunk "${CHUNK%/*}" --total-chunks "${CHUNK#*/}" servo "$@"
+# What did worse than known.txt says has another try, one at a time: on a busy machine some miss their time.
+if [ -s "$here/known.txt" ] && ! python3 -B "$here/table.py" --worse "$report" > "$report.again"; then
+    run "${report%.json}-again.json" --processes 1 --include-file "$report.again" servo
+fi

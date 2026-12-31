@@ -39,6 +39,9 @@ use servo::{
     WebViewId, WebViewPoint, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
 };
 
+#[cfg(feature = "webdriver")]
+pub(crate) mod webdriver;
+
 #[cfg(target_os = "macos")]
 use crate::mac as system;
 use crate::sound;
@@ -340,6 +343,11 @@ pub(crate) struct Engine {
     /// Servo asked for a turn that has not begun ([`Waker`]).
     asked: Arc<AtomicBool>,
     proxy: system::Proxy,
+    /// What the tests ask for, and the tab they are on ([`webdriver`]).
+    #[cfg(feature = "webdriver")]
+    webdriver: Option<crossbeam_channel::Receiver<servo::WebDriverCommandMsg>>,
+    #[cfg(feature = "webdriver")]
+    selected: Option<TabId>,
 }
 
 struct Tab {
@@ -533,11 +541,21 @@ impl Engine {
         });
         diagnostic(Step::ServoStarting, None);
         let asked = Arc::new(AtomicBool::new(false));
+        let waker = Waker { proxy: proxy.clone(), asked: asked.clone() };
+        #[cfg_attr(not(feature = "webdriver"), expect(unused_mut))]
+        let mut preferences = preferences(user_agent);
+        #[cfg(feature = "webdriver")]
+        webdriver::configure(&mut opts, &mut preferences);
+        #[cfg(feature = "webdriver")]
+        let asks = (waker.clone(), preferences.clone());
         let servo = ServoBuilder::default()
             .opts(opts)
-            .preferences(preferences(user_agent))
-            .event_loop_waker(Box::new(Waker { proxy: proxy.clone(), asked: asked.clone() }))
+            .preferences(preferences)
+            .event_loop_waker(Box::new(waker))
             .build();
+        // Its channels ask for Servo's options, which are there from here on.
+        #[cfg(feature = "webdriver")]
+        let webdriver = webdriver::listen(asks.0, asks.1);
         // No `servo.setup_logging()`: the app's tracing already takes the
         // `log` records (Servo's too), and a second logger can't be set.
         Ok(Engine {
@@ -556,6 +574,10 @@ impl Engine {
             screen,
             asked,
             proxy,
+            #[cfg(feature = "webdriver")]
+            webdriver,
+            #[cfg(feature = "webdriver")]
+            selected: None,
         })
     }
 
@@ -1373,6 +1395,8 @@ impl Engine {
     /// Let Servo work, then send every tab's new frame the app is ready for.
     fn pump(&mut self) {
         self.asked.store(false, Ordering::Release);
+        #[cfg(feature = "webdriver")]
+        self.answer_webdriver();
         self.servo.spin_event_loop();
         for tab in self.tabs.values() {
             let state = &tab.state;
@@ -1830,6 +1854,8 @@ impl servo::WebViewDelegate for TabDelegate {
 
     /// The page heard that the mouse is still held: again in a while, if something of it repeats.
     fn notify_input_event_handled(&self, _webview: WebView, event: InputEventId, result: InputEventResult) {
+        #[cfg(feature = "webdriver")]
+        webdriver::event_handled(event);
         if let Some(Held::Told(id, at)) = self.0.held.get() &&
             id == event
         {
@@ -2084,6 +2110,8 @@ impl servo::WebViewDelegate for TabDelegate {
             };
             let message = dialog.message().to_owned();
             let id = self.ask(Ask::Dialog(control_id, dialog));
+            #[cfg(feature = "webdriver")]
+            webdriver::dialog_opened(webview.id());
             self.send(Event::Dialog {
                 tab: self.0.id,
                 id,

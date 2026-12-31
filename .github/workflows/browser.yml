@@ -105,9 +105,15 @@ jobs:
           }
           grep -n -i -A12 '^error\|: error\|: fatal\|panicked at' log | cut -c1-400 | head -c 12000 | say || true
 
+  # All of them for a version: the table by area goes in its notes, and what passed before and does not now holds
+  # the release until it is mended, or named in the notes and in crates/engine/wpt/known.txt.
+  web-platform-tests:
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/web-platform-tests.yml
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, web-platform-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -126,5 +132,13 @@ jobs:
           mkdir files
           mv all/varco-*/* all/ffmpeg/sources/* files/
           (cd files && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+          {
+            cat "packaging/notes/$version.md"
+            printf '\n### Web platform tests\n\nThe [tests that all browsers share](https://wpt.fyi) which this version passes whole, in percent, beside the build that Servo makes of itself.\n\n'
+            head -n 3 all/wpt-table/table.md
+            printf '\n<details><summary>By area</summary>\n\n'
+            cat all/wpt-table/table.md
+            printf '\n</details>\n'
+          } > notes.md
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Varco $version" \
-            --notes-file "packaging/notes/$version.md" files/*
+            --notes-file notes.md files/*

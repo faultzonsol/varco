@@ -77,3 +77,17 @@ xvfb-run -a -s "-screen 0 1920x1080x24" cargo test --locked -p varco-engine --te
 The [test harness](tests/local_page.rs) checks local pages against recorded expectations.
 See the [contributor guide](../../CONTRIBUTING.md) for adding cases and the
 [performance runner](../../perf/README.md) for measuring a packaged browser.
+
+The [web platform tests](https://github.com/web-platform-tests/wpt), all or the folders you name, run on
+a [program of their own](examples/wpt.rs) with this engine, that their runner drives by WebDriver. The
+browser has no WebDriver. The [script](wpt/run) downloads them, more than a gigabyte, at the revision that
+Servo's own run has on [wpt.fyi](https://wpt.fyi), and [table.py](wpt/table.py) puts the two side by side.
+
+```sh
+cargo build --locked --release -p varco-engine --features webdriver --example wpt
+xvfb-run -a -s "-screen 0 1920x1080x24" crates/engine/wpt/run target/release/examples/wpt report.json css/css-grid dom
+crates/engine/wpt/table.py report.json
+```
+
+[known.txt](wpt/known.txt) has each test that does not pass whole, with how many of its checks do. `table.py --worse`
+names those that pass less than that, and `--known`, with the reports of a run of all of them, writes it anew.

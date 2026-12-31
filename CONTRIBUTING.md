@@ -115,6 +115,7 @@ of us work this way, and write on a computer that has never built the engine.
 | [`desktop`](.github/workflows/desktop.yml) | Checks the native dependency tree, tests UI and shell, and opens the staged launcher in headless Sway. | Desktop, OS, shared UI and build input changes. |
 | [`check`](.github/workflows/check.yml) | Builds the engine and runs all of its tests, page tests included, on Linux and Windows; then the example and the browser. | On pull requests outside desktop-only work, and on engine-related changes to `main`. By hand on a branch. |
 | [`window`](.github/workflows/window.yml) | The window and the view without the engine, on Linux and Windows. Short. | By itself on pull requests, and on `main` when they changed. |
+| [`web-platform-tests`](.github/workflows/web-platform-tests.yml) | The [web platform tests](crates/engine/wpt) on our engine, and the table by area beside Servo's. Red when a test passes less than [known.txt](crates/engine/wpt/known.txt) says. | On changes to the engine, the areas our patches touch most. All of them by hand, and for a version. |
 | [`mac`](.github/workflows/mac.yml) | The same as both on a Mac, and pictures of the example and of the browser with a page. | Once a day, and by hand. Machines with a Mac are few: it may wait long for one. |
 | [`browser`](.github/workflows/browser.yml) | The packages people download, with our FFmpeg. | By hand to try them; a tag `v1.2.3` also makes a draft release. |
 | [`image`](.github/workflows/image.yml) | The disk of Varco OS with the browser's package on it, started in a virtual machine, where the browser opens a page. | Changes to how the disk is made, with the last version's package. By hand, also with the number of a run of `browser`. |
@@ -303,12 +304,14 @@ For who can push tags. A version is never changed after it is public: a fault is
 3. `packaging/notes/<version>.md`: what a person notices, the table of the downloads with the new names, the problems
    that are still true. It becomes the text of the release. Its links go to the tag, not to `main`.
 4. Update the [browser guide](browser/README.md) and [security notes](SECURITY.md) if measurements or limitations changed.
-5. `browser` by hand on that commit, then `try` with the number of its run. Look at the pictures. Then use the packages
+5. `web-platform-tests` by hand on that commit: all of them, two hours. What passed before and does not now is mended, or
+   named in the notes, with `known.txt` [written anew](crates/engine/README.md#test).
+6. `browser` by hand on that commit, then `try` with the number of its run. Look at the pictures. Then use the packages
    yourself: the `.deb` on a clean Debian, the `.zip` on a Windows; some real sites, a video with its sound, a private
    window, a restart with tabs open, `varco --version`. `image` with the same number opens a page on Varco OS.
-6. `git tag v<version>` on that commit, and push the tag. `browser` builds again, checks that tag and version are the
-   same, and makes a **draft** release: the packages, the sources of FFmpeg and dav1d, which their license asks for, and
-   `SHA256SUMS`.
-7. Download the draft's files, `sha256sum -c SHA256SUMS`, start them. Then
+7. `git tag v<version>` on that commit, and push the tag. `browser` builds again, runs the web platform tests, checks that
+   tag and version are the same, and makes a **draft** release: the notes with the tests' table by area, the packages,
+   the sources of FFmpeg and dav1d, which their license asks for, and `SHA256SUMS`.
+8. Download the draft's files, `sha256sum -c SHA256SUMS`, start them. Then
    `gh release edit v<version> --draft=false --latest`. From then on, those who said yes are told that there is a new
    version.

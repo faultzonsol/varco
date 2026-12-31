@@ -52,6 +52,8 @@ use std::path::PathBuf;
 
 #[cfg(feature = "servo")]
 pub use apart::{page_process, page_program};
+#[cfg(feature = "webdriver")]
+pub use engine::webdriver::webdriver;
 #[cfg(feature = "servo")]
 pub use net::request_interceptor::{ResourceFilter, set_resource_filter};
 

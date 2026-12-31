@@ -17,6 +17,8 @@ servo = [
     "dep:servo-net-traits", "dep:servo-script-traits", "dep:servo-url", "dep:winit",
     "dep:objc2", "dep:objc2-core-graphics", "dep:servo-allocator", "dep:windows-sys",
 ]
+# For the web platform tests alone (examples/wpt.rs): a program can drive the engine. No browser has it.
+webdriver = ["servo", "dep:servo-webdriver-server", "dep:crossbeam-channel"]
 
 [dependencies]
 varco-api.workspace = true
@@ -69,6 +71,9 @@ servo-net-traits = { optional = true, path = "../../vendor/servo-net-traits" }
 servo-script-traits = { optional = true, path = "../../vendor/servo-script-traits" }
 servo-url = { optional = true, path = "../../vendor/servo-url" }
 
+servo-webdriver-server = { optional = true, path = "../../vendor/servo-webdriver-server" }
+crossbeam-channel = { optional = true, version = "0.5" }
+
 # The hidden window Servo's GL context is made with. macOS needs none.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 winit = { optional = true, version = "0.30" }
@@ -109,6 +114,10 @@ required-features = ["servo"]
 [[example]]
 name = "page_process"
 required-features = ["servo"]
+
+[[example]]
+name = "wpt"
+required-features = ["webdriver"]
 
 [[test]]
 name = "local_page"

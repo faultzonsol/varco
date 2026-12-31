@@ -32,7 +32,7 @@ Varco's product components are written in Rust. A working session alone does not
 | Product | What exists | Next acceptance check |
 | --- | --- | --- |
 | Browser | The [browser](browser) owns tabs, history, private mode, extensions and browser settings. | Run the packaged browser independently of Varco Desktop on each supported platform. |
-| Engine | [Servo 0.9.0 with our patches](#the-engine-is-servo-with-our-patches), behind messages of our own that an app can use too. | [Run the web platform tests on Varco](#web-platform-tests-run-on-varco) and give the share that passes, by area. |
+| Engine | [Servo 0.9.0 with our patches](#the-engine-is-servo-with-our-patches), behind messages of our own that an app can use too. | [Mend what passes in Servo and not here](#what-passes-in-servo-and-not-here), then [what is drawn differently](#what-servo-draws-differently-by-weight). |
 | Shared UI | [Varco UI](crates/ui) supplies GPUI controls, palettes, typography and icons to the browser and desktop apps. | Test shared controls in the browser and launcher, including appearance changes. Keep private window styling in the browser. |
 | Desktop | [The launcher](desktop/shell) searches installed applications and opens their XDG desktop entries through GIO. The [Rust taskbar](desktop/panel) manages floating windows, shortcuts, settings, notifications and logout. | Check Flatpak activation and build the Rust desktop against the [session requirements](os/RELEASE.md#desktop-and-applications), including focus, locking and recovery. |
 | Varco OS | The [development disk](os/ROADMAP.md#boot-the-development-disk) boots in QEMU via UEFI with an optional persistent home and a [niri session](os/compositor) for VirGL hosts. | Add login, a deployment layout and recovery, then test on candidate hardware through the [ordered milestones](os/ROADMAP.md#delivery-order). |
@@ -53,13 +53,13 @@ The pieces in the phases below, in this order. The numbers are in [the next sect
 
 | | Today | Pieces |
 | --- | --- | --- |
-| Compatibility | 72.2% of web platform test files pass whole in Servo's own build; ours was never run | [The tests, run on Varco](#web-platform-tests-run-on-varco), then [what is drawn differently](#what-servo-draws-differently-by-weight) |
+| Compatibility | 74.5% of web platform test files pass whole, 72.2% in Servo's own build | [What passes in Servo and not here](#what-passes-in-servo-and-not-here), then [what is drawn differently](#what-servo-draws-differently-by-weight) |
 | Isolation between sites | A page that takes over its process can act as another site | [A process for each site](#a-process-for-each-site-and-nothing-for-the-others) |
 | Speed | Speedometer 5.7 against Firefox's 14.3, MotionMark 780 against 1270 | [Scripts and layout](#scripts-and-layout), [drawing](#drawing), [the window](#the-window-answers-at-once) |
 | Signing and updates | Neither | [Signed packages](#signed-packages), [updates that install themselves](#updates-that-install-themselves) |
 
 The tests come first because the others need them: a new way to start processes, a faster layout or a newer Servo can
-each break pages in places nobody looks at, and today nothing would say so.
+each break pages in places nobody looks at. Now they say so.
 
 ## The goal, in things one can measure
 
@@ -71,7 +71,7 @@ from Chrome, Firefox and Safari today, so those three are the measure.
 | Pages closed off from the computer | yes | yes | yes | on Linux and Windows | a page that takes over its process can read no file and start no program, on every system |
 | One site closed off from another | [yes](https://www.chromium.org/Home/chromium-security/site-isolation/) | yes | | no | it cannot read another site's cookies either |
 | Signed, and updates itself | yes | yes | yes | no | a fix reaches everybody who left updates on, with no warning on the way |
-| [Web platform tests](https://wpt.fyi), files wholly passed ¹ | 89.9% | 84.8% | 82.9% | Servo: 72.2% | 83%, the lowest of the three |
+| [Web platform tests](https://wpt.fyi), files wholly passed ¹ | 89.9% | 84.8% | 82.9% | 74.5% | 83%, the lowest of the three |
 | [Interop 2026](https://wpt.fyi/interop-2026) ² | 98.9 | 100 | 99.6 | not in it | 95 |
 | Speedometer 3.1, same computer ³ | | 14.3 | | 5.7 | 90% of Firefox |
 | MotionMark 1.3.1, same computer ³ | | 1270 | | 780 | 90% of Firefox |
@@ -82,8 +82,8 @@ from Chrome, Firefox and Safari today, so those three are the measure.
 | Windows, Mac and Linux, on Intel and ARM | yes | yes | Mac | Windows and Linux, Intel | a package for each, from the same commit |
 
 ¹ From wpt.fyi: Chrome 159.0.8154.112, Firefox 162.0.1, Safari 27.3 and Servo 0.9.0 (0528e6efb), each one's stable run
-(Servo: its last), all tests. By single checks they are 97.2%, 95.4%, 94.8% and 90.9%. The Servo there is Servo's own
-build, not ours: see [the first piece](#web-platform-tests-run-on-varco).
+(Servo: its last), all tests. By single checks they are 97.2%, 95.4%, 94.8% and 90.9%. That Servo is Servo's own build:
+72.2%. Varco's is [our own run](#web-platform-tests-run-on-varco) of 31 December 2026, of the same tests as Servo's.
 ² The stable versions, from the project's published scores.
 ³ Our own measure: [below](#speed). An empty place is one we have not measured, or have no source for.
 
@@ -94,38 +94,36 @@ The [browser guide](browser/README.md#what-works-and-what-does-not) covers featu
 
 ### The web platform, by area
 
-Files wholly passed, in percent, from the same four runs as above. The areas are the folders of the
+Files wholly passed, in percent, from the same five runs as above. The areas are the folders of the
 [web platform tests](https://github.com/web-platform-tests/wpt).
 
-| Area | Chrome | Firefox | Safari | Servo |
-| --- | --- | --- | --- | --- |
-| `css` | 86.9 | 79.6 | 78.7 | 58.1 |
-| `html` | 86.4 | 76.3 | 72.6 | 64.4 |
-| `dom` | 92.7 | 83.9 | 71.7 | 71.0 |
-| `svg` | 83.4 | 85.5 | 69.2 | 25.4 |
-| `fetch` | 82.0 | 76.7 | 67.4 | 58.2 |
-| `shadow-dom` | 73.2 | 64.1 | 62.2 | 54.2 |
-| `workers` | 89.2 | 92.6 | 92.9 | 88.4 |
-| `service-workers` | 81.0 | 73.1 | 77.2 | 1.2 ⁴ |
-| `IndexedDB` | 99.4 | 98.3 | 99.0 | 52.1 |
-| `web-locks` | 93.4 | 92.3 | 79.1 | 5.5 ⁴ |
-| `websockets` | 70.3 | 66.4 | 65.4 | 52.2 |
-| `web-animations` | 81.3 | 81.1 | 84.1 | 14.5 |
-| `navigation-api` | 94.5 | 93.7 | 88.5 | 0.9 |
-| `pointerevents` | 86.4 | 66.5 | 59.1 | 40.5 |
-| `clipboard-apis` | 88.7 | 64.5 | 50.0 | 19.4 ⁴ |
-| `webgl` | 84.4 | 90.3 | 84.4 | 90.6 |
-| `webaudio` | 91.4 | 64.9 | 76.5 | 49.3 |
-| `media-source` | 68.7 | 63.6 | 74.7 | 1.0 ⁴ |
-| `webrtc` | 69.9 | 88.2 | 71.3 | 0.4 |
-| `webcodecs` | 83.3 | 64.5 | 35.0 | 1.3 |
-| `webauthn` | 94.6 | 62.5 | 25.0 | 1.8 |
-| `push-api` | 55.6 | 27.8 | 22.2 | 5.6 |
-| `mathml` | 90.9 | 79.7 | 81.9 | 42.8 |
-| `html-aam`, what a screen reader is told | 69.3 | 63.3 | 54.1 | 8.1 |
-| `accname`, the names of things | 81.8 | 68.2 | 68.2 | 9.1 |
-
-⁴ Varco has these and the Servo that was measured does not, or has less of them: our number is higher, and not known.
+| Area | Chrome | Firefox | Safari | Servo | Varco |
+| --- | --- | --- | --- | --- | --- |
+| `css` | 86.9 | 79.6 | 78.7 | 58.1 | 62.3 |
+| `html` | 86.4 | 76.3 | 72.6 | 64.4 | 66.1 |
+| `dom` | 92.7 | 83.9 | 71.7 | 71.0 | 74.3 |
+| `svg` | 83.4 | 85.5 | 69.2 | 25.4 | 36.5 |
+| `fetch` | 82.0 | 76.7 | 67.4 | 58.2 | 68.7 |
+| `shadow-dom` | 73.2 | 64.1 | 62.2 | 54.2 | 55.8 |
+| `workers` | 89.2 | 92.6 | 92.9 | 88.4 | 91.2 |
+| `service-workers` | 81.0 | 73.1 | 77.2 | 1.2 | 48.0 |
+| `IndexedDB` | 99.4 | 98.3 | 99.0 | 52.1 | 83.5 |
+| `web-locks` | 93.4 | 92.3 | 79.1 | 5.5 | 74.7 |
+| `websockets` | 70.3 | 66.4 | 65.4 | 52.2 | 53.4 |
+| `web-animations` | 81.3 | 81.1 | 84.1 | 14.5 | 44.1 |
+| `navigation-api` | 94.5 | 93.7 | 88.5 | 0.9 | 0.9 |
+| `pointerevents` | 86.4 | 66.5 | 59.1 | 40.5 | 42.8 |
+| `clipboard-apis` | 88.7 | 64.5 | 50.0 | 19.4 | 33.9 |
+| `webgl` | 84.4 | 90.3 | 84.4 | 90.6 | 84.4 |
+| `webaudio` | 91.4 | 64.9 | 76.5 | 49.3 | 47.6 |
+| `media-source` | 68.7 | 63.6 | 74.7 | 1.0 | 33.3 |
+| `webrtc` | 69.9 | 88.2 | 71.3 | 0.4 | 0.4 |
+| `webcodecs` | 83.3 | 64.5 | 35.0 | 1.3 | 1.3 |
+| `webauthn` | 94.6 | 62.5 | 25.0 | 1.8 | 1.8 |
+| `push-api` | 55.6 | 27.8 | 22.2 | 5.6 | 5.6 |
+| `mathml` | 90.9 | 79.7 | 81.9 | 42.8 | 41.9 |
+| `html-aam`, what a screen reader is told | 69.3 | 63.3 | 54.1 | 8.1 | 0.0 |
+| `accname`, the names of things | 81.8 | 68.2 | 68.2 | 9.1 | 0.0 |
 
 ### Speed
 
@@ -172,27 +170,39 @@ in the crate [`servo-config`](https://docs.rs/servo-config/0.9.0/) (`prefs.rs`) 
 
 ### Web platform tests, run on Varco
 
-**What you get.** A number for each version, by area, next to the other browsers', and the list of what broke since the
-last one.
+**What you get.** A number for each version, by area, beside Servo's own, and the list of what broke since the last one.
 
-**Now.** Nobody has run the suite on Varco. The numbers above are Servo's, and differ from ours both ways: we have
-service workers, web locks, media source, more of the clipboard and
-[more than two hundred other changes](vendor/README.md); some of them may also have broken something that passes in Servo.
+**Now.** The [workflow](.github/workflows/web-platform-tests.yml) runs them on [a program of its own](crates/engine/examples/wpt.rs)
+with our engine, that the suite's runner drives by WebDriver: the browser has none, on purpose, as sites close their door
+to a browser that programs can drive. The tests are at the revision of Servo's run, all 129,430 of them, on twelve of
+GitHub's machines for about an hour each. That is by hand and for a version, whose notes get the table; a change to the
+engine runs the areas our patches touch most, in ten minutes on two machines after the build.
+[known.txt](crates/engine/wpt/known.txt) says of each test that does not pass whole how many of its checks do: one that
+passes less than that, tried twice, makes the run red.
 
-**Know first.** The suite's runner (`wptrunner`) drives a browser from outside, by WebDriver or, for Servo, by starting
-it once for each page and reading what it prints. Varco has no WebDriver, on purpose: a browser that programs can drive
-is what sites close their door to. So it is a program of its own that uses the engine, as
-`crates/engine/examples/probe.rs` does: it opens an address with `Command::Open`, reads the result that
-`testharness.js` leaves with `Command::Eval`, and the picture for the tests that compare two pages. The suite also asks
-for a set of names that point to this computer: `HOST_FILE`, read in `servo-net/hosts.rs`, gives them to the engine
-without touching the system. A test page may hang or end the process: one process for each page, with a limit. All of it
-is about 130,000 entries (130,206 in Chrome's run): an entry is one test — most are a file, some a file run
-several ways — and the share of them that passes whole is what the tables above count. They run by area, on several of
-GitHub's machines at once, and for a pull request only the area a change touches.
+**Know first.** Who mends a test writes `known.txt` anew, or nothing says when it breaks again. Some tests pass only at
+times: of more runs the file keeps the worst.
 
-**Done when.** A workflow started by hand gives the table above for Varco with the same count of files as wpt.fyi's, it
-is in every version's notes, and a file with the known failures makes a pull request red when a test that passed no
-longer does.
+### What passes in Servo and not here
+
+**What you get.** Pages that count on what the other browsers do, where a change of ours took it away.
+
+**Now.** About 5,100 tests pass here and not in Servo, 2,150 there and not here. The groups one can name:
+
+| Tests | Why |
+| --- | --- |
+| 460 | A button or a field whose border or background the page changes in part keeps our round border: elsewhere it becomes a plain box (stylesheets/servo.css, display_list/mod.rs) |
+| 150 | In a vertical text, a box with `position: absolute` is in the wrong place |
+| 168 | Other vertical text |
+| 215 | A window that a page opens becomes a tab that does not know who opened it: `window.opener` and the messages between the two are lost, and signing in through a small window needs them |
+| 98 | A link inside an `<svg>` that a script clicks goes nowhere |
+| 64 | WebXR is not built in |
+| 27 | `CompressionStream` has no Brotli |
+| 13 | What a screen reader is told is off |
+
+The rest is spread over the areas, some of it tests that miss their time on GitHub's machines.
+
+**Done when.** Each group is mended, or this file says why the change is worth more than its tests.
 
 ### A hundred real sites, beside Firefox
 
