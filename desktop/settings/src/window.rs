@@ -377,7 +377,7 @@ pub fn run(first: String) {
     varco_ui::run(move |cx| {
         let options = WindowOptions {
             app_id: Some("varco-settings".into()),
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(860.), px(620.)), cx))),
+            window_bounds: titlebar::sized("varco-settings", size(px(860.), px(620.)), cx),
             window_min_size: Some(size(px(400.), px(300.))),
             ..titlebar::options("Settings")
         };

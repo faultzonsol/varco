@@ -73,6 +73,15 @@ pub fn sized(app: &'static str, first: Size<Pixels>, cx: &mut App) -> Option<Win
     Some(WindowBounds::Windowed(Bounds::centered(None, wanted, cx)))
 }
 
+/// On half of the screen, where the compositor put it: a place, not a size the person gave the window.
+fn halved(window: &Window, size: Size<Pixels>, cx: &App) -> bool {
+    desktop_session() && window.display(cx).is_some_and(|display| {
+        // Beside the panel, with 8 around each half.
+        let screen = display.bounds().size;
+        (size.width - (screen.width - px(24.)) / 2.).abs() <= px(1.) && size.height >= screen.height - px(HEIGHT + 17.)
+    })
+}
+
 /// Whether the window draws its own buttons.
 pub fn visible(window: &Window) -> bool {
     desktop_session() || cfg!(windows) || matches!(window.window_decorations(), Decorations::Client { .. })
@@ -231,7 +240,7 @@ pub fn pointer_watch() -> Stateful<Div> {
 /// What every window draws last, over the rest of its root, which is `relative`: the edges to pull and the
 /// outline where the compositor draws the frame, the [menu](crate::menu) that is open, and [`pointer_watch`].
 pub fn frame(window: &Window, cx: &App, p: &Palette) -> Vec<AnyElement> {
-    if let WindowBounds::Windowed(bounds) = window.inner_window_bounds() { LEFT.set(Some(bounds.size)) }
+    if let WindowBounds::Windowed(bounds) = window.inner_window_bounds() && !halved(window, bounds.size, cx) { LEFT.set(Some(bounds.size)) }
     let mut over = vec![pointer_watch().into_any_element()];
     // In a frame of its own (`Client`) the window has the first two already.
     if desktop_session() && matches!(window.window_decorations(), Decorations::Server) && !window.is_fullscreen() && !window.is_maximized() {
