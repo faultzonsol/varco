@@ -63,23 +63,43 @@ pub struct Server {
     #[allow(dead_code)]
     pub pem: String,
     pub imap: u16,
+    /// Encrypted from the first byte, as port 465.
     pub smtp: u16,
+    /// Encrypted once the client asks, as port 587 and every port but 465.
+    pub submission: u16,
 }
 
 type Stream = BufReader<StreamOwned<ServerConnection, TcpStream>>;
 
-fn listen(config: Arc<ServerConfig>, serve: impl Fn(Stream) -> std::io::Result<()> + Send + Sync + Clone + 'static) -> u16 {
+fn listen(config: Arc<ServerConfig>, asked: bool, serve: impl Fn(Stream) -> std::io::Result<()> + Send + Sync + Clone + 'static) -> u16 {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = socket.local_addr().unwrap().port();
     thread::spawn(move || {
         for tcp in socket.incoming().flatten() {
             let (config, serve) = (config.clone(), serve.clone());
             thread::spawn(move || {
-                let _ = serve(BufReader::new(StreamOwned::new(ServerConnection::new(config).unwrap(), tcp)));
+                if !asked || starttls(&tcp).is_ok() {
+                    let _ = serve(BufReader::new(StreamOwned::new(ServerConnection::new(config).unwrap(), tcp)));
+                }
             });
         }
     });
     port
+}
+
+/// What is said in the clear, until the client asks for encryption.
+fn starttls(mut tcp: &TcpStream) -> std::io::Result<()> {
+    tcp.write_all(b"220 stand-in ready\r\n")?;
+    for line in BufReader::new(tcp).lines() {
+        let verb = line?.split(' ').next().unwrap_or_default().to_uppercase();
+        let answer: &[u8] = match verb.as_str() {
+            "EHLO" => b"250-stand-in\r\n250 STARTTLS\r\n",
+            "STARTTLS" => return tcp.write_all(b"220 go on\r\n"),
+            _ => b"530 encrypt first\r\n",
+        };
+        tcp.write_all(answer)?;
+    }
+    Err(std::io::ErrorKind::UnexpectedEof.into())
 }
 
 impl Server {
@@ -89,10 +109,14 @@ impl Server {
         let key = PrivatePkcs8KeyDer::from(made.signing_key.serialize_der());
         let config = Arc::new(ServerConfig::builder().with_no_client_auth().with_single_cert(vec![certificate.clone()], key.into()).unwrap());
         let state = Arc::new(Mutex::new(state));
-        let (a, b) = (state.clone(), state.clone());
-        let imap = listen(config.clone(), move |stream| imap(stream, &a));
-        let smtp = listen(config, move |stream| smtp(stream, &b));
-        Self { state, certificate, pem: made.cert.pem(), imap, smtp }
+        let (a, b, c) = (state.clone(), state.clone(), state.clone());
+        let imap = listen(config.clone(), false, move |stream| imap(stream, &a));
+        let submission = listen(config.clone(), true, move |stream| smtp(stream, &c));
+        let smtp = listen(config, false, move |mut stream| {
+            say(&mut stream, "220 stand-in ready")?;
+            smtp(stream, &b)
+        });
+        Self { state, certificate, pem: made.cert.pem(), imap, smtp, submission }
     }
 }
 
@@ -337,7 +361,6 @@ fn imap(mut stream: Stream, state: &Mutex<State>) -> std::io::Result<()> {
 }
 
 fn smtp(mut stream: Stream, state: &Mutex<State>) -> std::io::Result<()> {
-    say(&mut stream, "220 stand-in ready")?;
     let mut to = Vec::new();
     loop {
         let command = line(&mut stream)?;

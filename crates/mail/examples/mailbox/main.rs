@@ -70,7 +70,7 @@ fn main() -> std::io::Result<()> {
     let server = Server::start(state);
     let file = std::env::temp_dir().join("varco-mailbox.pem");
     std::fs::write(&file, &server.pem)?;
-    println!("Address   robin@example.org\nPassword  {PASSWORD}\nIncoming  127.0.0.1 port {}\nOutgoing  127.0.0.1 port {}\n\nSSL_CERT_FILE={} cargo run -p varco-mail", server.imap, server.smtp, file.display());
+    println!("Address   robin@example.org\nPassword  {PASSWORD}\nIncoming  127.0.0.1 port {}\nOutgoing  127.0.0.1 port {}\n\nSSL_CERT_FILE={} cargo run -p varco-mail", server.imap, server.submission, file.display());
     loop {
         std::thread::park();
     }

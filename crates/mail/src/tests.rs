@@ -232,6 +232,16 @@ fn starttls_is_required() {
 }
 
 #[test]
+fn sends_where_encryption_is_asked_for() {
+    let server = Server::start(state());
+    let mut account = account(&server);
+    (account.settings.smtp_port, account.settings.submission) = (server.submission, Submission::StartTls587);
+    account.greet().unwrap();
+    account.run(Action::Send(Box::new(outgoing()))).unwrap();
+    assert_eq!(server.state.lock().unwrap().outbox.len(), 1);
+}
+
+#[test]
 fn file_names_stay_in_their_folder() {
     assert_eq!(file_name("../../.bashrc"), "bashrc");
     assert_eq!(file_name("C:\\temp\\a b.pdf"), "a b.pdf");
