@@ -1314,7 +1314,9 @@ pub struct CookieAsyncResponse {
 pub enum NetworkError {
     LoadCancelled,
     /// SSL validation error, to be converted to Resource::BadCertHTML in the HTML parser.
-    SslValidation(String, Vec<u8>),
+    /// local patch: with the address that showed the certificate, which after a redirect is not
+    /// the one that was asked for.
+    SslValidation(String, Vec<u8>, ServoUrl),
     /// Crash error, to be converted to Resource::Crash in the HTML parser.
     Crash(String),
     UnsupportedScheme,
@@ -1379,7 +1381,7 @@ impl fmt::Debug for NetworkError {
             NetworkError::InvalidPort => write!(f, "Request attempted on bad port"),
             NetworkError::LocalDirectoryError => write!(f, "Local directory access failed"),
             NetworkError::LoadCancelled => write!(f, "Load cancelled"),
-            NetworkError::SslValidation(s, _) => write!(f, "SSL validation error: {}", s),
+            NetworkError::SslValidation(s, ..) => write!(f, "SSL validation error: {}", s),
             NetworkError::Crash(s) => write!(f, "Crash: {}", s),
             NetworkError::PartialResponseToNonRangeRequestError => write!(
                 f,
@@ -1419,10 +1421,16 @@ impl NetworkError {
         )
     }
 
-    pub fn from_hyper_error(error: &HyperError, certificate: Option<CertificateDer>) -> Self {
+    pub fn from_hyper_error(
+        error: &HyperError,
+        certificate: Option<CertificateDer>,
+        url: ServoUrl,
+    ) -> Self {
         let error_string = error.to_string();
         match certificate {
-            Some(certificate) => NetworkError::SslValidation(error_string, certificate.to_vec()),
+            Some(certificate) => {
+                NetworkError::SslValidation(error_string, certificate.to_vec(), url)
+            },
             _ => NetworkError::HttpError(error_string),
         }
     }

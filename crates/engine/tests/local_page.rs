@@ -48,7 +48,7 @@ impl Drop for Stopped {
 }
 
 /// Hosts that are this machine, for the engine (`HOST_FILE`). The last is one with HSTS, as every `.dev` is.
-const HOSTS: [&str; 3] = ["one.test", "two.test", "example.dev"];
+const HOSTS: [&str; 4] = ["one.test", "two.test", "three.test", "example.dev"];
 
 const FRAME: &str = r#"<!doctype html><body style="margin:0">
 <button id="b" style="position:absolute;left:30px;top:20px;width:100px;height:40px;border:2px solid;padding:0;transform:scale(2);transform-origin:0 0">x</button>
@@ -323,6 +323,8 @@ fn serve(dir: std::path::PathBuf) -> String {
                     let go = "<script>location = '/told'</script>";
                     ("200 OK", go.into(), "Content-Security-Policy: sandbox allow-scripts\r\n".into())
                 }
+                // "/to/address" sends to any address.
+                name if name.starts_with("to/") => ("302 Found", Vec::new(), format!("Location: {}\r\n", &name["to/".len()..])),
                 name if name.starts_with("away/") => {
                     ("302 Found", Vec::new(), format!("Location: {here}/{}\r\n", &name["away/".len()..]))
                 }
@@ -2198,7 +2200,7 @@ impl Engine {
         std::thread::sleep(Duration::from_secs(1));
         std::fs::write(dir.join("again.html"), "<!doctype html><body>again").unwrap();
         self.open(tab, &format!("{}/again.html", serve(dir.to_owned())));
-        let [one, two, pinned] = HOSTS.map(|name| format!("https://{name}:{port}/"));
+        let [one, two, three, pinned] = HOSTS.map(|name| format!("https://{name}:{port}/"));
         let go = |tab: TabId, url: &str| self.browser.send(Command::Navigate { tab, url: url.into() });
         let asks = |on: TabId, wanted: &str| {
             self.until("certificate", |event| match event {
@@ -2247,6 +2249,27 @@ impl Engine {
         self.becomes(tab + 100, "location.pathname + document.readyState", "/again.htmlcomplete");
         self.eval(tab + 100, &format!("fetch('{one}', {{ mode: 'no-cors' }}).then(() => window.got = 'yes', () => window.got = 'no'); ''"));
         self.becomes(tab + 100, "String(window.got)", "no");
+        // After a redirect it is the site that showed the certificate that asks, and it alone is let pass:
+        // not localhost, from which the pages of the other parts would get nothing any more.
+        let first = serve(dir.to_owned());
+        go(tab, &format!("{first}/to/{two}"));
+        let host = self.until("certificate after a redirect", |event| match event {
+            Event::Certificate { tab: on, url, host, .. } if *on == tab => Some((url.clone(), host.clone())),
+            _ => None,
+        });
+        assert_eq!(host, (two.clone(), "two.test".into()));
+        answer(tab, true);
+        opens(tab);
+        self.becomes(tab, "location.host", &format!("two.test:{port}"));
+        let asked_for = format!("https://127.0.0.1:{port}/");
+        go(tab, &asked_for);
+        assert!(!asks(tab, &asked_for));
+        // From http to https of one name.
+        go(tab, &format!("{}/to/{three}", first.replace("127.0.0.1", "three.test")));
+        assert!(!asks(tab, &three));
+        answer(tab, true);
+        opens(tab);
+        self.becomes(tab, "location.host", &format!("three.test:{port}"));
         go(tab, &pinned);
         assert!(asks(tab, &pinned));
         answer(tab, true);

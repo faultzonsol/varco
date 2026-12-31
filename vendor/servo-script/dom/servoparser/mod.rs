@@ -963,7 +963,7 @@ struct NavigationParams {
 /// network is one already (`reasons.rs` in servo-net).
 fn plain(error: &NetworkError) -> String {
     match error {
-        NetworkError::SslValidation(reason, _) | NetworkError::HttpError(reason) => reason,
+        NetworkError::SslValidation(reason, ..) | NetworkError::HttpError(reason) => reason,
         NetworkError::Crash(_) => "This page stopped working.",
         NetworkError::UnsupportedScheme => "The browser can't open this kind of address.",
         NetworkError::ConnectionFailure => "The connection to the site failed.",
@@ -1597,10 +1597,13 @@ impl ParserContext {
                 crate::automation::set_failure(
                     window.webview_id(),
                     crate::automation::Failure {
-                        url: document.url().as_str().to_owned(),
+                        url: match &error {
+                            NetworkError::SslValidation(_, _, shown_by) => shown_by.to_string(),
+                            _ => document.url().to_string(),
+                        },
                         reason: plain(&error),
                         certificate: match &error {
-                            NetworkError::SslValidation(_, certificate) => {
+                            NetworkError::SslValidation(_, certificate, _) => {
                                 Some(certificate.clone())
                             },
                             _ => None,

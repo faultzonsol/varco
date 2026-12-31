@@ -314,7 +314,7 @@ knows which site the process is for.
 - The media backend can ask whose page a player is for (automation.rs), so that a tab can be muted.
 - A page that says why another did not come, or that it is a file, is told to the app as a page that loads (dom/servoparser/mod.rs).
 - `<a download>` (dom/html/links/relations.rs): a file, by servo-net's downloads, which the page's Content-Security-Policy doesn't hold back, as in every browser.
-- A page that could not be loaded is told to the app too (dom/servoparser/mod.rs, automation.rs), with why, in a sentence for the person, and, if that was what is wrong, its certificate; so is a file that the engine can't show.
+- A page that could not be loaded is told to the app too (dom/servoparser/mod.rs, automation.rs), with why, in a sentence for the person, and, if that was what is wrong, its certificate with the address that showed it, also after a redirect (http_loader.rs in servo-net, `SslValidation` in servo-net-traits); so is a file that the engine can't show.
 - A page of a site does not go to a file of this computer, nor open a window with one (navigation.rs, document_event_handler.rs).
 - A page opens a window only when the person has just clicked or pressed a key in it, but in a tab an agent drives (dom/window/windowproxy.rs).
 - `MediaCapabilities` (webidls/MediaCapabilities.webidl).

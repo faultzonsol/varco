@@ -655,6 +655,7 @@ pub enum Event {
     /// The site's certificate is not good, and the tab shows a page that says it: answered with
     /// [`Command::CertificateDone`]. To go on is to accept this certificate for this host until the app
     /// quits (or the last private tab closes), and no tab calls the host secure from then on.
+    /// `url` and `host` are those of the site that showed it: after a redirect, not what was asked for.
     Certificate {
         tab: TabId,
         url: String,

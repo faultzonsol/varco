@@ -800,6 +800,8 @@ async fn obtain_response(
         .set_attribute(ResourceAttribute::ConnectEnd(connect_end));
 
     let host = request.uri().host().unwrap_or("").to_owned();
+    // local patch: for an error of its certificate.
+    let shown_by = url.clone();
     let override_manager = context.state.override_manager.clone();
     #[cfg(feature = "devtools")]
     let (request_id, pipeline_id, closure_url, method, send_start, headers) = (
@@ -900,7 +902,9 @@ async fn obtain_response(
             // local patch: why, in a sentence (reasons.rs).
             let reason = crate::reasons::plain(&error);
             match override_manager.remove_certificate_failing_verification(host.as_str()) {
-                Some(certificate) => NetworkError::SslValidation(reason, certificate.to_vec()),
+                Some(certificate) => {
+                    NetworkError::SslValidation(reason, certificate.to_vec(), shown_by)
+                },
                 None => NetworkError::HttpError(reason),
             }
         });

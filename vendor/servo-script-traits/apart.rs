@@ -93,7 +93,8 @@ pub enum ToApp {
 /// A page that could not be loaded, for the app to say so by its own means.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Failure {
-    /// Its address.
+    /// Its address; for a certificate, that of the site that showed it, which a redirect may have
+    /// led to.
     pub url: String,
     /// Why, in a sentence for the person.
     pub reason: String,
