@@ -6,7 +6,7 @@ use gpui_kit::*;
 use varco_ui::controls::{icon, plain, reachable, rule, small, tool, tool_on};
 use varco_ui::theme::{Palette, size};
 
-use crate::{bus::Note, desk::{self, desk}, popup};
+use crate::{bus::Note, desk::{self, desk}};
 
 pub struct Center { month: NaiveDate, _follow: Subscription }
 
