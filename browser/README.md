@@ -82,7 +82,7 @@ with 0.5.0. The [notes of each release](../packaging/notes) say what is in it.
 | --- | --- |
 | ![OpenStreetMap](../docs/map.jpg) | ![A private window](../docs/private.png) |
 
-The three sites are shown in earlier builds. *Big Buck Bunny* © Blender Foundation,
+The video and the map are shown in earlier builds. *Big Buck Bunny* © Blender Foundation,
 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Map ©
 [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 
