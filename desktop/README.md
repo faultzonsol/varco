@@ -26,12 +26,17 @@ programs of their own.
 
 | To | Mouse | Keys |
 | --- | --- | --- |
-| Find an app, a file, a page of Settings, a sum | Start | Super+Space |
+| Find an app, a file, a page of Settings, a sum, take a screenshot | Start, the arch at the end of the panel | Super+Space |
 | Keep an app in the panel, take it away | right click on it | Ctrl+P in Start, then Super+1 to 9 |
-| Sound, network, Bluetooth, brightness, dark mode | the icons beside the clock | Super+A |
+| Go to one of several windows of an app | its icon, then the window | Alt+Tab |
+| Close a window from the panel | the cross in that list, or the middle button | Delete in that list |
+| Sound, brightness, network, Bluetooth, do not disturb, dark mode | the icons beside the clock | Super+A |
 | Read what arrived, answer it, see the month | the clock | Super+V |
 | Open a file of the desktop | double click | Super+D, then the arrows or a letter, Enter |
-| Lock, log out, suspend, restart, shut down | the last button of quick settings or Start | Super+Shift+E |
+| Lock, log out, suspend, restart, shut down | the last button of quick settings or Start | Super+Shift+E or Ctrl+Alt+Delete, then L, O, S, R or D |
+
+An app has one icon in the panel for all its windows. A line under it says that one of them is in front, a dot that it is open, and
+a pale icon that its windows are put away. When there are too many for the panel, the last place opens the others.
 
 A notification shows for some seconds with the buttons its app gave it, then waits in the list until it is read. **Do not disturb**
 sends it to the list at once; urgent ones still show. The list lasts as long as the session.
@@ -40,7 +45,10 @@ The panel answers `org.freedesktop.Notifications`, and the light or dark choice 
 so that open windows follow it. Sound, network, Bluetooth and power come from [`varco-system`](system). A control
 whose service is not there is not shown.
 
-The lock screen uses the compositor's session lock: if it fails, the screen stays locked. Its password is
+The background of a new session is a picture with a light and a dark version, which goes with the colours of the desktop. A second
+picture and some gradients are in Settings. The names of the files on the desktop are dark or white by what is under each.
+
+The lock screen has the same background under a veil, light or dark as the desktop. It uses the compositor's session lock: if it fails, the screen stays locked. Its password is
 not the one of the account and is kept as an Argon2 hash in `lock.json`, beside the preferences. Without one any key opens
 the screen, and it does not lock by itself. With one it locks after the minutes in Settings without a key or the mouse,
 and before the computer sleeps, by the lid or by the menu: logind waits for it, for five seconds at most and only where polkit runs, as in the image.
