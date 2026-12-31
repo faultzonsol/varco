@@ -224,8 +224,8 @@ impl Pad {
         let tab = self.tab();
         let reading = prose(tab) && !both;
         let side = if reading { ((room - COLUMN) / 2.).max(24.) } else { 24. };
-        // The toolkit leaves 6 before a line and 10 after it, and the numbers stand in the margin.
-        let numbers = if self.numbers { 44. } else { 6. };
+        // The toolkit leaves 24 before a line, 18 of them for the arrow that folds it, and 10 after it. The numbers stand in the margin.
+        let numbers = if self.numbers { 44. } else { 24. };
         let style = InputEditorStyle {
             foreground: p.text, muted_foreground: p.muted, background: p.page, border: p.line, selection: cx.theme().selection, caret: p.accent,
             highlight_styles: cx.theme().highlight_theme.clone(),
@@ -233,7 +233,7 @@ impl Pad {
         };
         tab.editor.update(cx, |editor, _| {
             editor.set_editor_style(style);
-            editor.set_editor_paddings(Edges { top: px(if both { 10. } else { 14. }), right: px(side - 10.), bottom: px(8.), left: px((side - numbers).max(4.)) });
+            editor.set_editor_paddings(Edges { top: px(if both { 10. } else { 14. }), right: px(side - 10.), bottom: px(8.), left: px((side - numbers).max(0.)) });
         });
         let (letter, line) = if reading { (14. + self.zoom, 23. / 14.) } else { (13. + self.zoom, if both { 21. / 13. } else { 20. / 13. }) };
         let value = w.is_a11y_active().then(|| tab.editor.read(cx).value());
