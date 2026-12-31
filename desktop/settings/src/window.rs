@@ -71,7 +71,7 @@ pub struct Settings {
     /// The page: its width, for what goes in columns, and the height a page with nothing in it takes.
     pub wide: f32,
     pub high: f32,
-    focus: FocusHandle,
+    pub focus: FocusHandle,
     scroll: ScrollHandle,
     /// The row of the page that is brought in sight.
     pub row: ScrollAnchor,
@@ -230,7 +230,7 @@ impl Settings {
             "escape" if !self.search.read(cx).value().is_empty() => self.search.update(cx, |input, cx| input.set_value("", window, cx)),
             "escape" if self.column => self.leave_column(window, cx),
             "escape" if self.asked.is_some() || self.changing => {
-                (self.asked, self.changing) = (None, false);
+                (self.asked, self.changing, self.message) = (None, false, None);
                 self.wipe(window, cx);
                 self.focus.focus(window, cx);
             }
@@ -275,6 +275,7 @@ impl Settings {
 
     pub fn wipe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for input in [&self.secret, &self.again] { input.update(cx, |input, cx| input.set_value("", window, cx)); }
+        self.secret.update(cx, |input, cx| input.set_placeholder("Password", window, cx));
     }
 }
 

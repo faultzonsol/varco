@@ -251,6 +251,10 @@ impl Settings {
         }
         if first != second {
             self.message = Some((Tone::Bad, "The two passwords are not the same.".into()));
+            self.again.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+                input.focus(window, cx);
+            });
             return cx.notify();
         }
         self.message = None;
@@ -260,6 +264,8 @@ impl Settings {
         }
         self.changing = false;
         self.wipe(window, cx);
+        // The fields are gone, and the keys with them.
+        self.focus.focus(window, cx);
         cx.notify();
     }
 
@@ -270,14 +276,18 @@ impl Settings {
         let editing = !set || self.changing;
         let written = |input: &Entity<component::input::InputState>| div().flex_1().min_w(px(170.)).child(field(input, Some("key-round"), input.read(cx).focus_handle(cx).is_focused(window), p));
         let actions = div().flex().gap(px(size::GAP)).when(!editing, |el| el
-            .child(button("remove", "Remove", false, p).on_click(cx.listener(|this, _, _, cx| {
+            .child(button("remove", "Remove", false, p).on_click(cx.listener(|this, _, window, cx| {
                 this.message = None;
+                this.focus.focus(window, cx);
                 match password::remove() { Ok(()) => this.say("The screen no longer asks for a password.", None, cx), Err(error) => this.message = Some((Tone::Bad, error.to_string())) }
                 cx.notify();
             })))
             .child(button("change", "Change", false, p).on_click(cx.listener(|this, _, window, cx| {
                 this.changing = true;
-                this.secret.update(cx, |input, cx| input.focus(window, cx));
+                this.secret.update(cx, |input, cx| {
+                    input.set_placeholder("New password", window, cx);
+                    input.focus(window, cx);
+                });
                 cx.notify();
             }))));
         let row = setting("", if set { "Asked by the lock screen" } else { "No password" }, if set { "" } else { "Any key opens the locked screen" }, actions, p);
@@ -286,7 +296,12 @@ impl Settings {
             div().child(row).when(editing, |el| el.child(div().flex().flex_wrap().items_center().gap(px(size::GAP)).pt(px(2.)).pb(px(8.))
                 .child(written(&self.secret)).child(written(&self.again))
                 .child(div().flex().gap(px(size::GAP))
-                    .when(set, |el| el.child(button("cancel", "Cancel", false, p).on_click(cx.listener(|this, _, window, cx| { this.changing = false; this.wipe(window, cx); cx.notify(); }))))
+                    .when(set, |el| el.child(button("cancel", "Cancel", false, p).on_click(cx.listener(|this, _, window, cx| {
+                        (this.changing, this.message) = (false, None);
+                        this.wipe(window, cx);
+                        this.focus.focus(window, cx);
+                        cx.notify();
+                    }))))
                     .child(button("save", "Set password", true, p).on_click(cx.listener(|this, _, window, cx| this.protect(window, cx))))))).into_any_element(),
             words("It keeps out who passes by while you are away. It does not encrypt your files.", p).into_any_element(),
             section("When you are away", p).into_any_element(),
