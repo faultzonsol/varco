@@ -33,6 +33,10 @@ impl Shell {
         let above = (crate::frame::place(window).size.height.as_f32() * 0.236).clamp(24.0, 260.0);
         let page = div().id("start").size_full().overflow_y_scroll().flex().flex_col().items_center().px(px(20.0)).pt(px(above)).pb(px(24.0));
         let page = page.child(div().w_full().flex().flex_none().justify_center().child(self.render_field(window, cx)));
+        // What is found is under the field: the sites would look out at its sides.
+        if !self.suggestions.is_empty() {
+            return page.into_any_element();
+        }
         let column = || div().flex_none().w_full().max_w(px(FIELD_MOST)).flex().flex_col();
         if self.private {
             let lines = [
