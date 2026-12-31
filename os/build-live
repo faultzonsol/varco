@@ -4,12 +4,14 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from urllib.parse import unquote
 
@@ -141,18 +143,21 @@ def add_niri(root):
         yield dest
 
 
-def add_native_browser(root):
-    # Keep this preview separate from the user's default browser build.
-    target = TARGET / "native-preview"
-    run("cargo", "build", "--locked", "-p", "varco-browser", "--no-default-features",
-        "--features", "reader", "--target-dir", target, cwd=HERE.parent,
-        env={**os.environ, "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_INCREMENTAL": "0"})
-    binary = root / "usr/bin/varco"
-    shutil.copy(target / "debug/varco", binary)
-    licenses = root / "usr/share/doc/varco-browser"
-    run(sys.executable, "packaging/licenses.py", "x86_64-unknown-linux-gnu", "varco-browser",
-        licenses, "--reader", cwd=HERE.parent)
-    return [binary, *sorted(licenses.iterdir())]
+def browser_needs(package):
+    # What packaging/package.sh found the browser linked with, and what it opens by name.
+    fields = subprocess.check_output(["dpkg-deb", "--field", package, "Package", "Architecture", "Depends"], text=True)
+    fields = dict(line.split(": ", 1) for line in fields.splitlines())
+    if (fields["Package"], fields["Architecture"]) != ("varco", "amd64"):
+        raise ValueError(f"{package} is not the browser's package")
+    return requested_packages(" ".join(need.split()[0] for need in fields["Depends"].split(",")))
+
+
+def add_browser(root, package):
+    # The package people download, with its FFmpeg and its licenses.
+    run("dpkg-deb", "--extract", package, root)
+    listed = subprocess.check_output(["dpkg-deb", "--fsys-tarfile", package])
+    with tarfile.open(fileobj=io.BytesIO(listed)) as archive:
+        return [root / member.name for member in archive if not member.isdir()]
 
 
 def make_disk(work, root, kernel):
@@ -193,7 +198,7 @@ options console=tty0 console=ttyS0,115200 systemd.unit=varco-live.service{video}
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--with-niri", action="store_true", help="use the Rust compositor built by os/compositor/build")
-    parser.add_argument("--with-native-browser", action="store_true", help="build and include the Varco HTTPS reader preview")
+    parser.add_argument("--with-browser", type=Path, metavar="DEB", help="include Varco Browser from its .deb package")
     parser.add_argument("--keyring", type=Path, default=Path("/usr/share/keyrings/debian-archive-keyring.gpg"))
     args = parser.parse_args()
     if os.geteuid() == 0:
@@ -204,12 +209,13 @@ def main():
     if args.with_niri and not os.access(TARGET / "rust-compositor/bin/niri", os.X_OK):
         sys.exit("Build the Rust compositor with os/compositor/build first")
     if args.with_niri:
-        run("cargo", "build", "--locked", "-p", "varco-vm-capture", "--target-dir", TARGET / "native-preview",
+        run("cargo", "build", "--locked", "-p", "varco-vm-capture", "--target-dir", TARGET / "vm-tools",
             cwd=HERE.parent, env={**os.environ, "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_INCREMENTAL": "0"})
     OUTPUT.mkdir(parents=True, exist_ok=True)
     CACHE.mkdir(exist_ok=True)
     names = requested_packages((HERE / "varco.list.chroot").read_text() + "\n" + (HERE / "live.list").read_text())
     names += requested_packages((HERE / "compositor/niri.list").read_text()) if args.with_niri else ["sway"]
+    names += browser_needs(args.with_browser) if args.with_browser else []
     with tempfile.TemporaryDirectory() as state:
         manifest = resolve(Path(state), args.keyring, names)
     with tempfile.TemporaryDirectory(dir=OUTPUT) as temp:
@@ -232,8 +238,8 @@ def main():
         if args.with_niri:
             for path in add_niri(root):
                 manifest["staged_files_sha256"][path.relative_to(root).as_posix()] = digest(path)
-        if args.with_native_browser:
-            for path in add_native_browser(root):
+        if args.with_browser:
+            for path in add_browser(root, args.with_browser):
                 manifest["staged_files_sha256"][path.relative_to(root).as_posix()] = digest(path)
         image = make_disk(work, root, kernel)
         manifest["disk_sha256"] = digest(image)

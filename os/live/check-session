@@ -108,6 +108,7 @@ if [ "$mode" = VarcoNetwork ]; then
             sleep 0.5
         done
         echo "Varco OS: Example Domain loaded in Varco"
+        echo "Varco OS: memory in MiB: $(awk '/^(MemTotal|MemAvailable|Shmem):/ {printf "%s %d ", $1, $2 / 1024}' /proc/meminfo)"
     fi
     exit 0
 fi

@@ -24,7 +24,7 @@ corner to show the desktop. See the [complete shortcut list](compositor/README.m
 | Program | Try it |
 | --- | --- |
 | [Start](../desktop/shell) | Click **Start** or press Super+Space or Ctrl+Esc. It has every app, the files used last, and one search over apps, files of the home folder, pages of Settings, sums and the web. Ctrl+P keeps the chosen app in the panel. |
-| [Browser](../crates/engine/src/reader) | With `--with-native-browser`, use Ctrl+L to enter an HTTPS address and Alt+Left to go back. |
+| [Browser](../browser) | On a disk built with `--with-browser`. Ctrl+L to type an address or words to search for, Alt+Left to go back. [What works in it](../browser/README.md#what-works-and-what-does-not). |
 | [Files](../desktop/files) | Super+E opens the home folder. Copy, move, rename and throw away files; what is thrown away waits in the trash and Ctrl+Z undoes the last action. Space looks at a file without opening it. [All its keys](../desktop/README.md#files). |
 | [Notepad](../desktop/notepad) | Super+N toggles quick notes. Open files in tabs, preview Markdown, tables or notebooks and see what changed. A text that was not saved is offered again. |
 | [Viewer](../desktop/viewer) | Open a picture and walk its folder, read a PDF page after page, play video and audio. Media uses FFmpeg. |
@@ -69,13 +69,14 @@ Use a release build to keep the boot image small.
 cargo build --locked --release -p varco-shell -p varco-panel -p varco-lock -p varco-files -p varco-terminal -p varco-settings -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad
 os/prepare
 os/compositor/build
-os/build-live --with-niri --with-native-browser
+os/build-live --with-niri --with-browser varco_*_amd64.deb
 os/run-live
 ```
 
 On a host without VirGL, omit `os/compositor/build` and remove `--with-niri`. This selects
-Sway. Remove `--with-native-browser` to build a desktop without a browser. The two options
-are independent. The Rust compositor comes from a pinned GitHub revision and builds in its
+Sway. `--with-browser` takes the browser's Debian package: that of a [release](https://github.com/faultzonsol/varco/releases)
+or of [your own build](../CONTRIBUTING.md#publishing-a-version), with its FFmpeg, its licenses and the Debian packages it
+names. Remove the option to build a desktop without a browser. The two options are independent. The Rust compositor comes from a pinned GitHub revision and builds in its
 own Cargo workspace under `target/rust-compositor`.
 
 [build-live](build-live) resolves the session and [boot packages](live.list) together using
@@ -97,14 +98,18 @@ The desktop starts without waiting for connectivity. The guest terminal includes
 `getent` and `curl` for checking routes, name resolution and HTTPS.
 
 Open Varco Browser and press **Ctrl+L**, type `example.com` and press **Enter**.
-The [Linux reader](../crates/engine/src/reader) displays text, HTTPS links, simple GET forms,
-basic styles and same-origin PNG, JPEG and WebP images. Run `VARCO_TEXT_ONLY=1 varco` in
-the guest terminal to skip image and stylesheet requests. Use Tab to focus a text field
-and Enter to submit. Ctrl+F searches the page, including phrases with links. Use the
-arrow keys, Page Up, Page Down, Home, End, Space or Shift+Space to scroll while reading.
-Alt+Left and Alt+Right restore earlier positions after following section links.
-Remote scripts and interactive verification are unsupported. Open `about:interactive`
-to try the built-in JavaScript demo offline. The guest includes the browser binary and its licenses.
+This is the same browser people install, so [what it sends](../browser/README.md#what-it-sends-and-to-whom) and its
+[limits](../SECURITY.md#what-protects-you-and-what-does-not-yet) are the same. The guest has no graphics card on Sway:
+pages are drawn by the processor.
+
+| Sway disk, measured on 31 December 2026 with Varco 0.5.0 | Disk | Browser in it, unpacked |
+| --- | --- | --- |
+| Without a browser | 631 MiB | |
+| With the browser | 703 MiB | 207 MiB |
+
+The disk unpacks into memory, and Linux lets that take half of the machine's at most. With the browser it is about 2 GiB:
+a machine with 4 GiB does not start, one with 5 GiB opens `https://example.com/` and has 2.1 GiB left. `os/run-live` gives
+6 GiB, and `--memory` changes it.
 
 Run `os/run-live --test-network` for a headless test that contacts `https://example.com/`.
 It verifies the DHCP route, DNS and HTTPS as user 1000. With the browser installed it also

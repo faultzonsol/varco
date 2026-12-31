@@ -1,0 +1,82 @@
+# The disk of Varco OS with the browser on it: built, started in a virtual machine, and a page opened there. The browser
+# is a package that is made already: by hand, that of a run of `browser` (its number) or of a version (`v0.1.0`);
+# otherwise the last version's.
+name: image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - os/build-live
+      - os/run-live
+      - os/prepare
+      - os/live/**
+      - os/*.list*
+      - os/*.py
+      - .github/workflows/image.yml
+  workflow_dispatch:
+    inputs:
+      from:
+        description: A run's number, or a version's tag
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    concurrency:
+      group: image-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: 0
+      FROM: ${{ inputs.from }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: system packages
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet &
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends build-essential cmake pkg-config libclang-dev \
+            libfontconfig1-dev libfreetype-dev libx11-dev libxcb1-dev libx11-xcb-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libwayland-dev libasound2-dev \
+            cpio zstd fdisk mtools kmod qemu-system-x86 qemu-system-gui ovmf e2fsprogs
+          # Ubuntu's copy of Debian's keys does not have those of Debian 13.
+          curl -fsSL -o keys.deb https://snapshot.debian.org/archive/debian/20261201T000000Z/pool/main/d/debian-archive-keyring/debian-archive-keyring_2025.1_all.deb
+          echo "9ea7778e443144ca490668737a8ab22dd3e748bb99e805e22ec055abeb3c7fac  keys.deb" | sha256sum -c
+          dpkg-deb --extract keys.deb keys
+          sudo chmod 666 /dev/kvm
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: the browser's package
+        run: |
+          case "$FROM" in
+            ""|v*) gh release download $FROM -R "$GITHUB_REPOSITORY" -p '*_amd64.deb' -D browser ;;
+            *) gh run download "$FROM" -R "$GITHUB_REPOSITORY" -n varco-linux -D browser ;;
+          esac
+          ls -l browser
+      - name: the disk
+        run: |
+          cargo build --locked --release -p varco-shell -p varco-panel -p varco-lock -p varco-files -p varco-terminal -p varco-settings -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad
+          os/prepare
+          os/build-live --with-browser browser/*_amd64.deb --keyring keys/usr/share/keyrings/debian-archive-keyring.gpg
+          echo "::notice::the disk is $(du -m target/varco-vm/varco.img | cut -f1) MB, the browser in it $(dpkg-deb -f browser/*_amd64.deb Installed-Size) KB"
+      - name: the desktop, without a network
+        run: os/run-live --test
+      - name: a page in the browser
+        run: |
+          os/run-live --test-network
+          echo "::notice::$(grep -a -o 'memory in MiB: .*' target/varco-vm/serial.log)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: disk-in-a-vm
+          path: |
+            target/varco-vm/*.png
+            target/varco-vm/serial.log
+          if-no-files-found: ignore
+          retention-days: 14

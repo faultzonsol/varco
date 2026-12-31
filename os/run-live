@@ -53,7 +53,7 @@ def check(vm, log, browser, display_socket, *, network=False, packages=False):
     def capture(name):
         time.sleep(1)
         if display_socket:
-            capture_tool = OUTPUT.parent / "native-preview/debug/varco-vm-capture"
+            capture_tool = OUTPUT.parent / "vm-tools/debug/varco-vm-capture"
             subprocess.run([capture_tool, display_socket, f"{name}.png"], cwd=OUTPUT, check=True, timeout=12)
         else:
             send(f"screendump {name}.png -f png")
@@ -81,7 +81,8 @@ def check(vm, log, browser, display_socket, *, network=False, packages=False):
         capture("workspace")
     send("sendkey meta_l-spc")
     wait_for("varco-start")
-    time.sleep(0.5)
+    # Its window comes before it takes the keys.
+    time.sleep(2)
     if network:
         wait_for_marker("Varco OS: verified https://example.com/ as uid 1000")
         if browser:
@@ -162,6 +163,7 @@ def parse_args(argv=None):
     modes.add_argument("--test-packages", action="store_true", help="test APT and npm over HTTPS in a disposable guest")
     modes.add_argument("--test-network", action="store_true", help="verify guest DHCP, DNS and HTTPS against example.com")
     parser.add_argument("--offline", action="store_true", help="disable the virtual network adapter")
+    parser.add_argument("--memory", type=int, default=6144, metavar="MIB", help="memory of the guest, which also holds the system")
     parser.add_argument("--ovmf", type=Path, default=Path("/usr/share/OVMF"))
     args = parser.parse_args(argv)
     if args.offline and (args.test_network or args.test_packages):
@@ -194,7 +196,7 @@ def boot(args, image):
         variables = Path(work) / "vars.fd"
         shutil.copyfile(args.ovmf / "OVMF_VARS_4M.fd", variables)
         display = "none" if niri else ("std" if args.test_home or args.persistent else "virtio")
-        cmd = ["qemu-system-x86_64", "-name", "Varco OS", "-machine", "q35", "-m", "6144", "-smp", "4",
+        cmd = ["qemu-system-x86_64", "-name", "Varco OS", "-machine", "q35", "-m", str(args.memory), "-smp", "4",
                *network_options(args),
                "-vga", display, "-device", "qemu-xhci", "-device", "usb-tablet", "-no-reboot",
                "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={args.ovmf.resolve()}/OVMF_CODE_4M.fd",
