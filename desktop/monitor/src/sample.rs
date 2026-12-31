@@ -1,4 +1,5 @@
 //! Reads the system on a thread of its own. The window only ever sees finished samples.
+use crate::names::Names;
 use std::{
     collections::HashMap,
     fs,
@@ -12,7 +13,12 @@ pub const EVERY: Duration = Duration::from_secs(2);
 /// A process, or a program with all of its processes.
 #[derive(Clone, Debug)]
 pub struct Row {
+    /// As Start has it, or that of its file.
     pub name: Arc<str>,
+    /// Which program it is: two may have the same name.
+    pub app: Arc<str>,
+    /// Ending it takes the whole session with it.
+    pub holds_session: bool,
     /// With when each began: a number is used again after its process ends.
     pub pids: Vec<(u32, u64)>,
     /// Out of a hundred for the whole machine.
@@ -27,12 +33,10 @@ impl Row {
     pub fn began(&self) -> u64 {
         self.pids.iter().map(|p| p.1).min().unwrap_or_default()
     }
+}
 
-    /// Ending one of these takes the whole session with it.
-    pub fn holds_session(&self) -> bool {
-        self.pids.iter().any(|p| p.0 == 1)
-            || matches!(&*self.name, "varco-shell" | "varco-panel" | "varco-session" | "niri" | "sway" | "systemd" | "dbus-daemon" | "dbus-broker" | "seatd" | "gnome-shell" | "Xwayland")
-    }
+fn holds_session(pid: u32, file: &str) -> bool {
+    pid == 1 || matches!(file, "varco-shell" | "varco-panel" | "varco-session" | "niri" | "sway" | "systemd" | "dbus-daemon" | "dbus-broker" | "seatd" | "gnome-shell" | "Xwayland")
 }
 
 #[derive(Clone, Debug, Default)]
@@ -87,6 +91,7 @@ pub struct Sampler {
     disk: (u64, u64),
     at: Instant,
     own: Option<sysinfo::Uid>,
+    names: Names,
 }
 
 impl Sampler {
@@ -99,6 +104,7 @@ impl Sampler {
             disk: disk_bytes(&fs::read_to_string("/proc/diskstats").unwrap_or_default(), whole_disk),
             at: Instant::now(),
             own: None,
+            names: Names::read(),
         };
         this.refresh();
         this.own = sysinfo::get_current_pid().ok().and_then(|pid| this.system.process(pid)?.user_id().cloned());
@@ -138,8 +144,12 @@ impl Sampler {
                 // The kernel cuts a name at 15 letters. The file says it whole, unless it runs somebody else's script.
                 let short = p.name().to_string_lossy();
                 let file = p.exe().and_then(|e| e.file_name()).map(|f| f.to_string_lossy()).filter(|f| short.len() >= 15 && f.starts_with(&*short));
+                let file = file.as_deref().unwrap_or(&short);
+                let app = self.names.of(file, p.exe(), p.cmd());
                 Row {
-                    name: file.as_deref().unwrap_or(&short).into(),
+                    name: app.map_or(file, |app| &app.name).into(),
+                    app: app.map_or(file, |app| &app.id).into(),
+                    holds_session: holds_session(pid.as_u32(), file),
                     pids: vec![(pid.as_u32(), p.start_time())],
                     cpu: p.cpu_usage() / cores,
                     memory: p.memory(),
@@ -184,15 +194,16 @@ pub fn apps(processes: &[Row]) -> Vec<Row> {
     let mut apps: Vec<Row> = Vec::new();
     // The kernel's own have no command: they are work of the system, not programs.
     for p in processes.iter().filter(|p| !p.command.is_empty()) {
-        match at.get(&(&*p.name, &*p.user)) {
+        match at.get(&(&*p.app, &*p.user)) {
             Some(i) => {
                 let app = &mut apps[*i];
                 app.pids.extend(&p.pids);
                 app.cpu += p.cpu;
                 app.memory += p.memory;
+                app.holds_session |= p.holds_session;
             }
             None => {
-                at.insert((&p.name, &p.user), apps.len());
+                at.insert((&p.app, &p.user), apps.len());
                 apps.push(p.clone());
             }
         }
@@ -255,7 +266,7 @@ mod tests {
     use super::*;
 
     fn row(name: &str, pid: u32, cpu: f32, memory: u64) -> Row {
-        Row { name: name.into(), pids: vec![(pid, 7)], cpu, memory, user: "ada".into(), command: format!("/usr/bin/{name}").into(), mine: true }
+        Row { name: name.into(), app: name.into(), holds_session: false, pids: vec![(pid, 7)], cpu, memory, user: "ada".into(), command: format!("/usr/bin/{name}").into(), mine: true }
     }
 
     fn names(rows: &[Row]) -> Vec<(&str, u32)> {

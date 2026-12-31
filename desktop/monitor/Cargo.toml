@@ -12,3 +12,4 @@ async-channel = "2"
 gpui-kit.workspace = true
 sysinfo = { version = "0.31.4", default-features = false, features = ["disk", "network", "system", "user"] }
 varco-metrics.workspace = true
+varco-shell = { path = "../shell" }

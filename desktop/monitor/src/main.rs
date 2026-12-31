@@ -1,4 +1,5 @@
 //! What the computer is doing, and a way to end what should not go on.
+mod names;
 mod sample;
 mod view;
 

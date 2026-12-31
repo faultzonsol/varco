@@ -16,6 +16,8 @@ pub struct Program {
     pub picture: Option<PathBuf>,
     /// In small letters: name, kind and keywords.
     pub words: String,
+    /// The program it runs, then what its desktop file always tells it.
+    pub run: Vec<String>,
     /// Its desktop file. `None` runs the program named by `id`.
     pub file: Option<PathBuf>,
 }
@@ -30,7 +32,7 @@ const OWN: &[(&str, &str, &str)] = &[
 
 impl Program {
     fn own((id, name, words): &(&str, &str, &str)) -> Self {
-        Self { id: (*id).into(), name: (*name).into(), window: (*id).into(), picture: None, words: format!("{name} {words}").to_lowercase(), file: None }
+        Self { id: (*id).into(), name: (*name).into(), window: (*id).into(), picture: None, words: format!("{name} {words}").to_lowercase(), run: vec![(*id).into()], file: None }
     }
 
     /// Whether `window` is one of its windows, by `app_id`.
@@ -158,7 +160,15 @@ fn discover(data: &[PathBuf], desktop: &str, locale: &str) -> Vec<Program> {
         let words = format!("{name} {id} {} {}", localized(&app, "GenericName", &locales).unwrap_or_default(),
             localized(&app, "Keywords", &locales).unwrap_or_default()).to_lowercase();
         let picture = if id.starts_with("varco-") { None } else { app.icon().and_then(|icon| picture(data, icon)) };
+        // `env` and what it sets come before the program. The icon and the name are for its window alone.
+        let mut run = app.parse_exec().unwrap_or_default();
+        if run.first().is_some_and(|word| word == "env") {
+            run = run.into_iter().skip(1).skip_while(|word| word.contains('=')).collect();
+        }
+        let mut first = true;
+        run.retain(|word| std::mem::take(&mut first) || (Some(word.as_str()) != app.icon() && word != name));
         apps.push(Program {
+            run,
             name: name.strip_prefix("Varco ").unwrap_or(name).to_owned(),
             window: app.startup_wm_class().unwrap_or_default().to_owned(), picture, words, file: Some(app.path.clone()), id,
         });
@@ -264,6 +274,16 @@ pub(crate) mod tests {
         assert_eq!(entries.iter().map(|app| app.name.as_str()).collect::<Vec<_>>(), ["Bus", "Here"]);
         let entries = apps(&files, "", "C");
         assert_eq!(entries.iter().map(|app| app.name.as_str()).collect::<Vec<_>>(), ["Bus", "Except"]);
+    }
+
+    #[test]
+    fn says_what_an_entry_runs() {
+        let entries = apps(&[
+            ("user/applications/draw.desktop", "Type=Application\nName=Draw\nIcon=draw\nExec=env SIZE=2 draw --icon draw --new %U"),
+            ("user/applications/notes.desktop", "Type=Application\nName=Notes\nExec=python3 \"/opt/my notes/main.py\" %f"),
+        ], "Varco", "C");
+        assert_eq!(entries[0].run, ["draw", "--icon", "--new"]);
+        assert_eq!(entries[1].run, ["python3", "/opt/my notes/main.py"]);
     }
 
     #[test]

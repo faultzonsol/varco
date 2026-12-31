@@ -213,7 +213,7 @@ impl Monitor {
 
     fn ask(&self, row: &Row, stuck: bool, p: &Palette, cx: &Context<Self>) -> Div {
         let question = if stuck { format!("{} is not answering", row.name) } else { format!("End {}?", row.name) };
-        let detail = if row.holds_session() {
+        let detail = if row.holds_session {
             "It is part of the desktop. Your session and every open program may close with it."
         } else if stuck {
             "Force it to end? What it has not saved is lost."
