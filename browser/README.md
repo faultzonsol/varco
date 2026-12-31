@@ -76,13 +76,13 @@ include presets, per-site preferences and a separate Extreme mode. The speaker o
 toggles mute. Disabling Volume Booster restores 100% in every window immediately.
 
 The tabs at the side, the folders of bookmarks, reading view, saving a page, the extensions and the volume of a tab came
-with 0.5.0. The [notes of each release](../packaging/notes) say what is in it.
+with 0.5.0, the window as it is now with 0.6.0. The [notes of each release](../packaging/notes) say what is in it.
 
-| ![GitHub](../docs/github.png) | ![A video on YouTube](../docs/youtube.jpg) |
+| ![GitHub](../docs/github.png) | ![A video on Blender's site](../docs/video.jpg) |
 | --- | --- |
 | ![OpenStreetMap](../docs/map.jpg) | ![A private window](../docs/private.png) |
 
-The video and the map are shown in earlier builds. *Big Buck Bunny* © Blender Foundation,
+*Big Buck Bunny* © Blender Foundation,
 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Map ©
 [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 
@@ -146,7 +146,7 @@ browser can create `~/.local/share/applications/varco.desktop` on Linux or entri
 
 Look for `Varco/` in the browser's user agent. The current [engine](../crates/engine/src/engine.rs)
 appends the Varco version to Servo's user agent. For example, a Linux build can report
-`Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Servo/0.9.0 Firefox/153.0 Varco/0.5.0`.
+`Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Servo/0.9.0 Firefox/153.0 Varco/0.6.0`.
 
 The browser exposes no remote debugging or WebDriver port. A second launch passes its request to the
 running browser through the [local profile](src/single.rs). Other applications embedding Varco Engine
