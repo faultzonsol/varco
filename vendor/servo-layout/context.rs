@@ -280,7 +280,7 @@ impl ImageResolver {
                 }
                 raster_image.id
             },
-            RasterizationResult::PendingRasterization => {
+            RasterizationResult::PendingRasterization(last_picture) => {
                 self.pending_rasterization_images
                     .lock()
                     .push(PendingRasterizationImage {
@@ -288,7 +288,12 @@ impl ImageResolver {
                         node: node.into(),
                         size,
                     });
-                svg_id.and_then(|svg_id| self.svg_pictures.read().get(&svg_id).copied())
+                // local patch
+                let svg_id = svg_id?;
+                if let Some(key) = last_picture {
+                    self.svg_pictures.write().insert(svg_id, key);
+                }
+                self.svg_pictures.read().get(&svg_id).copied()
             },
             RasterizationResult::InvalidSvgParameters => None,
         }

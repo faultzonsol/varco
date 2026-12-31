@@ -190,7 +190,7 @@ impl Document {
                     RasterizationResult::Image(raster_image) => {
                         send_rasterized_favicon_to_embedder(&raster_image);
                     },
-                    RasterizationResult::PendingRasterization => {
+                    RasterizationResult::PendingRasterization(_) => {
                         // The rasterization callback will end up calling "process_favicon_image" again,
                         // but this time with a raster image.
                         image_cache.add_rasterization_complete_listener(

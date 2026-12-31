@@ -750,8 +750,9 @@ impl SvgRasterizationTaskStore {
         self.0.remove(&(pending_image_id, size));
     }
 
-    fn remove_all_for_id(&mut self, pending_image_id: PendingImageId) {
-        self.0.retain(|(id, _size)| *id != pending_image_id);
+    /// local patch
+    fn is_any_being_rasterized(&self, pending_image_ids: &[PendingImageId]) -> bool {
+        self.0.iter().any(|(id, _size)| pending_image_ids.contains(id))
     }
 }
 
@@ -929,14 +930,6 @@ impl ImageCacheStore {
                 .unwrap_or_default()
         };
 
-        for old in self
-            .superseded_svg_images
-            .remove(&pending_image_id)
-            .unwrap_or_default()
-        {
-            self.remove_rasterized_vector_images(old);
-        }
-
         for (pipeline_id, callback) in listeners {
             callback(ImageCacheResponseMessage::VectorImageRasterizationComplete(
                 RasterizationCompleteResponse {
@@ -1021,6 +1014,56 @@ impl ImageCacheStore {
                 self.webview_id.into(),
                 vec![ImageUpdate::DeleteImage(id)].into(),
             );
+        }
+    }
+
+    /// local patch: the last picture there is of an `<svg>` whose new one, `image_id`, is still
+    /// being drawn. The page shows it meanwhile, and those before it go. `previous` is what the
+    /// `<svg>` was before this.
+    fn last_picture(
+        &mut self,
+        image_id: PendingImageId,
+        previous: Option<PendingImageId>,
+        size: DeviceIntSize,
+    ) -> Option<WebRenderImageKey> {
+        let pictures = &self.rasterized_vector_images;
+        let picture_of = |id: &PendingImageId| {
+            let key = |task: &RasterizationTask| task.result.as_ref()?.id;
+            pictures.get(&(*id, size)).and_then(key).or_else(|| {
+                let mut sizes = pictures.iter().filter(|((other, _), _)| other == id);
+                sizes.find_map(|(_, task)| key(task))
+            })
+        };
+        if let Some(superseded) = self.superseded_svg_images.get_mut(&image_id) {
+            let last = superseded
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(index, id)| Some((index, picture_of(id)?)));
+            if let Some((index, key)) = last {
+                let older: Vec<_> = superseded.drain(..index).collect();
+                for id in older {
+                    self.remove_rasterized_vector_images(id);
+                }
+                return Some(key);
+            }
+        }
+        // Another `<svg>` that is the same still shows it.
+        let previous = previous.filter(|previous| *previous != image_id)?;
+        picture_of(&previous).or_else(|| {
+            let superseded = self.superseded_svg_images.get(&previous)?;
+            superseded.iter().rev().find_map(picture_of)
+        })
+    }
+
+    /// local patch: the new picture is in the page's hands, and these are on it no more.
+    fn remove_superseded(&mut self, image_id: PendingImageId) {
+        for old in self
+            .superseded_svg_images
+            .remove(&image_id)
+            .unwrap_or_default()
+        {
+            self.remove_rasterized_vector_images(old);
         }
     }
 
@@ -1404,7 +1447,11 @@ impl ImageCache for ImageCacheImpl {
             return RasterizationResult::InvalidSvgParameters;
         };
 
-        let unused = svg_id.and_then(|svg_id| self.svg_images.lock().set(svg_id, image_id));
+        let (previous, unused) = svg_id.map_or((None, None), |svg_id| {
+            let mut svg_images = self.svg_images.lock();
+            let previous = svg_images.by_svg.get(&svg_id).copied();
+            (previous, svg_images.set(svg_id, image_id))
+        });
 
         // This early return relies on the fact that the result of image rasterization cannot
         // ever be `None`. If that were the case we would need to check whether the entry
@@ -1415,28 +1462,39 @@ impl ImageCache for ImageCacheImpl {
             .or_default();
         if let Some(result) = entry.result.as_ref() {
             let result = result.clone();
+            store.remove_superseded(image_id);
             if let Some(unused) = unused {
                 store.vector_images.remove(&unused);
-                let superseded = store.superseded_svg_images.remove(&unused);
-                for id in superseded.into_iter().flatten().chain([unused]) {
-                    store.remove_rasterized_vector_images(id);
-                }
+                store.remove_superseded(unused);
+                store.remove_rasterized_vector_images(unused);
             }
             return RasterizationResult::Image(result);
         }
 
         if let Some(old_mapped_image_id) = unused {
             store.vector_images.remove(&old_mapped_image_id);
-            store
-                .svg_rasterization_task_store
-                .remove_all_for_id(old_mapped_image_id);
             // local patch: the old pictures stay on the page until
-            // the new one is drawn (`complete_load_svg`).
+            // it has the new one (`last_picture`).
             let mut superseded = store
                 .superseded_svg_images
                 .remove(&old_mapped_image_id)
                 .unwrap_or_default();
-            superseded.push(old_mapped_image_id);
+            let has_picture = store
+                .rasterized_vector_images
+                .iter()
+                .any(|((id, _), task)| *id == old_mapped_image_id && task.result.is_some());
+            if has_picture ||
+                store
+                    .svg_rasterization_task_store
+                    .is_any_being_rasterized(&[old_mapped_image_id])
+            {
+                superseded.push(old_mapped_image_id);
+            } else {
+                // Its turn to be drawn never came.
+                store
+                    .rasterized_vector_images
+                    .retain(|(id, _), _| *id != old_mapped_image_id);
+            }
             store.superseded_svg_images.insert(image_id, superseded);
         }
 
@@ -1472,19 +1530,41 @@ impl ImageCache for ImageCacheImpl {
             return RasterizationResult::InvalidSvgParameters;
         }
 
-        let being_rasterized = store
-            .svg_rasterization_task_store
-            .is_or_set_being_rasterized(image_id, requested_size);
-        if being_rasterized && !pixels_now {
-            return RasterizationResult::PendingRasterization;
-        }
-
         // local patch
         let at_once = vector_image.is_small &&
             tinyskia_requested_size
                 .width()
                 .saturating_mul(tinyskia_requested_size.height()) <=
                 SMALL_SVG_AREA;
+        // local patch: an `<svg>` that moves faster than it is drawn has one picture drawn at a
+        // time. The page asks again when that one is there.
+        if !at_once &&
+            !pixels_now &&
+            store.superseded_svg_images.get(&image_id).is_some_and(|superseded| {
+                store
+                    .svg_rasterization_task_store
+                    .is_any_being_rasterized(superseded)
+            })
+        {
+            return RasterizationResult::PendingRasterization(
+                store.last_picture(image_id, previous, requested_size),
+            );
+        }
+
+        let being_rasterized = store
+            .svg_rasterization_task_store
+            .is_or_set_being_rasterized(image_id, requested_size);
+        if being_rasterized && !pixels_now {
+            return RasterizationResult::PendingRasterization(
+                store.last_picture(image_id, previous, requested_size),
+            );
+        }
+
+        let last_picture = if at_once {
+            None
+        } else {
+            store.last_picture(image_id, previous, requested_size)
+        };
         drop(store);
 
         let store = self.store.clone();
@@ -1585,19 +1665,20 @@ impl ImageCache for ImageCacheImpl {
             self.thread_pool.spawn(move || {
                 rasterize();
             });
-            return RasterizationResult::PendingRasterization;
+            return RasterizationResult::PendingRasterization(last_picture);
         }
         rasterize();
-        // There is none yet when WebRender's keys for images ran out.
-        self.store
-            .lock()
+        let mut store = self.store.lock();
+        let drawn = store
             .rasterized_vector_images
             .get(&(image_id, requested_size))
-            .and_then(|task| task.result.clone())
-            .map_or(
-                RasterizationResult::PendingRasterization,
-                RasterizationResult::Image,
-            )
+            .and_then(|task| task.result.clone());
+        if let Some(drawn) = drawn {
+            store.remove_superseded(image_id);
+            return RasterizationResult::Image(drawn);
+        }
+        // There is none yet when WebRender's keys for images ran out.
+        RasterizationResult::PendingRasterization(store.last_picture(image_id, previous, requested_size))
     }
 
     /// Add a new listener for the given pending image id. If the image is already present,

@@ -134,8 +134,9 @@ pub enum ImageOrMetadataAvailable {
 pub enum RasterizationResult {
     /// The raster image is already available in the cache.
     Image(RasterImage),
-    /// The image is being rasterized asynchronously.
-    PendingRasterization,
+    /// The image is being rasterized asynchronously. local patch: with the last picture of the
+    /// same `<svg>`, to show meanwhile.
+    PendingRasterization(Option<ImageKey>),
     /// Rasterization was not started because the requested parameters were invalid.
     InvalidSvgParameters,
 }

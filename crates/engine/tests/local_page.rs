@@ -1134,6 +1134,48 @@ impl Engine {
     /// H.264 of the plain Baseline kind, which cards do not take. After its first error the
     /// decoder leaves out the rest without another word, and a video that short is over by then:
     /// FFmpeg shows it.
+    /// A drawing too large to be drawn where it is asked for is seen all the time that it moves, and moving:
+    /// whether it moves by itself or a script starts it in a page where nothing else does.
+    fn moving_drawings(&self, tab: TabId, dir: &std::path::Path) {
+        for (width, height) in [(600, 120), (300, 300)] {
+            for by_script in [false, true] {
+                let what = format!("a drawing of {width}x{height}, begun by a script: {by_script}");
+                let begin = if by_script { "indefinite" } else { "0s" };
+                let file = dir.join("moving.html");
+                std::fs::write(&file, format!(
+                    "<!doctype html><style>*{{margin:0}}svg{{display:block}}</style><svg width={width} height={height}>\
+                     <rect width={width} height=20 fill=#008000 /><rect y=40 height=40 width=0 fill=#0000ff>\
+                     <animate id=a attributeName=width values='0;{width};0' dur=2s begin={begin} repeatCount=indefinite />\
+                     </rect></svg>"
+                )).unwrap();
+                self.open(tab, &address(&file));
+                if by_script {
+                    self.shows(tab, &json!([[10, 10, "008000"], [100, 60, "ffffff"]])).expect(&what);
+                    // The page has been still for a while.
+                    std::thread::sleep(Duration::from_millis(500));
+                    self.run(tab, "a.beginElement()");
+                }
+                self.shows(tab, &json!([[10, 10, "008000"], [100, 60, "0000ff"]])).expect(&what);
+                let (mut turns, mut is_blue) = (0, true);
+                let end = Instant::now() + Duration::from_secs(20);
+                while turns < 4 {
+                    let left = end.checked_duration_since(Instant::now()).unwrap_or_else(|| panic!("{what}: it stands still"));
+                    let Ok(Incoming::Frame(frame)) = self.rx.recv_timeout(left) else { continue };
+                    self.shown(&frame);
+                    let pictures = self.pictures.borrow();
+                    let picture = &pictures[&tab];
+                    let at = |x: usize, y: usize| &picture.bgra[(y * picture.width as usize + x) * 4..][..3];
+                    assert_eq!(at(10, 10), [0, 0x80, 0], "{what}: gone while it moves");
+                    if (at(100, 60) == [0xff, 0, 0]) != is_blue {
+                        is_blue = !is_blue;
+                        turns += 1;
+                    }
+                }
+            }
+        }
+        self.browser.send(Command::Close { tab });
+    }
+
     fn plain_baseline(&self, tab: TabId, dir: &std::path::Path) {
         for (name, how) in [("plain.mp4", "+faststart"), ("pieces.mp4", "+frag_keyframe+empty_moov+default_base_moof")] {
             let made = std::process::Command::new(ffmpeg())
@@ -2605,6 +2647,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     part("silent_site", &|| engine.silent_site(80));
     part("left_half_way", &|| engine.left_half_way(6));
     part("pictures_in_order", &|| engine.pictures_in_order(15, dir.path()));
+    part("moving_drawings", &|| engine.moving_drawings(17, dir.path()));
     part("plain_baseline", &|| engine.plain_baseline(16, dir.path()));
     part("ended_videos", &|| engine.ended_videos(5, dir.path()));
     part("fields_the_app_fills", &|| engine.fields_the_app_fills(8, dir.path()));

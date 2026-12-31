@@ -712,11 +712,11 @@ fn test_svg_rasterization_do_not_double_rasterize() {
     // Because we do not set image keys yet, the rasterization task will never finish, so we know the added tasks will stay in the queue.
     assert!(matches!(
         cache.rasterize_vector_image(vec_img.id, size, None),
-        RasterizationResult::PendingRasterization
+        RasterizationResult::PendingRasterization(_)
     ));
     assert!(matches!(
         cache.rasterize_vector_image(vec_img.id, size, None),
-        RasterizationResult::PendingRasterization
+        RasterizationResult::PendingRasterization(_)
     ));
     assert_eq!(cache.number_of_rasterize_tasks(), 1);
 }
@@ -770,17 +770,17 @@ fn test_svg_rasterize_zero_size_fallback() {
     let size = webrender_api::units::DeviceIntSize::new(0, 100);
     assert!(matches!(
         cache.rasterize_vector_image(vec_img.id, size, None),
-        RasterizationResult::PendingRasterization
+        RasterizationResult::PendingRasterization(_)
     ));
     let size = webrender_api::units::DeviceIntSize::new(100, 0);
     assert!(matches!(
         cache.rasterize_vector_image(vec_img.id, size, None),
-        RasterizationResult::PendingRasterization
+        RasterizationResult::PendingRasterization(_)
     ));
     let size = webrender_api::units::DeviceIntSize::new(0, 0);
     assert!(matches!(
         cache.rasterize_vector_image(vec_img.id, size, None),
-        RasterizationResult::PendingRasterization
+        RasterizationResult::PendingRasterization(_)
     ));
 
     assert!(matches!(
