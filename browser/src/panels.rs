@@ -15,8 +15,6 @@ use crate::address;
 
 /// How wide the cards under the bar are.
 pub const CARD: f32 = 320.0;
-/// Whether the engine of this build can keep a page as a file.
-pub const SAVES: bool = cfg!(any(feature = "engine", not(feature = "native")));
 
 pub fn permission_words(kind: &str) -> (&'static str, &'static str) {
     match kind {

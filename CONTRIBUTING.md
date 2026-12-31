@@ -37,7 +37,7 @@ common implementation and its tests to the lowest layer both can use. Keep the c
 | App with a web page | `varco-view` and a host-provided engine | Browser chrome and Linux session |
 | Host with its own view | `varco-engine` and its re-exported messages | GPUI and the desktop |
 | Message consumer or test double | `varco-api` | Engines, display servers and toolkits |
-| Browser | UI, view, extensions and the selected engine | Desktop shell, compositor and distribution |
+| Browser | UI, view, extensions and the engine | Desktop shell, compositor and distribution |
 | OS image | Packaged programs and session configuration | Copies of application code or vendored system packages |
 
 The [browser package](browser/Cargo.toml) is `varco-browser`. Keep the executable name `varco` for the
@@ -66,6 +66,8 @@ Keep development-session checks separate from image, installation and hardware q
   (`"linux": true`, `"mac": false`) has its reason written beside it.
 - **`main` is green, and is never rewritten.** What is not known to pass goes on a branch, and comes to `main` when
   Linux and Windows are green. When `main` turns red, that comes before anything new.
+- **The engine is Servo with our patches.** One written from zero was tried and removed, and is not taken up again: a page
+  is mended in `crates/engine` or in a crate of `vendor` ([why, and what comes next](ROADMAP.md#the-engine-is-servo-with-our-patches)).
 - **A fix for a page comes with a small page** in the tests that goes wrong without it.
 - **A change to a crate in `vendor` is marked** `local patch` in the code and has a line in
   [vendor/README.md](vendor/README.md).
@@ -115,6 +117,7 @@ of us work this way, and write on a computer that has never built the engine.
 | [`window`](.github/workflows/window.yml) | The window and the view without the engine, on Linux and Windows. Short. | By itself on pull requests, and on `main` when they changed. |
 | [`mac`](.github/workflows/mac.yml) | The same as both on a Mac, and pictures of the example and of the browser with a page. | Once a day, and by hand. Machines with a Mac are few: it may wait long for one. |
 | [`browser`](.github/workflows/browser.yml) | The packages people download, with our FFmpeg. | By hand to try them; a tag `v1.2.3` also makes a draft release. |
+| [`image`](.github/workflows/image.yml) | The disk of Varco OS with the browser's package on it, started in a virtual machine, where the browser opens a page. | Changes to how the disk is made, with the last version's package. By hand, also with the number of a run of `browser`. |
 | [`performance`](.github/workflows/performance.yml) | Compares two Linux packages from `browser` on one machine. See [measurements and profiling](perf/README.md). | The runner's unit tests on changes. The comparison by hand with two run IDs. |
 | [`try`](.github/workflows/try.yml) | Installs those packages on machines that never had the browser, the Windows one without Microsoft's C++ runtime too, opens a page and takes pictures. | By hand, with the number of a run of `browser` or a version's tag. |
 
@@ -302,7 +305,7 @@ For who can push tags. A version is never changed after it is public: a fault is
 4. Update the [browser guide](browser/README.md) and [security notes](SECURITY.md) if measurements or limitations changed.
 5. `browser` by hand on that commit, then `try` with the number of its run. Look at the pictures. Then use the packages
    yourself: the `.deb` on a clean Debian, the `.zip` on a Windows; some real sites, a video with its sound, a private
-   window, a restart with tabs open, `varco --version`.
+   window, a restart with tabs open, `varco --version`. `image` with the same number opens a page on Varco OS.
 6. `git tag v<version>` on that commit, and push the tag. `browser` builds again, checks that tag and version are the
    same, and makes a **draft** release: the packages, the sources of FFmpeg and dav1d, which their license asks for, and
    `SHA256SUMS`.

@@ -42,9 +42,6 @@ impl Engine {
 
 /// The engines that are always there: the name, the keyword, and the address with `%s` for the words.
 pub const SEARCH: &[(&str, &str, &str)] = &[
-    #[cfg(all(feature = "reader", not(feature = "engine"), target_os = "linux"))]
-    ("DuckDuckGo", "duckduckgo", "https://html.duckduckgo.com/html/?q=%s"),
-    #[cfg(not(all(feature = "reader", not(feature = "engine"), target_os = "linux")))]
     ("DuckDuckGo", "duckduckgo", "https://duckduckgo.com/?q=%s"),
     ("Google", "google", "https://www.google.com/search?q=%s"),
     ("Bing", "bing", "https://www.bing.com/search?q=%s"),
@@ -186,13 +183,8 @@ mod tests {
         for words in ["rust", "what is servo.org", "3.14", "a.b.", "std::vec", "?servo.org", "", "note: this"] {
             assert_eq!(url(words), None, "{words}");
         }
-        let search = if cfg!(all(feature = "reader", not(feature = "engine"), target_os = "linux")) {
-            "https://html.duckduckgo.com/html/"
-        } else {
-            "https://duckduckgo.com/"
-        };
         let engine = |n: usize| engines(&[]).swap_remove(n);
-        assert_eq!(resolve("caffè & tè", &engine(0)), format!("{search}?q=caff%C3%A8+%26+t%C3%A8"));
+        assert_eq!(resolve("caffè & tè", &engine(0)), "https://duckduckgo.com/?q=caff%C3%A8+%26+t%C3%A8");
         assert_eq!(resolve("?servo.org", &engine(1)), "https://www.google.com/search?q=servo.org");
     }
 

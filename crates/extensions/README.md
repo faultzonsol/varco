@@ -4,8 +4,7 @@
 
 The default browser build processes decoded audio and video in Rust, including MediaSource
 playback. It uses the same controls for existing players and players created later in the tab.
-It needs FFmpeg and makes no network requests. The offline preview and HTTPS reader have no
-media playback. This control does not adjust the system volume or implement Web Audio.
+It needs FFmpeg and makes no network requests. This control does not adjust the system volume or implement Web Audio.
 
 - Select the speaker at the right of the address, shown while a page plays sound, or right-click the tab and
   choose **Volume…**. Drag the slider, scroll over it in steps of 5%, or use **−** and

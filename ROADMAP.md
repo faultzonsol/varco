@@ -1,12 +1,12 @@
 # Roadmap
 
-Varco Browser, the in-house engine, Varco Desktop and Varco OS can advance in parallel. Each milestone below names
-the result to demonstrate. The numbered phases describe the browser's release criteria. The
-[contributor guide](CONTRIBUTING.md) covers builds, tests, Servo patches and releases.
+Varco Browser, Varco Desktop and Varco OS can advance in parallel. The browser's engine is
+[Servo with our patches](#the-engine-is-servo-with-our-patches). Each milestone below names
+the result to demonstrate. The numbered phases describe the browser's release criteria. The [contributor guide](CONTRIBUTING.md) covers builds, tests, Servo patches and releases.
 
 - [Parallel work across Varco](#parallel-work-across-varco)
 - [Varco OS delivery plan](os/ROADMAP.md) and [OS release requirements](os/RELEASE.md)
-- [Moving from Servo to Varco Engine](#moving-from-servo-to-varco-engine)
+- [The engine is Servo, with our patches](#the-engine-is-servo-with-our-patches), and what comes next
 - [The goal, in things one can measure](#the-goal-in-things-one-can-measure)
 - [Where Varco is](#where-varco-is)
 - [The order, and what closes each phase](#the-order-and-what-closes-each-phase)
@@ -32,93 +32,34 @@ Varco's product components are written in Rust. A working session alone does not
 | Product | What exists | Next acceptance check |
 | --- | --- | --- |
 | Browser | The [browser](browser) owns tabs, history, private mode, extensions and browser settings. | Run the packaged browser independently of Varco Desktop on each supported platform. |
-| Engine | The [native preview](crates/engine/README.md#render-a-local-page-without-servo) follows links between trusted local pages and restores scroll position when revisiting a page. | Compare more [page fixtures](crates/engine/tests/small_pages.json) with both backends and isolate pages before accepting untrusted content. |
+| Engine | [Servo 0.9.0 with our patches](#the-engine-is-servo-with-our-patches), behind messages of our own that an app can use too. | [Run the web platform tests on Varco](#web-platform-tests-run-on-varco) and give the share that passes, by area. |
 | Shared UI | [Varco UI](crates/ui) supplies GPUI controls, palettes, typography and icons to the browser and desktop apps. | Test shared controls in the browser and launcher, including appearance changes. Keep private window styling in the browser. |
 | Desktop | [The launcher](desktop/shell) searches installed applications and opens their XDG desktop entries through GIO. The [Rust taskbar](desktop/panel) manages floating windows, shortcuts, settings, notifications and logout. | Check Flatpak activation and build the Rust desktop against the [session requirements](os/RELEASE.md#desktop-and-applications), including focus, locking and recovery. |
 | Varco OS | The [development disk](os/ROADMAP.md#boot-the-development-disk) boots in QEMU via UEFI with an optional persistent home and a [niri session](os/compositor) for VirGL hosts. | Add login, a deployment layout and recovery, then test on candidate hardware through the [ordered milestones](os/ROADMAP.md#delivery-order). |
 
-## Moving from Servo to Varco Engine
+## The engine is Servo, with our patches
 
-**Goal.** Varco owns page loading, document state, layout, rendering and process coordination. The browser,
-example app and embeddable engine build and run without Servo. Independently maintained libraries such as
-SpiderMonkey, Stylo and WebRender can stay where they work independently of the Servo runtime. Record
-each retained library, its interface and how to update it.
+Varco's engine is [Servo](https://servo.org), taken as published crates and changed where a page needs it:
+`crates/engine` drives it, `vendor/servo-*` are the crates we changed, and [vendor/README.md](vendor/README.md) says what
+each change is for. The browser, the packages, the disk of Varco OS and the apps that embed a page all use it.
 
-**Starting point.** At `a3d297c`, the Linux build of `varco-engine` has 56 distinct packages named `servo`
-or starting with `servo-` in its normal and build dependencies. [The API](crates/api/src/lib.rs) and
-[the view](crates/view/src/host.rs) already exchange commands, events and frames without Servo.
-The window's [stand-in](browser/src/standin.rs) displays saved pictures. It cannot verify that an
-engine parsed or rendered a document.
+A second engine, written from zero, was tried in December 2026 and removed: it showed a small part of HTML and CSS, and
+no release ever used it. **It is not taken up again.** Work on pages goes into Servo and our patches. What of ours is of
+use to Servo [goes there](CONTRIBUTING.md#what-goes-to-servo).
 
-**Local page preview.** The [native build](crates/engine/README.md#render-a-local-page-without-servo)
-uses the existing GPUI view and a separate [Rust renderer](crates/engine/src/native).
-The [native tests](crates/engine/tests/native_page.rs) change the document and viewport,
-inspect boxes and reconstruct the BGRA tiles at two scales. A [browser test](crates/engine/tests/native_window.py)
-follows both demo links and checks Back and Forward in an X11 window. The default remains Servo.
-On Linux, the optional [reader](crates/engine/src/reader) uses background workers to fetch HTTPS
-documents. Restricted children extract HTML blocks and decode PNG, JPEG and WebP images.
-The renderer receives a local template with validated inline links, simple GET forms, scoped
-styles and page-local pixels. The [CSS parser](crates/engine/src/native/document/sheet.rs)
-keeps width conditions for later layout passes. Resizing or following a section link reuses
-the current document. Automatic image and stylesheet requests stay on the page's HTTPS
-origin. The engine uses standalone Rust libraries such as html5ever and cssparser from the
-Servo project for parsing. Trusted local documents
-can use [Boa](https://github.com/boa-dev/boa) through the [Rust DOM bindings](crates/engine/src/native/script).
-The [script tests](crates/engine/tests/native_script.rs) compare nine selected fixtures against
-the same Firefox results as the Servo tests. The rest of the corpus remains unqualified.
-Remote scripting, full CSS layout, general page isolation, storage, audio, video and extensions
-remain open for the independent backend.
+### What comes next
 
-### Work that can start together
+The pieces in the phases below, in this order. The numbers are in [the next section](#the-goal-in-things-one-can-measure).
 
-Use the existing `varco-api` messages at the window boundary. Agree on a small sample document, the expected
-styled nodes, layout boxes and drawing commands. Each group can work from those fixtures until its producer
-is ready. Keep the fixtures in tests and run the same checks with real inputs at integration.
-
-| Work | Independent first task | Evidence to merge |
+| | Today | Pieces |
 | --- | --- | --- |
-| Engine adapter | Keep `Browser`, page-process startup and shutdown in `crates/engine` stable. Isolate Servo behind an optional backend and give the in-house backend a separate build target. | The same view opens, resizes, hides and closes a tab with either backend. Only one frame per tab awaits `FrameShown`. |
-| HTML and DOM | Parse a supplied HTML string into nodes with stable IDs. Handle text, attributes and mutations. | Tests check tree order, title changes and the affected nodes after an edit without a window or network. |
-| CSS and layout | Start with a hand-built tree. Resolve inheritance and the cascade, lay out blocks and wrap text in CSS pixels. | A change to one row gives the same geometry as a full layout. Unaffected subtrees retain their layout. |
-| Rendering | Rasterize a supplied display list into clipped BGRA tiles using `varco_api::TILE`. Start with CPU drawing and `moving: None`. | `Picture::update` reconstructs the expected pixels at 1× and 2×, including partial tiles, scroll and resize. |
-| JavaScript and Web APIs | Connect an independent JavaScript runtime to a test DOM and event loop. Replace Servo's bindings by API family. | A script can handle an event, change text and schedule a frame. The resulting document matches the expected tree. |
-| Network, storage and extensions | Move the resource filter interface out of `servo-net`. Test navigation, redirects, cookies, user styles and private storage against a loopback server. | The [extension test](crates/extensions/tests/browser.py) observes the expected server requests. Private data disappears when the last private tab closes. |
-| Process isolation and media | Use `crates/closed` with a test page process. Define how it requests resources, fonts and media from the browser. | A page has no direct file or network access. Ending a page leaves the other tabs working. Media playback and GPU transfer have separate tests. |
-| Compatibility and performance | Separate the fixture runner in [local_page.rs](crates/engine/tests/local_page.rs) from Servo setup. Record results for each backend. | Report passes, failures and unsupported cases against the same [page fixtures](crates/engine/tests/small_pages.json). Preserve existing platform conditions and regression checks. |
+| Compatibility | 72.2% of web platform test files pass whole in Servo's own build; ours was never run | [The tests, run on Varco](#web-platform-tests-run-on-varco), then [what is drawn differently](#what-servo-draws-differently-by-weight) |
+| Isolation between sites | A page that takes over its process can act as another site | [A process for each site](#a-process-for-each-site-and-nothing-for-the-others) |
+| Speed | Speedometer 5.7 against Firefox's 14.3, MotionMark 780 against 1270 | [Scripts and layout](#scripts-and-layout), [drawing](#drawing), [the window](#the-window-answers-at-once) |
+| Signing and updates | Neither | [Signed packages](#signed-packages), [updates that install themselves](#updates-that-install-themselves) |
 
-### Integration and release decisions
-
-1. **Render a local page.** Connect the adapter, HTML, layout and rendering through
-   `varco_view::set_engine`. Feed the engine trusted HTML and CSS in memory. Change the text and viewport
-   and verify title, geometry and pixels. This milestone can pass while networking and scripting are still
-   under development.
-2. **Run interactive pages.** Add scripting, input, resource loading, storage, media and extensions. Run
-   isolated local tests first. Require the [process protections](#pages-in-closed-processes) before loading
-   untrusted sites. Keep profiles separate and choose the backend at startup so a failed load cannot silently
-   fall back to Servo.
-3. **Qualify the new default.** Run both release builds against the same page tests, web platform tests and
-   [site list](#a-hundred-real-sites-beside-firefox). Meet the safety, compatibility and performance criteria
-   in phases 2, 3 and 6. Compare builds with [perf/run](perf/README.md) on the same host and check real GPUs
-   separately. [Test an app with its own view](#check-an-app-with-its-own-view) before changing the default.
-   Verify upgrades and rollback with copies of existing profiles. Keep a working release available for rollback.
-4. **Remove Servo.** Retire the adapter and its vendored sources once the replacement ships on every supported
-   target. From a clean checkout, build and test `varco-engine`, `varco-browser` and `varco-example`, then build
-   the packages. Check default features, build dependencies, lockfile, licenses and package contents. Verify
-   that About, HTTP requests and `navigator.userAgent` identify the engine actually in use.
-
-Track the dependency count alongside working features. Run this for each release target with the same
-features as the package. To check the local preview, add `--no-default-features --features native`
-to the `cargo tree` command below. The final count must be zero for all three products. A renamed or copied Servo
-runtime would still fail the source and package review.
-
-```sh
-set -eo pipefail
-for package in varco-engine varco-browser varco-example; do
-    printf '%s ' "$package"
-    cargo tree --locked -p "$package" -e normal,build --prefix none --format '{p}' |
-        awk '/^servo[- ]/ {print $1}' | sort -u | wc -l
-done
-```
+The tests come first because the others need them: a new way to start processes, a faster layout or a newer Servo can
+each break pages in places nobody looks at, and today nothing would say so.
 
 ## The goal, in things one can measure
 
@@ -204,9 +145,8 @@ Memory, the time to the first window and what a page that stands still costs are
 
 ## The order, and what closes each phase
 
-A phase closes when the version people download meets its criteria. Work on the
-[in-house engine](#moving-from-servo-to-varco-engine) and the desktop proceeds alongside all eight phases.
-Each browser phase applies to whichever engine ships.
+A phase closes when the version people download meets its criteria. The desktop proceeds alongside all eight phases.
+[What comes next](#what-comes-next) picks from them.
 
 | Phase | Why there | Its gate |
 | --- | --- | --- |
@@ -1306,14 +1246,14 @@ The [example](crates/example) uses Varco's view. Also test a downstream app that
 `varco_engine::Incoming` directly. Keep its released revision pinned while testing an upgrade in a separate
 checkout. Record both commits and run the same checks against the pin and the candidate.
 
-| Check | What must pass before switching engines |
+| Check | What must pass before taking a new revision |
 | --- | --- |
 | Build | Run `cargo check --locked --tests` on the host and its UI with the original lockfile. Change the engine revision, review the lockfile diff and repeat. Check matches on events, frame construction, keyboard input, diagnostics and the media decoder. |
 | Display | Exercise a view that uses CPU tiles alone and one that accepts GPU pictures. Resize, hide and restore a tab and acknowledge frames with `FrameShown`. On macOS, verify that the host displays frames and sends `Show` without the former WebKit overlay methods. |
 | Startup and recovery | Start the packaged app normally and through a link. On Linux and Windows, stop one test page process. Check `Crashed`, interact with another site and use the host's reload button. Verify that the error disappears, the page responds again and no child remains after exit. Test Windows on a clean installation. |
 | Host services | Check the host's forwarded local URLs, agent commands, saved permissions, private tabs and media playback. Verify that a host without extensions loads pages without installing a filter. |
 
-List any required host changes in the upgrade notes. Keep the previous engine available to that host until
+List any required host changes in the upgrade notes. Keep the previous revision available to that host until
 the updated build passes on every platform it ships.
 
 ### On crates.io
@@ -1328,19 +1268,19 @@ in a project outside this workspace.
 
 **Done when.** An empty app with one line in its `Cargo.toml` shows a page.
 
-### Maintain Servo during the migration
+### Stay close to Servo
 
-**What you get.** The released browser keeps receiving fixes while the in-house engine is being built.
+**What you get.** What Servo mends and adds reaches the browser, and our own changes do not grow into a second Servo.
 
-**Now.** The current backend uses Servo 0.9.0 with [local patches](vendor/README.md).
-The [upgrade guide](CONTRIBUTING.md#moving-to-a-newer-servo) applies while it ships.
+**Now.** Varco uses Servo 0.9.0 with [local patches](vendor/README.md), and follows the
+[upgrade guide](CONTRIBUTING.md#moving-to-a-newer-servo).
 
-**Know first.** Keep Servo-specific fixes in the adapter or the vendored crates. Share regression cases across
-both backends and [send applicable fixes upstream](CONTRIBUTING.md#what-goes-to-servo). New public interfaces
-use Varco types so applications can move between engines without importing Servo.
+**Know first.** A change made in a crate of `vendor` is made again at each upgrade: prefer `crates/engine` where the same
+can be done there. [Send to Servo](CONTRIBUTING.md#what-goes-to-servo) what is of use to it. Public interfaces use
+Varco's own types, so that a new Servo does not change the apps that embed a page.
 
-**Done when.** The in-house engine meets the [release criteria](#integration-and-release-decisions) and
-the browser, engine and example build and ship independently of Servo.
+**Done when.** Varco is on Servo's latest release with every page test green and no area of the web platform tests lower
+than before, and what Servo has taken from us is gone from `vendor`.
 
 ## What needs money, a contract or a person
 

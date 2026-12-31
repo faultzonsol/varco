@@ -181,9 +181,7 @@ impl Shell {
             if self.tab().readable || self.tab().article.is_some() {
                 rows.push(item("book-open", if self.tab().article.is_some() { "Back to the page" } else { "Reading view" }, "F9", cx, |this, window, cx| this.toggle_reading(window, cx)));
             }
-            if crate::panels::SAVES {
-                rows.push(item("file-down", "Save page", "Ctrl+S", cx, |this, _, cx| this.save_page(cx)));
-            }
+            rows.push(item("file-down", "Save page", "Ctrl+S", cx, |this, _, cx| this.save_page(cx)));
             rows.push(None);
         }
         let own = |own: Own, key: &'static str, cx: &mut Context<Self>| item(own.icon(), own.name(), key, cx, move |this, window, cx| this.open_own(own, window, cx));

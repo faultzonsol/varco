@@ -109,19 +109,6 @@ builds, use the [performance runner](../perf/README.md).
 
 ## What it sends, and to whom
 
-The [Linux reader](../crates/engine/src/reader) used by the development VM has a separate network path.
-It requests the HTTPS address you open, follows up to five HTTPS redirects and uses the
-system trust store. It can also request up to eight images and two stylesheets from the
-final HTTPS origin. These requests can tell a site which resources you viewed. Launch with
-`VARCO_TEXT_ONLY=1` to skip them and ignore page styles. The browser handles links to a
-section of the current page locally. Returning from a different page can fetch the document
-again. The reader sends search terms to your selected search provider and uses the HTML
-endpoint for DuckDuckGo. Some providers
-require scripts for verification. The reader has no cookie jar, remote scripting,
-extension filtering or update checks. It shows the destination of supported GET forms.
-Pressing Enter or selecting Submit sends the visible fields in the URL. This can put their
-values in browsing history. Do not enter sensitive information.
-
 Varco Browser has no telemetry or account service. Network activity includes the following.
 
 - **Websites** receive your requests and can load resources from other sites. Third-party cookies are

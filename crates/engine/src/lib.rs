@@ -1,5 +1,4 @@
-//! A browser engine for Rust apps. The optional `native` module renders trusted local HTML.
-//! The default `servo` backend handles web content as described below.
+//! A browser engine for Rust apps: Servo, inside the app.
 //!
 //! `Browser::start` runs Servo on a thread of its own: every tab is a
 //! Servo `WebView` rendering into an offscreen framebuffer, and each new
@@ -20,12 +19,6 @@
 //! the crate `varco-api`, which this one gives out whole.
 
 pub use varco_api::*;
-
-#[cfg(feature = "native")]
-pub mod native;
-
-#[cfg(all(feature = "reader", target_os = "linux"))]
-pub mod reader;
 
 #[cfg(feature = "servo")]
 mod apart;

@@ -943,15 +943,6 @@ fn system_downloads() -> PathBuf {
 
 /// Where the browser keeps its files.
 pub fn data_dir() -> PathBuf {
-    let dir = profile_dir();
-    if cfg!(all(feature = "native", not(feature = "engine"))) {
-        dir.join("native-preview")
-    } else {
-        dir
-    }
-}
-
-fn profile_dir() -> PathBuf {
     let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     if let Some(dir) = var("VARCO_PROFILE") {
         return dir;

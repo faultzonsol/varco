@@ -14,8 +14,6 @@ use crate::{address, brand};
 
 const ENGINE: &str = if cfg!(feature = "engine") {
     "Built on the Servo engine. Open source, MPL 2.0."
-} else if cfg!(feature = "native") {
-    "Varco Engine preview. Local documents only. Open source, MPL 2.0."
 } else {
     "Window preview with saved pictures. Open source, MPL 2.0."
 };

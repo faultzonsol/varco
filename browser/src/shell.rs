@@ -20,7 +20,6 @@ use crate::actions::*;
 use crate::default::Made;
 use crate::import::Source;
 use crate::history::Rows;
-use crate::panels::SAVES;
 use crate::reading::{Article, script};
 use crate::store::{Appearance, Download, ONCE_IN, Saved, Session, TabLayout, free_name, now, store, whole_name};
 use crate::suggest::{Act, Suggestion, complete, suggest, usual};
@@ -470,7 +469,7 @@ impl Shell {
             page.update(cx, |page, cx| page.navigate(url, cx));
             return;
         }
-        let page = (own.is_none() && !url.is_empty()).then(|| cx.new(|cx| PageView::new(url.clone(), window, cx).sandboxed(sandbox).private(private).sheets_outside().opens_windows().saves_pages(SAVES)));
+        let page = (own.is_none() && !url.is_empty()).then(|| cx.new(|cx| PageView::new(url.clone(), window, cx).sandboxed(sandbox).private(private).sheets_outside().opens_windows().saves_pages(true)));
         if let Some(own) = own {
             let hint = match own {
                 Own::History => "Search history",
@@ -1489,7 +1488,7 @@ impl Shell {
 
     /// Keeps the page on screen as a file.
     pub fn save_page(&mut self, cx: &mut Context<Self>) {
-        if let Some(page) = self.page().filter(|page| SAVES && page.read(cx).failure().is_none()) {
+        if let Some(page) = self.page().filter(|page| page.read(cx).failure().is_none()) {
             page.update(cx, |page, cx| page.save(cx));
         }
     }

@@ -40,8 +40,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq build-essential cmake pkg-config libfontconfig1-dev libfreetype-dev \
-            libx11-dev libxcb1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            xvfb xauth xdotool libgl1-mesa-dri mesa-vulkan-drivers
+            libx11-dev libxcb1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
@@ -50,33 +49,6 @@ jobs:
         run: |
           cargo test --locked -p varco-view -p varco-browser --no-default-features 2>&1 | tee log
           cargo build --locked -p varco-browser --no-default-features 2>&1 | tee -a log
-      - name: Build and test the native engine without Servo
-        run: |
-          native=(--locked --no-default-features --features native)
-          for package in varco-engine varco-example varco-browser; do
-            cargo tree "${native[@]}" -p "$package" -e normal,build --prefix none --format '{p}' |
-              awk -v package="$package" '
-                /^varco-engine / {engine=1}
-                /^servo[- ]/ {print package " pulls in " $0; servo=1}
-                END {
-                  if (!engine) print package " has no varco-engine"
-                  exit (!engine || servo)
-                }'
-          done
-          cargo test "${native[@]}" -p varco-engine 2>&1 | tee log
-          cargo build "${native[@]}" -p varco-engine -p varco-example -p varco-browser 2>&1 | tee -a log
-      - name: Follow links and navigate history in the native browser
-        if: runner.os == 'Linux'
-        run: xvfb-run -a -s "-screen 0 1600x1080x24 -noreset" python3 crates/engine/tests/native_window.py target/debug/varco 2>&1 | tee log
-      - name: Test the Linux HTTPS reader offline
-        if: runner.os == 'Linux'
-        run: |
-          reader=(--locked --no-default-features --features reader -p varco-browser -p varco-engine -p varco-example)
-          cargo tree "${reader[@]}" -e normal,build --prefix none --format '{p}' |
-            awk '/^servo[- ]/ {print; bad=1} END {exit bad}'
-          cargo test "${reader[@]}" 2>&1 | tee log
-          cargo build "${reader[@]}" 2>&1 | tee -a log
-          xvfb-run -a -s "-screen 0 1600x1080x24 -noreset" python3 crates/engine/tests/native_window.py target/debug/varco --interactive 2>&1 | tee -a log
       - name: what went wrong
         if: failure()
         run: |

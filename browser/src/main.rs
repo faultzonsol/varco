@@ -10,8 +10,9 @@
 //!   newer versions.
 //! - `brand.rs`: the name.
 //!
-//! `varco-view` displays the default Servo backend or an experimental native page.
-//! With neither feature the picture stand-in lets us work on the window alone.
+//! The page itself is `varco-view`'s, the engine `varco-engine`'s. Without the `engine`
+//! feature a stand-in (`standin.rs`) takes its place, to work on the window without building
+//! Servo.
 
 // A release build is a window and nothing else: no console behind it on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -36,7 +37,7 @@ mod reading;
 mod settings;
 mod shell;
 mod single;
-#[cfg(not(any(feature = "engine", feature = "native")))]
+#[cfg(not(feature = "engine"))]
 mod standin;
 mod start;
 mod store;
@@ -50,8 +51,6 @@ mod update;
 mod volume;
 
 use gpui_kit::*;
-#[cfg(all(feature = "reader", not(feature = "engine"), target_os = "linux"))]
-use varco_engine::reader;
 use varco_ui::assets;
 
 use crate::shell::Shell;
@@ -64,8 +63,6 @@ const LEAST: (f32, f32) = (400.0, 300.0);
 const FIRST: (f32, f32) = (1280.0, 800.0);
 
 fn main() {
-    #[cfg(all(feature = "reader", not(feature = "engine"), target_os = "linux"))]
-    reader::page_process();
     #[cfg(feature = "engine")]
     varco_engine::page_process();
     let mut urls = Vec::new();
@@ -81,10 +78,6 @@ fn main() {
                 Err(_) => typed.to_owned(),
             }),
         }
-    }
-    #[cfg(all(feature = "native", not(feature = "engine")))]
-    if urls.is_empty() {
-        urls.push(varco_engine::native::DEMO_URL.into());
     }
     let request = Request { urls, private };
     let dir = store::data_dir();
@@ -192,18 +185,9 @@ fn answer(request: Request, cx: &mut App) {
     }
 }
 
-#[cfg(not(any(feature = "engine", feature = "native")))]
+#[cfg(not(feature = "engine"))]
 fn engine(out: varco_view::Incomings, _: notes::Choices, _: extensions::AdStyle) -> std::io::Result<varco_view::Commands> {
     standin::start(out)
-}
-
-#[cfg(all(feature = "native", not(feature = "engine")))]
-fn engine(out: varco_view::Incomings, _: notes::Choices, _: extensions::AdStyle) -> std::io::Result<varco_view::Commands> {
-    #[cfg(all(feature = "reader", target_os = "linux"))]
-    let browser = reader::start(out)?;
-    #[cfg(not(all(feature = "reader", target_os = "linux")))]
-    let browser = varco_engine::native::Browser::start(varco_engine::native::demo, out)?;
-    Ok(Box::new(move |command| browser.send(command)))
 }
 
 /// Servo, with its cookies and sites' data in the browser's folder.

@@ -16,7 +16,7 @@ on a separate virtual disk. Installation on physical hardware, atomic updates, r
 [release requirements](os/RELEASE.md).
 
 [Download Varco Browser](https://github.com/faultzonsol/varco/releases/latest) ·
-[Run from source](#build) · [Varco OS roadmap](os/ROADMAP.md) · [Engine roadmap](ROADMAP.md#moving-from-servo-to-varco-engine)
+[Run from source](#build) · [Varco OS roadmap](os/ROADMAP.md) · [Engine roadmap](ROADMAP.md#the-engine-is-servo-with-our-patches)
 
 ![The Varco desktop with Start open: apps, recent files and the search](docs/varco-live.png)
 
@@ -31,7 +31,7 @@ on a separate virtual disk. Installation on physical hardware, atomic updates, r
 | [**Desktop apps**](desktop/README.md) | Write quick notes, edit documents, view PDFs and media, see what uses the computer, or keep up with email over IMAP and SMTP. | [Shared components and setup](desktop/README.md) |
 | [**Varco Chat**](desktop/chat) | A native client for Telegram: write, send files, search and reply. It is not on the disk image and needs an API ID of your own. | [Setup, limits and where the session is kept](desktop/chat/README.md) |
 | [**Varco Browser**](browser) | A standalone browser with tabs, private windows and downloads. Built-in extensions include AdBlock and Volume Booster. | [Install and use the browser](browser/README.md) |
-| [**Varco Engine**](crates/engine) | The default backend uses [Servo](https://servo.org) with [local patches](vendor/README.md). The independent Rust backend handles local interactive pages and a Linux HTTPS reader. | [Embed a page in Rust](crates/engine/README.md) |
+| [**Varco Engine**](crates/engine) | [Servo](https://servo.org) with [local patches](vendor/README.md), as a crate that any Rust app can put a page in. | [Embed a page in Rust](crates/engine/README.md) |
 | **Varco UI** | Every window shares controls, sizes, light and dark palettes, icons and fonts. | [Guide to the look](crates/ui/README.md) |
 
 ## Install
@@ -64,7 +64,7 @@ sudo apt install build-essential pkg-config libfontconfig1-dev libfreetype-dev \
 ### Native desktop and OS
 
 Follow the [disk build instructions](os/ROADMAP.md#boot-the-development-disk) to include
-the Rust compositor and HTTPS reader with `os/build-live --with-niri --with-native-browser`.
+the Rust compositor and Varco Browser with `os/build-live --with-niri --with-browser DEB`.
 Then run `os/run-live` to boot Varco OS. Use `os/run-live --persistent` to save files in the guest home between boots.
 Both modes use IPv4 NAT. Pass `--offline` to disable networking or run `os/run-live --test-network`
 to check DHCP, DNS and HTTPS against `example.com`.
@@ -95,37 +95,6 @@ cargo run --locked --release -p varco-browser
 Cargo builds the [browser package](browser/Cargo.toml) as `target/release/varco`. To launch that
 build from the desktop, run `PATH="$PWD/target/release:$PATH" cargo run --locked -p varco-shell`.
 See [browser build notes](browser/README.md#build) for Windows, macOS and hardware video decoding.
-
-### Try the native engine
-
-The browser and example can open the same local `about:varco` page. Select **How pages work**
-to visit `about:layout`, then try Back and Forward in the browser. Resize the window to
-see the text wrap. The example also accepts a trusted HTML file after `--`. The browser
-uses a separate preview profile. The `native` feature alone keeps these pages offline
-and disables scripts.
-
-```sh
-cargo run --locked -p varco-example --no-default-features --features native
-cargo run --locked -p varco-browser --no-default-features --features native
-cargo test --locked -p varco-engine --no-default-features --features native
-```
-
-On Linux, use the same [HTTPS reader](crates/engine/src/reader) as the VM.
-Press **Ctrl+L** and type a domain or HTTPS URL. The reader accepts HTML and plain text
-up to 2 MiB. It shows links, simple GET forms, PNG, JPEG and WebP images and a subset of
-page styles, including rules that respond to window width. Links within a paragraph
-stay in the sentence. Following a link to a section of the current page keeps the
-document open. Use **Alt+Left** and **Alt+Right** to revisit earlier positions.
-Images and stylesheets must share the page's HTTPS origin. Set
-`VARCO_TEXT_ONLY=1` before launch to skip these requests and ignore page styles.
-Remote scripts remain [future work](ROADMAP.md#moving-from-servo-to-varco-engine).
-To try the local JavaScript runtime, open `about:interactive` and click **Count a click** twice.
-
-```sh
-cargo run --locked -p varco-browser --no-default-features --features reader
-cargo run --locked -p varco-example --no-default-features --features reader -- https://example.com/
-cargo test --locked -p varco-engine --no-default-features --features reader
-```
 
 ## Use it in your app
 
