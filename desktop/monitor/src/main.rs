@@ -40,15 +40,19 @@ struct Monitor {
     selected: Option<(u32, u64)>,
     ending: Option<Ending>,
     notice: Option<String>,
+    notices: u64,
     paused: bool,
     hovered: bool,
+    searching: bool,
+    /// The column of a narrow window, over the list.
+    side: bool,
     list: UniformListScrollHandle,
     focus: FocusHandle,
 }
 
 impl Monitor {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search by name or PID"));
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Name or number"));
         cx.subscribe(&query, |this, query, event, cx| {
             if matches!(event, InputEvent::Change) {
                 this.filter = query.read(cx).value().to_string();
@@ -89,8 +93,11 @@ impl Monitor {
             selected: None,
             ending: None,
             notice: None,
+            notices: 0,
             paused: false,
             hovered: false,
+            searching: false,
+            side: false,
             list: UniformListScrollHandle::new(),
             focus,
         }
@@ -118,8 +125,9 @@ impl Monitor {
         let (Some(Ending::Waiting(row, _)) | Some(Ending::Stuck(row))) = &self.ending else { return };
         let left = sample.processes.iter().any(|p| row.pids.contains(&p.pids[0]));
         if !left {
-            self.notice = Some(format!("{} has ended.", row.name));
+            let ended = format!("{} has ended.", row.name);
             self.ending = None;
+            self.say(ended, cx);
         } else if let Some(Ending::Waiting(row, since)) = &self.ending && since.elapsed() > Duration::from_secs(4) {
             self.ending = Some(Ending::Stuck(row.clone()));
         }
@@ -166,12 +174,49 @@ impl Monitor {
         cx.notify();
     }
 
+    fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.searching = true;
+        self.query.update(cx, |q, cx| q.focus(window, cx));
+        cx.notify();
+    }
+
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.searching = false;
+        self.query.update(cx, |q, cx| q.set_value("", window, cx));
+        self.filter.clear();
+        self.arrange(false);
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn copy_command(&mut self, cx: &mut Context<Self>) {
+        let Some(command) = self.row().map(|(_, row)| row.command.to_string()).filter(|c| !c.is_empty()) else { return };
+        cx.write_to_clipboard(ClipboardItem::new_string(command));
+        self.say("Command copied.".into(), cx);
+    }
+
+    /// The message at the foot, for a few seconds.
+    fn say(&mut self, what: String, cx: &mut Context<Self>) {
+        self.notice = Some(what);
+        self.notices += 1;
+        let number = self.notices;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(varco_ui::controls::FOOT).await;
+            let _ = this.update(cx, |this, cx| if this.notices == number {
+                this.notice = None;
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
     fn ask_end(&mut self, cx: &mut Context<Self>) {
         if let Some((_, row)) = self.row() {
             if row.mine {
                 self.ending = Some(Ending::Asking(row.clone()));
             } else {
-                self.notice = Some(format!("{} belongs to {}. Only that user can end it.", row.name, if row.user.is_empty() { "the system" } else { &row.user }));
+                let why = format!("{} belongs to {}. Only that user can end it.", row.name, if row.user.is_empty() { "the system" } else { &row.user });
+                self.say(why, cx);
             }
             cx.notify();
         }
@@ -187,7 +232,7 @@ impl Monitor {
             let refused = job.await;
             let _ = this.update(cx, |this, cx| {
                 if refused > 0 && let Some(Ending::Waiting(row, _)) = this.ending.take() {
-                    this.notice = Some(format!("The system did not allow ending {}.", row.name));
+                    this.say(format!("The system did not allow ending {}.", row.name), cx);
                 }
                 cx.notify();
             });
@@ -205,15 +250,12 @@ impl Monitor {
             "escape" if matches!(self.ending, Some(Ending::Asking(_) | Ending::Stuck(_))) => self.ending = None,
             "enter" if matches!(self.ending, Some(Ending::Asking(_))) => self.end(false, cx),
             "enter" if matches!(self.ending, Some(Ending::Stuck(_))) => self.end(true, cx),
-            "escape" if writing => {
-                self.query.update(cx, |q, cx| q.set_value("", window, cx));
-                self.filter.clear();
-                self.arrange(false);
-                self.focus.focus(window, cx);
-            }
+            "escape" if self.side => self.side = false,
+            "escape" if self.searching => self.close_search(window, cx),
             "escape" if self.selected.is_some() => self.selected = None,
             "escape" => self.open = None,
-            "f" if m.control => self.query.update(cx, |q, cx| q.focus(window, cx)),
+            "f" if m.control => self.search(window, cx),
+            "c" if m.control && !writing && self.selected.is_some() => self.copy_command(cx),
             "down" => self.step(1, cx),
             "up" => self.step(-1, cx),
             "pagedown" => self.step(10, cx),
@@ -233,8 +275,8 @@ fn main() {
     varco_ui::run(|cx| {
         let options = WindowOptions {
             app_id: Some("varco-monitor".into()),
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(860.), px(640.)), cx))),
-            window_min_size: Some(size(px(520.), px(420.))),
+            window_bounds: titlebar::sized("varco-monitor", size(px(1000.), px(640.)), cx),
+            window_min_size: Some(size(px(400.), px(300.))),
             ..titlebar::options(TITLE)
         };
         cx.on_window_closed(|cx, _| cx.quit()).detach();
