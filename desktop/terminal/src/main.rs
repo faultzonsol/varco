@@ -643,8 +643,8 @@ impl Terminal {
             rows.push(None);
         }
         rows.push(row("copy", "Copy", "Ctrl+Shift+C", |this, _, cx| this.copy(cx)).map(|row| row.off(self.selected().is_none())));
-        rows.push(row("clipboard", "Paste", "Ctrl+Shift+V", |this, _, cx| this.paste(cx)));
-        rows.push(row("", "Select all", "Ctrl+Shift+A", |this, _, cx| this.select_all(cx)));
+        rows.push(row("clipboard-paste", "Paste", "Ctrl+Shift+V", |this, _, cx| this.paste(cx)));
+        rows.push(row("check-check", "Select all", "Ctrl+Shift+A", |this, _, cx| this.select_all(cx)));
         if pointer {
             rows.push(row("search", "Find", "Ctrl+Shift+F", |this, window, cx| this.open_find(window, cx)));
         }
@@ -656,7 +656,7 @@ impl Terminal {
             rows.push(None);
             rows.push(row("a-arrow-up", "Larger text", "Ctrl++", |this, _, cx| this.zoom(this.font_size + 1, cx)));
             rows.push(row("a-arrow-down", "Smaller text", "Ctrl+-", |this, _, cx| this.zoom(this.font_size - 1, cx)));
-            rows.push(row("", "Text as it was", "Ctrl+0", |this, _, cx| this.zoom(FONT_SIZE, cx)).map(|row| row.off(self.font_size == FONT_SIZE)));
+            rows.push(row("", "Usual size", "Ctrl+0", |this, _, cx| this.zoom(FONT_SIZE, cx)).map(|row| row.off(self.font_size == FONT_SIZE)));
         }
         rows
     }

@@ -653,7 +653,7 @@ impl ChatWindow {
         if let Some(path) = notice.file.clone() {
             let folder = path.clone();
             actions.push(foot_action("open-file", "Open", p).on_click(move |_, _, cx| cx.open_with_system(&path)));
-            actions.push(foot_action("show-file", "Show in folder", p).on_click(move |_, _, cx| cx.reveal_path(&folder)));
+            actions.push(foot_action("show-file", "Show in Files", p).on_click(move |_, _, cx| cx.reveal_path(&folder)));
         }
         Some(foot(notice.text.clone(), actions, p))
     }

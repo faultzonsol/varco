@@ -255,6 +255,7 @@ impl Monitor {
             "escape" if self.selected.is_some() => self.selected = None,
             "escape" => self.open = None,
             "f" if m.control => self.search(window, cx),
+            "w" if m.control => window.remove_window(),
             "c" if m.control && !writing && self.selected.is_some() => self.copy_command(cx),
             "down" => self.step(1, cx),
             "up" => self.step(-1, cx),

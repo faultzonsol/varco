@@ -58,12 +58,12 @@ impl Pad {
             row("undo-2", "Undo", "Ctrl+Z", Act::Undo), row("redo-2", "Redo", "Ctrl+Shift+Z", Act::Redo),
             row("pencil", "Find and replace", "Ctrl+H", Act::Replace), row("corner-down-left", "Go to a line", "Ctrl+G", Act::Line), None,
             Some(self.row("", "Wrap long lines", "", Act::Wrap, cx).checked(self.wrap)), Some(self.row("", "Line numbers", "", Act::Numbers, cx).checked(self.numbers)),
-            row("zoom-in", "Bigger text", "Ctrl++", Act::Bigger), row("zoom-out", "Smaller text", "Ctrl+-", Act::Smaller),
+            row("a-arrow-up", "Larger text", "Ctrl++", Act::Bigger), row("a-arrow-down", "Smaller text", "Ctrl+-", Act::Smaller),
         ]);
         if self.zoom != 0. { rows.push(row("", "Usual size", "Ctrl+0", Act::Usual)) }
         rows.push(None);
         if !self.quick { rows.push(row("history", "What changed since the last save", "Ctrl+Shift+D", Act::Changes)) }
-        if self.tab().doc.is_some() { rows.extend([row("folder", "Show in Files", "", Act::Reveal), row("link", "Copy path", "", Act::CopyPath)]) }
+        if self.tab().doc.is_some() { rows.extend([row("folder", "Show in Files", "", Act::Reveal), row("link", "Copy path", "Ctrl+Shift+C", Act::CopyPath)]) }
         rows
     }
 

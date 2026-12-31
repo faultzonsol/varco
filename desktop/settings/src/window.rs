@@ -222,6 +222,7 @@ impl Settings {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if menu::is_open(window, cx) || self.asking.is_some() { return }
         match event.keystroke.key.as_str() {
+            "w" if event.keystroke.modifiers.control => window.remove_window(),
             "f" if event.keystroke.modifiers.control => {
                 self.column = true;
                 self.search.update(cx, |input, cx| input.focus(window, cx));
@@ -315,7 +316,7 @@ impl Render for Settings {
             .child(div().mt(px(if first { -10. } else { 0. })).flex().flex_col().w(px(self.wide + edge * 2.)).px(px(edge)).pb(px(24.)).children(page));
         let main = div().flex().flex_col().flex_1().min_w_0().h_full().child(bar)
             .children(self.message.as_ref().map(|(tone, text)| banner(*tone, text.clone(), &p).mx(px(8.)).mb(px(8.)).child(
-                small("seen", "x", "Close", &p).on_click(cx.listener(|this, _, _, cx| { this.message = None; cx.notify(); })))))
+                small("seen", "x", "Dismiss", &p).on_click(cx.listener(|this, _, _, cx| { this.message = None; cx.notify(); })))))
             .child(content);
         let this = cx.weak_entity();
         let (docked, over) = match column {

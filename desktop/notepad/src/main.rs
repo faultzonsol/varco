@@ -839,6 +839,7 @@ impl Pad {
             "p" if m.shift => if self.tab().view == View::Both { Act::Write } else { Act::Both },
             "p" => if self.tab().view == View::Read { Act::Write } else { Act::Read },
             "d" if m.shift => Act::Changes,
+            "c" if m.shift => Act::CopyPath,
             "=" | "+" => Act::Bigger,
             "-" => Act::Smaller,
             "0" => Act::Usual,

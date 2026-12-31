@@ -777,7 +777,7 @@ impl Mail {
                 cx.notify();
             }
         } else {
-            self.move_to(self.folder_for(Role::Trash), "Moved to trash.", cx);
+            self.move_to(self.folder_for(Role::Trash), "Moved to the trash.", cx);
         }
     }
 
@@ -962,6 +962,10 @@ impl Mail {
         if varco_ui::menu::is_open(window, cx) { return }
         let key = event.keystroke.key.as_str();
         let m = event.keystroke.modifiers;
+        if key == "w" && m.control {
+            if self.may_close(cx) { window.remove_window() }
+            return cx.stop_propagation();
+        }
         if self.page != Page::Mail {
             return;
         }
@@ -982,6 +986,7 @@ impl Mail {
             "enter" if m.control && self.compose.is_some() => self.send(window, cx),
             "n" if m.control => self.write(Kind::New, window, cx),
             "f" if m.control => self.open_search(window, cx),
+            "/" if m.control => self.help = true,
             "r" if m.control => self.refresh(cx),
             "f5" => self.refresh(cx),
             "z" if m.control && !writing => self.undo(window, cx),

@@ -290,7 +290,7 @@ impl Monitor {
             return Some(foot(format!("Waiting for {} to end…", row.name), [], p));
         }
         let notice = self.notice.clone()?;
-        Some(foot(notice, [foot_action("dismiss", "Close", p).on_click(cx.listener(|this, _, _, cx| {
+        Some(foot(notice, [foot_action("dismiss", "Dismiss", p).on_click(cx.listener(|this, _, _, cx| {
             this.notice = None;
             cx.notify();
         }))], p))

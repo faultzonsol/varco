@@ -1471,6 +1471,10 @@ impl ChatWindow {
         let key = event.keystroke.key.as_str();
         let m = event.keystroke.modifiers;
         let ctrl = m.control || m.platform;
+        if key == "w" && ctrl {
+            if self.may_close(cx) { window.remove_window() }
+            return cx.stop_propagation();
+        }
         if self.page != Page::Chats {
             return;
         }

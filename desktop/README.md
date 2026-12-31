@@ -18,6 +18,9 @@ varco-notepad
 | Terminal | Super+Enter. Tabs, search in what scrolled away, links with Ctrl+click, and a context menu. `varco-terminal --directory FOLDER` starts in a folder and `-e COMMAND` runs a program. |
 | [Chat](chat/README.md) | Telegram conversations. |
 
+Ctrl+W closes the window, or the tab in front, and Ctrl+F searches. In Terminal the shell has those keys, and Varco takes them
+with Shift. An application opens again as large as its window was left, unless it was in half of the display or filled it.
+
 ## The session
 
 `varco-panel` is the desktop: one process with the panel and the background of every display, Start, quick settings,
@@ -179,7 +182,7 @@ the next time it opens. Messages are never stored on this computer.
 - Archive, delete and move, one or several at a time, each with an undo.
 - New mail is looked for every minute and notified.
 
-Press `?` for the keyboard shortcuts. To try the window with invented mail, run
+Press `?` or Ctrl+/ for the keyboard shortcuts. To try the window with invented mail, run
 `cargo run -p varco-mail-core --example mailbox` and follow what it prints.
 
 ## Sharing code with Brains

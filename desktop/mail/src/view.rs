@@ -171,7 +171,7 @@ impl Mail {
             rows.push(if role == Role::Trash {
                 self.line("trash", "Delete for good…", "Delete", cx, |this, _, cx| this.delete(cx)).map(menu::Row::danger)
             } else {
-                self.line("trash", "Move to trash", "Delete", cx, |this, _, cx| this.delete(cx))
+                self.line("trash", "Move to the trash", "Delete", cx, |this, _, cx| this.delete(cx))
             });
         }
         rows
@@ -385,7 +385,7 @@ impl Mail {
         if !matches!(role, Role::Archive | Role::All | Role::Drafts) {
             tools.push(tool("archive", "archive", "Archive  E", true, p).on_click(cx.listener(|this, _, _, cx| this.archive(cx))).into_any_element());
         }
-        tools.push(tool("delete", "trash", if role == Role::Trash { "Delete for good  Delete" } else { "Move to trash  Delete" }, true, p).on_click(cx.listener(|this, _, _, cx| this.delete(cx))).into_any_element());
+        tools.push(tool("delete", "trash", if role == Role::Trash { "Delete for good  Delete" } else { "Move to the trash  Delete" }, true, p).on_click(cx.listener(|this, _, _, cx| this.delete(cx))).into_any_element());
         tools.push(menu::opens(opener("more", "ellipsis", "More", menu::opened("more", window, cx), p), move |window, cx| view.update(cx, |this, cx| this.message_menu(true, window, cx))).into_any_element());
         tools
     }
@@ -438,7 +438,7 @@ impl Mail {
                 .child(div().flex().flex_wrap().items_center().gap_x(px(4.)).mt(px(18.)).pt(px(14.)).border_t_1().border_color(p.line).child(
                     div().flex().flex_1().ml(px(-10.)).gap(px(4.))
                         .child(answer("answer", "reply", "Reply", "Reply  R", Kind::Reply))
-                        .child(answer("answer-all", "reply-all", "Reply all", "Reply to all  A", Kind::ReplyAll))
+                        .child(answer("answer-all", "reply-all", "Reply to all", "Reply to all  A", Kind::ReplyAll))
                         .child(answer("pass-on", "forward", "Forward", "Forward  F", Kind::Forward)))
                     .when(message.text.quoted.is_some(), |el| el.child(plain("earlier", if opened.quoted { "Hide earlier messages" } else { "Show earlier messages" }, p).text_color(p.muted).mr(px(-12.)).on_click(cx.listener(|this, _, _, cx| {
                         if let Some(opened) = &mut this.opened {
@@ -536,7 +536,7 @@ impl Mail {
         if let Some(path) = notice.file.clone() {
             let folder = path.clone();
             actions.push(foot_action("open-file", "Open", p).on_click(move |_, _, cx| cx.open_with_system(&path)));
-            actions.push(foot_action("show-file", "Show in folder", p).on_click(move |_, _, cx| cx.reveal_path(&folder)));
+            actions.push(foot_action("show-file", "Show in Files", p).on_click(move |_, _, cx| cx.reveal_path(&folder)));
         }
         Some(foot(notice.text.clone(), actions, p))
     }
@@ -564,11 +564,11 @@ impl Mail {
             ("A", "Reply to all"),
             ("F", "Forward"),
             ("E", "Archive"),
-            ("Delete", "Move to trash"),
+            ("Delete", "Move to the trash"),
             ("S", "Star"),
             ("U", "Mark as read or unread"),
             ("M", "Move to a folder"),
-            ("/", "Search"),
+            ("Ctrl+F", "Search"),
             ("Ctrl+Enter", "Send"),
             ("Ctrl+Z", "Undo"),
             ("Ctrl+Click", "Choose several messages"),
