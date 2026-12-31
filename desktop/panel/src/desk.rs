@@ -15,7 +15,7 @@ use crate::{bar::{Bar, HEIGHT}, bus::{Bus, Event, Note}, float::{self, Osd}, pop
 
 /// What a key of the compositor may ask, as `varco-panel --name`.
 pub const COMMANDS: &[&str] = &[
-    "start", "quick", "notifications", "power", "lock", "windows", "screenshot", "volume-up", "volume-down", "mute", "mute-microphone",
+    "start", "quick", "notifications", "power", "lock", "not-locked", "windows", "screenshot", "volume-up", "volume-down", "mute", "mute-microphone",
     "light-up", "light-down", "pin-1", "pin-2", "pin-3", "pin-4", "pin-5", "pin-6", "pin-7", "pin-8", "pin-9",
 ];
 
@@ -361,7 +361,26 @@ pub fn change(cx: &mut App, change: impl FnOnce(&mut Preferences)) {
     }
 }
 
-pub fn lock(cx: &mut App) { launch(apps::start(std::process::Command::new("varco-lock")), cx); }
+pub fn lock(cx: &mut App) {
+    let session = desk(cx).read(cx).session;
+    // Before what is open closes: the window under it would have the keyboard.
+    let held = session.is_some_and(|session| session.hold_for_lock(true).is_ok());
+    std::thread::spawn(move || {
+        let locked = std::process::Command::new("varco-lock").status().is_ok_and(|status| status.success());
+        if !locked && !(held && session.is_some_and(|session| session.hold_for_lock(false).is_ok())) {
+            let _ = varco_windows::talk::tell("panel", "not-locked");
+        }
+    });
+}
+
+/// It stays until it is answered: who asked for the lock may have turned away already.
+fn not_locked(cx: &mut App) {
+    receive(Note {
+        id: u32::MAX, app: "Varco".into(), entry: String::new(), title: "The screen is not locked".into(),
+        body: "The lock screen did not start.\nPress Super+L to try again.".into(), actions: Vec::new(),
+        urgent: true, passing: false, timeout: Some(0), at: Local::now(),
+    }, cx);
+}
 
 pub fn windows(cx: &mut App, act: impl FnOnce(Session) -> std::io::Result<()> + Send + 'static) {
     if let Some(session) = desk(cx).read(cx).session { work(cx, move || Ok(act(session)?)); }
@@ -405,6 +424,7 @@ fn obey(command: &str, cx: &mut App) {
         "power" => popup::toggle(Popup::Power, None, cx),
         "windows" => popup::toggle(Popup::Windows, None, cx),
         "lock" => lock(cx),
+        "not-locked" => not_locked(cx),
         "screenshot" => screenshot(cx),
         "volume-up" | "volume-down" => if let Some(level) = status.sound {
             let value = (level.volume + if command == "volume-up" { 0.05 } else { -0.05 }).clamp(0., 1.);
@@ -511,8 +531,10 @@ pub fn ask(what: start::Ask, cx: &mut App) {
         Ask::Screenshot => return screenshot(cx),
         Ask::LogOut => windows(cx, |session| { session.quit(); Ok(()) }),
         Ask::Power(i) => if let Some(action) = desk(cx).read(cx).power.get(i).copied() {
-            // Before a suspend `varco-lock --watch` locks, as it does for the lid.
-            work(cx, move || action.run());
+            // Before a suspend `varco-lock --watch` locks, as it does for the lid. The keys wait for it from now.
+            let session = desk(cx).read(cx).session.filter(|_| action == power::Action::Suspend && config::password::is_set());
+            if let Some(session) = session { let _ = session.hold_for_lock(true); }
+            work(cx, move || action.run().inspect_err(|_| if let Some(session) = session { let _ = session.hold_for_lock(false); }));
         },
     }
     popup::close(cx);

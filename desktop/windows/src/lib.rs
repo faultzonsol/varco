@@ -320,6 +320,16 @@ impl Session {
         }
     }
 
+    /// From now no key and no click reaches a window, until the lock screen that is about to start is
+    /// there: it gets the keys. `false` when it could not start: the compositor has the panel say so.
+    /// It does both by itself after ten seconds. Sway has no such thing.
+    pub fn hold_for_lock(self, hold: bool) -> io::Result<()> {
+        match self {
+            Self::Niri => niri(json!({"Action": {"HoldForLock": {"hold": hold}}})).map(drop),
+            Self::Sway => Err(io::Error::other("Sway does not keep the keys for the lock screen")),
+        }
+    }
+
     pub fn show_desktop(self) -> io::Result<()> {
         let tasks = self.tasks()?;
         if tasks.iter().any(|task| !task.minimized) {

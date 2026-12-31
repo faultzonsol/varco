@@ -73,7 +73,7 @@ binds {
     Ctrl+Escape repeat=false { spawn-sh-holding-keys "varco-panel --start --wait || exec varco-shell > /dev/null"; }
     Super+A repeat=false hotkey-overlay-title="Quick settings" { spawn-sh-holding-keys "varco-panel --quick --wait"; }
     Super+V repeat=false hotkey-overlay-title="Notifications and calendar" { spawn-sh-holding-keys "varco-panel --notifications --wait"; }
-    Super+L repeat=false hotkey-overlay-title="Lock the screen" { spawn "varco-lock"; }
+    Super+L repeat=false hotkey-overlay-title="Lock the screen" { spawn-sh-locking "varco-lock"; }
     Super+1 repeat=false { spawn "varco-panel" "--pin-1"; }
     Super+2 repeat=false { spawn "varco-panel" "--pin-2"; }
     Super+3 repeat=false { spawn "varco-panel" "--pin-3"; }

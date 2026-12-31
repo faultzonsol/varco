@@ -13,5 +13,6 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 smithay-client-toolkit = { version = "0.19", default-features = false, features = ["calloop", "xkbcommon"] }
 varco-preferences = { path = "../preferences" }
 varco-system = { path = "../system" }
+varco-windows = { path = "../windows" }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }

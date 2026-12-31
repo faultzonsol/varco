@@ -70,6 +70,11 @@ will land, and dragging it away gives it its size again. The patch also takes ni
 What is typed right after Super+Space, or another shortcut that opens something of the panel, is for what opens. The patch adds
 `spawn-sh-holding-keys` for it: niri keeps the keys until the command ends, then gives them to who has the keyboard, and
 `varco-panel --start --wait` ends when Start has it. After ten seconds the keys are dropped, never given to the window in front.
+
+The lock is stricter, with `spawn-sh-locking` for its shortcut and the request `HoldForLock` for the menu, the idle time and the
+sleep. From the moment it is asked for no window has the keyboard or gets a click: what is typed waits for the lock screen and goes
+to its password. When the lock screen fails, or is not there after ten seconds, a notification that stays says that the screen is
+not locked. What was typed is dropped, and the keyboard and the mouse work again once nobody has typed for two seconds. The Sway session has none of this.
 Alt+Tab cycles through visible windows; while it is open, A, W and O choose all of them, the desktop's or the display's. Show desktop hides all visible windows,
 then brings back all minimized windows when used on an empty desktop.
 

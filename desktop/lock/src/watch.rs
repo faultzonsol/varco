@@ -2,6 +2,7 @@ use std::{io::{BufRead, BufReader}, path::Path, process::{Command, Stdio}, threa
 
 use varco_preferences::{Preferences, password};
 use varco_system::power;
+use varco_windows::Session;
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop, globals::{GlobalListContents, registry_queue_init}, protocol::{wl_registry::WlRegistry, wl_seat::WlSeat}};
 use wayland_protocols::ext::idle_notify::v1::client::{ext_idle_notification_v1::{Event, ExtIdleNotificationV1}, ext_idle_notifier_v1::ExtIdleNotifierV1};
 
@@ -36,11 +37,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         thread::sleep(Duration::from_secs(2));
         queue.roundtrip(&mut idle)?;
         if idle.since.is_some_and(|since| due(since.elapsed(), &read())) && password::is_set() {
+            hold(true);
             // One that could not start or failed is tried again.
             match Command::new(&program).status() {
                 Ok(status) if status.success() => idle.since = None,
-                Ok(status) => eprintln!("The lock screen ended with {status}"),
-                Err(error) => eprintln!("Could not start the lock screen: {error}"),
+                Ok(status) => failed(&format!("it ended with {status}")),
+                Err(error) => failed(&error.to_string()),
             }
         }
     }
@@ -48,13 +50,27 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 /// Starts the lock screen and returns once nothing else can be seen, or when it could not lock.
 fn cover(program: &Path) {
+    hold(true);
     let mut lock = match Command::new(program).stdout(Stdio::piped()).spawn() {
         Ok(lock) => lock,
-        Err(error) => return eprintln!("Could not start the lock screen: {error}"),
+        Err(error) => return failed(&error.to_string()),
     };
     if let Some(says) = lock.stdout.take() { let _ = BufReader::new(says).read_line(&mut String::new()); }
     // It stays for as long as nobody types the password.
-    thread::spawn(move || lock.wait());
+    thread::spawn(move || match lock.wait() {
+        Ok(status) if !status.success() => failed(&format!("it ended with {status}")),
+        _ => {}
+    });
+}
+
+/// Keeps keys and clicks from the windows while the lock screen starts.
+fn hold(hold: bool) {
+    if let Some(session @ Session::Niri) = Session::current() && let Err(error) = session.hold_for_lock(hold) { eprintln!("Keys and clicks still reach the windows: {error}"); }
+}
+
+fn failed(why: &str) {
+    eprintln!("The lock screen did not start: {why}");
+    hold(false);
 }
 
 fn read() -> Preferences {

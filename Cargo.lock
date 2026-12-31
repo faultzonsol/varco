@@ -14170,6 +14170,7 @@ dependencies = [
  "smithay-client-toolkit",
  "varco-preferences",
  "varco-system",
+ "varco-windows",
  "wayland-client",
  "wayland-protocols",
 ]

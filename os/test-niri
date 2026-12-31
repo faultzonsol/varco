@@ -193,6 +193,14 @@ def picture(name, after=1.2):
     subprocess.run(["grim", str(PICTURES / f"{name}.png")], check=True, env=os.environ | {"WAYLAND_DISPLAY": HOST})
 
 
+def login(method, *words):
+    return ask("busctl", "--system", "call", "org.freedesktop.login1", "/org/freedesktop/login1", *method.rsplit(".", 1), *words)
+
+
+def sleeps(now):
+    login("org.freedesktop.DBus.Mock.EmitSignal", "sssav", "org.freedesktop.login1.Manager", "PrepareForSleep", "b", "1", "b", now)
+
+
 def saved(before, name):
     """The size of the one new picture in the folder of screenshots, once it is whole."""
     new = set(SHOTS.glob("*.png")) - before
@@ -237,6 +245,85 @@ def at_once(hands):
         raise SystemExit("The keys typed at once changed the window in front")
     picture("notepad-untouched")
     print("What is typed right after Super+Space and the like goes to what they open")
+
+
+def lock_at_once(hands):
+    """From the moment the lock is asked for, no key and no click reaches a window, however late the lock screen comes."""
+    program, real, slow, asked = STAGE / "usr/bin/varco-lock", STAGE / "usr/bin/varco-lock-real", home / "slow", home / "asked"
+    notes = home / ".local/share/varco/floating-notes.md"
+    covered = lambda: subprocess.run(["ps", "-C", "varco-lock-real"], stdout=subprocess.DEVNULL).returncode == 0
+    written = lambda: notes.read_text() if notes.exists() else ""
+    wrong = []
+    def notepad():
+        """In front, with nothing on the way to its file."""
+        if not focused("varco-notepad"):
+            hands.press("Super+N")
+            until("Notepad in front", lambda: focused("varco-notepad"))
+        time.sleep(1.5)
+        return focused("varco-notepad")["id"], written()
+    def untouched(route, before):
+        time.sleep(1.5)
+        if not any(window["id"] == before[0] for window in niri("windows")):
+            wrong.append(f"{route}: a click closed the window underneath")
+        elif written() != before[1]:
+            wrong.append(f"{route}: the window underneath has {written()!r}")
+    def menu():
+        hands.press("Super+Space")
+        shows("start")
+        hands.click(514, SIZE[1] - 75)
+    def idle():
+        prefer(lock_after=1)
+        until("the lock asked for by the idle time", asked.exists, 90)
+        prefer(lock_after=0)
+    def sleep():
+        sleeps("true")
+        until("the lock asked for by the sleep", asked.exists)
+    program.rename(real)
+    try:
+        program.write_text(f"#!/bin/sh\n: > '{asked}'\n. '{slow}'\nexec '{real}' \"$@\"\n")
+        program.chmod(0o755)
+        slow.write_text("sleep 3\n")
+        for route, ask_for in (("the key", lambda: hands.press("Super+L")), ("the menu", menu), ("the idle time", idle), ("the sleep", sleep)):
+            before = notepad()
+            left, top, wide, _ = place(focused("varco-notepad"))
+            asked.unlink(missing_ok=True)
+            ask_for()
+            hands.type(PASSWORD)
+            hands.press("Return")
+            hands.click(left + wide - 25, top + 20)
+            until(f"the lock screen after {route}", covered)
+            picture(f"lock-late-{route.split()[-1]}", 0.6)
+            try:
+                until("", lambda: not covered(), 8)
+            except SystemExit:
+                # A letter typed as the button is let go may still be for Start, which is closing: it is lost.
+                if route != "the menu":
+                    wrong.append(f"{route}: the lock screen did not get the whole password")
+                hands.type(PASSWORD)
+                hands.press("Return")
+                until(f"the desktop after {route}", lambda: not covered())
+            if route == "the sleep":
+                sleeps("false")
+            untouched(route, before)
+        # It never comes: the keyboard and the mouse are given back, and the panel says it.
+        for name, how, wait in (("fails", "exit 1", 3), ("hangs", "sleep 16; exit 1", 13)):
+            before = notepad()
+            slow.write_text(how + "\n")
+            hands.press("Super+L")
+            hands.type(PASSWORD)
+            time.sleep(wait)
+            picture(f"lock-{name}", 0)
+            untouched(f"a lock screen that {name}", before)
+            hands.type("back")
+            time.sleep(1.5)
+            if "back" not in written() or written().replace("back", "", 1) != before[1]:
+                wrong.append(f"a lock screen that {name}: the keyboard is dead")
+            time.sleep(4)
+    finally:
+        real.replace(program)
+    if wrong:
+        raise SystemExit("\n".join(wrong))
+    print("What is typed after the lock is asked for goes to the password, or nowhere")
 
 
 def session(hands):
@@ -451,9 +538,7 @@ def session(hands):
     print("The lock screen keeps shortcuts and wrong passwords out")
 
     # The computer sleeps, as when the lid is closed, and logind waits for who asked it to.
-    login = lambda method, *words: ask("busctl", "--system", "call", "org.freedesktop.login1", "/org/freedesktop/login1", *method.rsplit(".", 1), *words)
     waits = lambda: "Varco" in login("org.freedesktop.login1.Manager.ListInhibitors")
-    sleeps = lambda now: login("org.freedesktop.DBus.Mock.EmitSignal", "sssav", "org.freedesktop.login1.Manager", "PrepareForSleep", "b", "1", "b", now)
     until("the lock's wait before a sleep", waits)
     # niri, not the panel, was asked to end the session, and whoever asked left before the answer.
     ask("niri", "msg", "action", "quit")
@@ -487,6 +572,8 @@ def session(hands):
     hands.type(PASSWORD)
     hands.press("Return")
     until("the desktop after the idle lock", lambda: not locked())
+    prefer(lock_after=0)
+    lock_at_once(hands)
 
     hands.press("Ctrl+Alt+Delete")
     shows("power")

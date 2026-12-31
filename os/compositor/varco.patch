@@ -1,26 +1,56 @@
 diff --git a/niri-config/src/binds.rs b/niri-config/src/binds.rs
-index 0be7596..7ed1835 100644
+index 0be7596..800d663 100644
 --- a/niri-config/src/binds.rs
 +++ b/niri-config/src/binds.rs
-@@ -111,6 +111,8 @@ pub enum Action {
+@@ -111,6 +111,12 @@ pub enum Action {
      DebugToggleDamage,
      Spawn(#[knuffel(arguments)] Vec<String>),
      SpawnSh(#[knuffel(argument)] String),
 +    /// Keys pressed before the command ends go to whoever has the keyboard then.
 +    SpawnShHoldingKeys(#[knuffel(argument)] String),
++    /// The command locks the session: until then no key and no click reaches a window.
++    SpawnShLocking(#[knuffel(argument)] String),
++    #[knuffel(skip)]
++    HoldForLock(bool),
      DoScreenTransition(#[knuffel(property(name = "delay-ms"))] Option<u16>),
      #[knuffel(skip)]
      ConfirmScreenshot {
+@@ -400,6 +406,7 @@ impl From<niri_ipc::Action> for Action {
+             niri_ipc::Action::PowerOnMonitors {} => Self::PowerOnMonitors,
+             niri_ipc::Action::Spawn { command } => Self::Spawn(command),
+             niri_ipc::Action::SpawnSh { command } => Self::SpawnSh(command),
++            niri_ipc::Action::HoldForLock { hold } => Self::HoldForLock(hold),
+             niri_ipc::Action::DoScreenTransition { delay_ms } => Self::DoScreenTransition(delay_ms),
+             niri_ipc::Action::Screenshot { show_pointer, path } => {
+                 Self::Screenshot(show_pointer, path)
+diff --git a/niri-ipc/src/lib.rs b/niri-ipc/src/lib.rs
+index 0aa3cb4..78c11ed 100644
+--- a/niri-ipc/src/lib.rs
++++ b/niri-ipc/src/lib.rs
+@@ -214,6 +214,12 @@ pub enum Action {
+         #[cfg_attr(feature = "clap", arg(last = true, required = true))]
+         command: String,
+     },
++    /// Keep keys and clicks from the windows until the session is locked.
++    HoldForLock {
++        /// `false` when the lock screen could not start.
++        #[cfg_attr(feature = "clap", arg(long, action = clap::ArgAction::Set, default_value_t = true))]
++        hold: bool,
++    },
+     /// Do a screen transition.
+     DoScreenTransition {
+         /// Delay in milliseconds for the screen to freeze before starting the transition.
 diff --git a/src/input/mod.rs b/src/input/mod.rs
-index f1ad493..dfcb3a2 100644
+index f1ad493..071fa72 100644
 --- a/src/input/mod.rs
 +++ b/src/input/mod.rs
 @@ -2,9 +2,12 @@ use std::any::Any;
  use std::cmp::min;
  use std::collections::hash_map::Entry;
  use std::collections::HashSet;
+-use std::time::Duration;
 +use std::io::{PipeReader, Read as _};
- use std::time::Duration;
++use std::time::{Duration, Instant};
  
 +use calloop::generic::Generic;
  use calloop::timer::{TimeoutAction, Timer};
@@ -45,20 +75,57 @@ index f1ad493..dfcb3a2 100644
  use crate::utils::{center, get_monotonic_time, CastSessionId, ResizeEdge};
  
  pub mod backend_ext;
-@@ -71,6 +75,12 @@ use backend_ext::{NiriInputBackend as InputBackend, NiriInputDevice as _};
+@@ -71,6 +75,27 @@ use backend_ext::{NiriInputBackend as InputBackend, NiriInputDevice as _};
  
  pub const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(400);
  
 +/// Keys pressed while a command runs, and what waits for its end or for too long a time.
 +pub struct HeldKeys {
 +    keys: Vec<(Keycode, KeyState, u32)>,
-+    sources: [RegistrationToken; 2],
++    /// For the lock screen: windows get nothing meanwhile, clicks included.
++    pub for_lock: bool,
++    /// The lock screen did not come.
++    failed: bool,
++    /// When the last key was pressed or let go.
++    last: Instant,
++    sources: Vec<RegistrationToken>,
++}
++
++/// What becomes of a key that waited.
++#[derive(Clone, Copy, PartialEq)]
++enum Fate {
++    Given,
++    Lost,
++    /// Lost, but who asked for the lock meanwhile gets it.
++    LostButLock,
 +}
 +
  #[derive(Debug, Clone, Copy, PartialEq)]
  pub struct TabletData {
      pub aspect_ratio: f64,
-@@ -367,12 +377,88 @@ impl State {
+@@ -148,8 +173,20 @@ impl State {
+         let hide_exit_confirm_dialog =
+             self.niri.exit_confirm_dialog.is_open() && should_hide_exit_confirm_dialog(&event);
+ 
+-        let mut consumed_by_a11y = false;
+         use InputEvent::*;
++        if self.niri.is_held_for_lock() {
++            match &event {
++                PointerButton { event } if event.state() == ButtonState::Pressed => {
++                    self.niri.suppressed_buttons.insert(event.button_code());
++                    return;
++                }
++                TabletToolTip { event } if event.tip_state() == TabletToolTipState::Down => return,
++                PointerAxis { .. } | TabletToolButton { .. } | TouchDown { .. } => return,
++                _ => (),
++            }
++        }
++
++        let mut consumed_by_a11y = false;
+         match event {
+             DeviceAdded { device } => self.on_device_added(device),
+             DeviceRemoved { device } => self.on_device_removed(device),
+@@ -367,12 +404,157 @@ impl State {
          &mut self,
          event: I::KeyboardKeyEvent,
          consumed_by_a11y: &mut bool,
@@ -74,46 +141,70 @@ index f1ad493..dfcb3a2 100644
 +        time: u32,
 +        consumed_by_a11y: &mut bool,
 +    ) {
-+        if self.niri.is_locked() {
-+            self.release_keys(true);
++        if self.niri.is_locked() && !self.niri.is_held_for_lock() {
++            self.release_keys(Fate::Lost);
 +        }
 +        if let Some(held) = &mut self.niri.held_keys {
 +            held.keys.push((key_code, key_state, time));
++            held.last = Instant::now();
 +            return;
 +        }
-+        self.on_key_now(key_code, key_state, time, false, consumed_by_a11y);
++        self.on_key_now(key_code, key_state, time, Fate::Given, consumed_by_a11y);
 +    }
 +
-+    /// Runs `command`. The keys wait until it ends: it opens what they are meant for.
-+    fn spawn_sh_holding_keys(&mut self, command: String, token: Option<XdgActivationToken>) {
++    /// Runs `command`. The keys wait until it ends, as it opens what they are meant for, or until
++    /// the session is locked.
++    fn spawn_sh_holding(&mut self, command: String, for_lock: bool) {
++        let (token, _) = self.niri.activation_state.create_external_token(None);
++        let token = Some(token.clone());
 +        let (read, write) = match std::io::pipe() {
 +            Ok(pipe) if self.niri.held_keys.is_none() => pipe,
 +            _ => return spawn_sh(command, token),
 +        };
++        self.hold_keys(for_lock);
 +        // Its output closes when it ends, or was never started.
 +        let source = Generic::new(read, Interest::READ, Mode::Level);
 +        let ended = self.niri.event_loop.insert_source(source, |_, read, state| {
 +            let mut read: &PipeReader = read;
 +            if !matches!(read.read(&mut [0; 256]), Ok(1..)) {
-+                state.release_keys(false);
++                if state.niri.is_held_for_lock() {
++                    state.lock_failed();
++                } else {
++                    state.release_keys(Fate::Given);
++                }
 +            }
 +            Ok(PostAction::Continue)
 +        });
-+        // One that hangs does not keep the keyboard, and nobody else gets what was typed for it.
-+        let limit = Timer::from_duration(Duration::from_secs(10));
-+        let limit = self.niri.event_loop.insert_source(limit, |_, _, state| {
-+            state.release_keys(true);
-+            TimeoutAction::Drop
-+        });
-+        self.niri.held_keys = Some(HeldKeys {
-+            keys: Vec::new(),
-+            sources: [ended.unwrap(), limit.unwrap()],
-+        });
++        if let Some(held) = &mut self.niri.held_keys {
++            held.sources.push(ended.unwrap());
++        }
 +        let command = vec![String::from("sh"), String::from("-c"), command];
 +        spawn_with_stdout(command, token, write.into());
 +    }
 +
-+    fn release_keys(&mut self, lost: bool) {
++    /// One that hangs does not keep the keyboard, and nobody else gets what was typed for it.
++    fn hold_keys(&mut self, for_lock: bool) {
++        let limit = Timer::from_duration(Duration::from_secs(10));
++        let limit = self.niri.event_loop.insert_source(limit, |_, _, state| {
++            if state.niri.is_held_for_lock() {
++                state.lock_failed();
++            } else {
++                state.release_keys(Fate::LostButLock);
++            }
++            TimeoutAction::Drop
++        });
++        self.niri.held_keys = Some(HeldKeys {
++            keys: Vec::new(),
++            for_lock,
++            failed: false,
++            last: Instant::now(),
++            sources: vec![limit.unwrap()],
++        });
++        // At once, not after this event: the window in front loses the keyboard.
++        self.update_keyboard_focus();
++    }
++
++    fn release_keys(&mut self, fate: Fate) {
 +        let Some(held) = self.niri.held_keys.take() else {
 +            return;
 +        };
@@ -126,18 +217,63 @@ index f1ad493..dfcb3a2 100644
 +            if let Some(held) = &mut self.niri.held_keys {
 +                held.keys.push((key_code, key_state, time));
 +            } else {
-+                self.on_key_now(key_code, key_state, time, lost, &mut false);
++                self.on_key_now(key_code, key_state, time, fate, &mut false);
 +            }
 +        }
 +    }
 +
-+    /// Of `lost` keys only the modifiers count, and what was pressed before is let go.
++    pub fn release_keys_to_lock(&mut self) {
++        if self.niri.is_held_for_lock() && self.niri.hears_lock_screen() {
++            self.release_keys(Fate::Given);
++        }
++    }
++
++    /// The panel says that the windows are not covered. Who types the password without looking has
++    /// not seen it yet: windows get keys and clicks again after a pause.
++    fn lock_failed(&mut self) {
++        let Some(held) = &mut self.niri.held_keys else {
++            return;
++        };
++        if std::mem::replace(&mut held.failed, true) {
++            return;
++        }
++        held.last = Instant::now();
++        let (keys, sources) = (std::mem::take(&mut held.keys), std::mem::take(&mut held.sources));
++        for source in sources {
++            self.niri.event_loop.remove(source);
++        }
++        for (key_code, key_state, time) in keys {
++            self.on_key_now(key_code, key_state, time, Fate::Lost, &mut false);
++        }
++        if self.niri.is_locked() {
++            return self.release_keys(Fate::Lost);
++        }
++
++        const PAUSE: Duration = Duration::from_secs(2);
++        let timer = Timer::from_duration(PAUSE);
++        let pause = self.niri.event_loop.insert_source(timer, |_, _, state| {
++            let last = state.niri.held_keys.as_ref().map(|held| held.last.elapsed());
++            match last.and_then(|last| PAUSE.checked_sub(last)) {
++                Some(left) if !left.is_zero() => TimeoutAction::ToDuration(left),
++                _ => {
++                    state.release_keys(Fate::LostButLock);
++                    TimeoutAction::Drop
++                }
++            }
++        });
++        if let Some(held) = &mut self.niri.held_keys {
++            held.sources.push(pause.unwrap());
++        }
++        spawn(vec!["varco-panel", "--not-locked"], None);
++    }
++
++    /// Of lost keys only the modifiers count, and what was pressed before is let go.
 +    fn on_key_now(
 +        &mut self,
 +        key_code: Keycode,
 +        key_state: KeyState,
 +        time: u32,
-+        lost: bool,
++        fate: Fate,
 +        consumed_by_a11y: &mut bool,
      ) {
          let mod_key = self.backend.mod_key(&self.niri.config.borrow());
@@ -149,7 +285,7 @@ index f1ad493..dfcb3a2 100644
  
          // Stop bind key repeat on any release. This won't work 100% correctly in cases like:
          // 1. Press Mod
-@@ -402,8 +488,8 @@ impl State {
+@@ -402,8 +584,8 @@ impl State {
          let block = {
              let block = self.a11y_process_key(
                  Duration::from_millis(u64::from(time)),
@@ -160,7 +296,7 @@ index f1ad493..dfcb3a2 100644
              );
              if block != KbMonBlock::Pass {
                  *consumed_by_a11y = true;
-@@ -420,12 +506,11 @@ impl State {
+@@ -420,12 +602,11 @@ impl State {
  
          let Some(Some(bind)) = self.niri.seat.get_keyboard().unwrap().input(
              self,
@@ -175,11 +311,11 @@ index f1ad493..dfcb3a2 100644
                  let modified = keysym.modified_sym();
                  let raw = keysym.raw_latin_sym_or_raw_current_sym();
                  let modifiers = modifiers_from_state(*mods);
-@@ -468,6 +553,11 @@ impl State {
+@@ -468,6 +649,11 @@ impl State {
                      }
                  }
  
-+                if lost && pressed && !modified.is_modifier_key() {
++                if fate == Fate::Lost && pressed && !modified.is_modifier_key() {
 +                    this.niri.suppressed_keys.insert(key_code);
 +                    return FilterResult::Intercept(None);
 +                }
@@ -187,19 +323,50 @@ index f1ad493..dfcb3a2 100644
                  if this.niri.exit_confirm_dialog.is_open() && pressed {
                      if raw == Some(Keysym::Return) {
                          info!("quitting after confirming exit dialog");
-@@ -701,6 +791,11 @@ impl State {
+@@ -528,6 +714,17 @@ impl State {
+                     )
+                 };
+ 
++                if fate == Fate::LostButLock && pressed && !modified.is_modifier_key() {
++                    let bind = match &res {
++                        FilterResult::Intercept(Some(bind)) => Some(&bind.action),
++                        _ => None,
++                    };
++                    if !matches!(bind, Some(Action::SpawnShLocking(_))) {
++                        this.niri.suppressed_keys.insert(key_code);
++                        return FilterResult::Intercept(None);
++                    }
++                }
++
+                 if matches!(res, FilterResult::Forward) {
+                     // If we didn't find any bind, try other hardcoded keys.
+                     if this.niri.keyboard_focus.is_overview() && pressed {
+@@ -701,6 +898,24 @@ impl State {
                  let (token, _) = self.niri.activation_state.create_external_token(None);
                  spawn_sh(command, Some(token.clone()));
              }
 +            Action::SpawnShHoldingKeys(command) => {
-+                let (token, _) = self.niri.activation_state.create_external_token(None);
-+                let token = token.clone();
-+                self.spawn_sh_holding_keys(command, Some(token));
++                self.spawn_sh_holding(command, false);
++            }
++            Action::SpawnShLocking(command) => {
++                self.spawn_sh_holding(command, true);
++            }
++            Action::HoldForLock(true) => {
++                let held = self.niri.held_keys.as_ref();
++                if !held.is_some_and(|held| held.for_lock && !held.failed) {
++                    self.release_keys(Fate::Lost);
++                    self.hold_keys(true);
++                }
++            }
++            Action::HoldForLock(false) => {
++                if self.niri.is_held_for_lock() {
++                    self.lock_failed();
++                }
 +            }
              Action::DoScreenTransition(delay_ms) => {
                  self.backend.with_primary_renderer(|renderer| {
                      self.niri.do_screen_transition(renderer, delay_ms);
-@@ -4589,7 +4684,8 @@ fn should_reset_pointer_inactivity_timer<I: InputBackend>(event: &InputEvent<I>)
+@@ -4589,7 +4804,8 @@ fn should_reset_pointer_inactivity_timer<I: InputBackend>(event: &InputEvent<I>)
  fn allowed_when_locked(action: &Action) -> bool {
      matches!(
          action,
@@ -492,7 +659,7 @@ index 49548a8..5860b65 100644
      }
  
 diff --git a/src/niri.rs b/src/niri.rs
-index ec40e01..a51139f 100644
+index ec40e01..dd4de7e 100644
 --- a/src/niri.rs
 +++ b/src/niri.rs
 @@ -324,6 +324,8 @@ pub struct Niri {
@@ -504,7 +671,24 @@ index ec40e01..a51139f 100644
      /// Button codes of the mouse buttons to suppress.
      pub suppressed_buttons: HashSet<u32>,
      pub bind_cooldown_timers: HashMap<Key, RegistrationToken>,
-@@ -2551,6 +2553,7 @@ impl Niri {
+@@ -801,6 +803,7 @@ impl State {
+         self.niri.popups.cleanup();
+         self.refresh_popup_grab();
+         self.update_keyboard_focus();
++        self.release_keys_to_lock();
+ 
+         // Should be called before refresh_layout() because that one will refresh other window
+         // states and then send a pending configure.
+@@ -1136,7 +1139,7 @@ impl State {
+         // Compute the current focus.
+         let focus = if self.niri.exit_confirm_dialog.is_open() {
+             KeyboardFocus::ExitConfirmDialog
+-        } else if self.niri.is_locked() {
++        } else if self.niri.is_locked() || self.niri.is_held_for_lock() {
+             KeyboardFocus::LockScreen {
+                 surface: self.niri.lock_surface_focus(),
+             }
+@@ -2551,6 +2554,7 @@ impl Niri {
              popups: PopupManager::default(),
              popup_grab: None,
              suppressed_keys: HashSet::new(),
@@ -512,7 +696,25 @@ index ec40e01..a51139f 100644
              suppressed_buttons: HashSet::new(),
              bind_cooldown_timers: HashMap::new(),
              bind_repeat_timer: Option::default(),
-@@ -5860,6 +5863,7 @@ impl Niri {
+@@ -5827,6 +5831,17 @@ impl Niri {
+         }
+     }
+ 
++    /// The lock was asked for, and its screen is not there yet.
++    pub fn is_held_for_lock(&self) -> bool {
++        self.held_keys.as_ref().is_some_and(|held| held.for_lock)
++    }
++
++    /// The lock screen is drawn, and knows that the session is locked.
++    pub fn hears_lock_screen(&self) -> bool {
++        matches!(self.lock_state, LockState::Locked(_))
++            && self.lock_surface_focus().is_some_and(|surface| is_mapped(&surface))
++    }
++
+     pub fn lock(&mut self, confirmation: SessionLocker) {
+         // Check if another client is in the process of locking.
+         if matches!(
+@@ -5860,6 +5875,7 @@ impl Niri {
  
          if self.output_state.is_empty() {
              // There are no outputs, lock the session right away.
@@ -520,7 +722,7 @@ index ec40e01..a51139f 100644
              self.screenshot_ui.close();
              self.cursor_manager
                  .set_cursor_image(CursorImageStatus::default_named());
-@@ -5920,6 +5924,7 @@ impl Niri {
+@@ -5920,6 +5936,7 @@ impl Niri {
              } => {
                  self.event_loop.remove(deadline_token);
  
@@ -529,7 +731,7 @@ index ec40e01..a51139f 100644
                  self.cursor_manager
                      .set_cursor_image(CursorImageStatus::default_named());
 diff --git a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
-index b8fdca1..0fff2da 100644
+index b8fdca1..73325e9 100644
 --- a/src/ui/hotkey_overlay.rs
 +++ b/src/ui/hotkey_overlay.rs
 @@ -280,7 +280,7 @@ fn collect_actions(config: &Config) -> Vec<&Action> {
@@ -537,7 +739,7 @@ index b8fdca1..0fff2da 100644
      // Add the spawn actions.
      for bind in binds.iter().filter(|bind| {
 -        matches!(bind.action, Action::Spawn(_) | Action::SpawnSh(_))
-+        matches!(bind.action, Action::Spawn(_) | Action::SpawnSh(_) | Action::SpawnShHoldingKeys(_))
++        matches!(bind.action, Action::Spawn(_) | Action::SpawnSh(_) | Action::SpawnShHoldingKeys(_) | Action::SpawnShLocking(_))
              // Only show binds with Mod or Super to filter out stuff like volume up/down.
              && (bind.key.modifiers.contains(Modifiers::COMPOSITOR)
                  || bind.key.modifiers.contains(Modifiers::SUPER))
@@ -546,7 +748,7 @@ index b8fdca1..0fff2da 100644
              args.first().unwrap_or(&String::new())
          ),
 -        Action::SpawnSh(command) => format!(
-+        Action::SpawnSh(command) | Action::SpawnShHoldingKeys(command) => format!(
++        Action::SpawnSh(command) | Action::SpawnShHoldingKeys(command) | Action::SpawnShLocking(command) => format!(
              "Spawn <span face='monospace' bgcolor='#000000'>{}</span>",
              // Fairly crude but should get the job done in most cases.
              command.split_ascii_whitespace().next().unwrap_or("")
