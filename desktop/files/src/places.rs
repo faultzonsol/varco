@@ -18,7 +18,7 @@ pub fn personal(home: &Path) -> Vec<Place> {
     let mut places = vec![Place { name: "Home".into(), glyph: "house", path: home.to_owned() }];
     for (key, name, glyph) in [
         ("DESKTOP", "Desktop", "monitor"), ("DOCUMENTS", "Documents", "file-text"), ("DOWNLOAD", "Downloads", "download"),
-        ("PICTURES", "Pictures", "image"), ("MUSIC", "Music", "music"), ("VIDEOS", "Videos", "play"),
+        ("PICTURES", "Pictures", "image"), ("MUSIC", "Music", "music"), ("VIDEOS", "Videos", "video"),
     ] {
         let path = named(&config, key, home).unwrap_or_else(|| home.join(name));
         // A folder that is not used is set to the home itself.
@@ -43,7 +43,7 @@ pub fn disks() -> Vec<Place> {
         .map(|path| Place { name: display_name(&path), glyph: "hard-drive", path }).collect();
     places.sort_by(|a, b| a.path.cmp(&b.path));
     places.dedup_by(|a, b| a.path == b.path);
-    places.push(Place { name: "Computer".into(), glyph: "laptop", path: "/".into() });
+    places.push(Place { name: "Computer".into(), glyph: "hard-drive", path: "/".into() });
     places
 }
 

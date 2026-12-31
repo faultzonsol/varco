@@ -8,10 +8,9 @@ mod places;
 mod quick;
 mod view;
 
-use band::Band;
+use band::{Band, Grid};
 use folder::{At, Item, Sort, arrange, items_of, location, resolve};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::*;
 use places::Place;
 use quick::{Content, Image};
@@ -27,7 +26,7 @@ use std::time::{Duration, Instant};
 use varco_documents::transfer::{self, Clash, Done, Outcome, Progress, display_name, plain};
 use varco_documents::trash::{Bin, Trashed, decode, encode};
 use varco_documents::{Kind, archive, choose::program, store};
-use varco_ui::controls::Tone;
+use varco_ui::controls::{Tone, foot_clock};
 use varco_ui::titlebar;
 
 /// Everything a person can ask for.
@@ -70,7 +69,8 @@ struct Note {
     tone: Tone,
     text: String,
     undo: bool,
-    until: Option<Instant>,
+    /// The pointer is over it.
+    held: bool,
 }
 
 struct Job {
@@ -127,9 +127,12 @@ struct Files {
     search_input: Entity<InputState>,
     name_input: Entity<InputState>,
     ask: Option<Ask>,
-    menu: Option<(Point<Pixels>, Entity<PopupMenu>, Subscription)>,
+    /// The column of places, over the list: in a narrow window it is not beside it.
+    places: bool,
     quick: Option<Quick>,
     note: Option<Note>,
+    /// How many messages there were: the clock of an old one leaves the new one alone.
+    said: usize,
     jobs: Vec<Job>,
     undo: Vec<Undo>,
     /// Shown fainter until they are pasted.
@@ -146,7 +149,8 @@ struct Files {
     band: Option<Band>,
     /// Where the list is in the window.
     area: Rc<Cell<Bounds<Pixels>>>,
-    columns: usize,
+    /// How the grid is laid out now. `None`: it is a list.
+    tiles: Option<Grid>,
     scroll: UniformListScrollHandle,
     quick_scroll: ScrollHandle,
     focus: FocusHandle,
@@ -176,7 +180,7 @@ impl Files {
             }
             _ => {}
         }).detach();
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search this folder"));
+        let search_input = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe_in(&search_input, window, |this, input, event: &InputEvent, window, cx| match event {
             InputEvent::Change => {
                 let words = input.read(cx).value().to_string();
@@ -204,9 +208,9 @@ impl Files {
             show_hidden: kept["hidden"].as_bool().unwrap_or_default(),
             pinned: kept["pinned"].as_array().into_iter().flatten().filter_map(|path| Some(decode(path.as_str()?))).collect(),
             personal: places::personal(&home), disks: places::disks(), home: home.clone(),
-            edit: None, input, search: None, search_input, name_input, ask: None, menu: None, quick: None, note: None,
+            edit: None, input, search: None, search_input, name_input, ask: None, places: false, quick: None, note: None, said: 0,
             jobs: vec![], undo: vec![], cut: HashSet::new(), small: HashMap::new(), wanted: vec![], drawing: 0, retired: vec![],
-            take_name: None, on_item: false, gripped: false, band: None, area: Rc::default(), columns: 1, scroll: UniformListScrollHandle::new(), quick_scroll: ScrollHandle::new(), focus, title: String::new(),
+            take_name: None, on_item: false, gripped: false, band: None, area: Rc::default(), tiles: None, scroll: UniformListScrollHandle::new(), quick_scroll: ScrollHandle::new(), focus, title: String::new(),
         };
         let start = start.map(|path| std::path::absolute(&path).unwrap_or(path)).unwrap_or(home);
         files.go(start, look, cx);
@@ -250,6 +254,7 @@ impl Files {
     fn show(&mut self, at: At, step: Step, select: Vec<PathBuf>, look: bool, cx: &mut Context<Self>) {
         self.turn += 1;
         self.loading = true;
+        self.places = false;
         let (turn, bin, hidden, sort, down, changes) = (self.turn, self.bin.clone(), self.show_hidden, self.sort, self.down, self.trash_changes);
         let place = at.clone();
         let task = cx.background_executor().spawn(async move {
@@ -347,10 +352,6 @@ impl Files {
 
     /// Follows what other programs do in the folder.
     fn check(&mut self, cx: &mut Context<Self>) {
-        if self.note.as_ref().is_some_and(|note| note.until.is_some_and(|until| until < Instant::now())) {
-            self.note = None;
-            cx.notify();
-        }
         if self.loading || self.search.is_some() || matches!(self.edit, Some(Edit::Rename(_))) || self.at == At::Trash { return }
         let (at, seen, turn, changes, home) = (self.at.clone(), self.stamp, self.turn, self.trash_changes, self.home.clone());
         let task = cx.background_executor().spawn(async move { (folder::stamp(&at, changes), places::disks(), places::personal(&home)) });
@@ -447,7 +448,7 @@ impl Files {
     }
 
     fn scroll_to(&self, index: usize) {
-        self.scroll.scroll_to_item(if self.grid { index / self.columns.max(1) } else { index }, ScrollStrategy::Nearest);
+        self.scroll.scroll_to_item(self.tiles.map_or(index, |grid| index / grid.columns), ScrollStrategy::Nearest);
     }
 
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -519,9 +520,13 @@ impl Files {
     // ---- Messages
 
     fn say(&mut self, tone: Tone, text: String, undo: bool, cx: &mut Context<Self>) {
-        let until = (tone != Tone::Bad).then(|| Instant::now() + Duration::from_secs(8));
-        self.note = Some(Note { tone, text, undo, until });
+        self.note = Some(Note { tone, text, undo, held: false });
+        self.said += 1;
         cx.notify();
+        // What went wrong waits to be read.
+        if matches!(tone, Tone::Warning | Tone::Bad) { return }
+        let said = self.said;
+        foot_clock(cx, move |this| this.note.as_ref().filter(|_| this.said == said).map(|note| note.held), |this| this.note = None);
     }
 
     fn fail(&mut self, text: String, cx: &mut Context<Self>) {
@@ -852,11 +857,17 @@ impl Files {
 
     fn keep(&mut self, cx: &mut Context<Self>) {
         let name = Sort::ALL.iter().find(|(sort, _)| *sort == self.sort).map(|(_, name)| *name);
-        let value = json!({
-            "grid": self.grid, "sort": name, "reversed": self.down, "hidden": self.show_hidden,
-            "pinned": self.pinned.iter().map(|path| encode(path)).collect::<Vec<_>>(),
-        });
+        let mut value = store::load("files");
+        if !value.is_object() { value = json!({}) }
+        (value["grid"], value["sort"], value["reversed"], value["hidden"]) = (json!(self.grid), json!(name), json!(self.down), json!(self.show_hidden));
+        value["pinned"] = json!(self.pinned.iter().map(|path| encode(path)).collect::<Vec<_>>());
         if let Err(e) = store::save("files", &value) { self.fail(format!("Your choice was not saved: {}", plain(&e)), cx) }
+    }
+
+    fn unpin(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.pinned.retain(|pinned| pinned != path);
+        self.keep(cx);
+        cx.notify();
     }
 
     fn order(&mut self, sort: Sort, cx: &mut Context<Self>) {
@@ -1088,9 +1099,7 @@ impl Files {
                 self.keep(cx);
             }
             Act::Unpin => {
-                let chosen = self.selected.clone();
-                self.pinned.retain(|path| !chosen.contains(path));
-                self.keep(cx);
+                for path in self.selected.clone() { self.unpin(&path, cx) }
             }
             Act::Reveal => if let [item] = &self.chosen()[..] {
                 let path = item.path.clone();
@@ -1111,7 +1120,11 @@ impl Files {
             Act::Search => if folder.is_some() {
                 if self.search.is_none() {
                     self.search = Some(Search { words: String::new(), stop: Arc::default(), running: false, more: false });
-                    self.search_input.update(cx, |input, cx| input.set_value("", window, cx));
+                    let hint = format!("Search in {}", folder.as_deref().map(|dir| self.name_of(dir)).unwrap_or_default());
+                    self.search_input.update(cx, |input, cx| {
+                        input.set_placeholder(hint, window, cx);
+                        input.set_value("", window, cx);
+                    });
                 }
                 self.search_input.update(cx, |input, cx| input.focus(window, cx));
             },
@@ -1127,7 +1140,7 @@ impl Files {
                 self.keep(cx);
             }
             Act::Order(sort) => self.order(sort, cx),
-            Act::Menu => self.open_menu(window.mouse_position(), window, cx),
+            Act::Menu => self.menu_at_cursor(window, cx),
             Act::Rename | Act::Copy | Act::Cut | Act::Extract => {}
         }
         cx.notify();
@@ -1136,7 +1149,7 @@ impl Files {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let m = event.keystroke.modifiers;
-        if self.menu.is_some() || varco_ui::menu::is_open(window, cx) { return }
+        if varco_ui::menu::is_open(window, cx) { return }
         // Tab goes round the buttons of a question; Enter on one of them presses it.
         let list = self.focus.is_focused(window);
         if self.ask.is_some() {
@@ -1153,6 +1166,7 @@ impl Files {
             "w" if m.control => return self.leave(cx),
             "escape" => {
                 if self.edit.take().is_some() { self.focus.focus(window, cx); self.reload(vec![], cx) }
+                else if self.places { self.places = false }
                 else if self.quick.is_some() { self.close_look(cx) }
                 else if self.search.is_some() { self.close_search(window, cx) }
                 else if self.choose.is_some() { self.leave(cx) }
@@ -1215,7 +1229,7 @@ impl Files {
 
     fn arrow(&mut self, key: &str, extend: bool, cx: &mut Context<Self>) {
         let Some(last) = self.items.len().checked_sub(1) else { return };
-        let (across, page) = if self.grid { (self.columns.max(1), self.columns.max(1) * 4) } else { (1, 12) };
+        let (across, page) = self.tiles.map_or((1, 12), |grid| (grid.columns, grid.columns * 4));
         let at = self.cursor;
         let index = match key {
             // The first arrow after opening a folder goes to its first item.
@@ -1269,10 +1283,9 @@ fn main() {
         Some(Choose::Save) => "Save as",
     };
     varco_ui::run(move |cx| {
-        let window = if choose.is_some() { size(px(820.), px(560.)) } else { size(px(980.), px(660.)) };
         let options = WindowOptions {
             app_id: Some("varco-files".into()),
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, window, cx))),
+            window_bounds: if choose.is_some() { titlebar::sized("varco-files-dialog", size(px(820.), px(560.)), cx) } else { titlebar::sized("varco-files", size(px(980.), px(660.)), cx) },
             window_min_size: Some(size(px(400.), px(300.))),
             ..titlebar::options(title)
         };

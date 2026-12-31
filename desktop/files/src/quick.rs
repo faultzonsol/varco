@@ -2,6 +2,7 @@
 
 use crate::folder::{Item, weigh};
 use gpui_kit::{RenderImage, SharedString};
+use image::{Frame, RgbaImage};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
@@ -15,7 +16,7 @@ use varco_documents::{Kind, choose::program, pdf, picture, preview, transfer::{d
 
 const TEXT: usize = 256 * 1024;
 const LISTED: usize = 500;
-pub const TILE: u32 = 192;
+pub const TILE: u32 = 384;
 
 pub type Image = Arc<RenderImage>;
 
@@ -73,15 +74,18 @@ fn drawn(picture: picture::Picture) -> (Image, Option<(u32, u32)>) {
     (Arc::new(RenderImage::new(picture.frames)), Some((picture.width, picture.height)))
 }
 
-fn first_page(path: &Path, width: u32) -> Option<Image> {
+fn one(pixels: RgbaImage) -> Image {
+    Arc::new(RenderImage::new(vec![Frame::new(pixels)]))
+}
+
+fn first_page(path: &Path, width: u32) -> Option<RgbaImage> {
     let book = pdf::Book::open(fs::read(path).ok()?).ok()?;
     let page = book.page(&pdf::RenderCache::new(), 0, width)?;
-    let pixels = image::RgbaImage::from_raw(page.width, page.height, page.bgra)?;
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+    RgbaImage::from_raw(page.width, page.height, page.bgra)
 }
 
 /// One picture from a video, a little after its start: many begin in black.
-fn still(path: &Path, width: u32) -> Option<Image> {
+fn still(path: &Path, width: u32) -> Option<RgbaImage> {
     let scale = format!("scale='min({width},iw)':-2");
     let mut address = std::ffi::OsString::from("file:");
     address.push(path);
@@ -92,7 +96,7 @@ fn still(path: &Path, width: u32) -> Option<Image> {
         if let Ok(picture) = image::load_from_memory_with_format(&out.stdout, image::ImageFormat::Png) {
             let mut pixels = picture.into_rgba8();
             for pixel in pixels.chunks_exact_mut(4) { pixel.swap(0, 2) }
-            return Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])));
+            return Some(pixels);
         }
     }
     None
@@ -115,8 +119,8 @@ pub fn look(item: &Item, stop: &AtomicBool) -> Content {
     match item.kind() {
         Some(Kind::Image) if vector(item) => return Content::Vector,
         Some(Kind::Image) => return picture::open(path, 2048, true).map(drawn).map_or(Content::Nothing("This picture cannot be read".into()), |(image, size)| Content::Picture(image, size)),
-        Some(Kind::Pdf) => return first_page(path, 1200).map_or(Content::Nothing("This PDF cannot be read".into()), |page| Content::Picture(page, None)),
-        Some(Kind::Video) => return still(path, 1280).map_or(Content::Nothing("Press Enter to play it".into()), |image| Content::Picture(image, None)),
+        Some(Kind::Pdf) => return first_page(path, 1200).map_or(Content::Nothing("This PDF cannot be read".into()), |page| Content::Picture(one(page), None)),
+        Some(Kind::Video) => return still(path, 1280).map_or(Content::Nothing("Press Enter to play it".into()), |frame| Content::Picture(one(frame), None)),
         Some(Kind::Audio) => return Content::Nothing("Press Enter to play it".into()),
         _ => {}
     }
@@ -136,14 +140,25 @@ pub fn look(item: &Item, stop: &AtomicBool) -> Content {
 }
 
 /// For a tile of the grid. A very large file is left with its icon.
+/// For the grid, where a picture is three wide and two high. One that lies nearly so fills it; a standing
+/// one, or a very wide one, stays whole.
 pub fn small(item: &Item) -> Option<Image> {
     let bytes = item.bytes?;
-    match item.kind()? {
-        Kind::Image if bytes <= 60 << 20 && !vector(item) => picture::open(&item.path, TILE, false).ok().map(|picture| drawn(picture).0),
-        Kind::Pdf if bytes <= 30 << 20 => first_page(&item.path, TILE),
-        Kind::Video => still(&item.path, TILE),
-        _ => None,
-    }
+    let pixels = match item.kind()? {
+        Kind::Image if bytes <= 60 << 20 && !vector(item) => picture::open(&item.path, TILE, false).ok()?.frames.into_iter().next()?.into_buffer(),
+        Kind::Pdf if bytes <= 30 << 20 => return first_page(&item.path, TILE).map(one),
+        Kind::Video => still(&item.path, TILE)?,
+        _ => return None,
+    };
+    Some(one(filling(pixels)))
+}
+
+fn filling(pixels: RgbaImage) -> RgbaImage {
+    let (w, h) = pixels.dimensions();
+    if w * 10 < h * 12 || w * 10 > h * 22 { return pixels }
+    let (wide, high) = if w * 2 > h * 3 { (h * 3 / 2, h) } else { (w, w * 2 / 3) };
+    if wide == 0 || high == 0 { return pixels }
+    image::imageops::crop_imm(&pixels, (w - wide) / 2, (h - high) / 2, wide, high).to_image()
 }
 
 #[cfg(test)]

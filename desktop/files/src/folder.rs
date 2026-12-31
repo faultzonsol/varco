@@ -87,14 +87,14 @@ impl Item {
 pub fn glyph_of(name: &str) -> &'static str {
     match kind_of(name) {
         Some(Kind::Image) => "image",
-        Some(Kind::Video) => "play",
+        Some(Kind::Video) => "film",
         Some(Kind::Audio) => "music",
         Some(Kind::Pdf) => "book-open",
         Some(Kind::Html) => "globe",
-        Some(Kind::External("archive")) => "archive",
+        Some(Kind::External("archive")) => "file-archive",
         Some(Kind::Markdown | Kind::Notebook) => "notebook-pen",
         Some(Kind::External("document")) => "file-text",
-        Some(Kind::Table(_) | Kind::External("spreadsheet")) => "layout-grid",
+        Some(Kind::Table(_) | Kind::External("spreadsheet")) => "table",
         _ if name.ends_with(".txt") || name.ends_with(".log") => "file-text",
         _ => "file",
     }
@@ -248,7 +248,7 @@ pub fn display_size(bytes: u64) -> String {
         value /= 1000.;
         unit = next;
     }
-    if unit == "B" { format!("{bytes} B") } else if value < 10. { format!("{value:.1} {unit}") } else { format!("{value:.0} {unit}") }
+    if unit == "B" { format!("{bytes} B") } else if value < 9.95 { format!("{value:.1} {unit}").replace(".0 ", " ") } else { format!("{value:.0} {unit}") }
 }
 
 pub fn items_of(count: usize) -> String {
