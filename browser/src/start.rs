@@ -12,7 +12,7 @@ use crate::store::{Bookmark, Known, ONCE_IN, now, store};
 use crate::theme::size;
 use crate::toolbar::FIELD_MOST;
 use crate::ui::{Reach as _, button, heading, icon, plain, site_icon, spinner, tip};
-use crate::{address, brand, update};
+use crate::{address, update};
 
 /// The tiles, the person's own and the others together.
 const TILES: usize = 8;

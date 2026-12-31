@@ -365,7 +365,7 @@ impl Shell {
             .h(px(36.0))
             .px(px(8.0))
             .pb(px(6.0))
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, event: &MouseDownEvent, window, cx| {
+            .on_mouse_down(MouseButton::Right, cx.listener(|_, event: &MouseDownEvent, window, cx| {
                 window.prevent_default();
                 menu::show(Self::bar_menu(cx), event.position, window, cx);
             }))
