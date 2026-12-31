@@ -1588,7 +1588,7 @@ fn blocks(changed: &[DeviceIntRect], width: u32, height: u32) -> Vec<DeviceIntRe
 }
 
 /// Servo's name for itself whole, then ours: "Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Servo/0.9.0 Firefox/153.0
-/// Varco/0.6.0". The word Firefox is Servo's: some sites give an old page to a name they don't know.
+/// Varco/0.6.1". The word Firefox is Servo's: some sites give an old page to a name they don't know.
 fn user_agent(servo: &str) -> String {
     format!("{servo} Varco/{}", env!("CARGO_PKG_VERSION"))
 }

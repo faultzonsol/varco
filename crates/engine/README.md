@@ -30,8 +30,8 @@ Use matching revisions for the Varco crates. This example pins a release. Includ
 
 ```toml
 [dependencies]
-varco-engine = { git = "https://github.com/faultzonsol/varco", tag = "v0.6.0" }
-varco-view = { git = "https://github.com/faultzonsol/varco", tag = "v0.6.0" }
+varco-engine = { git = "https://github.com/faultzonsol/varco", tag = "v0.6.1" }
+varco-view = { git = "https://github.com/faultzonsol/varco", tag = "v0.6.1" }
 gpui-kit = "=0.7.1"
 ```
 

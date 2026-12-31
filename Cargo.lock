@@ -6647,7 +6647,7 @@ checksum = "7ebb8d8732c6a6df3d8f032a82911cfc747e00efb95cc46e8d0acd5b5b88570c"
 
 [[package]]
 name = "media-source"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "serde",
  "serde_bytes",
@@ -13968,14 +13968,14 @@ dependencies = [
 
 [[package]]
 name = "varco-api"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "varco-browser"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-channel",
  "chrono",
@@ -14001,7 +14001,7 @@ dependencies = [
 
 [[package]]
 name = "varco-chat"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-channel",
  "dirs 6.0.0",
@@ -14019,11 +14019,11 @@ dependencies = [
 
 [[package]]
 name = "varco-chat-core"
-version = "0.6.0"
+version = "0.6.1"
 
 [[package]]
 name = "varco-closed"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "ipc-channel",
  "libc",
@@ -14033,7 +14033,7 @@ dependencies = [
 
 [[package]]
 name = "varco-documents"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bzip2",
  "flate2",
@@ -14051,7 +14051,7 @@ dependencies = [
 
 [[package]]
 name = "varco-engine"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "cpal",
  "dpi",
@@ -14089,7 +14089,7 @@ dependencies = [
 
 [[package]]
 name = "varco-example"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "gpui-kit",
  "varco-engine",
@@ -14098,7 +14098,7 @@ dependencies = [
 
 [[package]]
 name = "varco-extensions"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "adblock",
  "serde",
@@ -14108,7 +14108,7 @@ dependencies = [
 
 [[package]]
 name = "varco-files"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "gpui-kit",
@@ -14122,7 +14122,7 @@ dependencies = [
 
 [[package]]
 name = "varco-gpu"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "glow",
  "libc",
@@ -14148,7 +14148,7 @@ dependencies = [
 
 [[package]]
 name = "varco-mail"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-channel",
  "dirs 6.0.0",
@@ -14163,7 +14163,7 @@ dependencies = [
 
 [[package]]
 name = "varco-mail-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "html5ever 0.27.0",
  "imap",
@@ -14182,11 +14182,11 @@ dependencies = [
 
 [[package]]
 name = "varco-metrics"
-version = "0.6.0"
+version = "0.6.1"
 
 [[package]]
 name = "varco-monitor"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-channel",
  "gpui-kit",
@@ -14197,7 +14197,7 @@ dependencies = [
 
 [[package]]
 name = "varco-notepad"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "gpui-kit",
  "serde_json",
@@ -14234,7 +14234,7 @@ dependencies = [
 
 [[package]]
 name = "varco-player"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "cpal",
  "tracing",
@@ -14308,7 +14308,7 @@ dependencies = [
 
 [[package]]
 name = "varco-view"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "futures",
@@ -14320,7 +14320,7 @@ dependencies = [
 
 [[package]]
 name = "varco-viewer"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-channel",
  "gpui-kit",
@@ -14341,7 +14341,7 @@ dependencies = [
 
 [[package]]
 name = "varco-windows"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "serde_json",
 ]
