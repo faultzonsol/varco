@@ -117,7 +117,7 @@ types the domain into the address bar, checks the resulting window title and cap
 `target/varco-vm/network.png`. Check `target/varco-vm/serial.log` for guest diagnostics.
 The `--test` and `--test-home` modes always boot offline.
 
-![Varco Terminal and Files showing the same guest home](../docs/varco-session.png)
+![Varco Terminal and Files showing the same home, in dark](../docs/varco-session.png)
 
 Run `os/run-live --test` for a headless boot. The test opens the optional browser, uses the
 terminal to create a folder and a file, searches for Files, then opens Settings.
