@@ -36,16 +36,17 @@ pub const KEYBOARDS: &[(&str, &str)] = &[
     ("gr", "Greek"), ("tr", "Turkish"), ("ua", "Ukrainian"), ("ru", "Russian"), ("jp", "Japanese"),
 ];
 
-/// Name and the two colours of a gradient. The first is a picture that is light or dark as the windows
-/// are, the second one a picture too.
+/// Name and two colours, from the top to the bottom. The first is a picture that is light or dark as the
+/// windows are, and the colours of the others with a picture are there until it is read. The last two
+/// are one plain colour.
 pub const BACKGROUNDS: &[(&str, u32, u32)] = &[
     ("arches", 0xd6d0c6, 0xe6e1d8),
     ("sunset", 0x4b62ad, 0xe59a84),
-    ("dawn", 0x5a4b8c, 0xf0a07c),
-    ("lagoon", 0x0f4c75, 0x3fb8a8),
-    ("meadow", 0x27543f, 0xa3b86c),
-    ("graphite", 0x30343f, 0x14161b),
-    ("paper", 0xeceae4, 0xcfd3dc),
+    ("dawn", 0x6f869e, 0x2a373e),
+    ("lagoon", 0x84a2ba, 0x35504f),
+    ("meadow", 0x8aa9c0, 0x3c5239),
+    ("graphite", 0x2f3033, 0x2f3033),
+    ("paper", 0xe4e0d8, 0xe4e0d8),
 ];
 
 /// The two colours of the first one when the windows are dark.
@@ -142,6 +143,9 @@ impl Preferences {
             "arches" if dark => "varco-arches-dark.jpg",
             "arches" => "varco-arches-light.jpg",
             "sunset" => "varco-sunset.png",
+            "dawn" => "varco-dawn.jpg",
+            "lagoon" => "varco-lagoon.jpg",
+            "meadow" => "varco-meadow.jpg",
             _ => "",
         };
         let path = if own.is_empty() {

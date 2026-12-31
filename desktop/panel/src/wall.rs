@@ -73,18 +73,20 @@ impl Wall {
     }
 
     /// `ink` is dark on a light part of the background and white on a dark one.
-    fn file(&self, index: usize, path: &Path, ink: Hsla, picture: bool, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
+    /// `under` is how light the background is there.
+    fn file(&self, index: usize, path: &Path, under: f32, picture: bool, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let chosen = self.chosen.as_deref() == Some(path);
         let glyph = glyph_of(&name);
         let (first, second, folder) = (path.to_owned(), path.to_owned(), path.is_dir());
+        let ink = ink(under);
         let light = ink == Hsla::from(white());
         // GPUI has no shadow for text: a soft patch behind the letters does its work.
         let soft = vec![BoxShadow { blur_radius: px(6.), ..BoxShadow::new(px(0.), px(0.), black().opacity(0.28)) }];
         div().id(("file", index)).role(Role::Button).aria_label(name.clone()).flex().flex_col().items_center().w(px(WIDE)).h(px(HIGH)).px(px(2.)).pt(px(4.)).rounded(px(size::RADIUS))
             .map(|el| if chosen { el.bg(ink.opacity(if light { 0.20 } else { 0.12 })) } else { el.hover(move |s| s.bg(ink.opacity(if light { 0.10 } else { 0.06 }))) })
             .child(div().flex().flex_none().items_center().justify_center().h(px(42.)).child(if folder {
-                icon("folder-filled", 40., p.folder).into_any_element()
+                icon("folder-filled", 40., folder_on(under, p.folder)).into_any_element()
             } else if glyph == "image" {
                 img(path.to_owned()).size(px(40.)).rounded(px(4.)).object_fit(ObjectFit::Cover).into_any_element()
             } else {
@@ -166,6 +168,14 @@ impl Shade {
 /// White or ink, whichever stands out more over that much light.
 fn ink(light: f32) -> Hsla { if light > 0.18 { rgb(0x1c1b1a).into() } else { white() } }
 
+/// The colour of a folder: the usual one, or a darker or lighter one where that would be lost.
+fn folder_on(under: f32, usual: Hsla) -> Hsla {
+    // How light the usual one is, with light windows and with dark ones.
+    const USUAL: f32 = 0.3;
+    if (under.max(USUAL) + 0.05) / (under.min(USUAL) + 0.05) > 1.85 { return usual }
+    if ink(under) == white() { rgb(0xc3cdd9).into() } else { rgb(0x45536a).into() }
+}
+
 /// How light the background is there.
 fn under(prefs: &Preferences, dark: bool, shade: Option<&Arc<Shade>>, at: (f32, f32), size: (f32, f32)) -> f32 {
     if let Some(shade) = shade { return shade.at(at, size) }
@@ -192,8 +202,8 @@ impl Render for Wall {
                 // Under its name, where it is read.
                 let at = self.middle(index, cx);
                 let top = if desk.prefs.bottom { 0. } else { HEIGHT };
-                let ink = ink(under(&desk.prefs, dark, shade, (f32::from(at.x), top + EDGE + row as f32 * (HIGH + GAP) + 58.), display));
-                self.file(index, path, ink, picture.is_some(), &p, cx)
+                let light = under(&desk.prefs, dark, shade, (f32::from(at.x), top + EDGE + row as f32 * (HIGH + GAP) + 58.), display);
+                self.file(index, path, light, picture.is_some(), &p, cx)
             }))
         });
         div().id("background").child(varco_ui::titlebar::pointer_watch()).relative().size_full().font_family(varco_ui::assets::FONT).text_size(px(size::SMALL))
@@ -211,7 +221,7 @@ impl Render for Wall {
 
 #[cfg(test)]
 mod tests {
-    use super::{Shade, ink, named, reach, white};
+    use super::{Shade, folder_on, ink, named, reach, rgb, white};
 
     #[test]
     fn arrows_and_letters_choose_among_the_files_of_the_desktop() {
@@ -225,6 +235,15 @@ mod tests {
         let files = ["/d/Bills", "/d/a.txt", "/d/b.png"].map(Into::into);
         assert_eq!((named("b", None, &files), named("b", Some(0), &files), named("b", Some(2), &files), named("z", None, &files)), (Some(0), Some(2), Some(0), None));
         assert_eq!(named("b", None, &[]), None);
+    }
+
+    #[test]
+    fn a_folder_changes_colour_only_where_it_would_be_lost() {
+        let usual = rgb(0x8a97a8).into();
+        // Paper and graphite, then a sky at noon and a hill in the shade.
+        assert!([0.74, 0.03].map(|under| folder_on(under, usual)) == [usual; 2]);
+        let (sky, hill) = (folder_on(0.35, usual), folder_on(0.17, usual));
+        assert!(sky.l < usual.l && hill.l > usual.l);
     }
 
     #[test]

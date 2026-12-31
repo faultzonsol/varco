@@ -48,8 +48,8 @@ The panel answers `org.freedesktop.Notifications`, and the light or dark choice 
 so that open windows follow it. Sound, network, Bluetooth and power come from [`varco-system`](system). A control
 whose service is not there is not shown.
 
-The background of a new session is a picture with a light and a dark version, which goes with the colours of the desktop. A second
-picture and some gradients are in Settings. The names of the files on the desktop are dark or white by what is under each.
+The background of a new session is a picture with a light and a dark version, which goes with the colours of the desktop. Four
+other pictures and two plain colours are in Settings. The names of the files on the desktop are dark or white by what is under each.
 
 The lock screen has the same background under a veil, light or dark as the desktop. It uses the compositor's session lock: if it fails, the screen stays locked. Its password is
 not the one of the account and is kept as an Argon2 hash in `lock.json`, beside the preferences. Without one any key opens
