@@ -11,7 +11,7 @@ use setup::Setup;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use varco_documents::{choose::{Choice, choose, landed}, trash::Bin};
 use varco_mail_core::{Account, Action, Attachment, Find, Folder, Header, Id, Listing, Mark, Message, Outcome, Person, Role};
-use varco_ui::{notify, time, titlebar};
+use varco_ui::{controls::FOOT, notify, time, titlebar};
 use vault::Vault;
 
 const TITLE: &str = "Mail";
@@ -54,14 +54,6 @@ impl Notice {
     fn new(text: impl Into<SharedString>) -> Self {
         Self { text: text.into(), error: false, undo: None, file: None }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Menu {
-    Account,
-    Folders,
-    Row,
-    MoveTo,
 }
 
 enum Ask {
@@ -112,7 +104,14 @@ struct Mail {
     search: Entity<InputState>,
     list: UniformListScrollHandle,
     body: ScrollHandle,
-    menu: Option<(Menu, Point<Pixels>)>,
+    /// The search is open, in place of the title of the list.
+    searching: bool,
+    /// The folders of a narrow window, over the list.
+    drawer: bool,
+    /// The list and the message take turns.
+    single: bool,
+    /// The message under the pointer.
+    over: Option<Id>,
     question: Option<Ask>,
     help: bool,
     notice: Option<Notice>,
@@ -198,7 +197,10 @@ impl Mail {
             search,
             list: UniformListScrollHandle::new(),
             body: ScrollHandle::new(),
-            menu: None,
+            searching: false,
+            drawer: false,
+            single: false,
+            over: None,
             question: None,
             help: false,
             notice: None,
@@ -239,7 +241,6 @@ impl Mail {
 
     fn open_setup(&mut self, editing: Option<varco_mail_core::Settings>, window: &mut Window, cx: &mut Context<Self>) {
         self.put_away(cx);
-        self.menu = None;
         self.setup = Some(Setup::new(editing, window, cx));
         self.page = Page::Setup;
         cx.notify();
@@ -295,6 +296,7 @@ impl Mail {
         self.jobs = Some(jobs);
         self.epoch += 1;
         self.setup = None;
+        (self.searching, self.drawer) = (false, false);
         self.page = Page::Mail;
         self.folders.clear();
         self.people.clear();
@@ -354,7 +356,7 @@ impl Mail {
         self.notices += 1;
         let number = self.notices;
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(8)).await;
+            cx.background_executor().timer(FOOT).await;
             let _ = this.update(cx, |this, cx| {
                 if this.notices == number && this.leaving.is_none() && this.notice.as_ref().is_some_and(|n| !n.error) {
                     this.notice = None;
@@ -411,7 +413,7 @@ impl Mail {
 
     fn enter(&mut self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
         self.put_away(cx);
-        self.menu = None;
+        (self.searching, self.drawer) = (false, false);
         self.folder = folder;
         self.find = Find::default();
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
@@ -428,6 +430,42 @@ impl Mail {
         self.more = false;
         self.list.scroll_to_item(0, ScrollStrategy::Top);
         self.read(0, cx);
+    }
+
+    /// Shows all of the folder, or only some of it.
+    fn narrow(&mut self, unread: bool, starred: bool, cx: &mut Context<Self>) {
+        if (self.find.unread, self.find.starred) != (unread, starred) {
+            (self.find.unread, self.find.starred) = (unread, starred);
+            self.fresh(cx);
+        }
+    }
+
+    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.searching = true;
+        // The list has to be there.
+        if self.single {
+            self.put_away(cx);
+            self.opened = None;
+        }
+        self.search.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.searching = false;
+        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        self.focus.focus(window, cx);
+        // Setting the text says nothing to who listens.
+        if !std::mem::take(&mut self.find.words).is_empty() {
+            self.fresh(cx);
+        }
+        cx.notify();
+    }
+
+    fn check_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.notice = None;
+        let settings = self.account.as_ref().map(|a| a.settings().clone());
+        self.open_setup(settings, window, cx);
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -532,6 +570,11 @@ impl Mail {
         if let Some(row) = self.rows.get(next) {
             let id = row.id;
             self.list.scroll_to_item(next, ScrollStrategy::Nearest);
+            // Where the message would take the place of the list, it opens with Enter.
+            if self.single && self.opened.is_none() && by != 0 {
+                self.selected = vec![id];
+                return cx.notify();
+            }
             self.open(id, cx);
         }
     }
@@ -539,7 +582,6 @@ impl Mail {
     fn open(&mut self, id: Id, cx: &mut Context<Self>) {
         let Some(header) = self.rows.iter().find(|r| r.id == id).cloned() else { return };
         self.selected = vec![id];
-        self.menu = None;
         if self.opened.as_ref().is_some_and(|o| o.header.id == id && o.message.is_some()) && self.compose.is_none() {
             return cx.notify();
         }
@@ -630,7 +672,17 @@ impl Mail {
     }
 
     fn mark(&mut self, mark: Mark, cx: &mut Context<Self>) {
-        let chosen = self.chosen();
+        let ids: Vec<Id> = self.chosen().iter().map(|r| r.id).collect();
+        self.mark_all(ids, mark, cx);
+    }
+
+    /// The star of a line, whatever is chosen.
+    fn star(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.mark_all(vec![id], Mark::Starred, cx);
+    }
+
+    fn mark_all(&mut self, ids: Vec<Id>, mark: Mark, cx: &mut Context<Self>) {
+        let chosen: Vec<&Header> = self.rows.iter().filter(|r| ids.contains(&r.id)).collect();
         if chosen.is_empty() {
             return;
         }
@@ -638,7 +690,6 @@ impl Mail {
             Mark::Seen => chosen.iter().all(|r| !r.seen),
             Mark::Starred => chosen.iter().any(|r| !r.starred),
         };
-        let ids: Vec<Id> = chosen.iter().map(|r| r.id).collect();
         match mark {
             Mark::Seen => self.seen(&ids, on),
             Mark::Starred => {
@@ -699,7 +750,6 @@ impl Mail {
             folder.unread = folder.unread.saturating_sub(unread);
         }
         let reading = self.opened.take().is_some();
-        self.menu = None;
         self.selected = self.rows.get(first.min(self.rows.len().saturating_sub(1))).map(|r| r.id).into_iter().collect();
         // Who was reading goes on with the next. A draft would open to be written.
         if let Some(next) = self.selected.first().copied().filter(|_| reading && self.role() != Role::Drafts) {
@@ -724,7 +774,6 @@ impl Mail {
             let ids: Vec<Id> = self.chosen().iter().map(|r| r.id).collect();
             if !ids.is_empty() {
                 self.question = Some(Ask::Delete(ids));
-                self.menu = None;
                 cx.notify();
             }
         } else {
@@ -916,10 +965,11 @@ impl Mail {
         if self.page != Page::Mail {
             return;
         }
-        let over = self.question.is_some() || self.menu.is_some() || self.help;
+        let over = self.question.is_some() || self.help;
         if over {
             match key {
-                "escape" => (self.question, self.menu, self.help) = (None, None, false),
+                "escape" => (self.question, self.help) = (None, false),
+                "enter" if self.help => self.help = false,
                 "enter" if self.question.is_some() => self.confirm(window, cx),
                 _ => return,
             }
@@ -931,23 +981,17 @@ impl Mail {
         match key {
             "enter" if m.control && self.compose.is_some() => self.send(window, cx),
             "n" if m.control => self.write(Kind::New, window, cx),
-            "f" if m.control => self.search.update(cx, |s, cx| s.focus(window, cx)),
+            "f" if m.control => self.open_search(window, cx),
             "r" if m.control => self.refresh(cx),
             "f5" => self.refresh(cx),
             "z" if m.control && !writing => self.undo(window, cx),
             "a" if m.control && !writing => self.selected = self.rows.iter().map(|r| r.id).collect(),
+            "escape" if self.drawer => self.drawer = false,
             "escape" if self.compose.is_some() => {
                 self.put_away(cx);
                 self.focus.focus(window, cx);
             }
-            "escape" if writing => {
-                self.search.update(cx, |s, cx| s.set_value("", window, cx));
-                self.focus.focus(window, cx);
-                // Setting the text says nothing to who listens.
-                if !std::mem::take(&mut self.find.words).is_empty() {
-                    self.fresh(cx);
-                }
-            }
+            "escape" if self.searching && (writing || self.opened.is_none()) => self.close_search(window, cx),
             "escape" => {
                 self.opened = None;
                 self.selected.truncate(1);
@@ -957,7 +1001,8 @@ impl Mail {
             "up" | "k" => self.step(-1, cx),
             "enter" => self.step(0, cx),
             "delete" | "backspace" => self.delete(cx),
-            "/" => self.search.update(cx, |s, cx| s.focus(window, cx)),
+            "/" => self.open_search(window, cx),
+            "m" => self.move_menu(point(window.viewport_size().width * 0.4, px(52.)), window, cx),
             "?" => self.help = true,
             "n" | "c" => self.write(Kind::New, window, cx),
             "r" if one => self.write(Kind::Reply, window, cx),
@@ -1033,8 +1078,8 @@ fn main() {
     varco_ui::run(|cx| {
         let options = WindowOptions {
             app_id: Some("varco-mail".into()),
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1120.), px(720.)), cx))),
-            window_min_size: Some(size(px(680.), px(440.))),
+            window_bounds: titlebar::sized("varco-mail", size(px(1100.), px(720.)), cx),
+            window_min_size: Some(size(px(400.), px(300.))),
             ..titlebar::options(TITLE)
         };
         cx.on_window_closed(|cx, _| cx.quit()).detach();

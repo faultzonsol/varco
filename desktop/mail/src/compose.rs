@@ -1,13 +1,14 @@
 //! Writing a message, beside the list it may answer.
 use crate::{Mail, Notice, Page, Undo, day_line};
-use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::time::Duration;
 use varco_documents::choose::{Choice, choose};
 use varco_mail_core::{Action, Attachment, Id, MAX_ATTACHED, Message, Outcome, Outgoing, Person, Role, valid_people};
-use varco_ui::controls::{button, icon, keys, panel, reachable, small, tool};
-use varco_ui::theme::Palette;
+use varco_ui::controls::{button, checkbox, icon, panel, plain, reachable, small, tip, tool};
+use varco_ui::theme::{Palette, size as sizes};
+use varco_ui::titlebar;
 
 /// Time to think again after pressing Send.
 const REGRET: Duration = Duration::from_secs(6);
@@ -124,7 +125,9 @@ impl Compose {
             let input = cx.new(|cx| InputState::new(window, cx).default_value(value.to_owned()));
             cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { secondary: true, .. } => this.send(window, cx),
-                InputEvent::PressEnter { .. } => this.accept_person(input, None, window, cx),
+                InputEvent::PressEnter { .. } => this.accept_person(input, None, true, window, cx),
+                // Tab goes on to the next line with the one that was first.
+                InputEvent::Blur if window.last_input_was_keyboard() => this.accept_person(input, None, false, window, cx),
                 InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
             })
             .detach();
@@ -224,6 +227,19 @@ fn suggest<'a>(people: &'a [Person], text: &str) -> Vec<&'a Person> {
     people.iter().filter(|p| p.address.to_lowercase().contains(&word) || p.name.to_lowercase().contains(&word)).take(5).collect()
 }
 
+/// A field of recipients as the names in it, and whether each can be written to.
+fn recipients(text: &str) -> Vec<(String, bool)> {
+    let mut quoted = false;
+    let pieces = text.split(|c| {
+        quoted ^= c == '"';
+        !quoted && matches!(c, ',' | ';')
+    });
+    pieces.map(str::trim).filter(|piece| !piece.is_empty()).map(|piece| {
+        let name = piece.split_once('<').map_or("", |(name, _)| name.trim().trim_matches('"').trim());
+        (if name.is_empty() { piece.trim_matches(['<', '>']).to_owned() } else { name.to_owned() }, valid_people(piece))
+    }).collect()
+}
+
 impl Mail {
     pub fn write(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         let start = match self.opened.as_ref().and_then(|o| o.message.as_ref()) {
@@ -239,7 +255,7 @@ impl Mail {
         let signature = self.account.as_ref().map(|a| a.settings().signature.clone()).unwrap_or_default();
         self.composes += 1;
         self.compose = Some(Compose::new(self.composes, kind, start, draft, self.address(), &signature, window, cx));
-        self.menu = None;
+        self.drawer = false;
         cx.notify();
     }
 
@@ -455,12 +471,12 @@ impl Mail {
         .detach();
     }
 
-    /// Takes the first suggestion, or the one pressed.
-    fn accept_person(&mut self, input: &Entity<InputState>, person: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Takes the first suggestion, or the one pressed, and `stay`s there to write another.
+    fn accept_person(&mut self, input: &Entity<InputState>, person: Option<String>, stay: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = input.read(cx).value().to_string();
         let compose = self.compose.as_ref();
         if !compose.is_some_and(|c| [&c.to, &c.cc, &c.bcc].contains(&input)) {
-            if let Some(compose) = compose {
+            if let Some(compose) = compose.filter(|_| stay) {
                 compose.body.update(cx, |b, cx| b.focus(window, cx));
             }
             return;
@@ -471,69 +487,118 @@ impl Mail {
         input.update(cx, |i, cx| {
             let end = whole.encode_utf16().count() as u32;
             i.set_value(whole, window, cx);
-            i.set_cursor_position(gpui_kit::component::input::Position::new(0, end), window, cx);
-            i.focus(window, cx);
+            if stay {
+                i.set_cursor_position(gpui_kit::component::input::Position::new(0, end), window, cx);
+                i.focus(window, cx);
+            }
         });
         cx.notify();
     }
 
-    pub fn compose_view(&self, compose: &Compose, p: &Palette, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let title = match compose.kind {
-            Kind::New if compose.draft.is_some() => "Draft",
-            Kind::New => "New message",
-            Kind::Reply => "Reply",
-            Kind::ReplyAll => "Reply to all",
-            Kind::Forward => "Forward",
-        };
+    /// How high the text is, to put what follows right under it. A long one takes what there is, and scrolls.
+    fn text_height(&self, compose: &Compose, window: &Window, cx: &App) -> Option<Pixels> {
+        let body = compose.body.read(cx);
+        let (text, width) = (body.value(), body.input_bounds().size.width);
+        if text.len() > 8000 || width <= px(0.) {
+            return None;
+        }
+        let run = TextRun { len: text.len(), font: font(varco_ui::assets::FONT), color: black(), background_color: None, underline: None, strikethrough: None };
+        let lines = window.text_system().shape_text(text, px(14.), &[run], Some(width), None).ok()?;
+        let rows: usize = lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum();
+        // A line more, for the next one that is written.
+        Some(px((rows + 1) as f32 * 22.))
+    }
+
+    pub fn compose_view(&self, compose: &Compose, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let state = compose.state(cx);
+        let changed = state != compose.first;
+        let saved = compose.draft.is_some();
+        let height = self.text_height(compose, window, cx);
+        let bar = titlebar::bar("compose-bar", window, cx).when(!self.single, |el| el.pl(px(20.)))
+            .when(self.single, |el| el.child(tool("back", "arrow-left", if changed { "Keep in Drafts  Esc" } else { "Back  Esc" }, true, p).on_click(cx.listener(|this, _, window, cx| {
+                this.put_away(cx);
+                this.focus.focus(window, cx);
+            }))))
+            .child(button("send", "Send", true, p).mr(px(6.)).tooltip(tip("Send  Ctrl+Enter")).on_click(cx.listener(|this, _, window, cx| this.send(window, cx))))
+            .child(tool("attach", "paperclip", "Attach files, or drop them here", true, p).on_click(cx.listener(|this, _, window, cx| this.choose_files(window, cx))))
+            .child(tool("discard", "trash", "Discard", true, p).on_click(cx.listener(|this, _, window, cx| this.discard(window, cx))))
+            .child(div().flex_1())
+            .when(!self.single, |el| if changed {
+                el.child(plain("keep", "Keep in Drafts", p).font_weight(FontWeight::NORMAL).text_color(p.muted).tooltip(tip("Close and keep in Drafts  Esc")).on_click(cx.listener(|this, _, window, cx| {
+                    this.put_away(cx);
+                    this.focus.focus(window, cx);
+                })))
+            } else {
+                el.when(saved, |el| el.child(div().flex_none().px(px(8.)).text_size(px(sizes::SMALL)).text_color(p.muted).child("Saved in Drafts")))
+            })
+            .children(self.close_buttons(window, p, cx));
+        let window = &*window;
         let line = |label: &'static str, input: &Entity<InputState>| {
             let focused = input.read(cx).focus_handle(cx).is_focused(window);
-            let found = if focused && label != "Subject" { suggest(&self.people, &input.read(cx).value()) } else { Vec::new() };
+            let people = label != "Subject";
+            let text = input.read(cx).value();
+            let found = if focused && people { suggest(&self.people, &text) } else { Vec::new() };
             let rows: Vec<_> = found.iter().enumerate().map(|(i, person)| {
                 let (whole, field) = (person.to_string(), input.clone());
                 let hover = p.hover;
-                div().id((label, i)).flex().items_center().gap(px(8.)).h(px(32.)).px(px(10.)).rounded(px(7.)).cursor_pointer()
-                    .when(i == 0, |el| el.bg(p.hover)).hover(move |el| el.bg(hover))
+                div().id((label, i)).flex().items_center().gap(px(8.)).h(px(sizes::CONTROL)).px(px(10.)).rounded(px(sizes::RADIUS))
+                    .map(|el| if i == 0 { el.bg(p.selected) } else { el.hover(move |el| el.bg(hover)) })
                     .child(div().flex_none().child(person.label().to_owned()))
                     .when(!person.name.is_empty(), |el| el.child(div().flex_1().min_w_0().truncate().text_color(p.muted).child(person.address.clone())))
                     // Before the field loses the keys.
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.accept_person(&field, Some(whole.clone()), window, cx);
+                        this.accept_person(&field, Some(whole.clone()), true, window, cx);
                     }))
             }).collect();
-            div().relative().flex().flex_none().items_center().h(px(40.)).px(px(20.)).border_b_1().border_color(p.line)
-                .child(div().w(px(56.)).flex_none().text_color(p.muted).child(label))
-                .child(div().flex_1().min_w_0().child(gpui_kit::component::input::Input::new(input).appearance(false).text_size(px(14.))))
-                .when(!rows.is_empty(), |el| el.child(deferred(div().absolute().top(px(38.)).left(px(68.)).w(px(360.)).child(panel(p).p(px(5.)).children(rows))).with_priority(1)))
+            let chosen = if people && !focused { recipients(&text) } else { Vec::new() };
+            let value = if chosen.is_empty() {
+                div().flex_1().min_w_0().ml(px(-12.)).child(Input::new(input).appearance(false).text_size(px(sizes::TEXT)))
+            } else {
+                // The names, until someone goes on writing there.
+                let handle = input.read(cx).focus_handle(cx);
+                let field = input.clone();
+                div().flex_1().min_w_0().h_full().flex().items_center().gap(px(6.)).overflow_hidden().cursor_text().track_focus(&handle)
+                    .children(chosen.into_iter().map(|(name, whole)| {
+                        div().flex_initial().min_w(px(36.)).px(px(7.)).h(px(22.)).flex().items_center().rounded(px(4.)).bg(p.field).when(!whole, |el| el.text_color(p.danger)).child(div().min_w_0().truncate().child(name))
+                    }))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        window.prevent_default();
+                        field.update(cx, |field, cx| {
+                            let end = field.value().encode_utf16().count() as u32;
+                            field.set_cursor_position(gpui_kit::component::input::Position::new(0, end), window, cx);
+                            field.focus(window, cx);
+                        });
+                    })
+            };
+            div().relative().flex().flex_none().items_center().h(px(40.)).mx(px(28.)).border_b_1().border_color(p.line)
+                .child(div().w(px(64.)).flex_none().text_color(p.muted).child(label))
+                .child(value)
+                .when(!rows.is_empty(), |el| el.child(deferred(div().absolute().top(px(38.)).left(px(54.)).w(px(340.)).max_w(relative(0.86)).child(panel(p).p(px(5.)).children(rows))).with_priority(1)))
         };
-        let files = (!compose.files.is_empty()).then(|| {
-            div().flex().flex_none().flex_wrap().gap(px(8.)).px(px(20.)).pb(px(12.)).children(compose.files.iter().enumerate().map(|(i, file)| {
-                div().flex().items_center().gap(px(8.)).h(px(32.)).pl(px(10.)).pr(px(4.)).rounded(px(8.)).border_1().border_color(p.line).bg(p.page)
-                    .child(icon("paperclip", 14., p.muted))
-                    .child(div().max_w(px(220.)).truncate().child(file.name.clone()))
-                    .child(div().text_size(px(12.)).text_color(p.muted).child(crate::view::size_label(file.bytes.len())))
-                    .child(small(("remove", i), "x", "Remove", p).on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(compose) = this.compose.as_mut().filter(|c| i < c.files.len()) {
-                            compose.files.remove(i);
-                            compose.error = None;
-                            cx.notify();
-                        }
-                    })))
-            }))
+        let files = compose.files.iter().enumerate().map(|(i, file)| {
+            div().flex().flex_none().items_center().gap(px(10.)).h(px(32.)).px(px(28.))
+                .child(icon(crate::view::file_glyph(&file.kind, &file.name), 16., p.muted))
+                .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(file.name.clone()))
+                .child(div().flex_none().text_size(px(sizes::SMALL)).text_color(p.muted).child(crate::view::size_label(file.bytes.len())))
+                .child(small(("remove", i), "x", "Remove", p).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(compose) = this.compose.as_mut().filter(|c| i < c.files.len()) {
+                        compose.files.remove(i);
+                        compose.error = None;
+                        cx.notify();
+                    }
+                })))
         });
-        div().id("compose").flex_1().min_w_0().h_full().flex().flex_col().bg(p.page)
+        let below = compose.body.clone();
+        div().id("compose").flex_1().min_w_0().h_full().flex().flex_col()
             .on_drop(cx.listener({
                 let to = compose.number;
                 move |this, files: &ExternalPaths, _, cx| this.attach(to, files.paths().to_vec(), cx)
             }))
-            .child(div().flex().flex_none().items_center().h(px(52.)).pl(px(20.)).pr(px(12.)).gap(px(8.)).border_b_1().border_color(p.line)
-                .child(div().flex_1().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(tool("close-compose", "x", "Close and keep in Drafts (Esc)", true, p).on_click(cx.listener(|this, _, window, cx| {
-                    this.put_away(cx);
-                    this.focus.focus(window, cx);
-                }))))
+            .child(bar)
+            .children(self.banner_view(p, cx).filter(|_| compose.error.is_none()))
             .child(line("To", &compose.to).when(!compose.copies, |el| el.child(
-                reachable(div().id("copies"), p).flex_none().cursor_pointer().text_size(px(13.)).text_color(p.muted).child("Cc Bcc").on_click(cx.listener(|this, _, window, cx| {
+                reachable(div().id("copies"), p).flex_none().ml(px(8.)).px(px(6.)).mr(px(-6.)).h(px(24.)).flex().items_center().gap(px(8.)).rounded(px(4.)).text_color(p.muted).child("Cc").child("Bcc").on_click(cx.listener(|this, _, window, cx| {
                     if let Some(compose) = &mut this.compose {
                         compose.copies = true;
                         compose.cc.update(cx, |i, cx| i.focus(window, cx));
@@ -542,36 +607,30 @@ impl Mail {
                 })))))
             .when(compose.copies, |el| el.child(line("Cc", &compose.cc)).child(line("Bcc", &compose.bcc)))
             .child(line("Subject", &compose.subject))
-            .child(div().flex_1().min_h_0().px(px(10.)).py(px(10.)).child(Textarea::new(&compose.body).appearance(false).text_size(px(14.)).h(relative(1.))))
-            .when(compose.quote.is_some(), |el| {
-                let on = compose.quoted;
-                el.child(div().flex().flex_none().px(px(20.)).pb(px(12.)).child(
-                    reachable(div().id("quote"), p).flex().items_center().gap(px(8.)).cursor_pointer().text_size(px(13.)).text_color(p.muted)
-                        .child(div().flex().items_center().justify_center().size(px(16.)).rounded(px(4.)).border_1().border_color(if on { p.fill } else { p.faint })
-                            .when(on, |el| el.bg(p.fill).child(icon("check", 11., p.on_fill))))
-                        .child(if compose.kind == Kind::Forward { "Include the forwarded message" } else { "Include the message you are answering" })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(compose) = &mut this.compose {
-                                compose.quoted = !compose.quoted;
-                                cx.notify();
-                            }
-                        }))))
-            })
+            .children(compose.error.map(|why| div().flex_none().flex().items_center().gap(px(8.)).px(px(28.)).pt(px(10.)).text_color(p.danger).child(icon("circle-alert", 16., p.danger)).child(why)))
+            .child(div().min_h(px(66.)).max_w(px(776.)).px(px(16.)).mt(px(8.)).map(|el| match height {
+                    Some(height) => el.flex_initial().h(height + px(16.)),
+                    None => el.flex_1(),
+                })
+                .child(Textarea::new(&compose.body).appearance(false).text_size(px(14.)).line_height(px(22.)).h(relative(1.))))
             .children(files)
-            .when(compose.formatted, |el| el.child(div().flex_none().px(px(20.)).pb(px(10.)).text_size(px(12.5)).text_color(p.muted)
+            .when(compose.quote.is_some(), |el| el.child(div().flex().flex_none().px(px(24.)).pt(px(2.)).child(
+                checkbox("quote", if compose.kind == Kind::Forward { "Include the forwarded message" } else { "Include the message you are answering" }, compose.quoted, p)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(compose) = &mut this.compose {
+                            compose.quoted = !compose.quoted;
+                            cx.notify();
+                        }
+                    })))))
+            .when(compose.formatted, |el| el.child(div().flex_none().px(px(28.)).py(px(8.)).text_size(px(sizes::SMALL)).text_color(p.muted)
                 .child("This draft has formatting from another app, and Mail writes plain text. The formatted one stays in Drafts.")))
-            .children(compose.error.map(|why| div().flex_none().px(px(20.)).pb(px(10.)).text_color(p.danger).child(why)))
-            .child(div().flex().flex_none().items_center().gap(px(8.)).h(px(56.)).px(px(20.)).border_t_1().border_color(p.line)
-                .child(button("send", "Send", true, p).tooltip(move |window, cx| tip_owned(keys("Ctrl+Enter"), window, cx)).on_click(cx.listener(|this, _, window, cx| this.send(window, cx))))
-                .child(tool("attach", "paperclip", "Attach files, or drop them here", true, p).on_click(cx.listener(|this, _, window, cx| this.choose_files(window, cx))))
-                .child(div().flex_1())
-                .child(tool("discard", "trash", "Discard", true, p).on_click(cx.listener(|this, _, window, cx| this.discard(window, cx)))))
+            // The rest of the page is the text's too.
+            .when(height.is_some(), |el| el.child(div().id("below").flex_1().min_h(px(8.)).cursor_text().on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                window.prevent_default();
+                below.update(cx, |body, cx| body.focus(window, cx));
+            })))
             .into_any_element()
     }
-}
-
-fn tip_owned(text: String, window: &mut Window, cx: &mut App) -> AnyView {
-    varco_ui::controls::tip(text)(window, cx)
 }
 
 fn kind_of(path: &std::path::Path) -> &'static str {
@@ -617,7 +676,13 @@ fn read(paths: Vec<std::path::PathBuf>, mut total: usize) -> (Vec<Attachment>, O
 
 #[cfg(test)]
 mod tests {
-    use super::{Attachment, Kind, MAX_ATTACHED, Message, Person, read, start, suggest};
+    use super::{Attachment, Kind, MAX_ATTACHED, Message, Person, read, recipients, start, suggest};
+
+    #[test]
+    fn recipients_are_shown_by_their_names() {
+        let shown = recipients("\"Vale, Robin\" <robin@example.org>, ada@example.org; <bo@example.org>, half@, ");
+        assert_eq!(shown, [("Vale, Robin".to_owned(), true), ("ada@example.org".into(), true), ("bo@example.org".into(), true), ("half@".into(), false)]);
+    }
 
     #[test]
     fn a_whole_address_is_not_taken_for_a_longer_one() {

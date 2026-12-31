@@ -4,8 +4,9 @@ use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use varco_mail_core::{Account, Settings, Submission, providers};
-use varco_ui::controls::{button, field, icon, reachable, spinner};
-use varco_ui::theme::Palette;
+use varco_ui::controls::{button, field, heading, icon, reachable, spinner};
+use varco_ui::titlebar;
+use varco_ui::theme::{Palette, size as sizes};
 
 pub struct Setup {
     pub email: Entity<InputState>,
@@ -170,32 +171,30 @@ impl Mail {
     pub fn setup_view(&self, setup: &Setup, p: &Palette, window: &Window, cx: &Context<Self>) -> AnyElement {
         let input = |label: &'static str, state: &Entity<InputState>| {
             let focused = state.read(cx).focus_handle(cx).is_focused(window);
-            div().flex_1().min_w_0().flex().flex_col().gap(px(6.))
-                .child(div().text_size(px(13.)).text_color(p.muted).child(label))
-                .child(field(state, None, focused, p).pl(px(8.)))
+            div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
+                .child(heading(label, p).line_height(px(16.)))
+                .child(field(state, None, focused, p))
         };
         let row = || div().flex().gap(px(12.));
         let editing = setup.editing.is_some();
         let others = !self.vault.accounts.is_empty();
-        let foot = if self.can_keep {
-            "Kept in your system's secret storage, and sent only to your mail servers."
-        } else {
-            "This system has no secret storage: Mail will ask for the password again next time."
-        };
-        let card = div().w(px(440.)).flex_none().flex().flex_col().gap(px(16.)).p(px(28.))
-            .bg(p.page).border_1().border_color(p.line).rounded(px(16.))
-            .child(div().flex().flex_col().gap(px(4.))
-                .child(div().text_size(px(21.)).font_weight(FontWeight::SEMIBOLD).child(if editing { "Account settings" } else { "Sign in to your mail" }))
-                .when(!editing, |el| el.child(div().text_color(p.muted).child("Works with any provider that offers IMAP."))))
+        let form = div().w(px(320.)).max_w_full().flex_none().flex().flex_col().gap(px(12.))
+            .child(div().flex().flex_col().gap(px(4.)).pb(px(4.))
+                .child(div().text_size(px(sizes::PAGE)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD).child(if editing { "Account settings" } else { "Sign in to your mail" }))
+                .child(div().line_height(px(18.)).text_color(p.muted).child(if editing { setup.email.read(cx).value() } else { "Works with any provider that offers IMAP.".into() })))
             .when(!editing, |el| el.child(input("Email address", &setup.email)))
-            .when(editing, |el| el.child(div().text_color(p.muted).child(setup.email.read(cx).value())).child(input("Your name", &setup.name)))
             .child(input("Password", &setup.password))
-            .children(setup.hint.map(|hint| div().flex().gap(px(8.)).text_size(px(13.)).text_color(p.warning)
-                .child(icon("info", 15., p.warning).mt(px(2.))).child(div().flex_1().min_w_0().child(hint))))
-            .when(editing, |el| el.child(div().flex().flex_col().gap(px(6.))
-                .child(div().text_size(px(13.)).text_color(p.muted).child("Signature"))
-                .child(Textarea::new(&setup.signature).text_size(px(13.5)))))
-            .child(reachable(div().id("servers"), p).rounded(px(6.)).py(px(4.)).flex().items_center().gap(px(6.)).cursor_pointer().text_size(px(13.)).text_color(p.muted)
+            .child(input("Your name", &setup.name))
+            .children(setup.hint.map(|hint| div().flex().gap(px(8.)).line_height(px(18.)).text_color(p.warning)
+                .child(icon("info", 16., p.warning).mt(px(1.))).child(div().flex_1().min_w_0().child(hint))))
+            .when(editing, |el| {
+                let focused = setup.signature.read(cx).focus_handle(cx).is_focused(window);
+                el.child(div().flex().flex_col().gap(px(4.))
+                    .child(heading("Signature", p).line_height(px(16.)))
+                    .child(div().rounded(px(sizes::RADIUS)).border(px(1.5)).map(|el| if focused { el.border_color(p.accent).bg(p.page) } else { el.border_color(transparent_black()).bg(p.field) })
+                        .child(Textarea::new(&setup.signature).appearance(false).text_size(px(sizes::TEXT)))))
+            })
+            .child(reachable(div().id("servers"), p).rounded(px(sizes::RADIUS)).h(px(24.)).flex().items_center().gap(px(6.)).text_color(p.muted)
                 .child(icon(if setup.servers { "chevron-down" } else { "chevron-right" }, 14., p.muted))
                 .child("Server settings")
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -208,8 +207,9 @@ impl Mail {
                 .child(row().child(input("Incoming server (IMAP)", &setup.imap)).child(div().w(px(84.)).child(input("Port", &setup.port))))
                 .child(row().child(input("Outgoing server (SMTP)", &setup.smtp)).child(div().w(px(84.)).child(input("Port", &setup.smtp_port))))
                 .child(input("Username", &setup.username)))
-            .children(setup.error.map(|why| div().text_color(p.danger).child(why)))
-            .child(div().flex().items_center().gap(px(10.)).pt(px(4.))
+            .children(setup.error.map(|why| div().flex().gap(px(8.)).line_height(px(18.)).text_color(p.danger).child(icon("circle-alert", 16., p.danger).mt(px(1.))).child(div().flex_1().min_w_0().child(why))))
+            .when(!self.can_keep, |el| el.child(div().text_size(px(sizes::SMALL)).line_height(px(16.)).text_color(p.muted).child("This system has no secret storage: Mail will ask for the password again next time.")))
+            .child(div().flex().items_center().gap(px(8.)).pt(px(4.))
                 .child(div().flex_1())
                 .when(others, |el| el.child(button("back", "Cancel", false, p).on_click(cx.listener(|this, _, window, cx| {
                     if this.account.is_some() {
@@ -222,15 +222,12 @@ impl Mail {
                     cx.notify();
                 }))))
                 .child(if setup.busy {
-                    div().flex().items_center().gap(px(8.)).h(px(32.)).px(px(12.)).text_color(p.muted).child(spinner("signing-in", 16., p.accent)).child("Signing in…").into_any_element()
+                    div().flex().items_center().gap(px(8.)).h(px(sizes::CONTROL)).px(px(12.)).text_color(p.muted).child(spinner("signing-in", 16., p.muted)).child("Signing in…").into_any_element()
                 } else {
                     button("sign-in", if editing { "Save" } else { "Sign in" }, true, p).on_click(cx.listener(|this, _, window, cx| this.sign_in(window, cx))).into_any_element()
-                }))
-            .child(div().flex().gap(px(8.)).pt(px(12.)).border_t_1().border_color(p.line).text_size(px(12.)).text_color(p.muted)
-                .child(icon(if self.can_keep { "lock" } else { "lock-open" }, 14., p.muted).mt(px(1.)))
-                .child(div().flex_1().min_w_0().child(foot)));
+                }));
         div().id("setup").flex_1().min_h_0().overflow_y_scroll()
-            .child(div().min_h_full().flex().items_center().justify_center().p(px(16.)).child(card))
+            .child(div().min_h_full().flex().items_center().justify_center().px(px(16.)).pb(px(titlebar::HEIGHT)).child(form))
             .into_any_element()
     }
 }

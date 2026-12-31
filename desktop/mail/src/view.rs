@@ -1,15 +1,20 @@
-use super::{Ask, Kind, Mail, Mark, Menu, Notice, Opened, Page, TITLE, Undo};
-use gpui_kit::component::text::TextView;
+use super::{Ask, Kind, Mail, Mark, Opened, Page, TITLE, Undo};
+use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use varco_mail_core::{Header, Message, Person, Role, text::allowed};
 use varco_ui::{
-    controls::{button, danger, empty, field, icon, key, keys, menu_row, panel, reachable, rule, tabs, side, side_row, small, spinner, tip, tool},
+    controls::{Tone, banner, button, danger, dialog, empty, foot, foot_action, heading, icon, key, opener, plain, reachable, side, side_over, side_row, small, spinner, tip, tool, tool_on},
+    menu,
     theme::{self, Palette, size},
     time, titlebar,
 };
 
-const ROW: f32 = 82.;
+/// A message in the list, with the space after it.
+const ROW: f32 = 58.;
+/// Under this the folders are over the list, and under the other the list and the message take turns.
+const FOLDED: f32 = 960.;
+const SINGLE: f32 = 640.;
 
 pub fn size_label(bytes: usize) -> String {
     match bytes {
@@ -31,11 +36,19 @@ fn glyph(role: Role) -> &'static str {
     }
 }
 
-/// The first letter on a color that is always the same for an address.
-fn face(person: &Person, size: f32) -> Div {
-    let color = [0x365bd4, 0x087d78, 0x7543c0, 0xb64969, 0xb05d22, 0x3d7a34][person.address.to_lowercase().bytes().fold(7usize, |n, b| n.wrapping_mul(31).wrapping_add(b as usize)) % 6];
-    let letter = person.label().chars().find(|c| c.is_alphanumeric()).unwrap_or('?').to_uppercase().to_string();
-    div().flex().flex_none().items_center().justify_center().size(px(size)).rounded_full().bg(rgb(color)).text_color(white()).font_weight(FontWeight::SEMIBOLD).text_size(px(size * 0.42)).child(letter)
+/// What an attachment is, by its kind and its name.
+pub fn file_glyph(kind: &str, name: &str) -> &'static str {
+    let ending = name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
+    match (kind.split('/').next().unwrap_or_default(), ending.as_str()) {
+        ("image", _) => "image",
+        ("audio", _) => "music",
+        ("video", _) => "film",
+        (_, "pdf" | "epub") => "book-open",
+        (_, "zip" | "gz" | "xz" | "zst" | "7z" | "rar" | "tar") => "file-archive",
+        (_, "csv" | "xls" | "xlsx" | "ods") => "table",
+        ("text", _) | (_, "txt" | "md" | "doc" | "docx" | "odt") => "file-text",
+        _ => "file",
+    }
 }
 
 fn names(people: &[Person], own: &str) -> String {
@@ -56,14 +69,13 @@ impl Mail {
             if folder.role == Role::Other && !own {
                 own = true;
                 if i > 0 {
-                    rows.push(div().h(px(14.)).flex_none().into_any_element());
+                    rows.push(heading("Folders", p).px(px(10.)).pt(px(14.)).pb(px(5.)).into_any_element());
                 }
             }
-            let active = folder.path == self.folder;
             let path = folder.path.clone();
             rows.push(
-                side_row(name, glyph(folder.role), folder.name.clone(), active, p).pl(px(10. + 14. * folder.depth.min(3) as f32))
-                    .when(folder.unread > 0, |el| el.child(div().flex_none().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(if active { p.accent } else { p.muted }).child(folder.unread.to_string())))
+                side_row(name, glyph(folder.role), folder.name.clone(), folder.path == self.folder, p).pl(px(10. + 14. * folder.depth.min(3) as f32))
+                    .when(folder.unread > 0, |el| el.child(div().flex_none().text_size(px(size::SMALL)).text_color(p.muted).child(folder.unread.to_string())))
                     .on_click(cx.listener(move |this, _, window, cx| this.enter(path.clone(), window, cx)))
                     .into_any_element(),
             );
@@ -71,26 +83,138 @@ impl Mail {
         rows
     }
 
-    fn sidebar(&self, p: &Palette, cx: &Context<Self>) -> Div {
+    fn sidebar(&self, window: &Window, p: &Palette, cx: &Context<Self>) -> Div {
         let settings = self.account.as_ref().map(|a| a.settings().clone());
         let who = settings.map(|s| Person { name: s.name, address: s.address }).unwrap_or_default();
-        let hover = p.hover;
         let shown = if self.vault.accounts.len() > 1 { who.address.clone() } else { who.label().to_owned() };
-        side(p).gap(px(10.))
-            .child(button("write", "New message", true, p).tooltip(move |window, cx| hint(keys("Ctrl+N"), window, cx)).on_click(cx.listener(|this, _, window, cx| this.write(Kind::New, window, cx))))
-            .child(div().id("folders").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.)).children(self.folder_rows(p, cx)))
-            .child(reachable(div().id("account"), p).flex().flex_none().items_center().gap(px(10.)).p(px(8.)).rounded(px(8.)).cursor_pointer().hover(move |s| s.bg(hover))
-                .child(face(&who, 26.))
-                .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).child(shown))
-                .child(icon("ellipsis", 16., p.muted))
-                .tooltip(tip("Accounts and settings"))
-                .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                    this.menu = Some((Menu::Account, event.position()));
-                    cx.notify();
-                })))
+        let view = cx.entity();
+        side(p)
+            .child(side_row("write", "pencil", "New message", false, p).role(gpui_kit::Role::Button).font_weight(FontWeight::MEDIUM).mb(px(10.)).tooltip(tip("New message  Ctrl+N"))
+                .on_click(cx.listener(|this, _, window, cx| this.write(Kind::New, window, cx))))
+            .child(div().id("folders").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(1.)).children(self.folder_rows(p, cx)))
+            .child(div().flex().flex_none().items_center().pl(px(10.)).gap(px(4.))
+                .child(div().flex_1().min_w_0().truncate().child(shown))
+                .child(menu::opens(opener("account", "ellipsis", "Accounts and settings", menu::opened("account", window, cx), p), move |_, cx| view.update(cx, |this, cx| this.account_menu(cx)))))
     }
 
-    fn row(&self, header: &Header, p: Palette, cx: &Context<Self>) -> Stateful<Div> {
+    /// A line of a menu, for something this window does.
+    fn line(&self, glyph: &'static str, label: impl Into<SharedString>, key: &'static str, cx: &Context<Self>, act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Option<menu::Row> {
+        let view = cx.weak_entity();
+        Some(menu::row(glyph, label, key, move |window, cx| {
+            let _ = view.update(cx, |this, cx| {
+                act(this, window, cx);
+                cx.notify();
+            });
+        }))
+    }
+
+    fn account_menu(&self, cx: &Context<Self>) -> Vec<Option<menu::Row>> {
+        let current = self.address();
+        let mut rows = vec![self.line("rotate-cw", "Look for new mail", "Ctrl+R", cx, |this, _, cx| this.refresh(cx)), None];
+        if self.vault.accounts.len() > 1 {
+            rows.extend(self.vault.accounts.iter().map(|account| {
+                let (open, address) = (account.address == current, account.address.clone());
+                self.line("", account.address.clone(), "", cx, move |this, window, cx| {
+                    if !open {
+                        let address = address.clone();
+                        this.keep(move |vault| vault.choose(&address), cx);
+                        this.open_current(window, cx);
+                    }
+                }).map(|row| row.checked(open))
+            }));
+            rows.push(None);
+        }
+        rows.extend([
+            self.line("", "Notify me of new mail", "", cx, |this, _, cx| {
+                let silent = !this.vault.silent;
+                this.keep(move |vault| vault.silent = silent, cx);
+            }).map(|row| row.checked(!self.vault.silent)),
+            self.line("settings", "Account settings", "", cx, |this, window, cx| {
+                let settings = this.account.as_ref().map(|a| a.settings().clone());
+                this.open_setup(settings, window, cx);
+            }),
+            self.line("plus", "Add an account", "", cx, |this, window, cx| this.open_setup(None, window, cx)),
+            self.line("keyboard", "Keyboard shortcuts", "?", cx, |this, _, _| this.help = true),
+            None,
+            self.line("log-out", "Sign out…", "", cx, |this, _, _| this.question = Some(Ask::SignOut)),
+        ]);
+        rows
+    }
+
+    /// What can be done with the chosen messages. `bar`: what the bar shows is left out.
+    fn message_menu(&self, bar: bool, window: &Window, cx: &Context<Self>) -> Vec<Option<menu::Row>> {
+        let chosen = self.chosen();
+        let unread = chosen.iter().all(|r| !r.seen);
+        let starred = chosen.iter().all(|r| r.starred);
+        let role = self.role();
+        let at = window.mouse_position();
+        let mut rows = Vec::new();
+        if chosen.len() == 1 && self.opened.as_ref().is_some_and(|o| o.message.is_some()) {
+            rows.extend([
+                self.line("reply", "Reply", "R", cx, |this, window, cx| this.write(Kind::Reply, window, cx)),
+                self.line("reply-all", "Reply to all", "A", cx, |this, window, cx| this.write(Kind::ReplyAll, window, cx)),
+                self.line("forward", "Forward", "F", cx, |this, window, cx| this.write(Kind::Forward, window, cx)),
+                None,
+            ]);
+        }
+        rows.extend([
+            if unread { self.line("mail-open", "Mark as read", "U", cx, |this, _, cx| this.mark(Mark::Seen, cx)) } else { self.line("mail", "Mark as unread", "U", cx, |this, _, cx| this.mark(Mark::Seen, cx)) },
+            self.line(if starred { "star-filled" } else { "star" }, if starred { "Remove the star" } else { "Star" }, "S", cx, |this, _, cx| this.mark(Mark::Starred, cx)),
+            None,
+            self.line("folder-input", "Move to…", "M", cx, move |this, window, cx| this.move_menu(at, window, cx)),
+            if role == Role::Junk { self.line("inbox", "Not junk", "", cx, |this, _, cx| this.junk(cx)) } else { self.line("shield-x", "Move to junk", "", cx, |this, _, cx| this.junk(cx)) },
+        ]);
+        if !bar {
+            if !matches!(role, Role::Archive | Role::All | Role::Drafts) {
+                rows.push(self.line("archive", "Archive", "E", cx, |this, _, cx| this.archive(cx)));
+            }
+            rows.push(if role == Role::Trash {
+                self.line("trash", "Delete for good…", "Delete", cx, |this, _, cx| this.delete(cx)).map(menu::Row::danger)
+            } else {
+                self.line("trash", "Move to trash", "Delete", cx, |this, _, cx| this.delete(cx))
+            });
+        }
+        rows
+    }
+
+    /// The folders the chosen messages can go to.
+    pub fn move_menu(&self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected.is_empty() {
+            return;
+        }
+        let rows = self.folders.iter().filter(|f| f.path != self.folder && f.role != Role::Drafts).map(|folder| {
+            let path = folder.path.clone();
+            self.line(glyph(folder.role), folder.name.clone(), "", cx, move |this, _, cx| this.move_to(path.clone(), "Moved.", cx))
+        }).collect();
+        menu::show(rows, at, window, cx);
+    }
+
+    /// The addresses of a message, to copy or to write to.
+    fn people_menu(&self, cx: &Context<Self>) -> Vec<Option<menu::Row>> {
+        let Some(message) = self.opened.as_ref().and_then(|o| o.message.as_ref()) else { return Vec::new() };
+        let copy = |glyph: &'static str, person: &Person| {
+            let address = person.address.clone();
+            self.line(glyph, person.address.clone(), "", cx, move |this, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(address.clone()));
+                this.say("Address copied.", cx);
+            })
+        };
+        let from = message.from.clone();
+        let mut rows = vec![
+            copy("copy", &from),
+            self.line("pencil", format!("Write to {}", from.label()), "", cx, move |this, window, cx| {
+                this.open_compose(Kind::New, crate::Start { to: from.to_string(), ..Default::default() }, None, window, cx);
+            }),
+        ];
+        let others: Vec<_> = message.to.iter().chain(&message.cc).take(20).map(|person| copy("user", person)).collect();
+        if !others.is_empty() {
+            rows.push(None);
+            rows.extend(others);
+        }
+        rows
+    }
+
+    fn row(&self, header: &Header, keyboard: bool, p: Palette, cx: &Context<Self>) -> Div {
         let id = header.id;
         let chosen = self.selected.contains(&id);
         // In the folders of one's own messages the other side is who had it.
@@ -103,25 +227,41 @@ impl Mail {
             header.from.label().to_owned()
         };
         let new = !header.seen;
-        let mark = |name: &'static str, color: Hsla| icon(name, 13., color);
-        div().id(("message", id.uid as usize)).w_full().flex().h(px(ROW)).pl(px(8.)).pr(px(14.)).py(px(11.)).gap(px(6.)).cursor_pointer().border_b_1().border_color(p.line)
-            .when(chosen, |el| el.bg(p.selected)).when(!chosen, |el| el.hover(move |s| s.bg(p.hover)))
-            .child(div().flex_none().w(px(10.)).pt(px(6.)).when(new, |el| el.child(div().size(px(8.)).rounded_full().bg(p.accent))))
-            .child(div().flex().flex_col().flex_1().min_w_0().gap(px(2.)).line_height(px(18.))
-                .child(div().flex().items_center().gap(px(6.))
-                    .child(div().flex_1().min_w_0().truncate().when(new, |el| el.font_weight(FontWeight::SEMIBOLD)).child(who))
-                    .when(header.answered, |el| el.child(mark("reply", p.muted)))
-                    .when(header.attachments, |el| el.child(mark("paperclip", p.muted)))
-                    .when(header.starred, |el| el.child(mark("star-filled", p.warning)))
-                    .child(div().flex_none().text_size(px(12.)).text_color(if new { p.accent } else { p.muted }).child(time::short(header.date))))
-                .child(div().truncate().text_size(px(13.)).when(new, |el| el.font_weight(FontWeight::MEDIUM)).child(if header.subject.is_empty() { "No subject".to_owned() } else { header.subject.clone() }))
-                .child(div().truncate().text_size(px(12.5)).text_color(p.muted).child(header.preview.clone())))
+        let mark = |name: &'static str| icon(name, 13., p.muted);
+        let here = self.over == Some(id) || chosen && keyboard && self.selected.len() == 1;
+        let weight = |el: Div, rest| el.font_weight(if new { FontWeight::SEMIBOLD } else { rest });
+        let star = (header.starred || here).then(|| {
+            div().id(("star", id.uid as usize)).flex_none().p(px(2.)).m(px(-2.)).rounded(px(4.)).hover(move |s| s.bg(p.selected))
+                .tooltip(tip(if header.starred { "Remove the star  S" } else { "Star  S" }))
+                .child(if header.starred { icon("star-filled", 13., p.warning) } else { icon("star", 13., p.muted) })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.star(id, cx);
+                }))
+        });
+        let line = div().id(("message", id.uid as usize)).relative().w_full().h_full().flex().flex_col().justify_center().pl(px(16.)).pr(px(12.)).rounded(px(size::RADIUS)).line_height(px(18.))
+            .map(|el| if chosen { el.bg(p.selected) } else { el.hover(move |s| s.bg(p.hover)) })
+            .when(new, |el| el.child(div().absolute().left(px(5.)).top(px(17.)).size(px(6.)).rounded_full().bg(p.accent)))
+            .child(div().flex().items_center().gap(px(6.))
+                .child(weight(div(), FontWeight::MEDIUM).flex_1().min_w_0().truncate().child(who))
+                .when(header.answered, |el| el.child(mark("reply")))
+                .when(header.attachments, |el| el.child(mark("paperclip")))
+                .children(star)
+                .child(div().flex_none().text_size(px(size::SMALL)).text_color(p.muted).child(time::short(header.date))))
+            .child(div().flex().gap(px(6.))
+                .child(weight(div(), FontWeight::NORMAL).flex_initial().min_w_0().truncate().child(if header.subject.is_empty() { "No subject".to_owned() } else { header.subject.clone() }))
+                .child(div().flex_1().min_w_0().truncate().text_color(p.muted).child(header.preview.clone())))
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                if *over { this.over = Some(id) } else if this.over == Some(id) { this.over = None } else { return }
+                cx.notify();
+            }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 this.focus.focus(window, cx);
                 if !this.selected.contains(&id) {
-                    this.open(id, cx);
+                    if this.single { this.selected = vec![id] } else { this.open(id, cx) }
                 }
-                this.menu = Some((Menu::Row, event.position));
+                menu::show(this.message_menu(false, window, cx), event.position, window, cx);
                 cx.notify();
             }))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -142,102 +282,121 @@ impl Mail {
                     this.open(id, cx);
                 }
                 cx.notify();
-            }))
+            }));
+        div().w_full().h(px(ROW)).px(px(6.)).pb(px(1.)).child(line)
     }
 
-    fn list_view(&self, narrow: bool, p: &Palette, window: &Window, cx: &mut Context<Self>) -> Div {
+    pub fn close_buttons(&self, window: &Window, p: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let view = cx.entity();
+        titlebar::captions(window, p, move |_, window, cx| {
+            if view.update(cx, |this, cx| this.may_close(cx)) {
+                window.remove_window();
+            }
+        })
+    }
+
+    /// How the list is narrowed, and the title that says so.
+    fn list_bar(&self, folded: bool, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let bar = titlebar::bar("list-bar", window, cx)
+            .when(!folded, |el| el.pl(px(14.)))
+            .when(titlebar::scrolled(&self.list.0.borrow().base_handle), |el| el.border_color(p.line))
+            .when(folded, |el| el.child(tool_on("folders-open", "panel-left", "Folders", self.drawer, p).on_click(cx.listener(|this, _, _, cx| {
+                this.drawer = !this.drawer;
+                cx.notify();
+            }))));
+        if self.single && self.selected.len() > 1 {
+            return bar.child(titlebar::title(format!("{} selected", self.selected.len()), window, p)).child(div().flex_1()).children(self.tools(window, p, cx)).children(self.close_buttons(window, p, cx));
+        }
+        let filter = if self.find.unread { Some("Unread") } else if self.find.starred { Some("Starred") } else { None };
+        let bar = if self.searching {
+            bar.child(titlebar::search(&self.search, window, cx, p, cx.listener(|this, _, window, cx| this.close_search(window, cx))))
+        } else {
+            let name = self.folder_name();
+            bar.child(titlebar::title(filter.map_or(name.clone(), |f| format!("{name} · {f}")), window, p))
+                .when(filter.is_some(), |el| el.child(small("all", "x", "Show all", p).on_click(cx.listener(|this, _, _, cx| this.narrow(false, false, cx)))))
+                .when(self.loading, |el| el.child(spinner("reading", 14., p.muted)))
+                .child(div().flex_1())
+                .child(tool("search", "search", "Search  Ctrl+F", true, p).on_click(cx.listener(|this, _, window, cx| this.open_search(window, cx))))
+        };
+        let view = cx.entity();
+        let open = menu::opened("filter", window, cx);
+        bar.child(menu::opens(opener("filter", "funnel", "Show only some", open, p).when(filter.is_some() && !open, |el| el.bg(p.selected)), move |_, cx| view.update(cx, |this, cx| {
+            let one = |label: &'static str, unread: bool, starred: bool| {
+                this.line("", label, "", cx, move |this, _, cx| this.narrow(unread, starred, cx)).map(|row| row.checked((this.find.unread, this.find.starred) == (unread, starred)))
+            };
+            vec![one("All", false, false), one("Unread", true, false), one("Starred", false, true)]
+        })))
+            .when(folded, |el| el.child(tool("write-small", "pencil", "New message  Ctrl+N", true, p).on_click(cx.listener(|this, _, window, cx| this.write(Kind::New, window, cx)))))
+            .when(self.single, |el| el.children(self.close_buttons(window, p, cx)))
+    }
+
+    fn list_view(&self, folded: bool, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let count = self.rows.len();
         let palette = *p;
-        let rows = uniform_list("messages", count + usize::from(self.more), cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+        let rows = uniform_list("messages", count + usize::from(self.more), cx.processor(move |this, range: std::ops::Range<usize>, window: &mut Window, cx| {
             if range.end + 6 > this.rows.len() && this.more && !this.loading {
                 cx.defer_in_view(|this, cx| this.read_more(cx));
             }
+            let keyboard = window.last_input_was_keyboard() && this.focus.is_focused(window);
             range.map(|i| match this.rows.get(i) {
-                Some(header) => this.row(header, palette, cx).into_any_element(),
-                None => div().w_full().h(px(ROW)).flex().items_center().justify_center().child(spinner("more", 18., palette.accent)).into_any_element(),
+                Some(header) => this.row(header, keyboard, palette, cx).into_any_element(),
+                None => div().w_full().h(px(ROW)).flex().items_center().justify_center().child(spinner("more", 16., palette.muted)).into_any_element(),
             }).collect()
         })).track_scroll(&self.list).size_full();
-        let focused = self.search.read(cx).focus_handle(cx).is_focused(window);
-        let view = cx.weak_entity();
-        let which = tabs("which", &[("", "All"), ("", "Unread"), ("", "Starred")], if self.find.unread { 1 } else { 2 * usize::from(self.find.starred) }, p, move |i, _, cx| {
-            let _ = view.update(cx, |this, cx| {
-                (this.find.unread, this.find.starred) = (i == 1, i == 2);
-                this.fresh(cx);
-            });
-        });
-        let nothing = if !self.find.words.trim().is_empty() {
-            "No message matches."
+        let (title, note) = if !self.find.words.trim().is_empty() {
+            ("Nothing found", "No message here has these words.")
         } else if self.find.unread {
-            "Everything is read."
+            ("Everything is read", "")
         } else if self.find.starred {
-            "No starred messages here."
+            ("No stars here", "Press S on a message to keep it at hand.")
         } else {
-            "Nothing here."
+            ("Nothing here", "")
         };
-        let name = self.folder_name();
-        div().w(px(if narrow { 300. } else { 344. })).flex_none().h_full().flex().flex_col().border_r_1().border_color(p.line)
-            .child(div().flex().flex_none().items_center().h(px(52.)).pl(px(16.)).pr(px(10.)).gap(px(4.))
-                .child(if narrow {
-                    let hover = p.hover;
-                    reachable(div().id("folder-menu"), p).flex().flex_1().min_w_0().items_center().gap(px(6.)).h(px(32.)).ml(px(-8.)).px(px(8.)).rounded(px(8.)).cursor_pointer().hover(move |s| s.bg(hover))
-                        .child(div().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(name)).child(icon("chevron-down", 15., p.muted))
-                        .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                            this.menu = Some((Menu::Folders, event.position()));
-                            cx.notify();
-                        })).into_any_element()
-                } else {
-                    div().flex_1().min_w_0().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(name).into_any_element()
-                })
-                .child(if self.loading {
-                    div().flex().items_center().justify_center().size(px(32.)).child(spinner("reading", 16., p.accent)).into_any_element()
-                } else {
-                    tool("refresh", "rotate-cw", "Look for new mail (Ctrl+R)", true, p).on_click(cx.listener(|this, _, _, cx| this.refresh(cx))).into_any_element()
-                })
-                .when(narrow, |el| el.child(tool("write-small", "pencil", "New message (Ctrl+N)", true, p).on_click(cx.listener(|this, _, window, cx| this.write(Kind::New, window, cx))))))
-            .child(div().flex_none().px(px(12.)).child(field(&self.search, Some("search"), focused, p)))
-            .child(div().flex().flex_none().px(px(12.)).py(px(10.)).border_b_1().border_color(p.line).child(which))
+        div().relative().flex_none().h_full().flex().flex_col()
+            .map(|el| if self.single { el.w_full() } else { el.w(px(if folded { 320. } else { 340. })).border_r_1().border_color(p.line) })
+            .child(self.list_bar(folded, window, p, cx))
+            .when(self.single, |el| el.children(self.banner_view(p, cx)))
             .child(div().flex_1().min_h_0().map(|el| if count > 0 {
                 el.child(rows)
             } else if self.loading {
                 el
             } else if self.unreachable {
-                el.flex().flex_col().items_center().justify_center().gap(px(14.)).text_color(p.muted).child(icon("circle-alert", 28., p.faint)).child("The messages could not be read.")
-                    .child(button("again", "Try again", false, p).on_click(cx.listener(|this, _, _, cx| this.refresh(cx))))
+                let why = self.notice.as_ref().filter(|n| n.error).map(|n| n.text.clone()).unwrap_or_default();
+                let sign_in = why.starts_with("Sign-in failed");
+                el.child(empty("circle-alert", "The messages could not be read", why, p).child(div().pt(px(12.)).child(if sign_in {
+                    button("password", "Check the password", false, p).on_click(cx.listener(|this, _, window, cx| this.check_password(window, cx)))
+                } else {
+                    button("again", "Try again", false, p).on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+                })))
             } else {
-                el.flex().flex_col().items_center().justify_center().gap(px(10.)).text_color(p.muted).child(icon(glyph(self.role()), 28., p.faint)).child(nothing)
+                el.child(empty(glyph(self.role()), title, note, p))
             }))
     }
 
-    fn actions(&self, p: &Palette, cx: &Context<Self>) -> Div {
-        let chosen = self.chosen();
-        let one = chosen.len() == 1;
-        let ready = self.opened.as_ref().is_some_and(|o| o.message.is_some());
-        let unread = chosen.iter().all(|r| !r.seen);
-        let starred = chosen.iter().all(|r| r.starred);
+    /// What is done most with the chosen messages. The rest is in `…`.
+    fn tools(&self, window: &Window, p: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
         let role = self.role();
-        div().flex().flex_none().items_center().h(px(52.)).px(px(14.)).gap(px(2.)).border_b_1().border_color(p.line)
-            .when(one, |el| el
-                .child(tool("reply", "reply", "Reply (R)", ready, p).on_click(cx.listener(|this, _, window, cx| this.write(Kind::Reply, window, cx))))
-                .child(tool("reply-all", "reply-all", "Reply to all (A)", ready, p).on_click(cx.listener(|this, _, window, cx| this.write(Kind::ReplyAll, window, cx))))
-                .child(tool("forward", "forward", "Forward (F)", ready, p).on_click(cx.listener(|this, _, window, cx| this.write(Kind::Forward, window, cx)))))
-            .when(!one, |el| el.child(div().px(px(6.)).font_weight(FontWeight::MEDIUM).child(format!("{} messages", chosen.len()))))
-            .child(div().flex_1())
-            .when(!matches!(role, Role::Archive | Role::All | Role::Drafts), |el| el.child(tool("archive", "archive", "Archive (E)", true, p).on_click(cx.listener(|this, _, _, cx| this.archive(cx)))))
-            .child(tool("delete", "trash", if role == Role::Trash { "Delete for good (Delete)" } else { "Move to trash (Delete)" }, true, p).on_click(cx.listener(|this, _, _, cx| this.delete(cx))))
-            .child(tool("move", "folder-input", "Move to a folder", true, p).on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                this.menu = Some((Menu::MoveTo, event.position()));
-                cx.notify();
-            })))
-            .child(tool("seen", if unread { "mail-open" } else { "mail" }, if unread { "Mark as read (U)" } else { "Mark as unread (U)" }, true, p).on_click(cx.listener(|this, _, _, cx| this.mark(Mark::Seen, cx))))
-            .child(tool("star", if starred { "star-filled" } else { "star" }, if starred { "Remove the star (S)" } else { "Star (S)" }, true, p).on_click(cx.listener(|this, _, _, cx| this.mark(Mark::Starred, cx))))
+        let view = cx.entity();
+        let mut tools = Vec::new();
+        if self.selected.len() == 1 {
+            let ready = self.opened.as_ref().is_some_and(|o| o.message.is_some());
+            tools.push(tool("reply", "reply", "Reply  R", ready, p).on_click(cx.listener(|this, _, window, cx| this.write(Kind::Reply, window, cx))).into_any_element());
+        }
+        if !matches!(role, Role::Archive | Role::All | Role::Drafts) {
+            tools.push(tool("archive", "archive", "Archive  E", true, p).on_click(cx.listener(|this, _, _, cx| this.archive(cx))).into_any_element());
+        }
+        tools.push(tool("delete", "trash", if role == Role::Trash { "Delete for good  Delete" } else { "Move to trash  Delete" }, true, p).on_click(cx.listener(|this, _, _, cx| this.delete(cx))).into_any_element());
+        tools.push(menu::opens(opener("more", "ellipsis", "More", menu::opened("more", window, cx), p), move |window, cx| view.update(cx, |this, cx| this.message_menu(true, window, cx))).into_any_element());
+        tools
     }
 
     fn message_view(&self, opened: &Opened, message: &Message, p: &Palette, cx: &Context<Self>) -> Stateful<Div> {
         let own = self.address();
         let view = cx.weak_entity();
+        let style = TextViewStyle::default().paragraph_gap(rems(0.75));
         let text = move |id: &'static str, source: &str| {
             let view = view.clone();
-            TextView::markdown((id, opened.header.id.uid as usize), source.to_owned()).selectable(true).on_link_click(move |url, _, window, cx| {
+            TextView::markdown((id, opened.header.id.uid as usize), source.to_owned()).style(style.clone()).selectable(true).on_link_click(move |url, _, window, cx| {
                 if url.to_lowercase().starts_with("mailto:") {
                     let to = url[7..].split('?').next().unwrap_or_default().to_owned();
                     let _ = view.update(cx, |this, cx| this.open_compose(Kind::New, crate::Start { to, ..Default::default() }, None, window, cx));
@@ -251,171 +410,135 @@ impl Mail {
         if !message.cc.is_empty() {
             to += &format!(", cc {}", names(&message.cc, &own));
         }
+        let people = cx.entity();
+        let hover = p.hover;
+        let answer = |id: &'static str, glyph: &'static str, label: &'static str, key: &'static str, kind: Kind| {
+            let over = p.hover;
+            reachable(div().id(id), p).role(gpui_kit::Role::Button).aria_label(label).flex().flex_none().items_center().gap(px(8.)).h(px(size::CONTROL)).px(px(10.)).rounded(px(size::RADIUS)).text_color(p.muted).font_weight(FontWeight::MEDIUM)
+                .hover(move |s| s.bg(over)).tooltip(tip(key)).child(icon(glyph, 16., p.muted)).child(label)
+                .on_click(cx.listener(move |this, _, window, cx| this.write(kind, window, cx)))
+        };
         div().id("reader").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.body).child(
-            div().max_w(px(780.)).mx_auto().px(px(28.)).py(px(24.)).flex().flex_col().gap(px(20.))
-                .child(div().text_size(px(21.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child(if message.subject.is_empty() { "No subject".to_owned() } else { message.subject.clone() }))
-                .child(div().flex().gap(px(12.)).items_start()
-                    .child(face(&message.from, 38.))
-                    .child(div().flex().flex_col().flex_1().min_w_0().gap(px(2.))
-                        .child(div().flex().items_baseline().gap(px(8.)).min_w_0()
-                            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(message.from.label().to_owned()))
-                            .when(!message.from.name.is_empty(), |el| el.child(div().min_w_0().truncate().text_size(px(12.5)).text_color(p.muted).child(message.from.address.clone()))))
-                        .child(div().text_size(px(12.5)).text_color(p.muted).child(if to.is_empty() { time::full(message.date) } else { format!("{} · To {to}", time::full(message.date)) }))))
-                .when(!message.attachments.is_empty(), |el| el.child(self.files(message, p, cx)))
-                .child(div().text_size(px(14.5)).line_height(px(22.)).map(|el| if silent {
+            div().max_w(px(776.)).px(px(28.)).pt(px(12.)).pb(px(32.)).flex().flex_col()
+                .child(div().text_size(px(size::PAGE)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD).child(if message.subject.is_empty() { "No subject".to_owned() } else { message.subject.clone() }))
+                .child(div().flex().items_center().gap(px(12.)).pt(px(5.)).line_height(px(18.))
+                    .child(div().flex().flex_1().min_w_0().child(
+                        menu::opens(reachable(div().id("people"), p), move |_, cx| people.update(cx, |this, cx| this.people_menu(cx)))
+                            .role(gpui_kit::Role::Button).aria_label("Addresses").flex().min_w_0().items_baseline().gap(px(8.)).h(px(28.)).items_center().px(px(6.)).mx(px(-6.)).rounded(px(size::RADIUS)).hover(move |s| s.bg(hover))
+                            .tooltip(tip(message.from.address.clone()))
+                            .child(div().flex_initial().min_w(px(40.)).truncate().font_weight(FontWeight::MEDIUM).child(message.from.label().to_owned()))
+                            .when(!to.is_empty(), |el| el.child(div().flex_1().min_w_0().truncate().text_color(p.muted).child(format!("to {to}"))))))
+                    .child(div().id("date").flex_none().text_size(px(size::SMALL)).text_color(p.muted).tooltip(tip(time::full(message.date))).child(time::long(message.date))))
+                .child(div().pt(px(12.)).text_size(px(14.)).line_height(px(22.)).map(|el| if silent {
                     el.text_color(p.muted).child("This message has no text.")
                 } else {
                     el.child(text("body", &message.text.body))
                 }))
-                .children(message.text.quoted.as_ref().map(|quoted| {
-                    div().flex().flex_col().gap(px(12.))
-                        .child(div().flex().child(button("earlier", if opened.quoted { "Hide earlier messages" } else { "Show earlier messages" }, false, p).h(px(28.)).on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(opened) = &mut this.opened {
-                                opened.quoted = !opened.quoted;
-                                cx.notify();
-                            }
-                        }))))
-                        .when(opened.quoted, |el| el.child(div().text_size(px(13.5)).text_color(p.muted).child(text("quoted", quoted))))
+                .when(!message.attachments.is_empty(), |el| el.child(self.files(message, p, cx)))
+                .child(div().flex().flex_wrap().items_center().gap_x(px(4.)).mt(px(18.)).pt(px(14.)).border_t_1().border_color(p.line).child(
+                    div().flex().flex_1().ml(px(-10.)).gap(px(4.))
+                        .child(answer("answer", "reply", "Reply", "Reply  R", Kind::Reply))
+                        .child(answer("answer-all", "reply-all", "Reply all", "Reply to all  A", Kind::ReplyAll))
+                        .child(answer("pass-on", "forward", "Forward", "Forward  F", Kind::Forward)))
+                    .when(message.text.quoted.is_some(), |el| el.child(plain("earlier", if opened.quoted { "Hide earlier messages" } else { "Show earlier messages" }, p).text_color(p.muted).mr(px(-12.)).on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(opened) = &mut this.opened {
+                            opened.quoted = !opened.quoted;
+                            cx.notify();
+                        }
+                    })))))
+                .children(message.text.quoted.as_ref().filter(|_| opened.quoted).map(|quoted| {
+                    div().pt(px(16.)).text_size(px(14.)).line_height(px(22.)).text_color(p.muted).child(text("quoted", quoted))
                 })),
         )
     }
 
+    /// A line for each. A click saves it in Downloads.
     fn files(&self, message: &Message, p: &Palette, cx: &Context<Self>) -> Div {
-        div().flex().flex_wrap().gap(px(8.)).children(message.attachments.iter().enumerate().map(|(i, file)| {
+        div().flex().flex_col().pt(px(20.)).children(message.attachments.iter().enumerate().map(|(i, file)| {
+            let (copy, other, below) = (file.clone(), file.clone(), file.clone());
             let hover = p.hover;
-            let copy = file.clone();
-            let kind = if file.kind.starts_with("image/") { "image" } else { "file" };
-            let other = file.clone();
-            div().flex().items_center().gap(px(2.)).h(px(44.)).p(px(3.)).rounded(px(10.)).border_1().border_color(p.line)
-                .child(reachable(div().id(("file", i)), p).flex().items_center().gap(px(10.)).h_full().px(px(9.)).rounded(px(7.)).cursor_pointer().hover(move |s| s.bg(hover))
-                    .child(icon(kind, 18., p.accent))
-                    .child(div().flex().flex_col().child(div().max_w(px(240.)).truncate().text_size(px(13.)).child(file.name.clone())).child(div().text_size(px(11.5)).text_color(p.muted).child(size_label(file.bytes.len()))))
-                    .child(icon("download", 15., p.muted))
-                    .tooltip(tip("Save in Downloads"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.save_file(copy.clone(), None, cx))))
-                .child(small(("file-as", i), "save", "Save as…", p).size(px(32.)).on_click(cx.listener(move |this, _, window, cx| this.save_file_as(other.clone(), window, cx))))
+            let group = SharedString::from(format!("file-{i}"));
+            reachable(div().id(("file", i)), p).group(group.clone()).role(gpui_kit::Role::Button).aria_label(format!("Save {}", file.name)).flex().items_center().gap(px(10.)).h(px(36.)).ml(px(-10.)).mr(px(-10.)).pl(px(10.)).pr(px(6.)).rounded(px(size::RADIUS)).hover(move |s| s.bg(hover))
+                .child(icon(file_glyph(&file.kind, &file.name), 16., p.muted))
+                .child(div().flex_initial().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(file.name.clone()))
+                .child(div().flex_1().flex_none().text_size(px(size::SMALL)).text_color(p.muted).child(size_label(file.bytes.len())))
+                .child(div().flex_1())
+                .child(small(("file-as", i), "folder-input", "Save as…", p).opacity(0.).group_hover(group, |s| s.opacity(1.)).focus_visible(|s| s.opacity(1.)).on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.save_file_as(other.clone(), window, cx);
+                })))
+                .child(small(("file-save", i), "download", "Save in Downloads", p).on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.save_file(below.clone(), None, cx);
+                })))
+                .on_click(cx.listener(move |this, _, _, cx| this.save_file(copy.clone(), None, cx)))
         }))
     }
 
-    fn reader(&self, p: &Palette, cx: &Context<Self>) -> AnyElement {
-        let pane = div().flex_1().min_w_0().h_full().flex().flex_col().bg(p.page);
+    /// What is at the right of the list: a message, or how many are chosen.
+    fn reader(&self, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
         let chosen = self.selected.len();
-        if chosen > 1 {
-            return pane.child(self.actions(p, cx)).child(empty("mail", format!("{chosen} messages chosen"), "The buttons above act on all of them.", p)).into_any_element();
+        let several = chosen > 1;
+        let scrolled = !several && self.opened.is_some() && titlebar::scrolled(&self.body);
+        let bar = titlebar::bar("reader-bar", window, cx)
+            .when(scrolled, |el| el.border_color(p.line))
+            .when(self.single, |el| el.child(tool("back", "arrow-left", "Back to the list  Esc", true, p).on_click(cx.listener(|this, _, _, cx| {
+                this.opened = None;
+                cx.notify();
+            }))))
+            .when(several, |el| el.child(titlebar::title(format!("{chosen} selected"), window, p)))
+            .when(several || self.opened.is_some(), |el| el.children(self.tools(window, p, cx)))
+            .child(div().flex_1())
+            .children(self.close_buttons(window, p, cx));
+        let pane = div().flex_1().min_w_0().h_full().flex().flex_col().child(bar).children(self.banner_view(p, cx));
+        if several {
+            return pane.child(empty("mail", format!("{chosen} messages selected"), "The buttons above act on all of them.", p));
         }
         match &self.opened {
-            Some(opened) => pane.child(self.actions(p, cx)).map(|el| match &opened.message {
+            Some(opened) => pane.map(|el| match &opened.message {
                 Some(message) => el.child(self.message_view(opened, message, p, cx)),
-                None => el.child(div().flex_1().flex().items_center().justify_center().child(spinner("message", 22., p.accent))),
-            }).into_any_element(),
-            None => pane.child(empty("mail-open", "No message open", "Choose one from the list, or press ? for the keyboard shortcuts.", p)).into_any_element(),
+                None => el.child(div().flex_1().flex().items_center().justify_center().child(spinner("message", 20., p.muted))),
+            }),
+            None => pane.child(empty("mail-open", "No message open", "Choose one from the list, or press ? for the shortcuts.", p)),
         }
     }
 
-    fn menu_view(&self, menu: Menu, at: Point<Pixels>, p: &Palette, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let row = |id: &'static str, glyph: &'static str, label: &'static str, key: &'static str, act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-            menu_row(id, Some(glyph), label, key, p).cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
-                this.menu = None;
-                act(this, window, cx);
-                cx.notify();
-            }))
-        };
-        let plate = panel(p).id("menu").w(px(248.)).max_h(px(460.)).overflow_y_scroll().p(px(6.));
-        let plate = match menu {
-            Menu::Account => {
-                let current = self.address();
-                plate
-                    .children(self.vault.accounts.iter().enumerate().map(|(i, account)| {
-                        let (open, address) = (account.address == current, account.address.clone());
-                        menu_row(("account", i), Some(if open { "check" } else { "user" }), account.address.clone(), "", p).cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
-                            this.menu = None;
-                            if !open {
-                                let address = address.clone();
-                                this.keep(move |vault| vault.choose(&address), cx);
-                                this.open_current(window, cx);
-                            }
-                            cx.notify();
-                        }))
-                    }))
-                    .child(rule(p))
-                    .child(row("add", "plus", "Add an account", "", |this, window, cx| this.open_setup(None, window, cx)))
-                    .child(row("settings", "settings", "Account settings", "", |this, window, cx| {
-                        let settings = this.account.as_ref().map(|a| a.settings().clone());
-                        this.open_setup(settings, window, cx);
-                    }))
-                    .child(row("notifications", if self.vault.silent { "bell" } else { "check" }, "Notify me of new mail", "", |this, _, cx| {
-                        let silent = !this.vault.silent;
-                        this.keep(move |vault| vault.silent = silent, cx);
-                    }))
-                    .child(row("shortcuts", "info", "Keyboard shortcuts", "?", |this, _, _| this.help = true))
-                    .child(rule(p))
-                    .child(row("sign-out", "log-out", "Sign out", "", |this, _, _| this.question = Some(Ask::SignOut)))
-            }
-            Menu::Folders => plate.children(self.folder_rows(p, cx)).child(rule(p)).child(row("more-account", "user", "Accounts and settings", "", |this, window, _| {
-                this.menu = Some((Menu::Account, window.mouse_position()));
-            })),
-            Menu::MoveTo => plate.children(self.folders.iter().filter(|f| f.path != self.folder && f.role != Role::Drafts).map(|folder| {
-                let path = folder.path.clone();
-                menu_row(SharedString::from(format!("to-{path}")), Some(glyph(folder.role)), folder.name.clone(), "", p).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.move_to(path.clone(), "Moved.", cx)))
-            })),
-            Menu::Row => {
-                let chosen = self.chosen();
-                let unread = chosen.iter().all(|r| !r.seen);
-                let starred = chosen.iter().all(|r| r.starred);
-                let junk = self.role() == Role::Junk;
-                plate
-                    .when(chosen.len() == 1 && self.opened.as_ref().is_some_and(|o| o.message.is_some()), |el| el
-                        .child(row("m-reply", "reply", "Reply", "R", |this, window, cx| this.write(Kind::Reply, window, cx)))
-                        .child(row("m-all", "reply-all", "Reply to all", "A", |this, window, cx| this.write(Kind::ReplyAll, window, cx)))
-                        .child(row("m-forward", "forward", "Forward", "F", |this, window, cx| this.write(Kind::Forward, window, cx)))
-                        .child(rule(p)))
-                    .child(row("m-seen", if unread { "mail-open" } else { "mail" }, if unread { "Mark as read" } else { "Mark as unread" }, "U", |this, _, cx| this.mark(Mark::Seen, cx)))
-                    .child(row("m-star", "star", if starred { "Remove the star" } else { "Star" }, "S", |this, _, cx| this.mark(Mark::Starred, cx)))
-                    .child(rule(p))
-                    .child(row("m-archive", "archive", "Archive", "E", |this, _, cx| this.archive(cx)))
-                    .child(row("m-junk", if junk { "inbox" } else { "shield-x" }, if junk { "Not junk" } else { "Move to junk" }, "", |this, _, cx| this.junk(cx)))
-                    .child(row("m-move", "folder-input", "Move to…", "", |this, window, _| this.menu = Some((Menu::MoveTo, window.mouse_position()))))
-                    .child(row("m-delete", "trash", "Delete", "Delete", |this, _, cx| this.delete(cx)))
-            }
-        };
-        let plate = plate.on_mouse_down_out(cx.listener(|this, _, _, cx| {
-            this.menu = None;
-            cx.notify();
-        }));
-        deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(plate)).with_priority(2)
-    }
-
-    fn notice_view(&self, notice: &Notice, p: &Palette, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let sign_in = notice.error && notice.text.starts_with("Sign-in failed");
+    /// What is wrong, in the pane it is about, until it is read.
+    pub fn banner_view(&self, p: &Palette, cx: &Context<Self>) -> Option<Div> {
+        // The empty list says it already.
+        let notice = self.notice.as_ref().filter(|n| n.error && !(self.unreachable && self.rows.is_empty() && n.undo.is_none() && self.page == Page::Mail))?;
         let undo = match notice.undo {
-            Some(Undo::Compose(_)) => Some("Bring back"),
             Some(Undo::Kept) => Some("Open it"),
+            Some(Undo::Compose(_)) => Some("Bring back"),
             Some(_) => Some("Undo"),
             None => None,
         };
-        // Above the bar that holds Send, while a message is being written.
-        div().absolute().bottom(px(if self.compose.is_some() { 72. } else { 18. })).left_0().right_0().flex().justify_center().child(
-            panel(p).flex_row().items_center().gap(px(12.)).pl(px(16.)).pr(px(8.)).h(px(44.)).max_w(relative(0.9))
-                .when(notice.error, |el| el.child(icon("circle-alert", 17., p.danger)))
-                .child(div().min_w_0().truncate().child(notice.text.clone()))
-                .children(undo.map(|label| button("undo", label, false, p).h(px(28.)).on_click(cx.listener(|this, _, window, cx| this.undo(window, cx)))))
-                .when(sign_in, |el| el.child(button("again", "Check the password", false, p).h(px(28.)).on_click(cx.listener(|this, _, window, cx| {
-                    this.notice = None;
-                    let settings = this.account.as_ref().map(|a| a.settings().clone());
-                    this.open_setup(settings, window, cx);
-                }))))
-                .children(notice.file.clone().map(|path| {
-                    let folder = path.clone();
-                    div().flex().gap(px(6.))
-                        .child(button("open-file", "Open", false, p).h(px(28.)).on_click(move |_, _, cx| cx.open_with_system(&path)))
-                        .child(button("show-file", "Show in folder", false, p).h(px(28.)).on_click(move |_, _, cx| cx.reveal_path(&folder)))
-                }))
-                .child(small("dismiss", "x", "Dismiss", p).on_click(cx.listener(|this, _, _, cx| {
-                    // What waits to leave goes now.
-                    if this.leaving.is_some() { this.flush(cx) } else { this.notice = None }
-                    cx.notify();
-                }))),
-        )
+        Some(banner(Tone::Bad, notice.text.clone(), p).mx(px(8.)).mb(px(8.))
+            .children(undo.map(|label| plain("undo", label, p).on_click(cx.listener(|this, _, window, cx| this.undo(window, cx)))))
+            .when(notice.text.starts_with("Sign-in failed"), |el| el.child(plain("password", "Check the password", p).on_click(cx.listener(|this, _, window, cx| this.check_password(window, cx)))))
+            .child(small("dismiss", "x", "Dismiss", p).on_click(cx.listener(|this, _, _, cx| {
+                this.notice = None;
+                cx.notify();
+            }))))
+    }
+
+    /// What was just done, at the foot.
+    fn foot_view(&self, p: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let notice = self.notice.as_ref().filter(|n| !n.error)?;
+        let mut actions = Vec::new();
+        if let Some(undo) = &notice.undo {
+            let label = if matches!(undo, Undo::Compose(_)) { "Bring back" } else { "Undo" };
+            actions.push(foot_action("undo", label, p).tooltip(tip("Undo  Ctrl+Z")).on_click(cx.listener(|this, _, window, cx| this.undo(window, cx))));
+        }
+        if self.leaving.is_some() {
+            actions.push(foot_action("now", "Send now", p).on_click(cx.listener(|this, _, _, cx| this.flush(cx))));
+        }
+        if let Some(path) = notice.file.clone() {
+            let folder = path.clone();
+            actions.push(foot_action("open-file", "Open", p).on_click(move |_, _, cx| cx.open_with_system(&path)));
+            actions.push(foot_action("show-file", "Show in folder", p).on_click(move |_, _, cx| cx.reveal_path(&folder)));
+        }
+        Some(foot(notice.text.clone(), actions, p))
     }
 
     fn question_view(&self, question: &Ask, p: &Palette, cx: &Context<Self>) -> Div {
@@ -424,21 +547,17 @@ impl Mail {
             Ask::Delete(ids) => (format!("Delete {} messages for good?", ids.len()), "They cannot be brought back.".into(), "Delete"),
             Ask::SignOut => (format!("Sign out of {}?", self.address()), "The account and its password are removed from this computer. Your mail stays on the server.".into(), "Sign out"),
         };
-        shade().child(
-            panel(p).w(px(400.)).p(px(20.)).gap(px(10.))
-                .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(div().text_color(p.muted).line_height(px(19.)).child(detail))
-                .child(div().flex().justify_end().gap(px(8.)).pt(px(6.))
-                    .child(button("no", "Cancel", false, p).on_click(cx.listener(|this, _, _, cx| {
-                        this.question = None;
-                        cx.notify();
-                    })))
-                    .child(danger("yes", yes, p).on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))))),
-        )
+        dialog(title, detail, None, [
+            button("no", "Cancel", false, p).on_click(cx.listener(|this, _, _, cx| {
+                this.question = None;
+                cx.notify();
+            })),
+            danger("yes", yes, p).on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
+        ], p)
     }
 
     fn help_view(&self, p: &Palette, cx: &Context<Self>) -> Div {
-        const KEYS: [(&str, &str); 14] = [
+        const KEYS: [(&str, &str); 15] = [
             ("Up  Down", "Read the message above or below"),
             ("N", "New message"),
             ("R", "Reply"),
@@ -448,29 +567,19 @@ impl Mail {
             ("Delete", "Move to trash"),
             ("S", "Star"),
             ("U", "Mark as read or unread"),
+            ("M", "Move to a folder"),
             ("/", "Search"),
             ("Ctrl+Enter", "Send"),
             ("Ctrl+Z", "Undo"),
             ("Ctrl+Click", "Choose several messages"),
             ("Esc", "Close"),
         ];
-        shade().child(
-            panel(p).w(px(400.)).p(px(20.)).gap(px(9.))
-                .child(div().flex().items_center().pb(px(4.)).child(div().flex_1().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child("Keyboard shortcuts")).child(small("close-help", "x", "Close (Esc)", p).on_click(cx.listener(|this, _, _, cx| {
-                    this.help = false;
-                    cx.notify();
-                }))))
-                .children(KEYS.map(|(name, what)| div().flex().items_center().child(div().w(px(130.)).flex_none().flex().child(key(name, p))).child(what))),
-        )
+        let rows = div().flex().flex_col().gap(px(8.)).children(KEYS.map(|(name, what)| div().flex().child(div().w(px(110.)).flex_none().child(key(name, p))).child(what)));
+        dialog("Keyboard shortcuts", "", Some(rows.into_any_element()), [button("close-help", "Close", false, p).on_click(cx.listener(|this, _, _, cx| {
+            this.help = false;
+            cx.notify();
+        }))], p)
     }
-}
-
-fn shade() -> Div {
-    div().absolute().inset_0().flex().items_center().justify_center().bg(hsla(0., 0., 0., 0.32)).occlude()
-}
-
-fn hint(text: String, window: &mut Window, cx: &mut App) -> AnyView {
-    varco_ui::controls::tip(text)(window, cx)
 }
 
 trait DeferInView {
@@ -495,31 +604,26 @@ impl Render for Mail {
             window.set_window_title(&title);
             self.title = title.clone();
         }
-        let bar = titlebar::visible(window).then(|| {
-            let view = cx.entity();
-            titlebar::titled(window, cx, &p, title, None, move |_, window, cx| {
-                if view.update(cx, |this, cx| this.may_close(cx)) {
-                    window.remove_window();
-                }
-            })
-        });
-        let width = window.viewport_size().width;
+        let wide = titlebar::content_bounds(window).size.width;
+        let folded = wide < px(FOLDED);
+        self.single = wide < px(SINGLE);
         let content = match self.page {
-            Page::Opening => div().flex_1().flex().items_center().justify_center().child(spinner("opening", 24., p.accent)).into_any_element(),
-            Page::Setup => match &self.setup {
-                Some(setup) => self.setup_view(setup, &p, window, cx),
-                None => div().into_any_element(),
-            },
+            Page::Opening | Page::Setup => div().size_full().flex().flex_col()
+                .child(titlebar::bar("bar", window, cx).child(div().flex_1()).children(self.close_buttons(window, &p, cx)))
+                .children(self.banner_view(&p, cx))
+                .child(match &self.setup {
+                    Some(setup) if self.page == Page::Setup => self.setup_view(setup, &p, window, cx),
+                    _ => div().flex_1().flex().items_center().justify_center().child(spinner("opening", 20., p.muted)).into_any_element(),
+                }),
             Page::Mail => {
-                let narrow = width < px(960.);
-                div().flex_1().min_h_0().flex()
-                    .when(!narrow, |el| el.child(self.sidebar(&p, cx)))
-                    .child(self.list_view(narrow, &p, window, cx))
-                    .child(match &self.compose {
+                let reading = self.opened.is_some() || self.compose.is_some();
+                div().size_full().flex()
+                    .when(!folded, |el| el.child(self.sidebar(window, &p, cx)))
+                    .when(!self.single || !reading, |el| el.child(self.list_view(folded, &p, window, cx)))
+                    .when(!self.single || reading, |el| el.child(match &self.compose {
                         Some(compose) => self.compose_view(compose, &p, window, cx),
-                        None => self.reader(&p, cx),
-                    })
-                    .into_any_element()
+                        None => self.reader(window, &p, cx).into_any_element(),
+                    }))
             }
         };
         div()
@@ -528,16 +632,21 @@ impl Render for Mail {
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
             .size_full()
-            .flex()
-            .flex_col()
             .bg(p.page)
             .text_color(p.text)
             .font_family(varco_ui::assets::FONT)
             .text_size(px(size::TEXT))
-            .children(bar)
             .child(content)
-            .children(self.notice.as_ref().map(|n| self.notice_view(n, &p, cx)))
-            .children(self.menu.map(|(menu, at)| self.menu_view(menu, at, &p, cx)))
+            .when(folded && self.drawer && self.page == Page::Mail, |el| {
+                let view = cx.weak_entity();
+                el.child(side_over(self.sidebar(window, &p, cx), &p, move |_, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.drawer = false;
+                        cx.notify();
+                    });
+                }))
+            })
+            .children(self.foot_view(&p, cx))
             .children(self.question.as_ref().map(|q| self.question_view(q, &p, cx)))
             .when(self.help, |el| el.child(self.help_view(&p, cx)))
             .children(titlebar::frame(window, cx, &p))
