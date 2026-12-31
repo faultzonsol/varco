@@ -32,15 +32,17 @@ struct Line {
 }
 
 impl Line {
-    fn draw(self, p: &Palette, act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
+    fn draw(self, p: &Palette, window: &Window, cx: &App, act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
         let Self { id, glyph, name, note, locked, using, busy, does, more } = self;
         let group: SharedString = format!("line-{id}").into();
         let hover = p.hover;
         let end = if busy { spinner("busy", 16., p.muted).into_any_element() } else if using { icon("check", 16., p.accent).into_any_element() } else {
             div().flex_none().text_color(p.muted).invisible().group_hover(group.clone(), |el| el.visible()).child(does).into_any_element()
         };
-        let press = div().id(ElementId::from((id.clone(), "press"))).role(Role::Button).aria_label(format!("{does} {name}")).group(group)
-            .flex().flex_1().min_w_0().items_center().gap(px(12.)).min_h(px(if note.is_empty() { 40. } else { 48. })).px(px(10.)).rounded(px(size::RADIUS))
+        let press = ElementId::from((id.clone(), "press"));
+        let lit = menu::opened(press.clone(), window, cx);
+        let press = div().id(press).role(Role::Button).aria_label(format!("{does} {name}")).group(group)
+            .flex().flex_1().min_w_0().items_center().gap(px(12.)).min_h(px(if note.is_empty() { 40. } else { 48. })).px(px(10.)).rounded(px(size::RADIUS)).when(lit, |el| el.bg(p.selected))
             .child(if glyph.starts_with("wifi-") {
                 // What is missing to a full signal, faint.
                 div().relative().flex_none().size(px(16.)).child(icon("wifi", 16., p.muted.opacity(0.35)).absolute()).child(icon(glyph, 16., p.muted).absolute()).into_any_element()
@@ -57,8 +59,10 @@ impl Line {
                 }
             });
         let (dots, pointer) = (more.clone(), more);
+        let id = ElementId::from((id, "more"));
+        let open = menu::opened(id.clone(), window, cx);
         div().flex().items_center().gap(px(2.)).py(px(2.)).mx(px(-10.)).child(press)
-            .children(dots.filter(|_| !busy).map(|rows| menu::opens(opener((id, "more"), "ellipsis", "More", false, p), move |_, _| rows())))
+            .children(dots.filter(|_| !busy).map(|rows| menu::opens(opener(id, "ellipsis", "More", open, p), move |_, _| rows())))
             .when_some(pointer.filter(|_| !busy), |el, rows| el.on_mouse_down(MouseButton::Right, move |event, window, cx| {
                 cx.stop_propagation();
                 menu::show(rows(), event.position, window, cx);
@@ -196,7 +200,7 @@ impl Settings {
                 id: ("spot", i).into(), glyph: strength(spot), name: spot.name.clone(), locked: spot.locked, using: spot.connected, more,
                 note: if spot.connected { "Connected" } else if spot.known { "Saved" } else if spot.locked { "" } else { "Open to everybody" }.into(),
                 busy: self.busy.as_deref() == Some(spot.name.as_str()), does: "Connect",
-            }.draw(p, cx.listener(move |this, _, window, cx| if join.locked && !join.known {
+            }.draw(p, window, cx, cx.listener(move |this, _, window, cx| if join.locked && !join.known {
                 this.wipe(window, cx);
                 this.asked = Some(join.clone());
                 this.secret.update(cx, |input, cx| input.focus(window, cx));
@@ -254,7 +258,7 @@ impl Settings {
             let line = Line {
                 id: ("device", i).into(), glyph: device.glyph(), name: device.name.clone(), note, locked: false, using: device.connected, more,
                 busy: self.busy.as_deref() == Some(device.name.as_str()), does: if device.paired { "Connect" } else { "Pair" },
-            }.draw(p, cx.listener(move |this, _, window, cx| if act.paired { this.link(act.clone(), cx) } else { this.pair(act.clone(), window, cx) }));
+            }.draw(p, window, cx, cx.listener(move |this, _, window, cx| if act.paired { this.link(act.clone(), cx) } else { this.pair(act.clone(), window, cx) }));
             let Some(pairing) = pairing else { return line.into_any_element() };
             div().id("pairing").anchor_scroll(Some(self.row.clone())).child(line).child(self.wanted(pairing, p, window, cx)).into_any_element()
         };

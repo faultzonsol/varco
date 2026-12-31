@@ -263,7 +263,8 @@ pub fn choice<T: Into<SharedString> + Clone + 'static>(
     pick: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let options: Vec<SharedString> = options.iter().cloned().map(Into::into).collect();
-    let (hover, pick) = (p.hover, Rc::new(pick));
+    let (id, hover, lit, pick) = (id.into(), p.hover, p.selected, Rc::new(pick));
+    let mine = id.clone();
     let now = options.get(chosen).cloned().unwrap_or_default();
     let button = div()
         .id(id)
@@ -278,6 +279,10 @@ pub fn choice<T: Into<SharedString> + Clone + 'static>(
         .pr(px(6.0))
         .rounded(px(size::RADIUS))
         .hover(move |s| s.bg(hover))
+        // Lit while its menu is open, as an opener is.
+        .child(canvas(|_, _, _| (), move |bounds, _, window, cx| {
+            if menu::opened(mine, window, cx) { window.paint_quad(fill(bounds, lit).corner_radii(px(size::RADIUS))) }
+        }).absolute().inset_0())
         .child(now)
         .child(icon("chevron-down", 14.0, p.muted));
     menu::opens(reachable(button, p), move |_, _| options.iter().enumerate().map(|(i, name)| {
