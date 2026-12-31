@@ -511,6 +511,7 @@
 /battery-status/page-visibility.https.html 1
 /battery-status/promise-with-eventlisteners.https.html 1
 /battery-status/restricted-level-precision.https.html 1
+/beacon/beacon-basic.https.window.html 25
 /beacon/beacon-cors.https.window.html 9
 /beacon/headers/header-referrer-no-referrer-when-downgrade.https.html 1
 /beacon/headers/header-referrer-strict-origin-when-cross-origin.https.html 1
@@ -9809,6 +9810,7 @@
 /css/css-position/position-absolute-dynamic-relayout-005.html 0
 /css/css-position/position-absolute-dynamic-relayout-006.html 0
 /css/css-position/position-absolute-dynamic-static-position-table-cell.html 0
+/css/css-position/position-absolute-iframe-print-002.sub.html 0
 /css/css-position/position-absolute-in-inline-001.html 1
 /css/css-position/position-absolute-in-inline-002.html 1
 /css/css-position/position-absolute-in-inline-003.html 0
@@ -12359,6 +12361,7 @@
 /css/css-transitions/animations/vertical-align-interpolation.html 171
 /css/css-transitions/animations/z-index-interpolation.html 241
 /css/css-transitions/color-mix-interrupted-transition-serialization.tentative.html 1
+/css/css-transitions/crashtests/interrupted-currentcolor-transition.html 0
 /css/css-transitions/custom-property-and-allow-discrete.html 1
 /css/css-transitions/display-none-cancels-finished-transition.tentative.html 1
 /css/css-transitions/display-none-exit-transition-not-cancelled.tentative.html 1
@@ -15705,7 +15708,7 @@
 /digital-credentials/default-permissions-policy.https.sub.html 1
 /digital-credentials/digital-credential-user-agent-allows-protocol.https.html 1
 /digital-credentials/digital-credentials-static-methods.tentative.https.html 1
-/digital-credentials/get-enabled-on-self-origin-by-permissions-policy.https.sub.html 1
+/digital-credentials/get-enabled-on-self-origin-by-permissions-policy.https.sub.html 0
 /digital-credentials/get-mdoc-request-validation.https.html 1
 /digital-credentials/get-mdoc.https.html 1
 /digital-credentials/get-non-fully-active.https.html 0
@@ -17008,6 +17011,7 @@
 /fetch/api/request/request-bad-port.any.html 84
 /fetch/api/request/request-bad-port.any.sharedworker.html 84
 /fetch/api/request/request-bad-port.any.worker.html 84
+/fetch/api/request/request-clone-stream-body-crash.html 0
 /fetch/api/request/request-constructor-init-body-override.any.html 2
 /fetch/api/request/request-constructor-init-body-override.any.worker.html 2
 /fetch/api/request/request-consume-empty.any.html 14
@@ -17193,7 +17197,7 @@
 /fetch/metadata/generated/window-history.https.sub.html 0
 /fetch/metadata/generated/window-history.sub.html 0
 /fetch/metadata/generated/window-location.https.sub.html 0
-/fetch/metadata/generated/window-location.sub.html 8
+/fetch/metadata/generated/window-location.sub.html 7
 /fetch/metadata/generated/worker-dedicated-importscripts.https.sub.html 19
 /fetch/metadata/object.https.sub.html 0
 /fetch/metadata/paint-worklet.https.html 1
@@ -18079,7 +18083,7 @@
 /html/browsers/windows/consume-user-activation/window-open-multi-global.html 0
 /html/browsers/windows/consume-user-activation/window-open.html 2
 /html/browsers/windows/dangling-markup-window-name.html 0
-/html/browsers/windows/embedded-opener-remove-frame.html 2
+/html/browsers/windows/embedded-opener-remove-frame.html 0
 /html/browsers/windows/embedded-opener.html 1
 /html/browsers/windows/nested-browsing-contexts/frameElement.sub.html 4
 /html/browsers/windows/nested-browsing-contexts/name-attribute.window.html 6
@@ -19263,6 +19267,7 @@
 /html/cross-origin-opener-policy/javascript-url.https.html?9-10 2
 /html/cross-origin-opener-policy/navigate-to-aboutblank.https.html 2
 /html/cross-origin-opener-policy/navigate-top-to-aboutblank.https.html 3
+/html/cross-origin-opener-policy/no-https.html 1
 /html/cross-origin-opener-policy/noopener-popup-cross-origin-isolation.https.html 1
 /html/cross-origin-opener-policy/popup-coop-by-sw.https.html?1-4 3
 /html/cross-origin-opener-policy/popup-coop-by-sw.https.html?5-last 3
@@ -20308,6 +20313,7 @@
 /html/semantics/embedded-content/the-iframe-element/iframe_sandbox_navigate_other_frame_popup.sub.html 0
 /html/semantics/embedded-content/the-iframe-element/iframe_sandbox_navigation_download_allow_downloads.sub.tentative.html 1
 /html/semantics/embedded-content/the-iframe-element/iframe_sandbox_navigation_download_block_downloads.sub.tentative.html 2
+/html/semantics/embedded-content/the-iframe-element/iframe_sandbox_popups_escaping-1.html 0
 /html/semantics/embedded-content/the-iframe-element/iframe_sandbox_popups_escaping-2.html 0
 /html/semantics/embedded-content/the-iframe-element/iframe_sandbox_popups_escaping-3.html 0
 /html/semantics/embedded-content/the-iframe-element/iframe_sandbox_popups_nonescaping-1.html 0
@@ -30615,7 +30621,7 @@
 /webdriver/tests/classic/element_clear/scroll_into_view.py 1
 /webdriver/tests/classic/element_click/center_point.py 2
 /webdriver/tests/classic/element_click/click.py 8
-/webdriver/tests/classic/element_click/iframe.py 3
+/webdriver/tests/classic/element_click/iframe.py 2
 /webdriver/tests/classic/element_click/interactability.py 14
 /webdriver/tests/classic/element_click/navigate.py 0
 /webdriver/tests/classic/element_click/scroll_into_view.py 0
