@@ -247,7 +247,7 @@ pub fn layer(window: &Window, cx: &App, p: &Palette) -> Option<AnyElement> {
 #[cfg(test)]
 mod tests {
     use super::{Row, row, step};
-    use gpui_kit::*;
+    use gpui_kit::{Empty, IntoElement};
 
     #[test]
     fn the_keys_pass_over_lines_and_what_is_off() {
