@@ -288,6 +288,12 @@ def session(hands):
     until("another terminal", lambda: focused("varco-terminal")["id"] != old)
     stands("varco-terminal", [first[0] + 32, first[1] + 32, *first[2:]])
     picture("step-aside")
+    # Two windows of one application have one place in the panel, which opens their list: after Start come Files, Mail, Notepad, Terminal.
+    hands.click(50 + 42 * 3 + 20, SIZE[1] - 22)
+    shows("menu")
+    picture("app-windows")
+    hands.press("Escape")
+    shows("")
     for light in (True, False):
         prefer(light=light)
         time.sleep(2)
@@ -376,7 +382,7 @@ def session(hands):
     hands.press("Super+Space")
     hands.press("Super+E")
     hands.press("Escape")
-    # This one ends the session, after Enter, where the screen is open.
+    # This one asks how to leave, where the screen is open.
     hands.press("Ctrl+Alt+Delete")
     time.sleep(1)
     hands.press("Return")
@@ -388,8 +394,9 @@ def session(hands):
     picture("lock-wrong", 2)
     if not locked() or ask("varco-panel", "--shown"):
         raise SystemExit("A wrong password or a shortcut went through the lock screen")
+    # With the mouse this time: the arrow at the end of the field.
     hands.type(PASSWORD)
-    hands.press("Return")
+    hands.click(72 + 300 - 19, SIZE[1] - 72 - 26 - 19)
     until("the desktop after the password", lambda: not locked())
     picture("unlocked")
     print("The lock screen keeps shortcuts and wrong passwords out")
@@ -399,8 +406,8 @@ def session(hands):
     waits = lambda: "Varco" in login("org.freedesktop.login1.Manager.ListInhibitors")
     sleeps = lambda now: login("org.freedesktop.DBus.Mock.EmitSignal", "sssav", "org.freedesktop.login1.Manager", "PrepareForSleep", "b", "1", "b", now)
     until("the lock's wait before a sleep", waits)
-    # Someone was asked whether to end the session, and left.
-    hands.press("Ctrl+Alt+Delete")
+    # niri, not the panel, was asked to end the session, and whoever asked left before the answer.
+    ask("niri", "msg", "action", "quit")
     picture("end-left")
     sleeps("true")
     until("the end of the wait before a sleep", lambda: not waits(), 5)
@@ -433,10 +440,11 @@ def session(hands):
     until("the desktop after the idle lock", lambda: not locked())
 
     hands.press("Ctrl+Alt+Delete")
+    shows("power")
     picture("end")
-    hands.press("Return")
+    hands.press("O")
     until("the end of the session", lambda: running[1].poll() is not None)
-    print("Ctrl+Alt+Delete and Enter end an open session")
+    print("Ctrl+Alt+Delete and the letter beside Log out end an open session")
 
 
 def secrets():

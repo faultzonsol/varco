@@ -15,9 +15,9 @@ The [niri session](compositor/README.md) runs a Rust Wayland compositor and the 
 Rust applications. The [Sway session](sway.conf) uses the same applications with software rendering.
 
 The VM starts on a desktop with a panel along the bottom. Click an app's icon in the panel to open
-it, or **Start** for all of them. Drag a title bar to move the window, drag a border
-to resize it and double-click the title bar to maximize or restore it. Click a window's
-button in the panel to focus it, minimize it or bring it back; the right button has its menu. Use Alt+Tab to switch windows,
+it, or **Start**, the arch at the end of the panel, for all of them. Drag a title bar to move the window, drag a border
+to resize it and double-click the title bar to maximize or restore it. Click an app's
+icon again to focus its window, minimize it or bring it back; with several windows it lists them, and the right button has its menu. Use Alt+Tab to switch windows,
 Super+Left and Super+Right, or a drag to the left or the right edge, to put two windows side by side, and Super+D or the strip in the
 corner to show the desktop. See the [complete shortcut list](compositor/README.md#run-and-inspect-the-session).
 
@@ -250,9 +250,9 @@ notification to Varco Panel. Use `os/run-live --test` for the separate guest boo
 
 [os/test-niri](test-niri) uses the session as a person does, on the compositor it is installed with. niri draws in the
 window of a headless Sway, and gets the keys and the clicks from it. The check opens Start and the applications, walks the
-windows and the files of the desktop, takes screenshots, changes the keyboard layout, locks the screen, has it lock before a sleep
+windows, also from the list of an app in the panel, and the files of the desktop, takes screenshots, changes the keyboard layout, locks the screen, has it lock before a sleep
 that a stand-in for logind announces, and waits for it to lock by itself after
-`varco-lock` was replaced, as an update does. At the end it leaves with Ctrl+Alt+Delete.
+`varco-lock` was replaced, as an update does. At the end it opens the ways to leave with Ctrl+Alt+Delete and logs out.
 It leaves a picture of each step in `target/niri-pictures`; on GitHub they are in the `session-on-niri` file of the run. What niri
 does with a graphics card and real displays is not seen there.
 

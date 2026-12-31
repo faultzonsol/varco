@@ -59,14 +59,14 @@ Look for a non-null `current_mode` on an output, the panel surfaces in
 `windows` lists the mapped applications. For an automated shutdown,
 `niri msg action quit --skip-confirmation` ends the compositor immediately.
 
-Each task button represents one mapped window. The [window controls](../../desktop/windows)
+The panel has one icon for all the windows of an app. The [window controls](../../desktop/windows)
 use niri IPC to focus a window by ID or park it on the named `Minimized` workspace
 without switching away from `Desktop`. The process keeps running. The taskbar
 uses workspace membership to distinguish minimized windows after a restart.
 A maximized window covers the others while it is in use: niri alone would leave them in front of it,
 which the patch changes. A new window opens in the middle, or a step to the right and down from one it would hide.
-Super+Left and Super+Right, or a drag to the left or the right edge, put a window on that half; a tint shows where it
-will land, and dragging it away gives it its size again. The patch also takes the question of Ctrl+Alt+Delete away when the screen locks: Enter would answer it there.
+Super+Left and Super+Right, or a drag to the left or the right edge, put a window on that half; a grey tint shows where it
+will land, and dragging it away gives it its size again. The patch also takes niri's own question before it quits away when the screen locks: Enter would answer it there.
 Alt+Tab cycles through visible windows; while it is open, A, W and O choose all of them, the desktop's or the display's. Show desktop hides all visible windows,
 then brings back all minimized windows when used on an empty desktop.
 
@@ -92,5 +92,4 @@ then brings back all minimized windows when used on an empty desktop.
 | Super+Shift+F | Toggle fullscreen |
 | Super+Shift+/ | Show shortcuts |
 | Alt+F4 or Super+Shift+Q | Close the focused window |
-| Super+Shift+E | Lock, log out, sleep, restart or shut down |
-| Ctrl+Alt+Delete | End the session, after a confirmation |
+| Super+Shift+E or Ctrl+Alt+Delete | Lock, log out, suspend, restart or shut down. Without a panel Ctrl+Alt+Delete asks to end the session |

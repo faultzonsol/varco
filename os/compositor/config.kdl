@@ -19,7 +19,7 @@ layout {
     border { off; }
     shadow { on; softness 36; spread 0; offset x=0 y=12; color "#0f0e0c47"; inactive-color "#0f0e0c2b"; }
     // Where a window dragged to the left or the right edge will land.
-    insert-hint { color "#8fa9f04d"; }
+    insert-hint { color "#8f8c8640"; }
 }
 
 animations {
@@ -109,9 +109,9 @@ binds {
     Alt+F4 repeat=false { close-window; }
     Super+Shift+Q repeat=false { close-window; }
     Super+Shift+E repeat=false allow-inhibiting=false hotkey-overlay-title="Leave the desktop" { spawn "varco-panel" "--power"; }
-    // Without a panel this still ends the session, after a question. Our patch to niri keeps both off
-    // the lock screen.
-    Ctrl+Alt+Delete repeat=false allow-inhibiting=false hotkey-overlay-title="End the session" { quit; }
+    // The same. Without a panel it still ends the session, after a question of niri's own, which our
+    // patch keeps off the lock screen.
+    Ctrl+Alt+Delete repeat=false allow-inhibiting=false hotkey-overlay-title=null { spawn-sh "varco-panel --power || niri msg action quit"; }
 }
 
 // The keyboard layout chosen in Settings.
