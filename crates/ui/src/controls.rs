@@ -525,7 +525,8 @@ pub fn dialog(title: impl Into<SharedString>, note: impl Into<SharedString>, ins
         .line_height(px(18.0))
         .child(div().text_size(px(size::TITLE)).line_height(px(20.0)).font_weight(FontWeight::SEMIBOLD).child(title))
         .when(!note.is_empty(), |el| el.child(div().pt(px(6.0)).text_color(p.muted).child(note)))
-        .children(inside.map(|inside| div().pt(px(12.0)).min_h_0().child(inside)))
+        // It scrolls where the window is too low for all of it; the room at its sides is for the focus rings.
+        .children(inside.map(|inside| div().id("dialog-inside").mt(px(12.0)).mx(px(-6.0)).px(px(6.0)).min_h_0().overflow_y_scroll().child(inside)))
         .child(div().flex().flex_none().justify_end().gap(px(size::GAP)).pt(px(18.0)).children(buttons));
     veil().child(plate)
 }

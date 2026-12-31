@@ -1,27 +1,33 @@
-//! The window's title bar and its horizontal or vertical tabs.
+//! The tabs: the column at the left, as high as the window, or the bar across the top.
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use varco_ui::{menu, titlebar};
 
-use crate::shell::{Panel, Place, Shell, Tab};
+use crate::shell::{Panel, Place, Shell, Tab, item};
 use crate::store::{TabLayout, store};
-use crate::theme::Palette;
-use crate::ui::{icon, shadow, site_icon, small, spinner, tip};
+use crate::theme::{Palette, size};
+use crate::ui::{icon, key, reachable, shadow, site_icon, small, spinner, tip};
 use crate::address;
 
-pub const TITLEBAR_HEIGHT: f32 = 42.0;
-const CAPTION_WIDTH: f32 = 40.0;
-const TAB_MOST: f32 = 224.0;
-const TAB_LEAST: f32 = 72.0;
+const TAB_MOST: f32 = 184.0;
+const TAB_LEAST: f32 = 64.0;
 /// The least of the one on screen, that always has its name and its button.
-const TAB_SHOWN: f32 = 132.0;
-const PINNED: f32 = 42.0;
-/// The compact sidebar.
-const RAIL: f32 = 52.0;
+const TAB_SHOWN: f32 = 120.0;
+const PINNED: f32 = 32.0;
+/// The column with the icons alone: it has them at the place they have in the wide one.
+const RAIL: f32 = 44.0;
 const SIDE_LEAST: f32 = 160.0;
 const SIDE_MOST: f32 = 400.0;
+/// With less room than this the names of the tabs at the side open under the pointer.
+pub const NARROW: f32 = 640.0;
 
 impl TabLayout {
+    /// How the tabs are in a window as wide as this.
+    pub fn within(self, window_width: Pixels) -> Self {
+        if self == Self::Expanded && window_width < px(NARROW) { Self::Compact } else { self }
+    }
+
     /// `wide`: how the person left the expanded one.
     pub fn sidebar_width(self, window_width: Pixels, wide: f32) -> Pixels {
         match self {
@@ -48,12 +54,14 @@ impl Render for Dragged {
             .items_center()
             .h(px(32.0))
             .max_w(px(TAB_MOST))
-            .px(px(12.0))
-            .rounded(px(9.0))
-            .bg(p.page.opacity(0.94))
+            .px(px(10.0))
+            .rounded(px(size::RADIUS))
+            .bg(p.over)
             .text_color(p.text)
-            .text_size(px(12.5))
+            .text_size(px(size::TEXT))
             .font_family(crate::assets::FONT)
+            .border_1()
+            .border_color(p.edge)
             .child(div().truncate().child(self.title.clone()))
     }
 }
@@ -84,91 +92,92 @@ impl Shell {
         });
     }
 
-    pub fn render_titlebar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+    /// The tabs across the top, in the bar that moves the window.
+    pub fn render_tab_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
-        let tabs = (0..self.tabs.len()).map(|at| self.render_tab(at, TabLayout::Horizontal, cx));
-        div()
-            .relative()
-            .flex_none()
-            .flex()
-            .items_center()
-            .h(px(TITLEBAR_HEIGHT))
-            .pl(px(if has_traffic_lights(window) { 78.0 } else { 8.0 }))
-            .child(drag_area())
-            .when(self.private, |el| el.child(private_badge(&p, false).mr(px(8.0))))
+        let tabs: Vec<_> = (0..self.tabs.len()).map(|at| self.render_tab(at, TabLayout::Horizontal, cx)).collect();
+        bar("tab-bar", window, cx)
+            .when(has_traffic_lights(window), |el| el.pl(px(LIGHTS)))
             .child(
                 div()
                     .id("tabs")
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(px(2.0))
                     .min_w_0()
                     .overflow_x_scroll()
                     .track_scroll(&self.strip)
                     .children(tabs),
             )
-            .child(
-                small("new-tab", "plus", "New tab", &p)
-                    .size(px(28.0))
-                    .ml(px(4.0))
-                    .occlude()
-                    .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
-            )
-            .child(div().flex_1().min_w(px(40.0)))
-            .when(self.tabs.len() > 1, |el| {
-                el.child(small("search-tabs", "chevron-down", "Search tabs", &p).size(px(28.0)).mr(px(6.0)).occlude().on_click(cx.listener(|this, _, window, cx| this.search_tabs(window, cx))))
-            })
-            .when(has_captions(window), |el| el.child(captions(window, &p, TITLEBAR_HEIGHT)))
+            .child(small("new-tab", "plus", "New tab  Ctrl+T", &p).size(px(size::CONTROL)).occlude().on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))))
+            // Something to hold the window by, however many the tabs are.
+            .child(div().flex_1().min_w(px(24.0)))
+            .children(titlebar::captions(window, &p, |_, window, _| window.remove_window()).map(IntoElement::into_any_element))
     }
 
-    /// `width`: what it takes of the window; `wide`: how the expanded one is.
-    pub fn render_tab_sidebar(&self, layout: TabLayout, width: Pixels, wide: f32, cx: &Context<Self>) -> AnyElement {
+    /// The tabs at the left. `width`: what they take of the window; `wide`: how the expanded column is.
+    pub fn render_tab_sidebar(&self, layout: TabLayout, width: Pixels, wide: f32, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let lights = has_traffic_lights(window);
         if layout == TabLayout::Expanded {
-            return self.render_side(layout, width, cx).into_any_element();
+            return self.render_side(layout, width, lights, cx).into_any_element();
         }
         // The rail keeps its place; open, it lies over the page.
         let peeking = self.peeking;
         let shown = if peeking { TabLayout::Expanded } else { layout };
-        let side = self.render_side(shown, if peeking { px(wide.clamp(SIDE_LEAST, SIDE_MOST)) } else { width }, cx);
+        let side = self.render_side(shown, if peeking { px(wide.clamp(SIDE_LEAST, SIDE_MOST)) } else { width }, lights, cx);
         div()
             .id("rail")
             .relative()
             .flex_none()
+            .h_full()
             .w(width)
             .when(!peeking, |el| el.on_hover(cx.listener(|this, on: &bool, _, cx| this.peek(*on, cx))))
             .child(if peeking {
+                let corners = crate::frame::corners(window);
                 let side = side.id("rail-open").on_hover(cx.listener(|this, on: &bool, _, cx| this.peek(*on, cx)));
-                deferred(side.absolute().top_0().left_0().bottom_0().bg(self.palette.side).shadow(shadow(&self.palette)).occlude()).with_priority(1).into_any_element()
+                let side = side.absolute().top_0().left_0().bottom_0().bg(self.palette.side).shadow(shadow(&self.palette)).occlude();
+                deferred(side.rounded_tl(corners.top_left).rounded_bl(corners.bottom_left)).with_priority(1).into_any_element()
             } else {
                 side.size_full().into_any_element()
             })
             .into_any_element()
     }
 
-    fn render_side(&self, layout: TabLayout, width: Pixels, cx: &Context<Self>) -> Div {
+    fn render_side(&self, layout: TabLayout, width: Pixels, lights: bool, cx: &Context<Self>) -> Div {
         let p = self.palette;
         let expanded = layout == TabLayout::Expanded;
         let kept = store(cx).read(cx).settings.tab_layout == TabLayout::Expanded;
-        let (chevron, label, next) = if kept {
-            ("chevron-left", "Collapse tab sidebar", TabLayout::Compact)
-        } else {
-            ("pin", "Keep tab sidebar open", TabLayout::Expanded)
-        };
         let tabs = (0..self.tabs.len()).map(|at| self.render_tab(at, layout, cx));
+        // A line that is not a tab: its icon stands over and under those of the tabs.
+        let line = |id: &'static str, glyph: &str, name: &'static str| {
+            reachable(div().id(id).role(Role::Button).aria_label(name), &p)
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(10.0))
+                .h(px(size::ROW))
+                .px(px(8.0))
+                .rounded(px(size::RADIUS))
+                .hover(move |s| s.bg(p.hover))
+                .child(icon(glyph, 16.0, p.text.opacity(0.78)))
+                .when(expanded, |el| el.child(div().flex_1().min_w_0().truncate().child(name)))
+        };
         div()
             .relative()
             .flex()
             .flex_col()
             .flex_none()
+            .h_full()
             .w(width)
-            .border_r_1()
-            .border_color(p.line)
+            .px(px(6.0))
+            .pt(px(if lights { size::BAR } else { 6.0 }))
+            .pb(px(6.0))
+            .gap(px(1.0))
             .child(
-                div().flex().px(px(6.0)).py(px(6.0)).child(
-                    small("new-tab", "plus", "New tab", &p)
-                        .size(px(32.0))
-                        .w_full()
-                        .when(expanded, |el| el.justify_start().pl(px(10.0)).gap(px(8.0)).text_color(p.muted).child("New tab"))
+                div().flex().flex_none().child(
+                    line("new-tab", "plus", "New tab")
+                        .when(expanded, |el| el.child(key("Ctrl+T", &p)))
                         .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
                 ),
             )
@@ -179,8 +188,7 @@ impl Shell {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
-                    .px(px(6.0))
+                    .gap(px(1.0))
                     .overflow_y_scroll()
                     .track_scroll(&self.strip)
                     .children(tabs),
@@ -188,12 +196,13 @@ impl Shell {
             .child(
                 div()
                     .flex()
-                    .p(px(6.0))
-                    .gap(px(4.0))
-                    .when(!expanded, |el| el.flex_col())
-                    .child(small("search-tabs", "search", "Search tabs", &p).size(px(32.0)).when(!expanded, |el| el.w_full()).on_click(cx.listener(|this, _, window, cx| this.search_tabs(window, cx))))
+                    .flex_none()
+                    .items_center()
+                    .gap(px(2.0))
+                    .child(line("search-tabs", "search", "Search tabs").on_click(cx.listener(|this, _, window, cx| this.search_tabs(window, cx))))
                     .when(expanded, |el| {
-                        el.child(div().flex_1()).child(small("tab-sidebar-toggle", chevron, label, &p).size(px(32.0)).on_click(cx.listener(move |this, _, _, cx| {
+                        let (glyph, label, next) = if kept { ("pin-off", "Show icons only", TabLayout::Compact) } else { ("pin", "Keep names in sight", TabLayout::Expanded) };
+                        el.child(small("tab-sidebar-toggle", glyph, label, &p).size(px(size::CONTROL)).on_click(cx.listener(move |this, _, _, cx| {
                             this.peeking = false;
                             store(cx).update(cx, |store, cx| {
                                 store.settings.tab_layout = next;
@@ -204,7 +213,7 @@ impl Shell {
                     }),
             )
             // Its edge moves with the pointer.
-            .when(expanded && kept, |el| {
+            .when(expanded && kept && !self.peeking, |el| {
                 el.child(
                     div()
                         .id("side-edge")
@@ -216,7 +225,7 @@ impl Shell {
                         .cursor(CursorStyle::ResizeLeftRight)
                         .on_drag(Edge, |_, _, _, cx| cx.new(|_| Edge))
                         .on_drag_move(cx.listener(|_, event: &DragMoveEvent<Edge>, window, cx| {
-                            let left = crate::frame::left(window);
+                            let left = crate::frame::place(window).left();
                             let wide = f32::from(event.event.position.x - left).clamp(SIDE_LEAST, SIDE_MOST);
                             store(cx).update(cx, |store, cx| {
                                 store.settings.sidebar = wide;
@@ -246,18 +255,23 @@ impl Shell {
         let loading = page.is_some_and(|page| page.is_loading() && page.was_seen());
         let (audible, muted) = page.map_or((false, false), |page| (page.is_audible(), page.is_muted()));
         let title: SharedString = tab.shown_title().into();
-        let face = self.tab_face(tab, loading);
+        let face = self.tab_face(tab, loading, on_screen);
         let hover = p.hover;
         let name = SharedString::from(format!("tab-{id}"));
         let dragged = Dragged { id, title: title.clone(), palette: p };
         div()
             .id(("tab", id as usize))
+            .role(Role::Tab)
+            .aria_label(title.clone())
+            .aria_selected(on_screen)
             .group(name.clone())
             .relative()
             .flex()
             .items_center()
-            .h(px(32.0))
-            .rounded(px(9.0))
+            .h(px(size::ROW))
+            .rounded(px(size::RADIUS))
+            .px(px(8.0))
+            .gap(px(10.0))
             .occlude()
             .map(|el| {
                 if horizontal && pinned {
@@ -268,24 +282,13 @@ impl Shell {
                     el.flex_none().w_full()
                 }
             })
-            .when(show_title, |el| el.pl(px(10.0)).pr(px(5.0)).gap(px(8.0)))
-            .when(!show_title, |el| el.justify_center())
-            .when(self.panel.is_none() && (!show_title || horizontal), |el| {
+            // At the side the names are what the pointer opens.
+            .when(horizontal && self.panel.is_none(), |el| {
                 let site = address::host(&tab.url);
-                let words: SharedString = if site.is_empty() || !show_title { title.clone() } else { format!("{title}\n{site}").into() };
+                let words: SharedString = if site.is_empty() { title.clone() } else { format!("{title}  {site}").into() };
                 el.tooltip(tip(words))
             })
-            .map(|el| {
-                if on_screen {
-                    el.bg(p.selected)
-                } else {
-                    el.hover(move |s| s.bg(hover))
-                }
-            })
-            // A hairline between two tabs neither of which is on screen.
-            .when(horizontal && at > 0 && !on_screen && at != self.active + 1, |el| {
-                el.child(div().absolute().left(px(-2.5)).top(px(9.0)).w(px(1.0)).h(px(14.0)).bg(p.line))
-            })
+            .map(|el| if on_screen { el.bg(p.selected) } else { el.hover(move |s| s.bg(hover)) })
             .child(face)
             .when(show_title, |el| {
                 el.child(
@@ -293,13 +296,13 @@ impl Shell {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(12.5))
-                        .text_color(if on_screen { p.text } else { p.muted })
+                        .when(horizontal && !on_screen, |el| el.text_color(p.muted))
+                        .when(on_screen, |el| el.font_weight(FontWeight::MEDIUM))
                         .child(title.clone()),
                 )
-                .when(pinned, |el| el.child(icon("pin", 12.0, p.muted)))
+                .when(pinned, |el| el.child(icon("pin", 12.0, p.faint)))
                 .when(!pinned && (audible || muted), |el| {
-                    el.child(small("sound", if muted { "volume-x" } else { "volume-2" }, if muted { "Unmute" } else { "Mute" }, &p).on_click(cx.listener(
+                    el.child(small("sound", if muted { "volume-x" } else { "volume-2" }, if muted { "Unmute  Ctrl+M" } else { "Mute  Ctrl+M" }, &p).tab_stop(false).size(px(20.0)).on_click(cx.listener(
                         move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.mute(id, cx);
@@ -307,18 +310,23 @@ impl Shell {
                     )))
                 })
                 .when(!pinned, |el| el.child(
-                    small("close", "x", "Close tab", &p)
-                        .size(px(22.0))
+                    small("close", "x", if on_screen { "Close tab  Ctrl+W" } else { "Close tab" }, &p)
+                        .tab_stop(false)
+                        .size(px(20.0))
+                        .mr(px(-2.0))
                         // Over the end of the title, which has all the room until the pointer comes.
-                        .when(!on_screen, |el| el.absolute().right(px(5.0)).bg(p.side).invisible().group_hover(name, |s| s.visible()))
+                        .when(!on_screen, |el| el.absolute().right(px(8.0)).bg(p.side.blend(p.hover)).invisible().group_hover(name, |s| s.visible()))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.close(id, window, cx);
                         })),
                 ))
             })
-            // Shown on the press, as it feels quicker than on the release.
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| this.show_id(id, window, cx)))
+            // Shown on the press, as it feels quicker than on the release. The bar does not take it for its own.
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                window.prevent_default();
+                this.show_id(id, window, cx);
+            }))
             .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.is_middle_click() {
                     this.close(id, window, cx);
@@ -327,9 +335,9 @@ impl Shell {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    this.open_panel(Panel::Tab { id, at: event.position }, window, cx);
                     window.prevent_default();
                     cx.stop_propagation();
+                    menu::show(this.tab_menu(id, cx), event.position, window, cx);
                 }),
             )
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
@@ -349,16 +357,69 @@ impl Shell {
             .into_any_element()
     }
 
-    fn tab_face(&self, tab: &Tab, loading: bool) -> AnyElement {
+    fn tab_face(&self, tab: &Tab, loading: bool, on_screen: bool) -> AnyElement {
         let p = &self.palette;
+        let ink = if on_screen { p.text } else { p.muted };
         if loading {
             return spinner(("loading", tab.id as usize), 16.0, p.accent).into_any_element();
         }
         match &tab.place {
-            Place::Start => svg().path("own/mark.svg").flex_none().size(px(16.0)).text_color(p.accent).into_any_element(),
-            Place::Own(own) => icon(own.icon(), 16.0, p.muted).into_any_element(),
+            Place::Start => icon("app-window", 16.0, ink).into_any_element(),
+            Place::Own(own) => icon(own.icon(), 16.0, ink).into_any_element(),
             Place::Web(_) => site_icon(tab.icon.clone(), &address::host(&tab.url), 16.0, p),
         }
+    }
+
+    /// The menu of a tab.
+    fn tab_menu(&self, id: u64, cx: &Context<Self>) -> Vec<Option<menu::Row>> {
+        let Some(at) = self.tabs.iter().position(|tab| tab.id == id) else { return Vec::new() };
+        let tab = &self.tabs[at];
+        let (pinned, url) = (tab.pinned, tab.url.clone());
+        let muted = tab.page().is_some_and(|page| page.read(cx).is_muted());
+        let several = self.tabs.len() > 1;
+        let (volume, across) = {
+            let settings = &store(cx).read(cx).settings;
+            (cfg!(feature = "engine") && settings.volume.enabled, settings.tab_layout == TabLayout::Horizontal)
+        };
+        let mut rows = Vec::new();
+        if tab.page().is_some() {
+            rows.push(item("rotate-cw", "Reload", "", cx, move |this, _, cx| {
+                if let Some(page) = this.tabs.iter().find(|tab| tab.id == id).and_then(|tab| tab.page()).cloned() {
+                    page.update(cx, |page, cx| page.reload(cx));
+                }
+            }));
+            rows.push(item("copy", "Duplicate", "Ctrl+Shift+K", cx, move |this, window, cx| this.duplicate(id, window, cx)));
+            rows.push(item(if pinned { "pin-off" } else { "pin" }, if pinned { "Unpin" } else { "Pin" }, "", cx, move |this, window, cx| this.pin(id, window, cx)));
+            rows.push(item(if muted { "volume-2" } else { "volume-x" }, if muted { "Unmute" } else { "Mute" }, "Ctrl+M", cx, move |this, _, cx| this.mute(id, cx)));
+            if volume {
+                rows.push(item("sliders-horizontal", "Volume…", "", cx, move |this, window, cx| {
+                    this.show_id(id, window, cx);
+                    this.open_panel(Panel::Volume, window, cx);
+                }));
+            }
+            rows.push(item("link", "Copy address", "", cx, move |this, _, cx| this.copy_address(&url, cx)));
+            if several {
+                rows.push(item("app-window", "Move to new window", "", cx, move |this, window, cx| this.move_to_window(id, window, cx)));
+                rows.push(item("bookmark", "Bookmark all tabs", "Ctrl+Shift+D", cx, |this, _, cx| this.bookmark_all(cx)));
+            }
+            rows.push(None);
+        }
+        rows.push(item("x", "Close", if at == self.active { "Ctrl+W" } else { "" }, cx, move |this, window, cx| this.close(id, window, cx)));
+        if several {
+            rows.push(item("circle-x", "Close other tabs", "", cx, move |this, window, cx| this.close_where(|_, tab| tab.id != id, window, cx)));
+        }
+        if at + 1 < self.tabs.len() {
+            let (glyph, label) = if across { ("chevron-right", "Close tabs to the right") } else { ("chevron-down", "Close tabs below") };
+            rows.push(item(glyph, label, "", cx, move |this, window, cx| {
+                let at = this.tabs.iter().position(|tab| tab.id == id).unwrap_or(0);
+                this.close_where(|n, _| n > at, window, cx);
+            }));
+        }
+        if self.can_reopen() {
+            rows.push(None);
+            rows.push(item("undo-2", "Reopen closed tab", "Ctrl+Shift+T", cx, |this, window, cx| this.reopen(window, cx)));
+        }
+        rows
     }
 
     pub fn mute(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -371,81 +432,26 @@ impl Shell {
     }
 }
 
-pub fn drag_area() -> Stateful<Div> {
+/// The bar at the top of the window, empty: it moves the window where it has no control.
+pub fn bar(id: &'static str, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    if cfg!(target_os = "linux") {
+        return titlebar::bar(id, window, cx).relative();
+    }
+    // Here the system wants to know where one can take the window.
     let drag = div().id("move").absolute().inset_0().window_control_area(WindowControlArea::Drag);
-    if cfg!(windows) {
+    let drag = if cfg!(windows) {
         drag
     } else {
         drag.on_mouse_down(MouseButton::Left, |event, window, _| {
-            if event.click_count < 2 {
-                window.start_window_move();
-            } else if cfg!(target_os = "macos") {
-                window.titlebar_double_click();
-            } else if !varco_ui::wm::maximize() {
-                window.zoom_window();
-            }
+            if event.click_count < 2 { window.start_window_move() } else { window.titlebar_double_click() }
         })
-        .on_mouse_down(MouseButton::Right, |event, window, _| window.show_window_menu(event.position))
-    }
+    };
+    div().id(id).relative().flex().flex_none().items_center().gap(px(2.0)).h(px(titlebar::HEIGHT)).px(px(8.0)).child(drag)
 }
 
-pub fn private_badge(p: &Palette, compact: bool) -> Stateful<Div> {
-    div()
-        .id("private")
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(6.0))
-        .px(px(if compact { 6.0 } else { 10.0 }))
-        .h(px(26.0))
-        .rounded(px(13.0))
-        .bg(p.selected)
-        .text_color(p.accent)
-        .text_size(px(12.0))
-        .font_weight(FontWeight::MEDIUM)
-        .child(icon("eye-off", 14.0, p.accent))
-        .when(compact, |el| el.occlude().tooltip(tip("Private window")))
-        .when(!compact, |el| el.child("Private"))
-}
+/// What the buttons of a Mac's window take of its bar.
+pub const LIGHTS: f32 = 78.0;
 
 pub fn has_traffic_lights(window: &Window) -> bool {
     cfg!(target_os = "macos") && !window.is_fullscreen()
-}
-
-pub fn has_captions(window: &Window) -> bool {
-    varco_ui::titlebar::visible(window) || cfg!(windows)
-}
-
-pub fn captions_width() -> Pixels {
-    px(3.0 * CAPTION_WIDTH)
-}
-
-/// Minimise, maximise, close, where the system does not draw them.
-pub fn captions(window: &Window, p: &Palette, height: f32) -> impl IntoElement {
-    let corner = crate::frame::corners(window).top_right;
-    let max = if window.is_maximized() { "copy" } else { "square" };
-    let button = |id: &'static str, name: &'static str, label: &'static str, area, size: f32| {
-        let (over, ink) = (p.selected, if id == "window-close" { p.danger } else { p.text });
-        div()
-            .id(id)
-            .group(id)
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .w(px(CAPTION_WIDTH))
-            .h(px(height))
-            .occlude()
-            .window_control_area(area)
-            .when(id == "window-close", |el| el.rounded_tr(corner))
-            .hover(move |s| s.bg(over))
-            .tooltip(tip(label))
-            .child(icon(name, size, p.muted).group_hover(id, move |s| s.text_color(ink)))
-    };
-    div()
-        .flex()
-        .flex_none()
-        .child(button("window-min", "minus", "Minimize", WindowControlArea::Min, 15.0).on_click(|_, window, _| if !varco_ui::wm::minimize() { window.minimize_window() }))
-        .child(button("window-max", max, if window.is_maximized() { "Restore" } else { "Maximize" }, WindowControlArea::Max, 12.0).on_click(|_, window, _| if !varco_ui::wm::maximize() { window.zoom_window() }))
-        .child(button("window-close", "x", "Close", WindowControlArea::Close, 16.0).on_click(|_, window, _| window.remove_window()))
 }

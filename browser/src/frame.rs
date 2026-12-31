@@ -1,5 +1,5 @@
-//! The edge of the window on Linux, where the system draws none: round corners, a shadow, and
-//! the strips one takes to resize it. Elsewhere it is the system's.
+//! What is around the window and over all of it. On Linux, where the system draws no edge: round corners,
+//! a shadow, and the strips one takes to resize it. Everywhere: the menu that is open.
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -36,9 +36,13 @@ pub fn corners(window: &Window) -> Corners<Pixels> {
     })
 }
 
-/// Where the window's own left edge is in it, after the room for the shadow.
-pub fn left(window: &Window) -> Pixels {
-    px(if free(window).is_some_and(|free| free.left) { SHADOW } else { 0.0 })
+/// Where the window is in its surface, without the room for the shadow.
+pub fn place(window: &Window) -> Bounds<Pixels> {
+    let whole = Bounds::new(Point::default(), window.viewport_size());
+    let Some(free) = free(window) else { return whole };
+    let room = |side: bool| px(if side { SHADOW } else { 0.0 });
+    let (from, to) = (point(room(free.left), room(free.top)), point(room(free.right), room(free.bottom)));
+    Bounds::from_corners(from, whole.bottom_right() - to)
 }
 
 pub fn round<E: Styled>(el: E, corners: Corners<Pixels>) -> E {
@@ -89,6 +93,7 @@ impl Render for Frame {
                             .when(free.right, |el| el.border_r_1()),
                     )
                     .children(strips(free))
+                    .child(varco_ui::titlebar::pointer_watch())
                     .children(varco_ui::menu::layer(window, cx, &p)),
             )
     }

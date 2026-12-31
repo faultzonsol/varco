@@ -38,7 +38,7 @@ pub fn options(title: &'static str) -> WindowOptions {
 
 /// Whether the window draws its own buttons.
 pub fn visible(window: &Window) -> bool {
-    desktop_session() || matches!(window.window_decorations(), Decorations::Client { .. })
+    desktop_session() || cfg!(windows) || matches!(window.window_decorations(), Decorations::Client { .. })
 }
 
 /// The content (including the bar) inside GPUI Kit's shadow and one-pixel

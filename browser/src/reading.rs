@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::address;
 use crate::shell::Shell;
 use crate::store::store;
-use crate::theme::Palette;
-use crate::ui::{Reach as _, small, tool};
+use crate::theme::{self, Palette};
+use crate::ui::{Reach as _, panel, small};
 
 const SCRIPT: &str = include_str!("reading.js");
 /// The longest answer read.
@@ -242,16 +242,16 @@ impl Shell {
                             .w_full()
                             .max_w(px(width + 64.0))
                             .px(px(32.0))
-                            .pt(px(72.0))
+                            .pt(px(64.0))
                             .pb(px(120.0))
                             .flex()
                             .flex_col()
                             .child(div().text_size(px(size * 1.9)).line_height(px(size * 2.3)).font_weight(FontWeight::SEMIBOLD).child(article.title.clone()))
-                            .child(div().pt(px(12.0)).pb(px(14.0)).mb(px(14.0)).border_b_1().border_color(p.line).text_size(px(13.5)).text_color(p.muted).child(more))
+                            .child(div().pt(px(12.0)).pb(px(14.0)).mb(px(14.0)).border_b_1().border_color(p.line).text_size(px(theme::size::TEXT)).text_color(p.muted).child(more))
                             .children(blocks),
                     ),
             )
-            .child(div().absolute().top(px(12.0)).right(px(20.0)).child(self.reading_bar(&set, &p, cx)))
+            .child(div().absolute().top(px(8.0)).right(px(8.0)).child(self.reading_bar(&set, &p, cx)))
             .into_any_element()
     }
 
@@ -266,8 +266,8 @@ impl Shell {
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .size(px(22.0))
-                .rounded(px(11.0))
+                .size(px(20.0))
+                .rounded_full()
                 .border_1()
                 .border_color(if on { p.accent } else { p.faint.opacity(0.6) })
                 .when(on, |el| el.border_2())
@@ -280,30 +280,25 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, _, cx| this.set_reading(|set| set.paper = one, cx)))
         });
         let split = || div().w(px(1.0)).h(px(18.0)).mx(px(4.0)).bg(p.line);
-        div()
-            .flex()
+        panel(p)
+            .flex_row()
             .items_center()
             .gap(px(4.0))
             .h(px(40.0))
-            .px(px(6.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(p.line)
-            .bg(p.page)
-            .occlude()
-            .child(small("r-less", "a-arrow-down", "Smaller text", p).size(px(28.0)).on_click(cx.listener(|this, _, _, cx| this.set_reading(|set| set.size = (set.size - 1.0).max(*SIZES.start()), cx))))
-            .child(small("r-more", "a-arrow-up", "Larger text", p).size(px(28.0)).on_click(cx.listener(|this, _, _, cx| this.set_reading(|set| set.size = (set.size + 1.0).min(*SIZES.end()), cx))))
-            .child(small("r-wide", "columns-2", "Change the width", p).size(px(28.0)).on_click(cx.listener(|this, _, _, cx| this.set_reading(|set| set.width = (set.width + 1) % WIDTHS.len(), cx))))
+            .px(px(7.0))
+            .child(small("r-less", "a-arrow-down", "Smaller text", p).on_click(cx.listener(|this, _, _, cx| this.set_reading(|set| set.size = (set.size - 1.0).max(*SIZES.start()), cx))))
+            .child(small("r-more", "a-arrow-up", "Larger text", p).on_click(cx.listener(|this, _, _, cx| this.set_reading(|set| set.size = (set.size + 1.0).min(*SIZES.end()), cx))))
+            .child(small("r-wide", "columns-2", "Change the width", p).on_click(cx.listener(|this, _, _, cx| this.set_reading(|set| set.width = (set.width + 1) % WIDTHS.len(), cx))))
             .child(split())
             .children(papers)
             .child(split())
-            .child(small("r-copy", "copy", "Copy the text", p).size(px(28.0)).on_click(cx.listener(|this, _, _, cx| {
+            .child(small("r-copy", "copy", "Copy the text", p).on_click(cx.listener(|this, _, _, cx| {
                 if let Some(article) = &this.tab().article {
                     cx.write_to_clipboard(ClipboardItem::new_string(article.text()));
                     this.notify("Text copied".into(), cx);
                 }
             })))
-            .child(tool("r-close", "x", "Back to the page (Esc)", true, p).size(px(28.0)).on_click(cx.listener(|this, _, window, cx| this.leave_reading(window, cx))))
+            .child(small("r-close", "x", "Back to the page  Esc", p).on_click(cx.listener(|this, _, window, cx| this.leave_reading(window, cx))))
     }
 
     fn render_block(&self, n: usize, block: &Block, size: f32, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -359,7 +354,7 @@ impl Shell {
                 .w_full()
                 .mt(px(size))
                 .p(px(size * 0.8))
-                .rounded(px(10.0))
+                .rounded(px(theme::size::RADIUS))
                 .bg(p.page)
                 .border_1()
                 .border_color(p.line)

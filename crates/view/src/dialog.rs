@@ -130,11 +130,11 @@ impl PageView {
             return None;
         }
         let sheet = self.sheet(window, cx)?;
-        let shade = hsla(0.0, 0.0, 0.0, if cx.theme().is_dark() { 0.4 } else { 0.18 });
+        let shade = rgba(0x0f0e0c47);
         Some(div().absolute().inset_0().flex().justify_center().items_start().pt(px(20.0)).bg(shade).occlude().child(sheet).into_any_element())
     }
 
-    /// The sheet of what the page or its server asks, 400 px wide, for an app that places it
+    /// The sheet of what the page or its server asks, 380 px wide, for an app that places it
     /// itself ([`PageView::sheets_outside`]).
     pub fn sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ask = self.asks.front()?;
@@ -142,14 +142,13 @@ impl PageView {
         let field = |input: &Entity<InputState>| {
             let focused = input.focus_handle(cx).is_focused(window);
             div()
-                .h(px(36.0))
-                .px(px(4.0))
+                .h(px(32.0))
                 .flex()
                 .items_center()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(if focused { theme.primary } else { theme.input })
-                .child(Input::new(input).appearance(false))
+                .rounded(px(6.0))
+                .border(px(1.5))
+                .map(|el| if focused { el.border_color(theme.ring).bg(theme.background) } else { el.border_color(transparent_black()).bg(theme.secondary) })
+                .child(Input::new(input).appearance(false).text_size(px(13.0)))
         };
         let end = |name: &str| crate::name_end(name, 36);
         let (title, message, yes, no): (String, String, &str, Option<&str>) = match ask {
@@ -173,10 +172,11 @@ impl PageView {
             .key_context("PageAsk")
             .on_action(cx.listener(|this, _: &NextField, window, cx| this.step_field(1, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousField, window, cx| this.step_field(-1, window, cx)))
-            .w(px(400.0))
+            .w(px(380.0))
+            .max_w_full()
             .p(px(20.0))
-            .gap(px(10.0))
-            .rounded(px(14.0))
+            .gap(px(12.0))
+            .line_height(px(18.0))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let (no, yes) = (this.no_focus.is_focused(window), this.yes_focus.is_focused(window));
                 match event.keystroke.key.as_str() {
@@ -187,7 +187,7 @@ impl PageView {
                 }
                 cx.stop_propagation();
             }))
-            .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(div().text_size(px(15.0)).line_height(px(20.0)).font_weight(FontWeight::SEMIBOLD).child(title))
             .when(!message.is_empty(), |el| {
                 el.child(div().id("ask-message").max_h(px(260.0)).overflow_y_scroll().text_color(theme.muted_foreground).child(message))
             })
@@ -196,8 +196,8 @@ impl PageView {
                 div()
                     .flex()
                     .justify_end()
-                    .gap(px(10.0))
-                    .pt(px(8.0))
+                    .gap(px(8.0))
+                    .pt(px(6.0))
                     .children(no.map(|no| {
                         button("ask-no", no, false, &self.no_focus, window, &theme)
                             .on_click(cx.listener(|this, _, window, cx| this.answer_ask(false, window, cx)))
@@ -225,11 +225,10 @@ fn button(id: &'static str, label: &str, main: bool, focus: &FocusHandle, window
         .flex()
         .items_center()
         .justify_center()
-        .h(px(32.0))
-        .min_w(px(76.0))
-        .px(px(14.0))
-        .rounded(px(8.0))
-        .when(focus.is_focused(window), |el| el.shadow(vec![ring(theme.primary, 3.5), ring(theme.popover, 1.5)]))
+        .h(px(30.0))
+        .px(px(12.0))
+        .rounded(px(6.0))
+        .when(focus.is_focused(window), |el| el.shadow(vec![ring(theme.ring, 4.0), ring(theme.popover, 2.0)]))
         .bg(bg)
         .text_color(ink)
         .font_weight(FontWeight::MEDIUM)

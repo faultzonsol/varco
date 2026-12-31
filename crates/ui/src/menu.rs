@@ -15,6 +15,7 @@ use crate::controls::{icon, key, panel, rule};
 use crate::theme::{Palette, size};
 
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
+type Tail = Rc<dyn Fn(&Palette, &App) -> AnyElement>;
 
 /// A line of a menu. `None` among the rows is a thin line between two groups.
 pub struct Row {
@@ -24,11 +25,12 @@ pub struct Row {
     danger: bool,
     off: bool,
     act: Act,
+    tail: Option<Tail>,
 }
 
 /// `glyph` and `key` may be empty.
 pub fn row(glyph: impl Into<SharedString>, label: impl Into<SharedString>, key: impl Into<SharedString>, act: impl Fn(&mut Window, &mut App) + 'static) -> Row {
-    Row { glyph: glyph.into(), label: label.into(), key: key.into(), danger: false, off: false, act: Rc::new(act) }
+    Row { glyph: glyph.into(), label: label.into(), key: key.into(), danger: false, off: false, act: Rc::new(act), tail: None }
 }
 
 impl Row {
@@ -41,6 +43,13 @@ impl Row {
     /// In sight, but not possible now.
     pub fn off(mut self, off: bool) -> Self {
         self.off = off;
+        self
+    }
+
+    /// A line with controls of its own at the right, such as a quantity: the menu stays open while they are
+    /// used, and the arrows pass over it. They call `window.refresh()` to be drawn with the new value.
+    pub fn with(mut self, tail: impl Fn(&Palette, &App) -> AnyElement + 'static) -> Self {
+        self.tail = Some(Rc::new(tail));
         self
     }
 
@@ -133,7 +142,7 @@ fn step(rows: &[Option<Row>], from: Option<usize>, down: bool) -> Option<usize> 
         (None, true) => 0,
         (None, false) => n - 1,
     };
-    (0..n).map(|i| (if down { first + i } else { first + n - i }) % n).find(|i| rows[*i].as_ref().is_some_and(|row| !row.off))
+    (0..n).map(|i| (if down { first + i } else { first + n - i }) % n).find(|i| rows[*i].as_ref().is_some_and(|row| !row.off && row.tail.is_none()))
 }
 
 fn pressed(menu: &Entity<Menu>, stroke: &Keystroke, window: &mut Window, cx: &mut App) {
@@ -149,7 +158,7 @@ fn pressed(menu: &Entity<Menu>, stroke: &Keystroke, window: &mut Window, cx: &mu
                 let n = menu.rows.len();
                 let first = menu.chosen.map_or(0, |at| at + 1);
                 (0..n).map(|i| (first + i) % n)
-                    .find(|i| menu.rows[*i].as_ref().is_some_and(|row| !row.off && row.label.to_lowercase().starts_with(letter)))
+                    .find(|i| menu.rows[*i].as_ref().is_some_and(|row| !row.off && row.tail.is_none() && row.label.to_lowercase().starts_with(letter)))
                     .or(menu.chosen)
             }
             _ => menu.chosen,
@@ -210,7 +219,8 @@ pub fn layer(window: &Window, cx: &App, p: &Palette) -> Option<AnyElement> {
             .when(glyphs, |el| el.child(mark))
             .child(div().flex_1().min_w_0().truncate().child(row.label.clone()))
             .when(!row.key.is_empty(), |el| el.child(key(&row.key, p).pl(px(20.0))))
-            .when(!row.off, |el| el
+            .children(row.tail.as_ref().map(|tail| tail(p, cx)))
+            .when(!row.off && row.tail.is_none(), |el| el
                 .on_mouse_move(move |_, window, cx| choose(window, cx))
                 .on_click(move |_, window, cx| {
                     close(window, cx);
@@ -237,16 +247,17 @@ pub fn layer(window: &Window, cx: &App, p: &Palette) -> Option<AnyElement> {
 #[cfg(test)]
 mod tests {
     use super::{Row, row, step};
+    use gpui_kit::*;
 
     #[test]
     fn the_keys_pass_over_lines_and_what_is_off() {
         let line = |name: &'static str| row("", name, "", |_, _| {});
-        let rows: Vec<Option<Row>> = vec![Some(line("Open").off(true)), Some(line("Copy")), None, Some(line("Delete"))];
+        let rows: Vec<Option<Row>> = vec![Some(line("Open").off(true)), Some(line("Copy")), None, Some(line("Zoom").with(|_, _| Empty.into_any_element())), Some(line("Delete"))];
         assert_eq!(step(&rows, None, true), Some(1));
-        assert_eq!(step(&rows, Some(1), true), Some(3));
-        assert_eq!(step(&rows, Some(3), true), Some(1));
-        assert_eq!(step(&rows, Some(1), false), Some(3));
-        assert_eq!(step(&rows, None, false), Some(3));
+        assert_eq!(step(&rows, Some(1), true), Some(4));
+        assert_eq!(step(&rows, Some(4), true), Some(1));
+        assert_eq!(step(&rows, Some(1), false), Some(4));
+        assert_eq!(step(&rows, None, false), Some(4));
         assert_eq!(step(&[None], None, true), None);
     }
 }

@@ -5,16 +5,19 @@ use std::time::Instant;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use varco_ui::menu;
 
-use crate::shell::{Edit, Own, Panel, Shell};
+use crate::shell::{Edit, Shell, item};
 use crate::store::{Bookmark, Known, ONCE_IN, now, store};
-use crate::ui::{Reach as _, button, icon, quiet, rule, site_icon, small, spinner};
+use crate::theme::size;
+use crate::toolbar::FIELD_MOST;
+use crate::ui::{Reach as _, button, heading, icon, plain, site_icon, spinner, tip};
 use crate::{address, brand, update};
 
-const COLUMN: f32 = 720.0;
 /// The tiles, the person's own and the others together.
 const TILES: usize = 8;
-const CLOSED: usize = 5;
+const TILE: f32 = 92.0;
+const CLOSED: usize = 3;
 
 /// A tile: one of the person's own by its place among them, or a site gone to most.
 struct Tile {
@@ -24,29 +27,21 @@ struct Tile {
 }
 
 impl Shell {
-    pub fn render_start(&mut self, width: Pixels, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_start(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        let small_window = window.viewport_size().height < px(620.0);
-        let column = div().w_full().max_w(px(COLUMN)).px(px(24.0)).pt(px(if small_window { 28.0 } else { 88.0 })).pb(px(40.0)).flex().flex_col();
-        let mark = svg().path("own/mark.svg").flex_none().size(px(34.0)).text_color(p.accent);
-        let name = if self.private { "Private browsing" } else { brand::NAME };
-        let head = div().flex().items_center().justify_center().gap(px(12.0)).child(if self.private { icon("eye-off", 30.0, p.accent) } else { mark }).child(div().text_size(px(26.0)).font_weight(FontWeight::SEMIBOLD).child(name));
-        let column = column.child(head).child(div().pt(px(26.0)).child(self.render_field(true, cx)));
-        let page = div().id("start").size_full().overflow_y_scroll().flex().flex_col().items_center();
+        // A little over the middle, where the eye is.
+        let above = (crate::frame::place(window).size.height.as_f32() * 0.236).clamp(24.0, 260.0);
+        let page = div().id("start").size_full().overflow_y_scroll().flex().flex_col().items_center().px(px(20.0)).pt(px(above)).pb(px(24.0));
+        let page = page.child(div().w_full().flex().flex_none().justify_center().child(self.render_field(window, cx)));
+        let column = || div().flex_none().w_full().max_w(px(FIELD_MOST)).flex().flex_col();
         if self.private {
-            let line = |name: &'static str, words: &'static str| {
-                div().flex().gap(px(12.0)).text_size(px(13.5)).line_height(px(20.0)).child(div().pt(px(2.0)).child(icon(name, 16.0, p.accent))).child(div().flex_1().min_w_0().text_color(p.muted).child(words))
-            };
-            let lines = div()
-                .pt(px(34.0))
-                .px(px(10.0))
-                .flex()
-                .flex_col()
-                .gap(px(14.0))
-                .child(line("check", "Pages you visit here aren’t saved in your history. Cookies and site data are deleted when you close your last private tab, in any window."))
-                .child(line("check", "Files you download and bookmarks you add are kept."))
-                .child(line("info", "You’re not anonymous. Websites, your internet provider, and whoever runs your network can still see your activity."));
-            return page.child(column.child(lines)).into_any_element();
+            let lines = [
+                "Pages you visit here aren’t saved in your history. Cookies and site data are deleted when you close your last private tab, in any window.",
+                "Files you download and bookmarks you add are kept.",
+                "You’re not anonymous. Websites, your internet provider, and whoever runs your network can still see your activity.",
+            ];
+            let title = div().flex().items_center().gap(px(10.0)).font_weight(FontWeight::MEDIUM).child(icon("eye-off", 16.0, p.accent)).child("Private window");
+            return page.child(column().pt(px(32.0)).px(px(16.0)).gap(px(8.0)).child(title).children(lines.map(|line| div().pl(px(26.0)).text_color(p.muted).child(line)))).into_any_element();
         }
         let (shows_sites, shows_closed) = {
             let settings = &store(cx).read(cx).settings;
@@ -54,41 +49,29 @@ impl Shell {
         };
         let tiles = if shows_sites { self.tiles(cx) } else { Vec::new() };
         store(cx).update(cx, |store, _| store.load_icons(tiles.iter().map(|tile| tile.url.clone())));
-        let empty = tiles.is_empty();
-        let across = if width < px(560.0) { 2 } else { 4 };
-        let mut cells: Vec<AnyElement> = tiles.into_iter().enumerate().map(|(n, tile)| self.render_tile(n, tile, cx)).collect();
+        // One's own is called as one called it; the others by their site.
+        let names: Vec<String> = tiles.iter().map(|tile| if tile.own.is_some() { tile.title.clone() } else { site_name(&address::host(&tile.url)) }).collect();
+        let mut cells: Vec<AnyElement> = tiles.into_iter().zip(&names).enumerate().map(|(n, (tile, name))| {
+            let alone = names.iter().filter(|other| *other == name).count() == 1;
+            self.render_tile(n, if alone { name.clone() } else { address::host(&tile.url) }, tile, cx)
+        }).collect();
         if shows_sites && cells.len() < TILES {
             cells.push(self.add_tile(cx));
         }
-        // What is left of the last row stays empty.
-        let mut cells = cells.into_iter();
-        let mut rows: Vec<Div> = Vec::new();
-        while cells.len() > 0 {
-            let row: Vec<_> = cells.by_ref().take(across).collect();
-            let missing = across - row.len();
-            rows.push(div().flex().gap(px(12.0)).children(row).children((0..missing).map(|_| div().flex_1())));
-        }
-        let title = |text: &'static str| div().flex().items_center().pt(px(32.0)).pb(px(8.0)).child(div().flex_1().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(p.muted).child(text));
         let closed: Vec<_> = if shows_closed { self.closed().take(CLOSED).cloned().collect() } else { Vec::new() };
         store(cx).update(cx, |store, _| store.load_icons(closed.iter().map(|saved| saved.url.clone())));
         let last: usize = store(cx).read(cx).last.iter().map(|session| session.tabs.len()).sum();
-        let closed: Vec<_> = closed.iter().enumerate().map(|(n, saved)| self.row(("closed", n).into(), &saved.url, &saved.title, cx).mx(px(-12.0))).collect();
+        let closed: Vec<_> = closed.iter().enumerate().map(|(n, saved)| self.row(("closed", n).into(), &saved.url, &saved.title, cx)).collect();
         let offer = self.render_offer(cx);
-        page.child(
-            column
-                .when(empty && shows_sites, |el| el.child(div().pt(px(20.0)).text_center().text_size(px(13.5)).text_color(p.muted).child("Sites you visit often will appear here.")))
-                .when(!rows.is_empty(), |el| el.child(div().pt(px(30.0)).flex().flex_col().gap(px(12.0)).children(rows)))
-                .when(last > 0, |el| {
-                    let words = if last == 1 { "Reopen the tab of the last time".to_owned() } else { format!("Reopen the {last} tabs of the last time") };
-                    el.child(div().pt(px(26.0)).flex().justify_center().child(button("last", words, false, &p).on_click(cx.listener(|this, _, _, cx| this.open_last(cx)))))
-                })
-                .when(!closed.is_empty(), |el| {
-                    let all = small("all-history", "history", "Show history", &p).on_click(cx.listener(|this, _, window, cx| this.open_own(Own::History, window, cx)));
-                    el.child(title("Recently closed").child(all)).children(closed)
-                })
-                .children(offer),
-        )
-        .into_any_element()
+        page.when(!cells.is_empty(), |el| el.child(div().flex_none().w_full().max_w(px(TILE * TILES as f32)).pt(px(36.0)).flex().flex_wrap().justify_center().children(cells)))
+            .when(last > 0, |el| {
+                let words = if last == 1 { "Reopen the tab of the last time".to_owned() } else { format!("Reopen the {last} tabs of the last time") };
+                let glyph = icon("history", 16.0, p.muted).into_any_element();
+                el.child(div().flex_none().pt(px(28.0)).child(plain("last", words, &p).flex_row_reverse().child(glyph).on_click(cx.listener(|this, _, _, cx| this.open_last(cx)))))
+            })
+            .when(!closed.is_empty(), |el| el.child(column().pt(px(28.0)).child(heading("Recently closed", &p).px(px(10.0)).pb(px(6.0))).children(closed)))
+            .children(offer.map(|offer| column().pt(px(32.0)).child(offer)))
+            .into_any_element()
     }
 
     fn tiles(&self, cx: &App) -> Vec<Tile> {
@@ -104,41 +87,17 @@ impl Shell {
         tiles
     }
 
-    fn render_tile(&self, n: usize, tile: Tile, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tile(&self, n: usize, name: String, tile: Tile, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let (url, middle) = (tile.url.clone(), tile.url.clone());
         let host = address::host(&tile.url);
-        // One's own is called as one called it; the others by their site, with the page under it.
-        let (name, more) = if tile.own.is_some() { (tile.title, host.clone()) } else { (host.clone(), tile.title) };
-        let menu = move |this: &mut Self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>| this.open_panel(Panel::Shortcut { n, at }, window, cx);
-        div()
-            .id(("site", n))
-            .group("tile")
-            .relative()
-            .flex()
-            .flex_col()
-            .items_center()
-            .flex_1()
-            .min_w_0()
-            .pt(px(18.0))
-            .pb(px(12.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(p.line)
-            .bg(p.page)
-            .hover(move |s| s.border_color(p.faint.opacity(0.6)))
-            .reach(&p)
+        let words = if tile.title.is_empty() { host.clone() } else { format!("{}  {host}", tile.title) };
+        self.tile(("site", n), name, cx)
             .child(site_icon(store(cx).read(cx).icon(&tile.url), &host, 28.0, &p))
-            .child(div().w_full().pt(px(10.0)).px(px(10.0)).text_center().truncate().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(name))
-            .child(div().w_full().h(px(17.0)).px(px(10.0)).text_center().truncate().text_size(px(11.5)).text_color(p.muted).child(more))
-            .child(div().absolute().top(px(4.0)).right(px(4.0)).child(quiet(small(("tile-more", n), "ellipsis", "More", &p), "tile", &p).on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                menu(this, event.position(), window, cx);
-            }))))
-            .when(tile.own.is_some(), |el| el.child(div().absolute().top(px(9.0)).left(px(9.0)).child(icon("pin", 11.0, p.faint))))
+            .tooltip(tip(words))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 window.prevent_default();
-                menu(this, event.position, window, cx);
+                menu::show(this.tile_menu(n, cx), event.position, window, cx);
             }))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| this.follow(&url, event, window, cx)))
             .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| if event.is_middle_click() { this.follow(&middle, event, window, cx) }))
@@ -147,53 +106,57 @@ impl Shell {
 
     fn add_tile(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        div()
-            .id("site-add")
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(8.0))
-            .flex_1()
-            .min_w_0()
-            .min_h(px(100.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_dashed()
-            .border_color(p.faint.opacity(0.5))
-            .text_size(px(12.5))
-            .text_color(p.muted)
-            .hover(move |s| s.bg(p.hover))
-            .reach(&p)
-            .child(icon("plus", 18.0, p.muted))
-            .child("Add shortcut")
+        self.tile("site-add", "Add".to_owned(), cx)
+            .child(div().flex().items_center().justify_center().size(px(28.0)).rounded(px(size::RADIUS)).bg(p.field).child(icon("plus", 16.0, p.muted)))
             .on_click(cx.listener(|this, _, window, cx| this.edit(Edit::Shortcut(None), window, cx)))
             .into_any_element()
     }
 
-    pub fn render_shortcut_menu(&mut self, n: usize, cx: &mut Context<Self>) -> Option<Div> {
+    /// A tile with its name: its picture goes over it.
+    fn tile(&self, id: impl Into<ElementId>, name: String, _: &App) -> Stateful<Div> {
         let p = self.palette;
-        let Tile { own, url, title } = self.tiles(cx).into_iter().nth(n)?;
+        div()
+            .id(id)
+            .flex()
+            .flex_none()
+            .flex_col_reverse()
+            .items_center()
+            .gap(px(8.0))
+            .w(px(TILE))
+            .py(px(12.0))
+            .px(px(6.0))
+            .rounded(px(size::RADIUS))
+            .hover(move |s| s.bg(p.hover))
+            .reach(&p)
+            .child(div().w_full().text_center().truncate().text_size(px(size::SMALL)).line_height(px(16.0)).text_color(p.muted).child(name))
+    }
+
+    fn tile_menu(&self, n: usize, cx: &mut Context<Self>) -> Vec<Option<menu::Row>> {
+        let Some(Tile { own, url, title }) = self.tiles(cx).into_iter().nth(n) else { return Vec::new() };
         let host = address::host(&url);
-        let menu = self.open_rows(&url, cx).child(rule(&p));
+        let mut rows = self.open_rows(&url, cx);
+        rows.push(None);
         let pinned = move |cx: &mut Context<Self>, act: &dyn Fn(&mut Vec<Bookmark>)| store(cx).update(cx, |store, cx| {
             act(&mut store.start.pinned);
             store.save_start();
             cx.notify();
         });
-        Some(match own {
-            Some(at) => menu
-                .child(self.item("s-edit", "pencil", "Edit…", "", cx, move |this, window, cx| this.edit(Edit::Shortcut(Some(at)), window, cx)))
-                .when(at > 0, |el| el.child(self.item("s-left", "arrow-left", "Move back", "", cx, move |_, _, cx| pinned(cx, &|all| all.swap(at, at - 1)))))
-                .child(self.item("s-gone", "trash", "Remove", "", cx, move |_, _, cx| pinned(cx, &|all| {
+        match own {
+            Some(at) => {
+                rows.push(item("pencil", "Edit…", "", cx, move |this, window, cx| this.edit(Edit::Shortcut(Some(at)), window, cx)));
+                if at > 0 {
+                    rows.push(item("arrow-left", "Move back", "", cx, move |_, _, cx| pinned(cx, &|all| all.swap(at, at - 1))));
+                }
+                rows.push(item("trash", "Remove", "", cx, move |_, _, cx| pinned(cx, &|all| {
                     all.remove(at);
-                }))),
-            None => menu
-                .child(self.item("s-keep", "pin", "Keep here", "", cx, move |_, _, cx| {
+                })));
+            }
+            None => {
+                rows.push(item("pin", "Keep here", "", cx, move |_, _, cx| {
                     let name = if title.is_empty() { address::host(&url) } else { title.clone() };
                     pinned(cx, &|all| all.push(Bookmark { url: url.clone(), title: name.clone(), folder: String::new() }));
-                }))
-                .child(self.item("s-hide", "x", "Don’t show this site", "", cx, move |this, _, cx| {
+                }));
+                rows.push(item("x", "Don’t show this site", "", cx, move |this, _, cx| {
                     let hide = |host: String, on: bool, cx: &mut App| store(cx).update(cx, |store, cx| {
                         store.start.hidden.retain(|one| *one != host);
                         if on {
@@ -205,12 +168,13 @@ impl Shell {
                     let back = host.clone();
                     hide(host.clone(), true, cx);
                     this.offer(format!("{host} won’t be shown here"), "Undo", move |_, _, cx| hide(back.clone(), false, cx), cx);
-                })),
-        })
+                }));
+            }
+        }
+        rows.push(item("plus", "Add shortcut…", "", cx, |this, window, cx| this.edit(Edit::Shortcut(None), window, cx)));
+        rows
     }
-}
 
-impl Shell {
     /// What a person who is new here is asked, one thing at a time and each only once.
     fn render_offer(&self, cx: &mut Context<Self>) -> Option<Div> {
         let p = self.palette;
@@ -219,27 +183,23 @@ impl Shell {
             let left: Vec<_> = store.others.iter().filter(|other| !store.imported.contains(&other.name)).cloned().collect();
             (left, store.imported.is_empty(), store.importing.clone(), store.offer_import, store.settings.updates.is_none())
         };
-        let card = |name: &str, title: &'static str, words: &'static str, buttons: Div| {
-            div().mt(px(32.0)).flex().gap(px(14.0)).p(px(18.0)).rounded(px(14.0)).border_1().border_color(p.line).bg(p.page).child(div().pt(px(1.0)).child(icon(name, 18.0, p.accent))).child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(div().pt(px(4.0)).text_size(px(13.0)).line_height(px(19.0)).text_color(p.muted).child(words))
-                    .child(buttons),
-            )
+        let card = |title: &'static str, words: &'static str, buttons: Div| {
+            div()
+                .p(px(16.0))
+                .rounded(px(size::FLOAT))
+                .bg(p.field)
+                .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                .child(div().text_color(p.muted).child(words))
+                .child(buttons.pt(px(12.0)).flex().flex_wrap().items_center().gap(px(size::GAP)))
         };
-        let buttons = || div().pt(px(14.0)).flex().flex_wrap().gap(px(8.0));
         if offer_import {
             let row = match importing {
-                Some(name) => buttons().items_center().h(px(46.0)).child(spinner("importing", 16.0, p.accent)).child(div().text_size(px(13.0)).child(format!("Copying from {name}…"))),
-                None => buttons()
+                Some(name) => div().h(px(42.0)).child(spinner("importing", 16.0, p.muted)).child(format!("Copying from {name}…")),
+                None => div()
                     .children(others.into_iter().enumerate().map(|(n, from)| {
-                        button(("import", n), format!("From {}", from.name), n == 0, &p).on_click(cx.listener(move |this, _, _, cx| this.import(from.clone(), cx)))
+                        button(("import", n), format!("From {}", from.name), false, &p).on_click(cx.listener(move |this, _, _, cx| this.import(from.clone(), cx)))
                     }))
-                    .child(button("import-no", if first { "No, thanks" } else { "Done" }, false, &p).on_click(cx.listener(|this, _, _, cx| {
+                    .child(plain("import-no", if first { "No, thanks" } else { "Done" }, &p).on_click(cx.listener(|this, _, _, cx| {
                         this.popped = Instant::now();
                         store(cx).update(cx, |store, cx| {
                             store.offer_import = false;
@@ -248,7 +208,7 @@ impl Shell {
                     }))),
             };
             let words = "They are copied into Varco, on this computer. Passwords and cookies stay where they are.";
-            return Some(card("bookmark", "Bring your bookmarks and history", words, row));
+            return Some(card("Bring your bookmarks and history", words, row));
         }
         unasked.then(|| {
             let answer = |yes: bool| {
@@ -268,8 +228,8 @@ impl Shell {
                 })
             };
             let words = "Once a day Varco would ask GitHub which version is the latest. GitHub sees your internet address, and nothing else about you. Nothing is installed by itself.";
-            let no = button("updates-no", "No, thanks", false, &p).on_click(answer(false));
-            card("rocket", "Look for new versions?", words, buttons().child(button("updates-yes", "Yes, look", true, &p).on_click(answer(true))).child(no))
+            let no = plain("updates-no", "No, thanks", &p).on_click(answer(false));
+            card("Look for new versions?", words, div().child(button("updates-yes", "Yes, look", false, &p).on_click(answer(true))).child(no))
         })
     }
 }
@@ -291,4 +251,30 @@ fn often<'a>(known: impl Iterator<Item = &'a Known>) -> Vec<Known> {
         }
     }
     sites
+}
+
+/// What a site is called for short: `Wikipedia` for `en.wikipedia.org`.
+fn site_name(host: &str) -> String {
+    let parts: Vec<&str> = host.split('.').filter(|part| *part != "www").collect();
+    let Some((_, before)) = parts.split_last().filter(|(end, before)| !before.is_empty() && !end.chars().all(|c| c.is_ascii_digit())) else { return host.to_owned() };
+    // The longest, as `bbc` in `bbc.co.uk`; of two the last, which is whose the site is.
+    let name = before.iter().max_by_key(|part| part.chars().count()).copied().unwrap_or(host);
+    if name.starts_with("xn--") {
+        return host.to_owned();
+    }
+    let mut letters = name.chars();
+    letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_site_has_a_short_name() {
+        let names = [("en.wikipedia.org", "Wikipedia"), ("www.bbc.co.uk", "Bbc"), ("docs.lumen.example", "Lumen"), ("localhost:8080", "localhost:8080"), ("192.168.1.20", "192.168.1.20"), ("x.com", "X")];
+        for (host, name) in names {
+            assert_eq!(super::site_name(host), name);
+        }
+    }
 }

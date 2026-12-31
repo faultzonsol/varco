@@ -240,7 +240,7 @@ impl PageView {
         let fade = |angle, from: Hsla, to: Hsla| {
             linear_gradient(angle, linear_color_stop(from, 0.0), linear_color_stop(to, 1.0))
         };
-        let layer = || div().absolute().inset_0().rounded(px(8.0));
+        let layer = || div().absolute().inset_0().rounded(px(6.0));
         let shade = vec![
             layer().bg(paint(full(color.h))),
             layer().bg(fade(90.0, white(), white().opacity(0.0))),

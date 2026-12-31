@@ -104,7 +104,7 @@ impl PageView {
                 .items_center()
                 .justify_center()
                 .size(CELL)
-                .rounded(px(8.0))
+                .rounded(px(6.0))
                 .text_size(px(18.0))
                 .text_color(theme.muted_foreground)
                 .hover(move |s| s.bg(hover))
@@ -123,9 +123,9 @@ impl PageView {
             .child(turn("calendar-back", "‹", -1))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(calendar.day.format("%B %Y").to_string()))
             .child(turn("calendar-on", "›", 1));
-        let cell = || div().flex().items_center().justify_center().size(CELL).text_size(px(12.5));
+        let cell = || div().flex().items_center().justify_center().size(CELL).text_size(px(13.0));
         let names = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
-            .map(|name| cell().h(px(22.0)).text_size(px(11.0)).text_color(theme.muted_foreground).child(name));
+            .map(|name| cell().h(px(22.0)).text_size(px(12.0)).text_color(theme.muted_foreground).child(name));
         let mut grid = div().flex().flex_col().child(div().flex().children(names));
         let today = Local::now().date_naive();
         for (week, days) in calendar.weeks().chunks(7).enumerate() {
@@ -134,11 +134,11 @@ impl PageView {
                 let chosen = calendar.value == Some(day);
                 let cell = cell()
                     .id(("calendar-day", week * 7 + weekday))
-                    .rounded(px(8.0))
+                    .rounded(px(6.0))
                     .child(day.day().to_string())
                     .when(chosen, |el| el.bg(theme.primary).text_color(theme.primary_foreground))
                     .when(!chosen && day.month() != calendar.day.month(), |el| el.text_color(theme.muted_foreground.opacity(0.6)))
-                    .when(!chosen && day == today, |el| el.text_color(theme.primary).font_weight(FontWeight::BOLD))
+                    .when(!chosen && day == today, |el| el.text_color(theme.link).font_weight(FontWeight::SEMIBOLD))
                     .when(!chosen && day == calendar.day, |el| el.bg(theme.accent));
                 if !calendar.takes(day) {
                     return cell.opacity(0.35);
@@ -155,8 +155,8 @@ impl PageView {
                 .px(px(10.0))
                 .py(px(5.0))
                 .rounded(px(6.0))
-                .text_size(px(12.5))
-                .text_color(theme.primary)
+                .text_size(px(13.0))
+                .font_weight(FontWeight::MEDIUM)
                 .hover(move |s| s.bg(hover))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.date_done(Some(value.clone()), cx)))

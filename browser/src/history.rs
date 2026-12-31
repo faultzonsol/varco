@@ -10,7 +10,8 @@ use varco_view::api::Command;
 use crate::own::{column, in_column};
 use crate::shell::{Clear, Panel, Shell};
 use crate::store::{Visit, now, store};
-use crate::ui::{button, danger, panel, quiet, tabs, small, switch};
+use crate::theme::size;
+use crate::ui::{button, checkbox, choice, danger, dialog, heading, quiet, small};
 
 const DAY: i64 = 86_400;
 
@@ -88,7 +89,7 @@ impl Shell {
         let list = uniform_list("history", rows.len(), cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
             let shown = &rows[range.start.min(rows.len())..range.end.min(rows.len())];
             store(cx).update(cx, |store, _| store.load_icons(shown.iter().filter_map(|row| if let Row::Visit(visit) = row { Some(visit.url.clone()) } else { None })));
-            shown.iter().enumerate().map(|(n, row)| column(narrow).child(in_column(narrow).child(this.history_row(range.start + n, row, cx)))).collect::<Vec<_>>()
+            shown.iter().enumerate().map(|(n, row)| column().child(in_column(narrow).child(div().mx(px(-10.0)).child(this.history_row(range.start + n, row, cx))))).collect::<Vec<_>>()
         }))
         .track_scroll(&self.history.scroll)
         .flex_1()
@@ -100,12 +101,12 @@ impl Shell {
     fn history_row(&self, n: usize, row: &Row, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         match row {
-            Row::Day(day) => div().flex().items_end().h(px(42.0)).px(px(12.0)).pb(px(8.0)).text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.muted).child(day.clone()).into_any_element(),
+            Row::Day(day) => heading(day.clone(), &p).flex().items_end().h(px(size::ROW)).px(px(10.0)).pb(px(6.0)).into_any_element(),
             Row::Visit(visit) => {
                 let (url, day) = (visit.url.clone(), local(visit.at).date_naive());
                 self.row(("visit", n).into(), &visit.url, &visit.title, cx)
-                    .child(div().flex_none().text_size(px(12.5)).text_color(p.muted).child(local(visit.at).format("%H:%M").to_string()))
-                    .child(quiet(small("forget", "x", "Remove", &p), "row", &p).on_click(cx.listener(move |_, _, _, cx| {
+                    .child(div().flex_none().text_size(px(size::SMALL)).text_color(p.muted).child(local(visit.at).format("%H:%M").to_string()))
+                    .child(quiet(small("forget", "x", "Remove from history", &p), "row", &p).on_click(cx.listener(move |_, _, _, cx| {
                         cx.stop_propagation();
                         store(cx).update(cx, |store, cx| {
                             // The line stands for all the times of that day.
@@ -132,7 +133,7 @@ impl Shell {
         const SINCE: [Option<i64>; 4] = [Some(3600), Some(DAY), Some(7 * DAY), None];
         let at = SINCE.iter().position(|since| *since == clear.since).unwrap_or(0);
         let shell = cx.weak_entity();
-        let since = tabs("clear-since", &[("", "Last hour"), ("", "Last day"), ("", "Last week"), ("", "All time")], at, &p, move |n, _, cx| {
+        let since = choice("clear-since", "Since", &["Last hour", "Last day", "Last week", "All time"], at, &p, move |n, _, cx| {
             let _ = shell.update(cx, |this, cx| {
                 this.clear.since = SINCE[n];
                 cx.notify();
@@ -140,37 +141,27 @@ impl Shell {
         });
         let line = |id: &'static str, name: &'static str, words: &'static str, on: bool, flip: fn(&mut Clear)| {
             div()
-                .flex()
-                .items_center()
-                .gap(px(14.0))
-                .min_h(px(46.0))
-                .child(div().flex_1().min_w_0().child(div().text_size(px(13.5)).child(name)).child(div().text_size(px(12.0)).text_color(p.muted).child(words)))
-                .child(switch(id, name, on, &p).on_click(cx.listener(move |this, _, _, cx| {
+                .child(checkbox(id, name, on, &p).on_click(cx.listener(move |this, _, _, cx| {
                     flip(&mut this.clear);
                     cx.notify();
                 })))
+                .child(div().pl(px(28.0)).text_size(px(size::SMALL)).line_height(px(16.0)).text_color(p.muted).child(words))
         };
-        let any = clear.history || clear.downloads || clear.sites || clear.cache;
-        panel(&p)
-            .w(px(460.0))
-            .max_w_full()
-            .p(px(20.0))
-            .gap(px(12.0))
-            .child(div().text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).child("Clear browsing data"))
-            .child(div().flex().child(since))
+        let inside = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .mx(px(-4.0))
+            .child(div().flex().items_center().justify_between().pl(px(4.0)).pb(px(4.0)).child("Time range").child(since))
             .child(line("c-history", "Browsing history", "The pages you visited, with the zoom and volume of their sites", clear.history, |c| c.history = !c.history))
             .child(line("c-downloads", "List of downloads", "The files stay where they are", clear.downloads, |c| c.downloads = !c.downloads))
             .child(line("c-sites", "Cookies and site data", "Of all time. Signs you out of most sites", clear.sites, |c| c.sites = !c.sites))
-            .child(line("c-cache", "Saved copies of pages", "Of all time. Sites may load slower the next time", clear.cache, |c| c.cache = !c.cache))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .pt(px(4.0))
-                    .child(button("clear-no", "Cancel", false, &p).on_click(cx.listener(|this, _, window, cx| this.close_panel(window, cx))))
-                    .child(if any { danger("clear-yes", "Clear", &p).on_click(cx.listener(|this, _, window, cx| this.clear_now(window, cx))) } else { button("clear-none", "Clear", false, &p).opacity(0.5) }),
-            )
+            .child(line("c-cache", "Saved copies of pages", "Of all time. Sites may load slower the next time", clear.cache, |c| c.cache = !c.cache));
+        let any = clear.history || clear.downloads || clear.sites || clear.cache;
+        let no = button("clear-no", "Cancel", false, &p).on_click(cx.listener(|this, _, window, cx| this.close_panel(window, cx)));
+        let yes = danger("clear-yes", "Clear", &p);
+        let yes = if any { yes.on_click(cx.listener(|this, _, window, cx| this.clear_now(window, cx))) } else { yes.opacity(0.5) };
+        dialog("Clear browsing data", "", Some(inside.into_any_element()), [no, yes], &p)
     }
 
     fn clear_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {

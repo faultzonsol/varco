@@ -20,7 +20,7 @@ use crate::address::Engine;
 use crate::{address, brand, import, notes};
 
 /// The width the expanded sidebar begins with.
-pub const SIDEBAR: f32 = 220.0;
+pub const SIDEBAR: f32 = 232.0;
 /// The downloads kept for the next run.
 const DOWNLOADS_MOST: usize = 500;
 
@@ -210,6 +210,8 @@ struct Kept {
 }
 
 pub struct Download {
+    /// It ended, and the person has not looked yet.
+    pub fresh: bool,
     /// Of an earlier run: the engine knows nothing of it.
     pub old: bool,
     /// From a private window: not kept on the disk.
@@ -827,6 +829,11 @@ impl Store {
         self.downloads.iter().enumerate().filter(move |(_, d)| private || !d.private).map(|(n, _)| n)
     }
 
+    /// The person has seen how they ended.
+    pub fn downloads_seen(&mut self) {
+        self.downloads.iter_mut().for_each(|download| download.fresh = false);
+    }
+
     pub fn downloading(&self) -> bool {
         self.downloads.iter().any(|d| d.state == DownloadState::Running)
     }
@@ -837,6 +844,7 @@ impl Store {
             let over = download.state != state;
             if over {
                 download.changed = Instant::now();
+                download.fresh = true;
             }
             (download.received, download.total, download.state) = (received, total, state);
             if over {
@@ -850,6 +858,7 @@ impl Store {
 fn kept_downloads(kept: Vec<Kept>) -> Vec<Download> {
     kept.into_iter()
         .map(|Kept { url, path, size, at, failed }| Download {
+            fresh: false,
             old: true,
             private: false,
             at,

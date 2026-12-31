@@ -1,12 +1,14 @@
 //! The search among the tabs open in every window, and those closed last.
 
+use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::address;
 use crate::shell::{Panel, Shell};
 use crate::store::{Saved, store};
-use crate::ui::{field, icon, panel, site_icon, small};
+use crate::theme::size;
+use crate::ui::{heading, icon, panel, row, site_icon, small};
 
 const CLOSED_MOST: usize = 6;
 
@@ -82,7 +84,7 @@ impl Shell {
         }
     }
 
-    pub fn render_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub fn render_tabs(&mut self, wide: Pixels, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let found = self.found_tabs(cx);
         let n = found.len();
@@ -97,32 +99,23 @@ impl Shell {
                 Found::Closed => ("Recently closed", ""),
             };
             if name != group {
-                rows.push(div().flex_none().px(px(10.0)).pt(px(if group.is_empty() { 2.0 } else { 12.0 })).pb(px(4.0)).text_size(px(12.0)).text_color(p.muted).child(name).into_any_element());
+                rows.push(heading(name, &p).px(px(10.0)).pt(px(if group.is_empty() { 2.0 } else { 12.0 })).pb(px(4.0)).into_any_element());
                 group = name;
             }
             let chosen = at == self.tabs_chosen;
-            let hover = p.hover;
             let close = match found {
                 Found::Open { id, here: true, .. } => Some(id),
                 _ => None,
             };
             rows.push(
-                div()
-                    .id(("found-tab", at))
+                row(("found-tab", at), chosen, &p)
+                    .tab_stop(false)
                     .group("found")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(12.0))
-                    .h(px(40.0))
-                    .px(px(10.0))
-                    .rounded(px(8.0))
-                    .when(chosen, |el| el.bg(p.selected))
-                    .when(!chosen, |el| el.hover(move |s| s.bg(hover)))
-                    .child(if saved.url.is_empty() { icon("plus", 16.0, p.muted).into_any_element() } else { site_icon(store(cx).read(cx).icon(&saved.url), &address::host(&saved.url), 18.0, &p) })
+                    .h(px(36.0))
+                    .child(if saved.url.is_empty() { icon("app-window", 16.0, p.muted).into_any_element() } else { site_icon(store(cx).read(cx).icon(&saved.url), &address::host(&saved.url), 16.0, &p) })
                     .child(div().flex_none().max_w(relative(0.6)).truncate().child(if saved.title.is_empty() { address::short(&saved.url) } else { saved.title.clone() }))
-                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(p.muted).child(address::short(&saved.url)))
-                    .when(!tag.is_empty(), |el| el.child(div().text_size(px(12.0)).text_color(p.muted).child(tag)))
+                    .child(div().flex_1().min_w_0().truncate().text_color(p.muted).child(address::short(&saved.url)))
+                    .when(!tag.is_empty(), |el| el.child(div().flex_none().text_size(px(size::SMALL)).text_color(p.muted).child(tag)))
                     .children(close.map(|id| {
                         small("found-close", "x", "Close tab", &p).tab_stop(false).when(!chosen, |el| el.invisible().group_hover("found", |s| s.visible())).on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
@@ -132,18 +125,14 @@ impl Shell {
                             this.tabs_text.update(cx, |text, cx| text.focus(window, cx));
                         }))
                     }))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(move |this, _, window, cx| this.open_found_tab(at, window, cx)))
                     .into_any_element(),
             );
         }
-        let looking = self.tabs_text.read(cx).focus_handle(cx).is_focused(window);
         panel(&p)
-            .w(px(600.0))
-            .max_w_full()
-            .p(px(8.0))
-            .gap(px(6.0))
-            .child(field(&self.tabs_text, Some("search"), looking, &p).h(px(42.0)))
+            .w(wide)
+            .p(px(5.0))
+            .child(div().flex().flex_none().items_center().h(px(40.0)).px(px(10.0)).child(icon("search", 16.0, p.muted)).child(div().flex_1().min_w_0().child(Input::new(&self.tabs_text).appearance(false).text_size(px(size::TEXT)))))
             .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                 match event.keystroke.key.as_str() {
                     _ if n == 0 => return,
@@ -157,7 +146,7 @@ impl Shell {
             .map(|el| {
                 if rows.is_empty() {
                     let typed = !self.tabs_text.read(cx).value().is_empty();
-                    return el.child(div().py(px(26.0)).text_center().text_color(p.muted).child(if typed { "No matching tabs" } else { "No other tabs open" }));
+                    return el.child(div().pt(px(12.0)).pb(px(20.0)).text_center().text_color(p.muted).child(if typed { "No matching tabs" } else { "No other tabs open" }));
                 }
                 el.child(div().id("found-tabs").flex().flex_col().max_h(window.viewport_size().height * 0.55).overflow_y_scroll().children(rows))
             })

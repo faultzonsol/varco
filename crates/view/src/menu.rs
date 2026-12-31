@@ -18,7 +18,7 @@ pub(crate) fn card(theme: &Theme) -> Div {
         .p(px(5.0))
         .rounded(px(10.0))
         .border_1()
-        .border_color(theme.border)
+        .border_color(theme.window_border)
         .bg(theme.popover)
         .text_color(theme.popover_foreground)
         .text_size(px(13.0))
@@ -28,14 +28,7 @@ pub(crate) fn card(theme: &Theme) -> Div {
 
 pub(crate) fn shadow(theme: &Theme) -> Vec<BoxShadow> {
     let dark = theme.is_dark();
-    let layer = |y: f32, blur: f32, a: f32| BoxShadow {
-        color: hsla(0.0, 0.0, 0.0, a),
-        offset: point(px(0.0), px(y)),
-        blur_radius: px(blur),
-        spread_radius: px(0.0),
-        inset: false,
-    };
-    vec![layer(8.0, 28.0, if dark { 0.45 } else { 0.14 }), layer(1.0, 3.0, if dark { 0.3 } else { 0.06 })]
+    vec![BoxShadow { blur_radius: px(14.0), ..BoxShadow::new(px(0.0), px(8.0), hsla(0.0, 0.0, 0.0, if dark { 0.45 } else { 0.16 })) }]
 }
 
 /// `card` with its corner at `at`, moved to stay in the window.
@@ -44,7 +37,7 @@ pub(crate) fn floating(at: Point<Pixels>, card: impl IntoElement) -> AnyElement 
 }
 
 fn row(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
-    div().id(id).flex().flex_none().items_center().h(px(28.0)).px(px(10.0)).gap(px(24.0)).rounded(px(6.0)).cursor_default()
+    div().id(id).flex().flex_none().items_center().h(px(30.0)).px(px(10.0)).gap(px(24.0)).rounded(px(6.0)).cursor_default()
         .hover({
             let hover = theme.accent;
             move |s| s.bg(hover)
@@ -159,13 +152,13 @@ impl PageView {
             });
         }
         let theme = cx.theme().clone();
-        let mut list = div().id("select-list").flex().flex_col().gap(px(1.0)).max_h(px(320.0)).overflow_y_scroll().track_scroll(&menu.scroll);
+        let mut list = div().id("select-list").flex().flex_col().max_h(px(330.0)).overflow_y_scroll().track_scroll(&menu.scroll);
         let mut group: Option<&str> = None;
         for option in &menu.options {
             if option.group.as_deref() != group {
                 group = option.group.as_deref();
                 if let Some(label) = group {
-                    let title = div().flex_none().px(px(10.0)).pt(px(8.0)).pb(px(3.0)).text_size(px(11.5)).text_color(theme.muted_foreground);
+                    let title = div().flex_none().px(px(10.0)).pt(px(8.0)).pb(px(3.0)).text_size(px(12.0)).text_color(theme.muted_foreground);
                     list = list.child(title.child(label.to_owned()));
                 }
             }
@@ -284,7 +277,7 @@ impl PageView {
         let mut n = 0;
         for (g, group) in self.context_groups().into_iter().enumerate() {
             if g > 0 {
-                card = card.child(div().h(px(1.0)).mx(px(-5.0)).my(px(5.0)).bg(theme.border));
+                card = card.child(div().h(px(1.0)).mx(px(10.0)).my(px(5.0)).bg(theme.border));
             }
             for (label, key, enabled, act) in group {
                 card = card.child(

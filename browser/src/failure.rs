@@ -5,7 +5,8 @@ use gpui_kit::*;
 use varco_view::Failure;
 
 use crate::shell::Shell;
-use crate::ui::{button, icon};
+use crate::theme::size;
+use crate::ui::{button, danger, icon, plain};
 use crate::{address, brand};
 
 impl Shell {
@@ -31,8 +32,8 @@ impl Shell {
         };
         let certificate = matches!(failure, Failure::Certificate { .. });
         let details = certificate.then(|| self.details == Some(self.tab().id));
-        let color = if certificate { p.danger } else { p.accent };
-        let reason = (!why.is_empty()).then(|| div().text_size(px(12.5)).line_height(px(19.0)).text_color(p.muted).child(why.to_owned()));
+        let color = if certificate { p.warning } else { p.faint };
+        let reason = (!why.is_empty()).then(|| div().text_size(px(size::SMALL)).line_height(px(16.0)).text_color(p.muted).child(why.to_owned()));
         let first = match failure {
             Failure::Certificate { .. } => Some(button("back-safe", "Go back", true, &p).on_click(cx.listener(|this, _, window, cx| {
                 match this.page().filter(|page| page.read(cx).can_go_back()) {
@@ -54,30 +55,22 @@ impl Shell {
             .child(
                 div()
                     .w_full()
-                    .max_w(px(500.0))
-                    .px(px(20.0))
+                    .max_w(px(488.0))
+                    .px(px(24.0))
                     .my_auto()
                     .pt(px(24.0))
                     .pb(px(84.0))
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(52.0))
-                            .mb(px(6.0))
-                            .rounded(px(15.0))
-                            .bg(color.opacity(0.13))
-                            .child(icon(name, 25.0, color)),
-                    )
-                    .child(div().text_size(px(21.0)).line_height(px(28.0)).font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(div().text_size(px(14.0)).line_height(px(21.0)).text_color(p.muted).child(words))
+                    .items_center()
+                    .text_center()
+                    .gap(px(8.0))
+                    .child(icon(name, 24.0, color).mb(px(4.0)))
+                    .child(div().text_size(px(size::PAGE)).line_height(px(26.0)).font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(div().text_color(p.muted).child(words))
                     .when(!certificate, |el| el.children(reason))
-                    .child(div().flex().gap(px(8.0)).pt(px(10.0)).children(first).when_some(details, |el, open| {
-                        el.child(button("details", if open { "Hide details" } else { "Details" }, false, &p).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(div().flex().flex_row_reverse().gap(px(size::GAP)).pt(px(12.0)).children(first).when_some(details, |el, open| {
+                        el.child(plain("details", if open { "Hide details" } else { "Details" }, &p).on_click(cx.listener(move |this, _, _, cx| {
                             this.details = (!open).then(|| this.tab().id);
                             cx.notify();
                         })))
@@ -91,16 +84,17 @@ impl Shell {
     fn render_certificate_details(&self, failure: &Failure, cx: &mut Context<Self>) -> Option<Div> {
         let p = self.palette;
         let Failure::Certificate { host, reason, fatal, .. } = failure else { return None };
-        let line = |text: String| div().text_size(px(13.0)).line_height(px(20.0)).text_color(p.muted).child(text);
+        let line = |text: String| div().text_color(p.muted).child(text);
         Some(
             div()
-                .mt(px(8.0))
+                .w_full()
+                .mt(px(12.0))
                 .pt(px(16.0))
                 .border_t_1()
                 .border_color(p.line)
                 .flex()
                 .flex_col()
-                .items_start()
+                .items_center()
                 .gap(px(10.0))
                 .when(!reason.is_empty(), |el| el.child(line(reason.clone())))
                 .map(|el| {
@@ -108,14 +102,7 @@ impl Shell {
                         return el.child(line(format!("{host} only allows secure connections, so you can’t continue to it.")));
                     }
                     el.child(line("Continue only if you understand the risk, for example on a device of your own.".into())).child(
-                        div()
-                            .id("go-on")
-                            .text_size(px(13.0))
-                            .text_color(p.muted)
-                            .underline()
-                            .cursor_pointer()
-                            .hover(move |s| s.text_color(p.text))
-                            .child(format!("Continue to {host} (not secure)"))
+                        danger("go-on", format!("Continue to {host}, not secure"), &p)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.details = None;
                                 if let Some(page) = this.page() {

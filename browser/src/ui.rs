@@ -9,7 +9,7 @@ use gpui_kit::*;
 pub use varco_ui::controls::*;
 use varco_ui::controls;
 
-use crate::theme::Palette;
+use crate::theme::{Palette, size};
 
 /// [`controls::reachable`], in a chain: a stop of the Tab key that leaves the keys in the page when
 /// the mouse presses it.
@@ -38,9 +38,9 @@ pub fn face_row(id: impl Into<ElementId>, p: &Palette) -> Stateful<Div> {
         .flex_none()
         .items_center()
         .gap(px(10.0))
-        .h(px(32.0))
+        .h(px(size::CONTROL))
         .px(px(10.0))
-        .rounded(px(7.0))
+        .rounded(px(size::RADIUS))
         .hover(move |s| s.bg(hover))
         .reach(p)
 }
@@ -78,7 +78,7 @@ fn is_dark(icon: &Arc<RenderImage>) -> bool {
     })
 }
 
-/// A site's icon; without one, the first letter of its name on a colour of its own.
+/// A site's icon; without one, the first letter of its name, white on a deep colour of its own.
 pub fn site_icon(icon: Option<Arc<RenderImage>>, host: &str, size: f32, p: &Palette) -> AnyElement {
     if let Some(icon) = icon {
         // A black icon on a dark window would not be seen: it goes on a light plate.
@@ -98,7 +98,6 @@ pub fn site_icon(icon: Option<Arc<RenderImage>>, host: &str, size: f32, p: &Pale
     };
     let hue = host.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b.into())) % 360;
     let hue = hue as f32 / 360.0;
-    let (bg, ink) = if p.dark { (hsla(hue, 0.35, 0.30, 1.0), hsla(hue, 0.7, 0.85, 1.0)) } else { (hsla(hue, 0.6, 0.89, 1.0), hsla(hue, 0.6, 0.33, 1.0)) };
     div()
         .flex()
         .flex_none()
@@ -106,9 +105,9 @@ pub fn site_icon(icon: Option<Arc<RenderImage>>, host: &str, size: f32, p: &Pale
         .justify_center()
         .size(px(size))
         .rounded(px(size * 0.26))
-        .bg(bg)
-        .text_color(ink)
-        .text_size(px(size * 0.56))
+        .bg(hsla(hue, 0.42, 0.33, 1.0))
+        .text_color(white())
+        .text_size(px(size * 0.6))
         .line_height(px(size))
         .font_weight(FontWeight::SEMIBOLD)
         .child(letter.to_uppercase().to_string())

@@ -59,7 +59,9 @@ use crate::single::Request;
 use crate::store::{Saved, Session, Store, store};
 
 /// The least a window can be, wide and high.
-const LEAST: (f32, f32) = (520.0, 360.0);
+const LEAST: (f32, f32) = (400.0, 300.0);
+/// How it opens the first time, where the screen has the room.
+const FIRST: (f32, f32) = (1280.0, 800.0);
 
 fn main() {
     #[cfg(all(feature = "reader", not(feature = "engine"), target_os = "linux"))]
@@ -229,8 +231,10 @@ fn ffmpeg() -> Option<std::path::PathBuf> {
 }
 
 pub fn open_window(private: bool, session: Session, cx: &mut App) {
-    let default_size = if std::env::var_os("VARCO_SESSION").is_some() { (980., 628.) } else { (1360., 880.) };
-    let (width, height) = session.size.unwrap_or(default_size);
+    let (width, height) = session.size.unwrap_or_else(|| {
+        let room = cx.primary_display().or_else(|| cx.displays().into_iter().next()).map(|display| display.visible_bounds().size);
+        room.map_or(FIRST, |room| (FIRST.0.min(room.width.as_f32() - 32.0), FIRST.1.min(room.height.as_f32() - 76.0)))
+    });
     let bounds = Bounds::centered(None, size(px(width.max(LEAST.0)), px(height.max(LEAST.1))), cx);
     let options = WindowOptions {
         window_bounds: Some(if session.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
@@ -238,7 +242,7 @@ pub fn open_window(private: bool, session: Session, cx: &mut App) {
         titlebar: Some(TitlebarOptions {
             title: Some(brand::NAME.into()),
             appears_transparent: true,
-            traffic_light_position: Some(point(px(14.0), px(14.0))),
+            traffic_light_position: Some(point(px(14.0), px(15.0))),
         }),
         window_decorations: Some(varco_ui::titlebar::decorations()),
         app_id: Some(brand::ID.into()),
@@ -246,16 +250,12 @@ pub fn open_window(private: bool, session: Session, cx: &mut App) {
         app_owns_titlebar_drag: true,
         ..Default::default()
     };
-    // The kit's own root draws a square edge on Linux: the window has one of its own there.
-    let opened = if cfg!(target_os = "linux") {
-        cx.open_window(options, move |window, cx| {
-            let shell = cx.new(|cx| Shell::new(private, session, window, cx));
-            cx.new(|_| frame::Frame { shell })
-        })
-        .map(|_| ())
-    } else {
-        gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Shell::new(private, session, window, cx))).map(|_| ())
+    let framed = move |window: &mut Window, cx: &mut App| {
+        let shell = cx.new(|cx| Shell::new(private, session, window, cx));
+        cx.new(|_| frame::Frame { shell })
     };
+    // The kit's own root draws a square edge on Linux: the window has one of its own there.
+    let opened = if cfg!(target_os = "linux") { cx.open_window(options, framed).map(|_| ()) } else { gpui_kit::open_window(options, cx, framed).map(|_| ()) };
     if let Err(why) = opened {
         eprintln!("the window could not be opened: {why}");
     }

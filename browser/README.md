@@ -37,12 +37,18 @@ The browser supports tabs, multiple windows, private browsing, session restore, 
 downloads, find in page, zoom, themes and site notifications. It can handle links from other programs
 and import bookmarks and history from Firefox, Chrome, Edge and Chromium.
 
-**Tabs** sit in a narrow rail beside the page, in a wide sidebar or in a strip along the top: choose in
-**Settings → Appearance**. The rail opens over the page while the pointer rests on it. **Ctrl+Shift+A** finds
+**The window** has one bar: the way back, the address in the middle, `…` and the window's buttons. Everything
+else is in `…`, with its key beside it. What is needed now and then comes by the address and goes again: the
+speaker while a page plays, the arrow while a file arrives or until you look at it. In a window under 640 wide
+Forward and Reload are in `…` too.
+
+**Tabs** sit at the left as icons, in a column as high as the window whose names open while the pointer rests on
+it. **Settings → Appearance** keeps the names in sight, or puts the tabs across the top. **Ctrl+Shift+A** finds
 an open or recently closed tab by a word of its title or address. Right-click **Back** for the pages
 visited earlier in a tab.
 
-**The address bar** opens on the sites you visit most. Type an address, words to search for, a sum to work
+**The address** is plain text until you click it or press **Ctrl+L**. It opens in its place, on the sites you
+visit most. Type an address, words to search for, a sum to work
 out, or the name of something Varco does, such as “clear browsing data”. `@tabs`, `@bookmarks` and
 `@history` search one place alone, and `@` with a search engine's keyword searches there once.
 **Settings → Search** adds engines of your own.
@@ -54,7 +60,7 @@ site go with its last visit, unless it is a bookmark or a shortcut. **Downloads*
 they came from a private window.
 
 **Reading view** (F9) shows an article alone, in a size and width you choose. Varco takes it from the
-open page and sends nothing. The book in the address bar appears when a page seems to hold one.
+open page and sends nothing. The book beside the address appears when a page seems to hold one.
 **Save page** (Ctrl+S) downloads the page's HTML again, without its images.
 
 Each window works from the keyboard. **Tab** moves through the controls, **F10** opens the menu and
@@ -64,7 +70,7 @@ Each window works from the keyboard. **Tab** moves through the controls, **F10**
 Both built-in extensions start enabled. The switches also apply to private windows. Reload an open
 page after changing its filters.
 
-The **speaker in the toolbar** appears while a page plays sound, or when its volume is not 100%. It sets
+The **speaker** at the right of the address appears while a page plays sound, or when its volume is not 100%. It sets
 that tab’s volume. Right-click a tab and choose **Volume…** at any time. Start at 100% and increase gradually. The [Volume Booster controls](../crates/extensions/README.md#volume-booster)
 include presets, per-site preferences and a separate Extreme mode. The speaker on a tab still
 toggles mute. Disabling Volume Booster restores 100% in every window immediately.

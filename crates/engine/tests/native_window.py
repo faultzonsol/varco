@@ -31,7 +31,7 @@ def check(browser, interactive):
         xdo("windowmove", window, "0", "0", "windowsize", window, "1000", "700", "windowfocus", window)
         for title in ("1 click", "2 clicks"):
             time.sleep(0.5)
-            xdo("mousemove", "--window", window, "172", "220", "click", "1")
+            xdo("mousemove", "--window", window, "164", "217", "click", "1")
             wait_for(title)
         print("The embedded script updated the live browser after two clicks")
         return
@@ -43,7 +43,7 @@ def check(browser, interactive):
         # Both demos put a link at the same spot. Give the new frame time to
         # reach the display after the title event and any pending resize.
         time.sleep(0.5)
-        xdo("mousemove", "--window", window, "172", "262", "click", "1")
+        xdo("mousemove", "--window", window, "164", "259", "click", "1")
         wait_for(title)
 
     follow_link("Inside the page")

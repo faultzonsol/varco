@@ -12,6 +12,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::SliderState;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use varco_ui::menu;
 use varco_view::api::{AskId, Command, DownloadState, PermissionKind, TabId};
 use varco_view::{PageEvent, PageView};
 
@@ -24,6 +25,7 @@ use crate::reading::{Article, script};
 use crate::store::{Appearance, Download, ONCE_IN, Saved, Session, TabLayout, free_name, now, store, whole_name};
 use crate::suggest::{Act, Suggestion, complete, suggest, usual};
 use crate::theme::{self, Palette};
+use crate::toolbar::Places;
 use crate::{address, brand, notes};
 
 pub const ADDRESS_HINT: &str = "Search or enter address";
@@ -67,7 +69,7 @@ impl Own {
     pub fn icon(self) -> &'static str {
         match self {
             Own::History => "history",
-            Own::Bookmarks => "star",
+            Own::Bookmarks => "bookmark",
             Own::Downloads => "download",
             Own::Settings => "settings",
         }
@@ -157,7 +159,6 @@ impl Tab {
 /// What is open over the page, one at a time.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Panel {
-    Menu,
     Downloads,
     Site,
     Volume,
@@ -165,14 +166,8 @@ pub enum Panel {
     Trail,
     /// The page's bookmark, under its star.
     Bookmark,
-    /// The menus of what was pressed with the right button, and the folders of the bookmarks bar.
-    Tab { id: u64, at: Point<Pixels> },
+    /// What a folder of the bookmarks bar has.
     Folder { n: usize, at: Point<Pixels> },
-    FolderMenu { n: usize, at: Point<Pixels> },
-    BookmarkMenu { n: usize, at: Point<Pixels> },
-    BarMenu { at: Point<Pixels> },
-    Address { at: Point<Pixels> },
-    Shortcut { n: usize, at: Point<Pixels> },
     // Those in the middle of the window.
     Tabs,
     Keys,
@@ -196,6 +191,20 @@ struct Notice {
     text: String,
     offer: Option<(&'static str, Offer)>,
     _over: Task<()>,
+}
+
+/// A row of a menu that does `act` in this window.
+pub fn item(
+    glyph: &'static str, label: impl Into<SharedString>, key: &'static str, cx: &Context<Shell>,
+    act: impl Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+) -> Option<menu::Row> {
+    let shell = cx.weak_entity();
+    Some(menu::row(glyph, label, key, move |window, cx| {
+        let _ = shell.update(cx, |shell, cx| {
+            act(shell, window, cx);
+            cx.notify();
+        });
+    }))
 }
 
 pub type Offer = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
@@ -239,6 +248,8 @@ pub struct Shell {
     /// The folders shut in the page of the bookmarks.
     pub shut: std::collections::HashSet<String>,
     pub sections: ScrollHandle,
+    /// The section of the settings that was asked for, until the page is scrolled.
+    pub section: Option<usize>,
     /// The compact sidebar is open over the page, as the pointer is on it.
     pub peeking: bool,
     /// What it is about to do.
@@ -246,8 +257,11 @@ pub struct Shell {
     /// The keys are in what is open over the page.
     pub panel_focus: FocusHandle,
     pub palette: Palette,
-    /// Where the address field is in the window, as last drawn.
+    /// Where the address and the tools of the bar are in the window, as last drawn.
     pub field: Rc<Cell<Bounds<Pixels>>>,
+    pub places: Places,
+    /// The menu that is open, if there is one, is the window's and not that of a right click.
+    pub menu_open: bool,
     /// The page fills the screen: nothing of the window over it.
     pub page_fullscreen: bool,
     /// It goes away by itself after a while.
@@ -364,11 +378,14 @@ impl Shell {
             history: Rows::default(),
             shut: Default::default(),
             sections: ScrollHandle::new(),
+            section: None,
             peeking: false,
             peek: None,
             panel_focus: cx.focus_handle(),
             palette: Palette::light(),
             field: Rc::default(),
+            places: Places::default(),
+            menu_open: false,
             page_fullscreen: false,
             notice: None,
             popped: Instant::now(),
@@ -1038,7 +1055,7 @@ impl Shell {
         };
         let private = self.private;
         let begin = move |shell: &mut Shell, path: PathBuf, cx: &mut Context<Shell>| {
-            let download = Download { old: false, private, at: now(), id, tab, url, path: path.clone(), received: 0, total: None, state: DownloadState::Running, since: Instant::now(), changed: Instant::now() };
+            let download = Download { fresh: false, old: false, private, at: now(), id, tab, url, path: path.clone(), received: 0, total: None, state: DownloadState::Running, since: Instant::now(), changed: Instant::now() };
             store(cx).update(cx, |store, cx| {
                 store.downloads.insert(0, download);
                 cx.notify();
@@ -1341,7 +1358,7 @@ impl Shell {
 
     // ---- find in the page ----
 
-    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.page().is_none() {
             return;
         }
@@ -1404,7 +1421,9 @@ impl Shell {
     }
 
     pub fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.panel = None;
+        if self.panel.take() == Some(Panel::Downloads) {
+            store(cx).update(cx, |store, _| store.downloads_seen());
+        }
         self.wrong = None;
         self.give_keys(window, cx);
         cx.notify();
@@ -1480,7 +1499,7 @@ impl Shell {
         self.notify("Address copied".into(), cx);
     }
 
-    fn back(&mut self, by: i32, cx: &mut Context<Self>) {
+    pub fn back(&mut self, by: i32, cx: &mut Context<Self>) {
         if let Some(page) = self.page() {
             page.update(cx, |page, cx| if by < 0 { page.back(cx) } else { page.forward(cx) });
         }
@@ -1558,14 +1577,16 @@ impl Render for Shell {
         if self.panel.is_none() && self.panel_focus.contains_focused(window, cx) {
             self.give_keys(window, cx);
         }
+        self.menu_open &= menu::is_open(window, cx);
         let p = self.palette;
         let bare = self.page_fullscreen;
         let (layout, bookmarks) = {
             let settings = &store(cx).read(cx).settings;
             (settings.tab_layout, settings.bookmarks_bar)
         };
+        let width = crate::frame::place(window).size.width;
+        let layout = layout.within(width);
         let sidebar = !bare && layout != TabLayout::Horizontal;
-        let width = window.viewport_size().width;
         let wide = store(cx).read(cx).settings.sidebar;
         let sidebar_width = if sidebar { layout.sidebar_width(width, wide) } else { px(0.0) };
         if bare {
@@ -1587,7 +1608,7 @@ impl Render for Shell {
         let article = self.tab().article.clone();
         let body = match &self.tab().place {
             Place::Web(page) if article.is_some() && page.read(cx).failure().is_none() => article.map_or_else(|| div().into_any_element(), |article| self.render_article(article, cx)),
-            Place::Start => self.render_start(width - sidebar_width, window, cx),
+            Place::Start => self.render_start(window, cx),
             Place::Own(own) => self.render_own(*own, width - sidebar_width, window, cx),
             Place::Web(page) => match page.read(cx).failure().cloned() {
                 Some(failure) => self.render_failure(&failure, cx),
@@ -1602,7 +1623,7 @@ impl Render for Shell {
                 })))*
             };
         }
-        let root = div().id("shell").key_context("Shell").track_focus(&self.focus).size_full().relative().flex().flex_col();
+        let root = div().id("shell").key_context("Shell").track_focus(&self.focus).size_full().relative().flex();
         let root = on!(root,
             NewTab => |this, window, cx| this.new_tab(window, cx),
             NewWindow => |_, _, cx| crate::open_window(false, Session::default(), cx),
@@ -1650,12 +1671,8 @@ impl Render for Shell {
             ShowBookmarks => |this, window, cx| this.open_own(Own::Bookmarks, window, cx),
             ShowDownloads => |this, window, cx| this.open_own(Own::Downloads, window, cx),
             ShowSettings => |this, window, cx| this.open_own(Own::Settings, window, cx),
-            ShowMenu => |this, window, cx| {
-                this.toggle_panel(Panel::Menu, window, cx);
-                if this.panel.is_some() {
-                    // Once it is drawn: the first frame after this one is made before.
-                    cx.on_next_frame(window, |_, window, cx| cx.on_next_frame(window, |this, window, cx| this.step_panel(true, window, cx)));
-                }
+            ShowMenu => |this, window, cx| if !this.leave_fullscreen(window, cx) {
+                this.open_menu(window, cx);
             },
             Fullscreen => |this, window, cx| if !this.leave_fullscreen(window, cx) {
                 window.toggle_fullscreen();
@@ -1665,7 +1682,8 @@ impl Render for Shell {
         crate::frame::round(root, corners)
             .bg(p.side)
             .text_color(p.text)
-            .text_size(px(13.0))
+            .text_size(px(theme::size::TEXT))
+            .line_height(px(18.0))
             .font_family(crate::assets::FONT)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.focus.is_focused(window) && this.reading_key(&event.keystroke, cx) {
@@ -1679,41 +1697,38 @@ impl Render for Shell {
             }))
             // The pointer went out of the open sidebar faster than it could tell.
             .when(self.peeking, |el| el.on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
-                if event.position.x > crate::frame::left(window) + px(wide + 8.0) {
+                if event.position.x > crate::frame::place(window).left() + px(wide + 8.0) {
                     this.peek(false, cx);
                 }
             })))
             .on_drop(cx.listener(|_, _: &crate::strip::Edge, _, cx| store(cx).read(cx).save_settings()))
-            .when(!bare && !sidebar, |el| el.child(self.render_titlebar(window, cx)))
-            .when(!bare, |el| el.child(self.render_toolbar(sidebar, window, cx)))
-            .when(!bare && bookmarks, |el| el.child(self.render_bookmarks_bar(cx)))
+            .when(sidebar, |el| el.child(self.render_tab_sidebar(layout, sidebar_width, wide, window, cx)))
             .child(
                 div()
                     .flex()
+                    .flex_col()
                     .flex_1()
-                    .min_h_0()
-                    .when(!bare, |el| el.border_t_1().border_color(p.line))
-                    .when(sidebar, |el| el.child(self.render_tab_sidebar(layout, sidebar_width, wide, cx)))
+                    .min_w_0()
+                    .h_full()
+                    .when(!bare && !sidebar, |el| el.child(self.render_tab_bar(window, cx)))
+                    .when(!bare, |el| el.child(self.render_toolbar(layout, sidebar_width, window, cx)))
+                    .when(!bare && bookmarks, |el| el.child(self.render_bookmarks_bar(cx)))
                     .child(
                         crate::frame::round(div(), under)
                             .relative()
                             .flex_1()
-                            .min_w_0()
+                            .min_h_0()
+                            .w_full()
                             .bg(p.page)
                             .child(body)
-                            .children(self.render_find(window, cx))
+                            .children(self.render_find(cx))
                             .children(self.render_hovered(cx))
                             .children(self.render_notice(cx))
-                            .when(asking, |el| {
-                                let shade = hsla(0.0, 0.0, 0.0, if p.dark { 0.45 } else { 0.22 });
-                                el.child(crate::frame::round(div(), under).absolute().inset_0().bg(shade).occlude())
-                            }),
+                            .when(asking, |el| el.child(crate::frame::round(varco_ui::controls::veil(), under))),
                     ),
             )
-            .child(varco_ui::titlebar::pointer_watch())
             .children(self.render_permission(cx))
             .children(self.render_sheet(window, cx))
-            .children(self.render_panel(sidebar, window, cx))
-            .children(self.render_suggestions(window, cx))
+            .children(self.render_panel(window, cx))
     }
 }

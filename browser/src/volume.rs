@@ -1,5 +1,6 @@
 //! Native Volume Booster controls for the current web tab.
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use varco_extensions::volume::STANDARD;
 use varco_view::api::Command;
@@ -7,7 +8,9 @@ use varco_view::api::Command;
 use crate::address;
 use crate::shell::{Panel, Shell, Tab};
 use crate::store::store;
-use crate::ui::{button, icon, panel, rule, small, switch, tip};
+use crate::panels::CARD;
+use crate::theme::size;
+use crate::ui::{button, panel, rule, setting, small, switch, tabs, tip};
 
 impl Tab {
     fn send_volume(&self, cx: &mut App) {
@@ -110,7 +113,6 @@ impl Shell {
         let max = boost.limit();
         let extreme = boost.extreme();
         let muted = tab.page().is_some_and(|page| page.read(cx).is_muted());
-        let color = if level > STANDARD { p.danger } else { p.accent };
         let saved = boost.saved(&store(cx).read(cx).settings.volume, self.private);
         let automatic = saved.is_some_and(|s| s.automatic);
         let site = boost.site();
@@ -121,29 +123,26 @@ impl Shell {
                 *slider = SliderState::new().max(max as f32).default_value(level as f32);
             });
         }
-        let row = || div().flex().flex_none().items_center().gap(px(8.0));
-        let label = |text: &'static str| div().flex_1().child(text);
-        let title = if muted { "Tab muted" } else { "Volume Booster" };
-        let presets = [0u16, 100, 200, 400].into_iter().map(|value| {
-            button(("preset", value as usize), format!("{value}%"), value == level, &p)
-                .flex_1().px(px(0.0))
-                .on_click(cx.listener(move |this, _, _, cx| this.volume_to(value, true, cx)))
-        }).collect::<Vec<_>>();
-        let mut content = div().id("volume-controls").flex().flex_col().p(px(16.0)).gap(px(10.0)).overflow_y_scroll()
-            .child(row()
-                .child(small("volume-mute", if muted { "volume-x" } else { "volume-2" }, if muted { "Unmute tab" } else { "Mute tab" }, &p)
-                    .on_click(cx.listener(|this, _, _, cx| this.mute(this.tab().id, cx))))
+        let line = |name: &'static str, note: &'static str, control: Stateful<Div>| setting("", name, note, control, &p);
+        let steps = [0u16, 100, 200, 400];
+        let at = steps.iter().position(|step| *step == level).unwrap_or(steps.len());
+        let shell = cx.weak_entity();
+        let presets = tabs("preset", &[("", "0%"), ("", "100%"), ("", "200%"), ("", "400%")], at, &p, move |n, _, cx| {
+            let _ = shell.update(cx, |this, cx| this.volume_to(steps[n], true, cx));
+        });
+        let mut content = div().id("volume-controls").flex().flex_col().p(px(16.0)).gap(px(8.0)).overflow_y_scroll()
+            .child(div().flex().flex_none().items_center().gap(px(size::GAP))
                 .child(div().flex_1().min_w_0()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(14.0)).child(title))
-                    .child(div().truncate().text_size(px(12.0)).text_color(p.muted).child(site.unwrap_or("This tab").to_owned())))
-                .child(div().id("volume-level").text_size(px(24.0)).font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color).child(format!("{level}%")).tooltip(tip("Double-click to reset"))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(if muted { "Tab muted" } else { "Volume" }))
+                    .child(div().truncate().text_size(px(size::SMALL)).line_height(px(16.0)).text_color(p.muted).child(site.unwrap_or("This tab").to_owned())))
+                .child(div().id("volume-level").text_size(px(size::PAGE)).line_height(px(26.0)).font_weight(FontWeight::SEMIBOLD)
+                    .when(level > STANDARD, |el| el.text_color(p.danger)).child(format!("{level}%")).tooltip(tip("Double-click to reset"))
                     .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                         if event.click_count() == 2 {
                             this.volume_to(100, true, cx);
                         }
                     }))))
-            .child(row().h(px(28.0))
+            .child(div().flex().flex_none().items_center().gap(px(4.0)).h(px(28.0)).mx(px(-4.0))
                 .on_scroll_wheel(cx.listener(move |this, event: &ScrollWheelEvent, _, cx| {
                     let dy = match event.delta {
                         ScrollDelta::Pixels(d) => f32::from(d.y),
@@ -154,46 +153,43 @@ impl Shell {
                     }
                     cx.stop_propagation();
                 }))
-                .child(small("volume-down", "minus", "Decrease by 1%", &p)
+                .child(small("volume-mute", if muted { "volume-x" } else { "volume-2" }, if muted { "Unmute  Ctrl+M" } else { "Mute  Ctrl+M" }, &p)
+                    .on_click(cx.listener(|this, _, _, cx| this.mute(this.tab().id, cx))))
+                .child(small("volume-down", "minus", "One less", &p)
                     .on_click(cx.listener(move |this, _, _, cx| this.volume_to(level.saturating_sub(1), true, cx))))
-                .child(div().flex_1().min_w_0().child(Slider::new(&self.volume_slider).bg(color).text_color(p.page)))
-                .child(small("volume-up", "plus", "Increase by 1%", &p)
+                .child(div().flex_1().min_w_0().px(px(4.0)).child(Slider::new(&self.volume_slider).bg(if level > STANDARD { p.danger } else { p.accent }).text_color(p.over)))
+                .child(small("volume-up", "plus", "One more", &p)
                     .on_click(cx.listener(move |this, _, _, cx| this.volume_to(level + 1, true, cx)))))
-            .child(row().children(presets))
-            .child(row().child(label("Extreme mode · up to 1000%"))
-                .child(switch("volume-extreme", "Extreme mode", extreme, &p).on_click(cx.listener(|this, _, _, cx| {
-                    let boost = &mut this.tabs[this.active].boost;
-                    let old = boost.percent();
-                    boost.toggle_extreme();
-                    let new = boost.percent();
-                    if old != new {
-                        this.volume_to(new, true, cx);
-                    }
-                    cx.notify();
-                }))))
-            .child(div().text_size(px(12.0)).text_color(if extreme { p.danger } else { p.muted })
-                .child("Start low. High levels can distort sound."));
+            .child(presets.justify_between().mx(px(-8.0)))
+            .child(rule(&p).mx(px(0.0)).my(px(0.0)))
+            .child(line("Extreme mode", "Up to 1000%. Start low: loud sound can distort", switch("volume-extreme", "Extreme mode", extreme, &p).on_click(cx.listener(|this, _, _, cx| {
+                let boost = &mut this.tabs[this.active].boost;
+                let old = boost.percent();
+                boost.toggle_extreme();
+                let new = boost.percent();
+                if old != new {
+                    this.volume_to(new, true, cx);
+                }
+                cx.notify();
+            }))));
         if site.is_some() && !self.private {
-            content = content.child(rule(&p).my(px(0.0)))
-                .child(row().child(label("Auto-apply on this site · max 600%"))
-                    .child(switch("volume-auto", "Auto-apply on this site", automatic, &p)
-                        .on_click(cx.listener(move |this, _, _, cx| this.save_volume(Some(!automatic), cx)))));
+            content = content.child(line("Auto-apply on this site", "Up to 600%", switch("volume-auto", "Auto-apply on this site", automatic, &p)
+                .on_click(cx.listener(move |this, _, _, cx| this.save_volume(Some(!automatic), cx)))));
             if let Some(saved) = saved && saved.percent != level {
                 content = if saved.percent <= max {
-                    content.child(button("volume-last", format!("Apply last · {}%", saved.percent), false, &p)
+                    content.child(button("volume-last", format!("Apply last, {}%", saved.percent), false, &p)
                         .on_click(cx.listener(move |this, _, _, cx| this.volume_to(saved.percent, true, cx))))
                 } else {
-                    content.child(div().text_size(px(12.0)).text_color(p.muted).child("Enable Extreme mode to apply the last level."))
+                    content.child(div().text_size(px(size::SMALL)).text_color(p.muted).child("Turn on Extreme mode to apply the last level."))
                 };
             }
         } else if self.private {
-            content = content.child(row().text_color(p.muted).text_size(px(12.0))
-                .child(icon("eye-off", 14.0, p.muted)).child("Private window · No saved levels"));
+            content = content.child(div().text_size(px(size::SMALL)).text_color(p.muted).child("Levels are not kept in a private window."));
         }
         if others > 0 {
             content = content.child(button("volume-sync", format!("Sync site tabs ({})", others + 1), false, &p)
                 .on_click(cx.listener(|this, _, _, cx| this.sync_volume(cx))));
         }
-        panel(&p).w(px(332.0)).max_h(max_height).child(content)
+        panel(&p).w(px(CARD)).max_h(max_height).child(content)
     }
 }

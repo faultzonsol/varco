@@ -53,6 +53,7 @@ bar when there is only a title.
 | `tool`, `tool_on`, `small` | An action with an icon. `tool_on` stays lit while what it opens is open. |
 | `opener` with `menu::opens` | An icon that opens a menu. |
 | `menu::show` | The menu of a right click. |
+| `menu::Row::with` | A line of a menu with buttons of its own, such as the zoom. |
 | `tabs` | One of two to four, as plain words in a bar. |
 | `choice` | One of several: the value, which opens a menu. |
 | `switch`, `checkbox` | On or off, at once or for later. |
