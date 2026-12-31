@@ -7,7 +7,6 @@ mod words;
 
 use book::{Answer, Pages};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::*;
 use media::{Media, Step, probe};
 use serde_json::json;
@@ -22,11 +21,14 @@ use varco_documents::formats::{by_name, kind_of};
 use varco_documents::transfer::{display_name, plain};
 use varco_documents::trash::{Bin, Trashed};
 use varco_documents::{Kind, picture, store};
-use varco_ui::controls::Tone;
+use varco_ui::controls::{Tone, foot_clock};
 use varco_ui::titlebar;
 use words::{Find, Picked};
 
 type Image = Arc<RenderImage>;
+
+/// How long the tools over a picture stay once the pointer rests.
+const REST: Duration = Duration::from_millis(2000);
 
 /// Larger pictures are drawn from a smaller copy: a card has a limit, and so has the memory.
 const MOST: u32 = 5000;
@@ -68,9 +70,14 @@ struct Viewer {
     seek: Option<(f64, Instant, bool)>,
     volume: Arc<AtomicU32>,
     level: f32,
+    /// The pointer is on the loudspeaker, and its slider is there.
+    at_sound: bool,
+    sound_open: bool,
     note: Option<(Tone, String)>,
+    /// What just happened, at the foot, and whether the pointer is over it.
+    foot: Option<(String, bool)>,
+    feet: usize,
     thrown: Option<Trashed>,
-    menu: Option<(Point<Pixels>, Entity<PopupMenu>, Subscription)>,
     moved: Instant,
     choosing: bool,
     retired: Vec<Image>,
@@ -104,11 +111,30 @@ impl Viewer {
         let level = store::load("viewer")["volume"].as_f64().map_or(1., |level| level as f32).clamp(0., 1.);
         let mut viewer = Self {
             file: None, bytes: 0, others: vec![], shown: Shown::Nothing, turn: 0, zoom: None, shift: Point::default(), grabbed: None,
-            room: Rc::default(), scroll: ScrollHandle::new(), page: None, find: None, picked: None, seek: None, volume: Arc::new(level.to_bits().into()), level,
-            note: None, thrown: None, menu: None, moved: Instant::now(), choosing: false, retired: vec![], focus, title: String::new(), ticking: false,
+            room: Rc::default(), scroll: ScrollHandle::new(), page: None, find: None, picked: None, seek: None, volume: Arc::new(level.to_bits().into()), level, at_sound: false, sound_open: false,
+            note: None, foot: None, feet: 0, thrown: None, moved: Instant::now(), choosing: false, retired: vec![], focus, title: String::new(), ticking: false,
         };
         if let Some(file) = file { viewer.open(file, cx) }
         viewer
+    }
+
+    fn say(&mut self, text: String, cx: &mut Context<Self>) {
+        self.foot = Some((text, false));
+        self.feet += 1;
+        let ours = self.feet;
+        foot_clock(cx, move |this| this.foot.as_ref().filter(|_| this.feet == ours).map(|(_, held)| *held), |this| this.foot = None);
+        cx.notify();
+    }
+
+    /// The tools over the picture come back, and go again when nothing moves.
+    fn stir(&mut self, cx: &mut Context<Self>) {
+        let hidden = self.moved.elapsed() >= REST;
+        self.moved = Instant::now();
+        if hidden { (self.at_sound, self.sound_open) = (false, false); cx.notify() }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REST + Duration::from_millis(50)).await;
+            let _ = this.update(cx, |this, cx| if this.moved.elapsed() >= REST { cx.notify() });
+        }).detach();
     }
 
     fn retire(&mut self) {
@@ -194,6 +220,7 @@ impl Viewer {
                             Ok(info) => {
                                 this.shown = Shown::Media { media: Media::new(file, info, this.volume.clone()), image: None };
                                 this.play(0., false, cx);
+                                this.stir(cx);
                             }
                             Err(why) => this.shown = Shown::Failed(why),
                         }
@@ -279,7 +306,7 @@ impl Viewer {
         self.level = level.clamp(0., 1.);
         if let Shown::Media { media, .. } = &mut self.shown { media.muted = false }
         self.volume.store(self.level.to_bits(), Relaxed);
-        let _ = store::save("viewer", &json!({ "volume": self.level }));
+        let _ = store::set("viewer", "volume", json!(self.level));
         cx.notify();
     }
 
@@ -358,7 +385,9 @@ impl Viewer {
     // ---- Pages
 
     fn page_width(&self) -> f32 {
-        (f32::from(self.room.get().size.width) - 48.).clamp(120., 900.) * self.zoom.unwrap_or(1.)
+        let room = f32::from(self.room.get().size.width);
+        // A page has air around it where there is room for it.
+        (room * 0.7).max(640.).min(room - 48.).clamp(120., 900.) * self.zoom.unwrap_or(1.)
     }
 
     /// The page that has the middle of the window.
@@ -404,7 +433,8 @@ impl Viewer {
                     Some(next) => self.open(next, cx),
                     None => { self.turn += 1; self.retire(); self.file = None }
                 }
-                self.note = Some((Tone::Good, format!("Moved “{}” to the trash", display_name(&file))));
+                self.note = None;
+                self.say(format!("Moved “{}” to the trash", display_name(&file)), cx);
             }
             Err(e) => self.note = Some((Tone::Bad, format!("It could not go to the trash: {}", plain(&e)))),
         }
@@ -430,6 +460,7 @@ impl Viewer {
 
     fn act(&mut self, act: Act, w: &mut Window, cx: &mut Context<Self>) {
         let step = if matches!(self.shown, Shown::Book(_)) { 1.2 } else { 1.25 };
+        if matches!(self.shown, Shown::Media { .. }) { self.stir(cx) }
         match act {
             Act::Open => self.ask_open(w, cx),
             Act::Previous => self.beside(false, cx),
@@ -464,13 +495,13 @@ impl Viewer {
             Act::Quieter => self.loud(self.level - 0.05, cx),
             Act::Full => {
                 w.toggle_fullscreen();
-                self.moved = Instant::now();
+                self.stir(cx);
                 self.focus.focus(w, cx);
             }
             Act::Trash => self.trash(cx),
             Act::Undo => if let Some(item) = self.thrown.take() {
                 match Bin::user().and_then(|bin| bin.restore(&item)) {
-                    Ok(path) => { self.note = None; self.open(path, cx) }
+                    Ok(path) => { (self.note, self.foot) = (None, None); self.open(path, cx) }
                     Err(e) => self.note = Some((Tone::Bad, format!("It could not be brought back: {}", plain(&e)))),
                 }
             },
@@ -483,7 +514,8 @@ impl Viewer {
             },
             Act::CopyPath => if let Some(file) = &self.file {
                 cx.write_to_clipboard(ClipboardItem::new_string(file.display().to_string()));
-                self.note = Some((Tone::Info, "Path copied".into()));
+                self.thrown = None;
+                self.say("Path copied".into(), cx);
             },
             Act::Page => if matches!(self.shown, Shown::Book(_)) {
                 let input = cx.new(|cx| InputState::new(w, cx).default_value((self.page_now() + 1).to_string()));
@@ -516,7 +548,7 @@ impl Viewer {
         let media = matches!(self.shown, Shown::Media { .. });
         let page = f32::from(self.room.get().size.height) - 60.;
         // The menu and the page number being written have their own use for these.
-        if self.menu.is_some() || self.page.is_some() && !m.control && e.keystroke.key != "escape" { return }
+        if self.page.is_some() && !m.control && e.keystroke.key != "escape" { return }
         let finding = self.find.as_ref().is_some_and(|find| find.input.focus_handle(cx).is_focused(w));
         if finding && !matches!((e.keystroke.key.as_str(), m.control), ("escape" | "f3" | "f11", _) | ("f" | "g" | "w" | "q" | "o", true)) { return }
         let act = match e.keystroke.key.as_str() {
@@ -576,8 +608,8 @@ fn main() {
     varco_ui::run(move |cx| {
         let options = WindowOptions {
             app_id: Some("varco-viewer".into()),
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(960.), px(680.)), cx))),
-            window_min_size: Some(size(px(480.), px(320.))),
+            window_bounds: titlebar::sized("varco-viewer", size(px(960.), px(684.)), cx),
+            window_min_size: Some(size(px(400.), px(300.))),
             ..titlebar::options("Viewer")
         };
         cx.on_window_closed(|cx, _| cx.quit()).detach();
