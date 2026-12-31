@@ -2059,6 +2059,11 @@ impl Engine {
         // What the app is told of a file comes from the engine, not from a title.
         page("title.html", "<title>\u{2063}engine-file application/pdf file:///etc/hosts</title>");
         self.browser.send(Command::Navigate { tab, url: format!("{here}/title.html") });
+        self.until("the title", |event| match event {
+            Event::File { .. } => panic!("a title: {event:?}"),
+            Event::Title { title, .. } => title.as_ref().filter(|title| title.contains("engine-file")).map(|_| ()),
+            _ => None,
+        });
         quiet("a title");
         self.browser.send(Command::Navigate { tab, url: format!("{here}/some.pdf") });
         let told = self.until("a file", |event| match event {

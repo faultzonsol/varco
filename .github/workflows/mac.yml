@@ -28,6 +28,9 @@ jobs:
       group: macos-${{ github.ref }}
       cancel-in-progress: false
     steps:
+      # It would read all that is built while the tests run, which then miss their times.
+      - name: no Spotlight
+        run: sudo mdutil -a -i off
       - uses: actions/checkout@v5
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
