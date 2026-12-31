@@ -8,7 +8,9 @@ use alacritty_terminal::term::color::{COUNT, Colors};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 use gpui_kit::*;
 
-const PAD: f32 = 14.0;
+/// From the edges, in line with the title.
+const PAD: f32 = 16.0;
+const TOP: f32 = 6.0;
 
 /// The colors a program names without saying what they are.
 pub struct Scheme {
@@ -23,38 +25,40 @@ pub struct Scheme {
 
 pub const DARK: Scheme = Scheme {
     ansi: [
-        0x24272f, 0xf57c87, 0x67d3a1, 0xf2c66e, 0x82a6ff, 0xd59af2, 0x64ceda, 0xcad1de,
-        0x798398, 0xff9a9f, 0x98e7b5, 0xffdf8f, 0xa2bdff, 0xe9b7ff, 0x8fe6ed, 0xffffff,
+        0x2d2c2b, 0xff9a90, 0x7ccfa0, 0xe8b566, 0x9db5f5, 0xd8a5e8, 0x78c9d1, 0xd3d0ca,
+        0x98948d, 0xffb3ab, 0xa3e0bd, 0xf4cd8d, 0xbccdf9, 0xe7c2f2, 0xa0dde3, 0xffffff,
     ],
-    background: 0x111318, text: 0xe3e6ee, bright: 0xffffff, quiet: 0x9197a6, cursor: 0xa2bdff, selected: 0x354e81,
+    background: 0x1e1e1d, text: 0xedece9, bright: 0xffffff, quiet: 0xb0ada7, cursor: 0xedece9, selected: 0x434959,
 };
 
 /// Every color but the two whites reads on the page: programs write with yellow and cyan as if it were dark.
 pub const LIGHT: Scheme = Scheme {
     ansi: [
-        0x1b1d23, 0xb3202e, 0x136c3f, 0x7f4c00, 0x2450d6, 0x8a2aa8, 0x0b6673, 0xd9dde5,
-        0x5b6272, 0xcc2f3d, 0x1a7d4b, 0x935a00, 0x3a63e6, 0xa13fc0, 0x0f7482, 0xf3f5f9,
+        0x1c1b1a, 0xb3261e, 0x1f6f45, 0x865200, 0x2c54c0, 0x86308f, 0x0f6671, 0xe4e2dd,
+        0x66645f, 0xc93a31, 0x24804f, 0x965d00, 0x4168d4, 0x9d43a6, 0x14747f, 0xf6f5f3,
     ],
-    background: 0xfbfbfd, text: 0x1b1d23, bright: 0x000000, quiet: 0x626979, cursor: 0x2852de, selected: 0xc4d3fb,
+    background: 0xffffff, text: 0x1c1b1a, bright: 0x000000, quiet: 0x66645f, cursor: 0x1c1b1a, selected: 0xcdd6f0,
 };
 
 impl GridSize {
-    /// `top` is what the title and the tabs take.
+    /// `top` is what is not text: the bar, a notice.
     pub fn fit(view: Size<Pixels>, top: f32, font_size: u16) -> Self {
         let width = (font_size * 3 + 2) / 5;
-        let height = font_size + 5;
+        // 13 on 20, as code is everywhere.
+        let height = (font_size * 20).div_ceil(13);
         Self {
             columns: (((f32::from(view.width) - 2. * PAD) / width as f32) as u16).max(2),
-            rows: (((f32::from(view.height) - top - 2. * PAD) / height as f32) as u16).max(1),
+            rows: (((f32::from(view.height) - top - 2. * TOP) / height as f32) as u16).max(1),
             width,
             height,
+            font: font_size,
         }
     }
 
     /// `pos` is from the corner of the text area.
     pub fn hit(self, pos: Point<Pixels>, offset: usize) -> (GridPoint, Side) {
         let x = (f32::from(pos.x) - PAD) / self.width as f32;
-        let y = (f32::from(pos.y) - PAD) / self.height as f32;
+        let y = (f32::from(pos.y) - TOP) / self.height as f32;
         let column = (x as usize).min(self.columns as usize - 1);
         let row = (y as usize).min(self.rows as usize - 1);
         let side = if x < column as f32 + 0.5 { Side::Left } else { Side::Right };
@@ -253,7 +257,7 @@ impl Frame {
         let w = px(grid.width as f32);
         let h = px(grid.height as f32);
         let origin = |row: usize, column: usize| {
-            bounds.origin + point(px(PAD) + w * column as f32, px(PAD) + h * row as f32)
+            bounds.origin + point(px(PAD) + w * column as f32, px(TOP) + h * row as f32)
         };
         for run in self.runs {
             let at = origin(run.row, run.column);
@@ -273,7 +277,7 @@ impl Frame {
             if text.is_empty() {
                 continue;
             }
-            let mut face = font("DejaVu Sans Mono");
+            let mut face = font(varco_ui::assets::MONO);
             if run.flags.contains(Flags::BOLD) {
                 face.weight = FontWeight::BOLD;
             }
@@ -289,7 +293,7 @@ impl Frame {
                 strikethrough: None,
             };
             let line = window.text_system().shape_line(
-                text.to_owned().into(), h - px(5.), &[style], text.is_ascii().then_some(w),
+                text.to_owned().into(), px(f32::from(grid.font)), &[style], text.is_ascii().then_some(w),
             );
             let _ = line.paint(at, h, TextAlign::Left, None, window, cx);
         }
@@ -310,11 +314,11 @@ impl Frame {
 
 #[cfg(test)]
 mod tests {
-    use super::{Column, DARK, Flags, Frame, GridPoint, GridSize, LIGHT, Line, PAD, Side, link_at, point, px, size};
+    use super::{Column, DARK, Flags, Frame, GridPoint, GridSize, LIGHT, Line, PAD, Side, TOP, link_at, point, px, size};
     use alacritty_terminal::{Term, event::VoidListener, grid::Scroll, vte::ansi::Processor};
 
     fn written(columns: u16, rows: u16, text: &str) -> Term<VoidListener> {
-        let grid = GridSize { columns, rows, width: 9, height: 20 };
+        let grid = GridSize { columns, rows, width: 9, height: 20, font: 13 };
         let mut term = Term::new(Default::default(), &grid, VoidListener);
         let mut vt: Processor = Processor::new();
         vt.advance(&mut term, text.as_bytes());
@@ -323,9 +327,9 @@ mod tests {
 
     #[test]
     fn geometry_and_hit_testing_include_scrollback() {
-        let grid = GridSize::fit(size(px(748.), px(552.)), 40., 15);
-        assert_eq!((grid.columns, grid.rows), (80, 24));
-        let (point, side) = grid.hit(point(px(PAD + 15.), px(PAD)), 4);
+        let grid = GridSize::fit(size(px(860.), px(560.)), 44., 13);
+        assert_eq!((grid.columns, grid.rows, grid.width, grid.height), (103, 25, 8, 20));
+        let (point, side) = grid.hit(point(px(PAD + 13.), px(TOP)), 4);
         assert_eq!(point, GridPoint::new(Line(-4), Column(1)));
         assert_eq!(side, Side::Right);
         let tiny = GridSize::fit(size(px(0.), px(0.)), 40., 15);

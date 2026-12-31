@@ -15,13 +15,15 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use session::{GridSize, Session, Start};
-use varco_ui::controls::{button, danger, field, icon, menu_row, panel, rule, small};
-use varco_ui::theme::{self, Palette};
+use varco_ui::controls::{Tone, banner, button, danger, dialog, icon, opener, panel, plain, reachable, small, tip, tool};
+use varco_ui::menu;
+use varco_ui::theme::{self, Palette, size as sizes};
 use varco_ui::titlebar;
 
 const TITLE: &str = "Terminal";
-const FONT_SIZE: u16 = 15;
-const TABS: f32 = 36.;
+const FONT_SIZE: u16 = 13;
+/// What a notice under the text takes.
+const NOTICE: f32 = 48.;
 
 struct Tab {
     id: u64,
@@ -73,7 +75,6 @@ struct Terminal {
     font_size: u16,
     grid: GridSize,
     text: Bounds<Pixels>,
-    menu: Option<(Point<Pixels>, Option<Link>)>,
     find: Option<Find>,
     ask: Option<Ask>,
     link: Option<Link>,
@@ -106,7 +107,7 @@ impl Terminal {
         let grid = shell.size;
         let mut this = Self {
             tabs: Vec::new(), active: 0, next: 0, focus, font_size, grid, text: Bounds::default(),
-            menu: None, find: None, ask: None, link: None, told: None, failure: None,
+            find: None, ask: None, link: None, told: None, failure: None,
         };
         this.add(shell, events, stays, window, cx);
         // The compositor's own way to close, from the panel or the keyboard.
@@ -141,7 +142,6 @@ impl Terminal {
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = index;
         self.tabs[index].rang = false;
-        self.menu = None;
         self.link = None;
         self.told = None;
         self.find = None;
@@ -296,7 +296,7 @@ impl Terminal {
 
     fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let words = self.selected().filter(|t| !t.contains('\n') && t.len() < 200).unwrap_or_default();
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find").default_value(words.clone()));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in this tab").default_value(words.clone()));
         cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
             InputEvent::Change => this.look(None, cx),
             InputEvent::PressEnter { shift, .. } => this.look(Some(*shift), cx),
@@ -304,7 +304,6 @@ impl Terminal {
         }).detach();
         input.update(cx, |input, cx| input.focus(window, cx));
         self.find = Some(Find { input, missing: false });
-        self.menu = None;
         if !words.is_empty() {
             self.look(None, cx);
         }
@@ -354,10 +353,10 @@ impl Terminal {
         let m = key.modifiers;
         let name = key.key.to_lowercase();
         let mut done = true;
-        if self.ask.is_some() || self.menu.is_some() {
+        if self.ask.is_some() {
             match name.as_str() {
-                "escape" => (self.ask, self.menu) = (None, None),
-                "enter" if self.ask.is_some() => self.answer(window, cx),
+                "escape" => self.ask = None,
+                "enter" => self.answer(window, cx),
                 _ => {}
             }
             cx.stop_propagation();
@@ -489,7 +488,6 @@ impl Terminal {
 
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
-        self.menu = None;
         let (point, side) = self.at(event.position);
         if event.button == MouseButton::Left && event.modifiers.control {
             let link = display::link_at(&*self.shell().term.lock(), point);
@@ -528,7 +526,7 @@ impl Terminal {
             }
             MouseButton::Right => {
                 let link = display::link_at(&*self.shell().term.lock(), point);
-                self.menu = Some((event.position, link));
+                menu::show(self.menu(link, true, cx), event.position, window, cx);
             }
             _ => {}
         }
@@ -588,23 +586,29 @@ impl Terminal {
         cx.notify();
     }
 
+    /// The tabs, in the bar, when there is more than one.
     fn tab_strip(&self, p: &Palette, cx: &Context<Self>) -> Div {
-        let mut strip = div().flex().flex_none().items_center().h(px(TABS)).px(px(8.)).gap(px(4.)).bg(p.side).border_b_1().border_color(p.line);
+        let mut strip = div().flex().flex_initial().min_w_0().items_center().gap(px(2.));
         for (i, tab) in self.tabs.iter().enumerate() {
             let active = i == self.active;
             let (hover, id) = (p.hover, tab.id);
+            let group = SharedString::from(format!("tab-{id}"));
             strip = strip.child(
-                div().id(("tab", tab.id as usize)).flex().flex_1().min_w_0().max_w(px(240.)).items_center().gap(px(6.))
-                    .h(px(28.)).pl(px(12.)).pr(px(4.)).rounded(px(7.)).text_size(px(13.))
-                    .when(active, |el| el.bg(p.page)).when(!active, |el| el.text_color(p.muted).hover(move |s| s.bg(hover)))
-                    .when(tab.rang, |el| el.child(div().size(px(7.)).flex_none().rounded_full().bg(p.accent)))
+                reachable(div().id(("tab", id as usize)), p).group(group.clone()).role(Role::Tab).aria_label(tab.label()).aria_selected(active)
+                    .flex().flex_initial().min_w(px(36.)).max_w(px(220.)).items_center().gap(px(4.))
+                    .relative().h(px(sizes::CONTROL)).pl(px(10.)).pr(px(if active { 3. } else { 10. })).rounded(px(sizes::RADIUS)).text_size(px(sizes::TEXT))
+                    .map(|el| if active { el.bg(p.selected).font_weight(FontWeight::SEMIBOLD) } else { el.text_color(p.muted).hover(move |s| s.bg(hover)) })
+                    .when(tab.rang, |el| el.child(div().size(px(6.)).flex_none().rounded_full().bg(p.accent)))
                     .child(div().flex_1().min_w_0().truncate().child(tab.label()))
-                    .child(small(("close-tab", tab.id as usize), "x", "Close tab (Ctrl+Shift+W)", p).on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        if let Some(i) = this.tabs.iter().position(|t| t.id == id) {
-                            this.ask_close(i, window, cx);
-                        }
-                    })))
+                    // On the others it is over the end of the name, and takes no room.
+                    .child(small(("close-tab", id as usize), "x", "Close tab  Ctrl+Shift+W", p)
+                        .when(!active, |el| el.absolute().right(px(3.)).top(px(3.)).bg(p.page).opacity(0.).group_hover(group, |s| s.opacity(1.)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            if let Some(i) = this.tabs.iter().position(|t| t.id == id) {
+                                this.ask_close(i, window, cx);
+                            }
+                        })))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| {
                         if let Some(i) = this.tabs.iter().position(|t| t.id == id) {
                             this.ask_close(i, window, cx);
@@ -620,46 +624,41 @@ impl Terminal {
         strip
     }
 
-    fn menu_view(&self, at: Point<Pixels>, link: &Option<Link>, p: &Palette, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let row = |id: &'static str, glyph: &'static str, label: &'static str, key: &'static str, act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-            menu_row(id, Some(glyph), label, key, p).on_click(cx.listener(move |this, _, window, cx| {
-                this.menu = None;
+    /// Of `…`, and of the right click, which also has what the pointer is over.
+    fn menu(&self, link: Option<Link>, pointer: bool, cx: &Context<Self>) -> Vec<Option<menu::Row>> {
+        let view = cx.entity();
+        let row = |glyph: &'static str, label: &'static str, key: &'static str, act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            let view = view.clone();
+            Some(menu::row(glyph, label, key, move |window, cx| view.update(cx, |this, cx| {
                 this.focus.focus(window, cx);
                 act(this, window, cx);
                 cx.notify();
-            }))
+            })))
         };
-        let mut menu = panel(p).w(px(256.)).p(px(6.));
-        if let Some(link) = link {
-            let (open, copy) = (link.url.clone(), link.url.clone());
-            menu = menu
-                .child(menu_row("open-link", Some("external-link"), "Open link", "Ctrl+Click", p).on_click(cx.listener(move |this, _, _, cx| {
-                    this.menu = None;
-                    cx.open_url(&open);
-                    cx.notify();
-                })))
-                .child(menu_row("copy-link", Some("link"), "Copy link", "", p).on_click(cx.listener(move |this, _, _, cx| {
-                    this.menu = None;
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                    cx.notify();
-                })))
-                .child(rule(p));
+        let mut rows = Vec::new();
+        if let Some(Link { url, .. }) = link {
+            let copy = url.clone();
+            rows.push(Some(menu::row("external-link", "Open link", "Ctrl+Click", move |_, cx| cx.open_url(&url))));
+            rows.push(Some(menu::row("link", "Copy link", "", move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))));
+            rows.push(None);
         }
-        menu = menu
-            .when(self.selected().is_some(), |el| el.child(row("copy", "copy", "Copy", "Ctrl+Shift+C", |this, _, cx| this.copy(cx))))
-            .child(row("paste", "clipboard", "Paste", "Ctrl+Shift+V", |this, _, cx| this.paste(cx)))
-            .child(row("all", "check", "Select all", "Ctrl+Shift+A", |this, _, cx| this.select_all(cx)))
-            .child(rule(p))
-            .child(row("find", "search", "Find", "Ctrl+Shift+F", |this, window, cx| this.open_find(window, cx)))
-            .child(row("clear", "trash", "Clear", "Ctrl+Shift+K", |this, _, cx| this.clear(cx)))
-            .child(rule(p))
-            .child(row("tab", "plus", "New tab", "Ctrl+Shift+T", |this, window, cx| this.open_tab(window, cx)))
-            .child(row("window", "app-window", "New window", "Ctrl+Shift+N", |this, _, cx| this.open_window(cx)))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.menu = None;
-                cx.notify();
-            }));
-        deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(2)
+        rows.push(row("copy", "Copy", "Ctrl+Shift+C", |this, _, cx| this.copy(cx)).map(|row| row.off(self.selected().is_none())));
+        rows.push(row("clipboard", "Paste", "Ctrl+Shift+V", |this, _, cx| this.paste(cx)));
+        rows.push(row("", "Select all", "Ctrl+Shift+A", |this, _, cx| this.select_all(cx)));
+        if pointer {
+            rows.push(row("search", "Find", "Ctrl+Shift+F", |this, window, cx| this.open_find(window, cx)));
+        }
+        rows.push(row("eraser", "Clear", "Ctrl+Shift+K", |this, _, cx| this.clear(cx)));
+        rows.push(None);
+        rows.push(row("plus", "New tab", "Ctrl+Shift+T", |this, window, cx| this.open_tab(window, cx)));
+        rows.push(row("app-window", "New window", "Ctrl+Shift+N", |this, _, cx| this.open_window(cx)));
+        if !pointer {
+            rows.push(None);
+            rows.push(row("a-arrow-up", "Larger text", "Ctrl++", |this, _, cx| this.zoom(this.font_size + 1, cx)));
+            rows.push(row("a-arrow-down", "Smaller text", "Ctrl+-", |this, _, cx| this.zoom(this.font_size - 1, cx)));
+            rows.push(row("", "Text as it was", "Ctrl+0", |this, _, cx| this.zoom(FONT_SIZE, cx)).map(|row| row.off(self.font_size == FONT_SIZE)));
+        }
+        rows
     }
 
     fn ask_view(&self, ask: &Ask, p: &Palette, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -677,30 +676,23 @@ impl Terminal {
             _ => None,
         };
         let confirm = if harsh { danger("yes", yes, p) } else { button("yes", yes, true, p) };
-        div().absolute().inset_0().flex().items_center().justify_center().bg(hsla(0., 0., 0., 0.32)).occlude().child(
-            panel(p).w(px(400.)).p(px(20.)).gap(px(12.))
-                .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(question))
-                .child(div().text_color(p.muted).child(detail))
-                .children(sample.map(|text| div().p(px(10.)).rounded(px(8.)).bg(p.hover).font_family("DejaVu Sans Mono").text_size(px(12.)).overflow_hidden().child(text)))
-                .child(div().flex().justify_end().gap(px(8.)).pt(px(4.))
-                    .child(button("no", "Cancel", false, p).on_click(cx.listener(|this, _, window, cx| {
-                        this.ask = None;
-                        this.focus.focus(window, cx);
-                        cx.notify();
-                    })))
-                    .child(confirm.on_click(cx.listener(|this, _, window, cx| this.answer(window, cx))))),
-        )
+        let sample = sample.map(|text| div().p(px(10.)).rounded(px(sizes::RADIUS)).bg(p.field).font_family(varco_ui::assets::MONO).text_size(px(sizes::SMALL)).overflow_hidden().child(text).into_any_element());
+        dialog(question, detail, sample, [
+            button("no", "Cancel", false, p).on_click(cx.listener(|this, _, window, cx| {
+                this.ask = None;
+                this.focus.focus(window, cx);
+                cx.notify();
+            })),
+            confirm.on_click(cx.listener(|this, _, window, cx| this.answer(window, cx))),
+        ], p)
     }
 
+    /// In place of the title, or of the tabs.
     fn find_view(&self, find: &Find, p: &Palette, window: &Window, cx: &Context<Self>) -> Div {
-        div().absolute().top(px(10.)).right(px(16.)).child(
-            panel(p).flex_row().items_center().gap(px(4.)).p(px(6.)).w(px(330.))
-                .child(field(&find.input, Some("search"), find.input.read(cx).focus_handle(cx).is_focused(window), p).flex_1().min_w_0())
-                .when(find.missing, |el| el.child(div().flex_none().px(px(4.)).text_color(p.danger).child("Not found")))
-                .child(small("above", "chevron-up", "Find above (Enter)", p).on_click(cx.listener(|this, _, _, cx| this.look(Some(false), cx))))
-                .child(small("below", "chevron-down", "Find below (Shift+Enter)", p).on_click(cx.listener(|this, _, _, cx| this.look(Some(true), cx))))
-                .child(small("close-find", "x", "Close (Esc)", p).on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx)))),
-        )
+        titlebar::search(&find.input, window, cx, p, cx.listener(|this, _, window, cx| this.close_find(window, cx)))
+            .when(find.missing, |el| el.child(div().flex_none().px(px(4.)).text_color(p.muted).child("Not found")))
+            .child(tool("above", "chevron-up", "Find above  Enter", true, p).on_click(cx.listener(|this, _, _, cx| this.look(Some(false), cx))))
+            .child(tool("below", "chevron-down", "Find below  Shift+Enter", true, p).on_click(cx.listener(|this, _, _, cx| this.look(Some(true), cx))))
     }
 }
 
@@ -713,10 +705,10 @@ impl Render for Terminal {
         let p = Palette::system(window.appearance());
         theme::apply(&p, cx);
         let bar = titlebar::HEIGHT;
-        let strip = if self.tabs.len() > 1 { TABS } else { 0. };
+        let notice = NOTICE * (usize::from(self.tab().ended) + usize::from(self.failure.is_some())) as f32;
         let inside = titlebar::content_bounds(window);
-        self.text = Bounds::new(inside.origin + point(px(0.), px(bar + strip)), size(inside.size.width, inside.size.height - px(bar + strip)));
-        self.grid = GridSize::fit(inside.size, bar + strip, self.font_size);
+        self.text = Bounds::new(inside.origin + point(px(0.), px(bar)), size(inside.size.width, inside.size.height - px(bar + notice)));
+        self.grid = GridSize::fit(inside.size, bar + notice, self.font_size);
         let grid = self.grid;
         for tab in &mut self.tabs {
             tab.shell.resize(grid);
@@ -727,24 +719,33 @@ impl Render for Terminal {
             (Frame::read(term.renderable_content(), scheme(p.dark), focused, self.link.as_ref()), term.history_size())
         };
         let label = self.tab().label();
-        let label = if label == TITLE { label } else { format!("{label} - {TITLE}").into() };
-        window.set_window_title(&label);
+        let name = if label == TITLE { label.clone() } else { format!("{label} - {TITLE}").into() };
+        window.set_window_title(&name);
         let offset = frame.offset;
-        let tools = div().flex().flex_none().items_center().gap(px(4.)).pr(px(8.))
-            .child(small("new-tab", "plus", "New tab (Ctrl+Shift+T)", &p).on_click(cx.listener(|this, _, window, cx| this.open_tab(window, cx))))
-            .child(small("find", "search", "Find (Ctrl+Shift+F)", &p).on_click(cx.listener(|this, _, window, cx| {
-                if this.find.is_some() { this.close_find(window, cx) } else { this.open_find(window, cx) }
-            })))
-            .child(small("menu", "menu", "Menu", &p).on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                this.menu = Some((event.position(), None));
-                cx.notify();
-            })));
+        let narrow = inside.size.width < px(640.);
+        let several = self.tabs.len() > 1;
+        let new = (!narrow).then(|| tool("new-tab", "plus", "New tab  Ctrl+Shift+T", true, &p).on_click(cx.listener(|this, _, window, cx| this.open_tab(window, cx))));
+        let (beside, apart) = if several { (new, None) } else { (None, new) };
         let view = cx.entity();
-        let title = titlebar::titled(window, cx, &p, label, Some(tools.into_any_element()), move |_, window, cx| {
-            if view.update(cx, |this, cx| this.may_close(cx)) {
-                window.remove_window();
-            }
-        });
+        let rows = view.clone();
+        let more = menu::opens(opener("more", "ellipsis", "More", menu::opened("more", window, cx), &p), move |_, cx| rows.update(cx, |this, cx| this.menu(None, false, cx)));
+        let title = titlebar::bar("bar", window, cx)
+            .map(|el| match &self.find {
+                Some(find) => el.child(self.find_view(find, &p, window, cx)),
+                None => el
+                    .map(|el| if several { el.child(self.tab_strip(&p, cx)) } else { el.child(titlebar::title(label, window, &p)) })
+                    .children(beside)
+                    // Some of the bar is always free, to move the window.
+                    .child(div().flex_1().min_w(px(24.)))
+                    .children(apart)
+                    .child(tool("find", "search", "Find  Ctrl+Shift+F", true, &p).on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx)))),
+            })
+            .child(more)
+            .children(titlebar::captions(window, &p, move |_, window, cx| {
+                if view.update(cx, |this, cx| this.may_close(cx)) {
+                    window.remove_window();
+                }
+            }));
         // How far back the person is, drawn only while they are.
         let thumb = (offset > 0).then(|| {
             let height = f32::from(self.text.size.height);
@@ -760,10 +761,9 @@ impl Render for Terminal {
             .capture_key_down(cx.listener(Self::key))
             .size_full().flex().flex_col().overflow_hidden()
             .font_family(varco_ui::assets::FONT)
-            .text_size(px(14.)).text_color(p.text)
+            .text_size(px(sizes::TEXT)).text_color(p.text)
             .bg(rgb(frame.background))
             .child(title)
-            .when(strip > 0., |el| el.child(self.tab_strip(&p, cx)))
             .child(
                 div()
                     .relative().flex_1().min_h_0()
@@ -785,32 +785,28 @@ impl Render for Terminal {
                     .children(thumb)
                     .when(offset > 0, |el| el.child(
                         div().absolute().bottom(px(14.)).right(px(20.)).child(
-                            panel(&p).id("latest").flex_row().items_center().gap(px(6.)).px(px(12.)).h(px(32.)).cursor_pointer()
-                                .child(icon("chevron-down", 14., p.muted)).child("Back to the latest")
+                            reachable(panel(&p).id("latest"), &p).flex_row().items_center().gap(px(6.)).pl(px(8.)).pr(px(12.)).h(px(sizes::ROW))
+                                .tooltip(tip("To the newest line  Shift+End"))
+                                .child(icon("arrow-down", 14., p.muted)).child("Back to the latest")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.shell().term.lock().scroll_display(Scroll::Bottom);
                                     this.focus.focus(window, cx);
                                     cx.notify();
                                 })),
                         ),
-                    ))
-                    .children(self.find.as_ref().map(|find| self.find_view(find, &p, window, cx))),
+                    )),
             )
             .when(self.tab().ended, |el| el.child(
-                div().flex().flex_none().items_center().gap(px(10.)).px(px(14.)).h(px(40.)).bg(p.side).border_t_1().border_color(p.line)
-                    .child(icon("circle-check", 16., p.muted))
-                    .child(div().flex_1().child("The command has ended."))
-                    .child(button("done", "Close  ·  Enter", false, &p).on_click(cx.listener(|this, _, window, cx| this.close(this.tab().id, window, cx)))),
+                banner(Tone::Info, "The command has ended.", &p).mx(px(8.)).mb(px(8.))
+                    .child(plain("done", "Close", &p).tooltip(tip("Close  Enter")).on_click(cx.listener(|this, _, window, cx| this.close(this.tab().id, window, cx)))),
             ))
             .children(self.failure.clone().map(|why| {
-                div().flex().flex_none().items_center().gap(px(10.)).px(px(14.)).py(px(8.)).bg(p.side).text_color(p.danger)
-                    .child(div().flex_1().child(why))
+                banner(Tone::Bad, why, &p).mx(px(8.)).mb(px(8.))
                     .child(small("dismiss", "x", "Dismiss", &p).on_click(cx.listener(|this, _, _, cx| {
                         this.failure = None;
                         cx.notify();
                     })))
             }))
-            .children(self.menu.as_ref().map(|(at, link)| self.menu_view(*at, link, &p, cx)))
             .children(self.ask.as_ref().map(|ask| self.ask_view(ask, &p, cx)))
             .children(titlebar::frame(window, cx, &p))
     }
@@ -825,7 +821,8 @@ fn main() {
         }
     };
     varco_ui::run(move |cx| {
-        let initial = size(px(928.), px(632.));
+        let bounds = titlebar::sized("varco-terminal", size(px(860.), px(560.)), cx);
+        let initial = bounds.map_or(size(px(860.), px(560.)), |b| b.get_bounds().size);
         let font_size = saved_size();
         let (shell, events) = match Session::open(GridSize::fit(initial, titlebar::HEIGHT, font_size), &start) {
             Ok(session) => session,
@@ -835,11 +832,10 @@ fn main() {
                 return;
             }
         };
-        let bounds = Bounds::centered(None, initial, cx);
         let options = WindowOptions {
             app_id: Some("varco-terminal".into()),
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(400.), px(250.))),
+            window_bounds: bounds,
+            window_min_size: Some(size(px(400.), px(300.))),
             ..titlebar::options(TITLE)
         };
         cx.on_window_closed(|cx, _| cx.quit()).detach();

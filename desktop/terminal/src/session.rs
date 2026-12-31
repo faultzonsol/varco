@@ -15,6 +15,7 @@ pub struct GridSize {
     pub rows: u16,
     pub width: u16,
     pub height: u16,
+    pub font: u16,
 }
 
 impl GridSize {
@@ -253,7 +254,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn the_program_in_front_and_its_folder_are_known() {
-        let size = GridSize { columns: 80, rows: 24, width: 9, height: 20 };
+        let size = GridSize { columns: 80, rows: 24, width: 9, height: 20, font: 13 };
         let (shell, _events) = Session::start(size, tty::Options {
             shell: Some(tty::Shell::new("/bin/bash".into(), vec!["--noprofile".into(), "--norc".into(), "-i".into()])),
             env: [("HISTFILE".into(), "/dev/null".into())].into(),
@@ -277,7 +278,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn bash_runs_interactively_on_resizable_pty() {
-        let size = GridSize { columns: 80, rows: 24, width: 9, height: 20 };
+        let size = GridSize { columns: 80, rows: 24, width: 9, height: 20, font: 13 };
         let (mut shell, events) = Session::start(size, tty::Options {
             shell: Some(tty::Shell::new("/bin/bash".into(), vec![
                 "--noprofile".into(), "--norc".into(), "-i".into(),
