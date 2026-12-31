@@ -2014,6 +2014,8 @@ impl LayoutThread {
             &stacking_context_tree.paint_info,
             built_display_list,
         );
+        // local patch
+        self.image_cache.page_sent_to_paint();
 
         let (keys, instance_keys) = self
             .font_context
@@ -2122,6 +2124,8 @@ impl LayoutThread {
 
         self.paint_api
             .send_display_list(self.webview_id, &paint_info, empty_display_list);
+        // local patch
+        self.image_cache.page_sent_to_paint();
         self.last_display_list_was_empty.set(true);
         self.have_ever_generated_display_list.set(true);
 

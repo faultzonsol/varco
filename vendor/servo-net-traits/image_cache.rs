@@ -293,6 +293,10 @@ pub trait ImageCache: Sync + Send {
         callback: ImageCacheResponseCallback,
     );
 
+    /// local patch: what the page shows was sent to be painted, and the pictures that only the
+    /// one before it had can go.
+    fn page_sent_to_paint(&self);
+
     /// Removes the rasterized image from the image_cache, identified by the id of the SVG
     fn evict_rasterized_image(&self, svg_id: &Uuid);
 

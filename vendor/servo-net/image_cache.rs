@@ -783,6 +783,13 @@ struct ImageCacheStore {
     /// one, whose pictures go once this one's is drawn.
     superseded_svg_images: FxHashMap<PendingImageId, Vec<PendingImageId>>,
 
+    /// local patch: pictures of vector images made since the page last went to be painted.
+    unpainted_vector_images: FxHashSet<WebRenderImageKey>,
+
+    /// local patch: those no longer wanted that the page on screen may still have. They go
+    /// once the next one is on its way: before it, a frame would have a hole in their place.
+    retired_vector_images: Vec<WebRenderImageKey>,
+
     /// Maps a pending image id to a set of sizes for which that image was requested
     svg_rasterization_task_store: SvgRasterizationTaskStore,
 
@@ -924,6 +931,8 @@ impl ImageCacheStore {
         pending_image_id: PendingImageId,
         requested_size: DeviceIntSize,
     ) {
+        // local patch
+        self.unpainted_vector_images.extend(rasterized_image.id);
         let listeners = {
             self.rasterized_vector_images
                 .get_mut(&(pending_image_id, requested_size))
@@ -1095,6 +1104,11 @@ impl ImageCacheStore {
         {
             if let Some(result) = entry.result {
                 if let Some(image_id) = result.id {
+                    // local patch
+                    if !self.unpainted_vector_images.remove(&image_id) {
+                        self.retired_vector_images.push(image_id);
+                        return;
+                    }
                     self.paint_api.update_images(
                         self.webview_id.into(),
                         vec![ImageUpdate::DeleteImage(image_id)].into(),
@@ -1211,6 +1225,8 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
                 webview_id,
                 key_cache: KeyCache::new(),
                 superseded_svg_images: FxHashMap::default(),
+                unpainted_vector_images: FxHashSet::default(),
+                retired_vector_images: Vec::new(),
                 svg_rasterization_task_store: SvgRasterizationTaskStore::default(),
             })),
             svg_images: Default::default(),
@@ -1703,6 +1719,22 @@ impl ImageCache for ImageCacheImpl {
         store.remove_loaded_image(url, origin, cors_setting);
     }
 
+    fn page_sent_to_paint(&self) {
+        let mut store = self.store.lock();
+        store.unpainted_vector_images.clear();
+        if store.retired_vector_images.is_empty() {
+            return;
+        }
+        let deletions = store
+            .retired_vector_images
+            .drain(..)
+            .map(ImageUpdate::DeleteImage)
+            .collect();
+        store
+            .paint_api
+            .update_images(store.webview_id.into(), deletions);
+    }
+
     fn evict_rasterized_image(&self, svg_id: &Uuid) {
         let mut store = self.store.lock();
         if let Some(mapped_image_id) = self.svg_images.lock().remove(svg_id) {
@@ -1886,6 +1918,11 @@ impl ImageCacheStore {
                 self.rasterized_vector_images
                     .values()
                     .filter_map(|task| task.result.as_ref()?.id.map(ImageUpdate::DeleteImage)),
+            )
+            .chain(
+                self.retired_vector_images
+                    .drain(..)
+                    .map(ImageUpdate::DeleteImage),
             )
             .chain(
                 self.broken_image_icon_image
