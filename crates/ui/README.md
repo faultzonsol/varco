@@ -59,7 +59,7 @@ bar when there is only a title.
 | `switch`, `checkbox` | On or off, at once or for later. |
 | `slider` | A quantity from 0 to 1. |
 | `field` | One line of text, with an icon when it searches. |
-| `side`, `side_row` | Places or pages at the left of a window. |
+| `side`, `side_row`, `side_over` | Places or pages at the left of a window, over the content when it is narrower than `size::FOLD`. |
 | `row` | A line of a list. |
 | `group`, `setting`, `heading` | Settings, in groups with a name. |
 | `panel`, `menu_row`, `rule` | What else floats over a window. |

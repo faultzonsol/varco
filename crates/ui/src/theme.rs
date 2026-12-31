@@ -68,6 +68,8 @@ pub mod size {
     pub const ROW: f32 = 32.0;
     /// The column of places beside the content.
     pub const SIDE: f32 = 200.0;
+    /// A window narrower than this puts that column away: [`side_over`](crate::controls::side_over).
+    pub const FOLD: f32 = 640.0;
 
     /// Corners of controls and rows, and of windows and what floats.
     pub const RADIUS: f32 = 6.0;

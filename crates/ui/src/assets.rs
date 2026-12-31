@@ -212,6 +212,13 @@ impl AssetSource for Assets {
         if path == "own/mark.svg" {
             return Ok(Some(Cow::Borrowed(include_bytes!("../assets/mark.svg"))));
         }
+        // `app/24/varco.svg`: GPUI draws a picture at twice its own size and scales it down without smoothing,
+        // so the icon says it is as large as it is shown.
+        if let Some((edge, name)) = path.strip_prefix("app/").and_then(|rest| rest.split_once('/')) {
+            let Some((_, bytes)) = APPS.iter().find(|(app, _)| app.strip_prefix("app/") == Some(name)) else { return Ok(None) };
+            let icon = String::from_utf8_lossy(bytes).replacen("<svg ", &format!("<svg width=\"{edge}\" height=\"{edge}\" "), 1);
+            return Ok(Some(Cow::Owned(icon.into_bytes())));
+        }
         match ICONS.iter().chain(APPS).find(|(name, _)| *name == path) {
             Some((_, bytes)) => Ok(Some(Cow::Borrowed(bytes))),
             None => gpui_kit::assets::Assets.load(path),

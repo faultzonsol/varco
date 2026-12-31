@@ -25,7 +25,7 @@ pub fn app_icon(app: &str, size: f32) -> Img {
         "varco" | "varco-chat" | "varco-files" | "varco-mail" | "varco-monitor" | "varco-notepad" | "varco-settings" | "varco-terminal" | "varco-viewer" => app,
         _ => "generic",
     };
-    img(SharedString::from(format!("app/{app}.svg"))).flex_none().size(px(size))
+    img(SharedString::from(format!("app/{size:.0}/{app}.svg"))).flex_none().size(px(size))
 }
 
 /// `Ctrl+T`, or `⌘T` on a Mac.
@@ -389,9 +389,16 @@ pub fn rule(p: &Palette) -> Div {
     div().flex_none().h(px(1.0)).mx(px(10.0)).my(px(5.0)).bg(p.line)
 }
 
-/// A field of one line.
+/// A field of one line. A press on its icon or its edge writes in it too.
 pub fn field(input: &Entity<InputState>, name: Option<&str>, focused: bool, p: &Palette) -> Div {
+    let write = input.clone();
     div()
+        .cursor_text()
+        // Around its text the toolkit keeps the press for itself and does nothing with it.
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            write.update(cx, |input, cx| input.focus(window, cx));
+            window.prevent_default();
+        })
         .flex()
         .items_center()
         .h(px(size::ROW))
@@ -406,6 +413,17 @@ pub fn field(input: &Entity<InputState>, name: Option<&str>, focused: bool, p: &
 /// The column of places or pages at the left of a window, as high as the window. Its first line stands beside the bar.
 pub fn side(p: &Palette) -> Div {
     div().flex().flex_col().flex_none().w(px(size::SIDE)).h_full().min_h_0().gap(px(1.0)).px(px(8.0)).pt(px(6.0)).pb(px(8.0)).bg(p.side)
+}
+
+/// The column over the content, in a window narrower than [`size::FOLD`]. A `panel-left` tool at the left of the
+/// bar opens it. A press beside it closes it.
+pub fn side_over(side: Div, p: &Palette, close: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
+    div().id("side-around").absolute().inset_0().occlude()
+        .on_any_mouse_down(move |_, window, cx| {
+            cx.stop_propagation();
+            close(window, cx);
+        })
+        .child(side.shadow(shadow(p)).on_any_mouse_down(|_, _, cx| cx.stop_propagation()))
 }
 
 /// One of them.

@@ -85,7 +85,7 @@ pub fn show(rows: Vec<Option<Row>>, at: Point<Pixels>, window: &mut Window, cx: 
 pub fn under(place: Bounds<Pixels>, rows: Vec<Option<Row>>, window: &mut Window, cx: &mut App) {
     let right = place.center().x > window.viewport_size().width * 0.5;
     let at = point(if right { place.right() } else { place.left() }, place.bottom() + px(4.0));
-    open(rows, at, if right { Anchor::TopRight } else { Anchor::TopLeft }, place.size.width.max(px(120.0)), window, cx);
+    open(rows, at, if right { Anchor::TopRight } else { Anchor::TopLeft }, place.size.width.clamp(px(120.0), px(240.0)), window, cx);
 }
 
 /// Makes a press of `el` open a menu under it. For the `…` of a bar:

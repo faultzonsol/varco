@@ -113,8 +113,8 @@ pub fn captions(window: &Window, p: &Palette, close: impl Fn(&ClickEvent, &mut W
 /// The one bar of a window, empty: put in it, in this order, what goes back and forward, the [`title`] or
 /// the path, `div().flex_1()`, the search, one or two actions, `…`, and the [`captions`]. It moves the window
 /// where there is no control. A window with two panes has one over each, with ids of their own, and the
-/// captions in the last. It has no line under it: once the content below is scrolled, add
-/// `.border_color(p.line)`.
+/// captions in the last. It has no line under it: once the content below is [`scrolled`],
+/// add `.border_color(p.line)`.
 pub fn bar(id: &'static str, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let pending = window.use_keyed_state(id, cx, |_, _| false);
     div().id(id).flex().flex_none().items_center().gap(px(2.)).h(px(HEIGHT)).px(px(8.))
@@ -139,6 +139,10 @@ pub fn bar(id: &'static str, window: &mut Window, cx: &mut App) -> Stateful<Div>
             window_menu(event.position, window, cx);
         })
 }
+
+/// Whether something of what `scroll` moves is above its top. The offset alone also counts a turn of the wheel
+/// where there was nowhere to go.
+pub fn scrolled(scroll: &ScrollHandle) -> bool { scroll.offset().y < px(0.) && scroll.max_offset().y > px(0.) }
 
 /// What is open, in the bar. The window's whole name, `notes.txt - Notepad`, goes to
 /// `Window::set_window_title`, for the panel and the switcher.
