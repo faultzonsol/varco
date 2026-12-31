@@ -313,7 +313,7 @@ impl Render for Monitor {
                 cx.notify();
             }))))
             .map(|el| if self.searching {
-                el.child(titlebar::search(&self.query, window, cx, &p, cx.listener(|this, _, window, cx| this.close_search(window, cx))))
+                el.child(titlebar::search(&self.query, "", window, cx, &p, cx.listener(|this, _, window, cx| this.close_search(window, cx))))
             } else {
                 el.child(tabs("which", &[("", "Programs"), ("", "Processes")], usize::from(!self.apps), &p, move |i, _, cx| {
                     let _ = view.update(cx, |this, cx| this.group(i == 0, cx));

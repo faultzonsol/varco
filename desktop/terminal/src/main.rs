@@ -688,11 +688,13 @@ impl Terminal {
     }
 
     /// In place of the title, or of the tabs.
-    fn find_view(&self, find: &Find, p: &Palette, window: &Window, cx: &Context<Self>) -> Div {
-        titlebar::search(&find.input, window, cx, p, cx.listener(|this, _, window, cx| this.close_find(window, cx)))
-            .when(find.missing, |el| el.child(div().flex_none().px(px(4.)).text_color(p.muted).child("Not found")))
-            .child(tool("above", "chevron-up", "Find above  Enter", true, p).on_click(cx.listener(|this, _, _, cx| this.look(Some(false), cx))))
-            .child(tool("below", "chevron-down", "Find below  Shift+Enter", true, p).on_click(cx.listener(|this, _, _, cx| this.look(Some(true), cx))))
+    fn find_view(&self, find: &Find, p: &Palette, window: &Window, cx: &Context<Self>) -> [AnyElement; 3] {
+        let words = if find.missing { "Nothing found" } else { "" };
+        [
+            titlebar::search(&find.input, words, window, cx, p, cx.listener(|this, _, window, cx| this.close_find(window, cx))).into_any_element(),
+            tool("above", "chevron-up", "Previous  Enter", true, p).on_click(cx.listener(|this, _, _, cx| this.look(Some(false), cx))).into_any_element(),
+            tool("below", "chevron-down", "Next  Shift+Enter", true, p).on_click(cx.listener(|this, _, _, cx| this.look(Some(true), cx))).into_any_element(),
+        ]
     }
 }
 
@@ -731,7 +733,7 @@ impl Render for Terminal {
         let more = menu::opens(opener("more", "ellipsis", "More", menu::opened("more", window, cx), &p), move |_, cx| rows.update(cx, |this, cx| this.menu(None, false, cx)));
         let title = titlebar::bar("bar", window, cx)
             .map(|el| match &self.find {
-                Some(find) => el.child(self.find_view(find, &p, window, cx)),
+                Some(find) => el.children(self.find_view(find, &p, window, cx)),
                 None => el
                     .map(|el| if several { el.child(self.tab_strip(&p, cx)) } else { el.child(titlebar::title(label, window, &p)) })
                     .children(beside)

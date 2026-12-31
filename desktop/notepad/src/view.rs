@@ -107,16 +107,14 @@ impl Pad {
             let session = self.tab().editor.read(cx).search_session();
             let (at, count) = (session.matcher.current_match_index(), session.matcher.len());
             let words = find.words.read(cx).value();
-            let label = if words.is_empty() { String::new() } else if count == 0 { "Nothing".into() } else { format!("{} of {count}", at + 1) };
-            return bar.child(field(&find.words, Some("search"), find.words.focus_handle(cx).is_focused(w), p).flex_1().min_w_0()
-                    .child(div().flex_none().pr(px(10.)).text_size(px(size::SMALL)).text_color(p.muted).child(label)))
-                .child(tool("before", "chevron-up", "Before  Shift+Enter", count > 0, p).on_click(cx.listener(|this, _, _, cx| this.another_match(true, cx))))
+            let label = if words.is_empty() { String::new() } else if count == 0 { "Nothing found".into() } else { format!("{} of {count}", at + 1) };
+            return bar.child(titlebar::search(&find.words, label, w, cx, p, cx.listener(|this, _, w, cx| this.end_finding(w, cx))))
+                .child(tool("before", "chevron-up", "Previous  Shift+Enter", count > 0, p).on_click(cx.listener(|this, _, _, cx| this.another_match(true, cx))))
                 .child(tool("after", "chevron-down", "Next  Enter", count > 0, p).on_click(cx.listener(|this, _, _, cx| this.another_match(false, cx))))
                 .child(tool_on("exact", "case-sensitive", "Capitals count", find.exact, p).on_click(cx.listener(|this, _, _, cx| {
                     if let Some(find) = &mut this.find { find.exact = !find.exact }
                     this.look_for(cx);
                 })))
-                .child(tool("end", "x", "Close  Esc", true, p).on_click(cx.listener(|this, _, w, cx| this.end_finding(w, cx))))
                 .when(wide, |bar| bar.child(more)).children(captions);
         }
         let views = self.tab().kind().is_some_and(Kind::rendered);

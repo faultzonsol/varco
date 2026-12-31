@@ -42,9 +42,9 @@ div().relative().size_full().flex().bg(p.page).text_color(p.text)
     .children(titlebar::frame(window, cx, &p))
 ```
 
-`titlebar::sized` gives the `window_bounds`: as large as the window was left the last time.
-`titlebar::search` stands in place of the title while one searches. `titlebar::closing` is for a window that only asks
-something: it has no other button than the way out.
+`titlebar::sized` gives the `window_bounds`: as large as the window was left the last time, halves and full displays aside.
+`titlebar::search` stands in place of the title while one searches, with what it found (“3 of 12”) at the end of the field.
+`titlebar::closing` is for a window that only asks something: it has no other button than the way out.
 
 With two panes there is a bar over each, and the buttons of the window are in the last. `titlebar::titled` is the whole
 bar when there is only a title.

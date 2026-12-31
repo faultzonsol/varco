@@ -251,7 +251,7 @@ impl ChatWindow {
         let bar = titlebar::bar("list-bar", window, cx)
             .when(titlebar::scrolled(&self.list.0.borrow().base_handle), |el| el.border_color(p.line));
         if self.searching {
-            return bar.child(titlebar::search(&self.search, window, cx, p, cx.listener(|this, _, window, cx| this.close_search(window, cx)))).when(self.alone, |el| el.children(self.close_buttons(window, p, cx)));
+            return bar.child(titlebar::search(&self.search, "", window, cx, p, cx.listener(|this, _, window, cx| this.close_search(window, cx)))).when(self.alone, |el| el.children(self.close_buttons(window, p, cx)));
         }
         let (view, account) = (cx.entity(), cx.entity());
         let open = menu::opened("filter", window, cx);
@@ -526,18 +526,11 @@ impl ChatWindow {
     fn finding_view(&self, finding: &Finding, bar: Stateful<Div>, p: &Palette, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let count = finding.ids.len();
         let (older, newer) = (finding.at + 1 < finding.total, finding.at > 0);
-        bar.child(titlebar::search(&self.find, window, cx, p, cx.listener(|this, _, window, cx| this.stop_finding(window, cx))))
-            .child(div().flex().flex_none().justify_center().px(px(6.)).text_color(p.muted).map(|el| if finding.busy {
-                el.child(spinner("finding", 14., p.muted))
-            } else if finding.words.is_empty() {
-                el
-            } else if count == 0 {
-                el.child("Nothing found")
-            } else {
-                el.child(format!("{} of {}", finding.at + 1, finding.total))
-            }))
-            .child(tool("find-older", "chevron-up", "The one before  Enter", count > 0 && older, p).when(count > 0 && older, |el| el.on_click(cx.listener(|this, _, _, cx| this.look_on(true, cx)))))
-            .child(tool("find-newer", "chevron-down", "The one after  Shift+Enter", newer, p).when(newer, |el| el.on_click(cx.listener(|this, _, _, cx| this.look_on(false, cx)))))
+        let found = if finding.busy || finding.words.is_empty() { String::new() } else if count == 0 { "Nothing found".into() } else { format!("{} of {}", finding.at + 1, finding.total) };
+        bar.child(titlebar::search(&self.find, found, window, cx, p, cx.listener(|this, _, window, cx| this.stop_finding(window, cx))))
+            .when(finding.busy, |el| el.child(div().flex_none().px(px(6.)).child(spinner("finding", 14., p.muted))))
+            .child(tool("find-older", "chevron-up", "Previous  Enter", count > 0 && older, p).when(count > 0 && older, |el| el.on_click(cx.listener(|this, _, _, cx| this.look_on(true, cx)))))
+            .child(tool("find-newer", "chevron-down", "Next  Shift+Enter", newer, p).when(newer, |el| el.on_click(cx.listener(|this, _, _, cx| this.look_on(false, cx)))))
     }
 
     /// The message answered or edited, over the field.

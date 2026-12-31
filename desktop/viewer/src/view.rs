@@ -92,14 +92,12 @@ impl Viewer {
                 None => String::new(),
                 Some((_, 0)) if reading => "Looking…".into(),
                 Some((_, 0)) if pages.texts.values().all(|text| text.letters.is_empty()) => "No text in this file".into(),
-                Some((_, 0)) => "Nothing".into(),
+                Some((_, 0)) => "Nothing found".into(),
                 Some((now, count)) => format!("{now} of {count}{}", if reading { "…" } else { "" }),
             };
-            return bar.child(field(&find.input, Some("search"), find.input.focus_handle(cx).is_focused(w), p).flex_1().min_w_0()
-                    .child(div().flex_none().pr(px(10.)).text_size(px(size::SMALL)).text_color(p.muted).child(words)))
-                .child(tool("find-before", "chevron-up", "Before  Shift+F3", some, p).on_click(act(Act::FindBefore)))
-                .child(tool("find-next", "chevron-down", "Next  F3", some, p).on_click(act(Act::FindNext)))
-                .child(tool("find-close", "x", "Close  Esc", true, p).on_click(cx.listener(|this, _, w, cx| this.close_find(w, cx))))
+            return bar.child(titlebar::search(&find.input, words, w, cx, p, cx.listener(|this, _, w, cx| this.close_find(w, cx))))
+                .child(tool("find-before", "chevron-up", "Previous  Shift+Enter", some, p).on_click(act(Act::FindBefore)))
+                .child(tool("find-next", "chevron-down", "Next  Enter", some, p).on_click(act(Act::FindNext)))
                 .when(wide, |bar| bar.child(more)).children(captions);
         }
         let (place, many) = (self.place(), self.others.len() > 1);

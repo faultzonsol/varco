@@ -204,11 +204,13 @@ pub fn title(text: impl Into<SharedString>, window: &Window, p: &Palette) -> Div
         .text_color(if window.is_window_active() { p.text } else { p.muted }).child(text.into())
 }
 
-/// The search, in place of the title while it is open: the field, and the way back, which Escape is too.
-pub fn search(input: &Entity<InputState>, window: &Window, cx: &App, p: &Palette, close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
+/// The search, in place of the title while it is open: the field, with what was found in it as "3 of 12",
+/// and the way back, which Escape is too.
+pub fn search(input: &Entity<InputState>, found: impl Into<SharedString>, window: &Window, cx: &App, p: &Palette, close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
     let focused = input.focus_handle(cx).is_focused(window);
     div().flex().flex_1().min_w_0().items_center().gap(px(4.)).pr(px(4.))
-        .child(field(input, Some("search"), focused, p).flex_1().min_w_0().max_w(px(440.)))
+        .child(field(input, Some("search"), focused, p).flex_1().min_w_0().max_w(px(440.))
+            .child(div().flex_none().pr(px(10.)).text_size(px(size::SMALL)).text_color(p.muted).child(found.into())))
         .child(small("close-search", "x", "Close  Esc", p).on_click(close))
 }
 

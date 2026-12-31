@@ -331,8 +331,7 @@ impl Files {
         let grid = || if self.grid { tool("list", "list", "As a list  Ctrl+1", true, p).on_click(act(Act::List)) } else { tool("grid", "layout-grid", "As a grid  Ctrl+2", true, p).on_click(act(Act::Grid)) };
         let bar = match (&self.edit, &self.search) {
             (Some(Edit::Location), _) => bar.child(field(&self.input, None, true, p).flex_1().min_w_0()),
-            (_, Some(_)) => bar.child(field(&self.search_input, Some("search"), self.search_input.focus_handle(cx).is_focused(window), p).flex_1().min_w_0())
-                .child(tool("close-search", "x", "Close the search  Esc", true, p).on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx)))),
+            (_, Some(_)) => bar.child(titlebar::search(&self.search_input, "", window, cx, p, cx.listener(|this, _, window, cx| this.close_search(window, cx)))),
             _ => {
                 let bar = if wide {
                     bar.child(tool("back", "arrow-left", "Back  Alt+←", !self.back.is_empty(), p).on_click(act(Act::Back)))

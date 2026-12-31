@@ -309,7 +309,7 @@ impl Mail {
         }
         let filter = if self.find.unread { Some("Unread") } else if self.find.starred { Some("Starred") } else { None };
         let bar = if self.searching {
-            bar.child(titlebar::search(&self.search, window, cx, p, cx.listener(|this, _, window, cx| this.close_search(window, cx))))
+            bar.child(titlebar::search(&self.search, "", window, cx, p, cx.listener(|this, _, window, cx| this.close_search(window, cx))))
         } else {
             let name = self.folder_name();
             bar.child(titlebar::title(filter.map_or(name.clone(), |f| format!("{name} · {f}")), window, p))
