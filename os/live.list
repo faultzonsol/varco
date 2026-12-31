@@ -1,5 +1,6 @@
 linux-image-amd64
 systemd-boot-efi
+busybox-static
 udev
 kmod
 util-linux

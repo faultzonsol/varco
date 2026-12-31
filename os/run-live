@@ -163,7 +163,7 @@ def parse_args(argv=None):
     modes.add_argument("--test-packages", action="store_true", help="test APT and npm over HTTPS in a disposable guest")
     modes.add_argument("--test-network", action="store_true", help="verify guest DHCP, DNS and HTTPS against example.com")
     parser.add_argument("--offline", action="store_true", help="disable the virtual network adapter")
-    parser.add_argument("--memory", type=int, default=6144, metavar="MIB", help="memory of the guest, which also holds the system")
+    parser.add_argument("--memory", type=int, default=4096, metavar="MIB", help="memory of the guest")
     parser.add_argument("--ovmf", type=Path, default=Path("/usr/share/OVMF"))
     args = parser.parse_args(argv)
     if args.offline and (args.test_network or args.test_packages):

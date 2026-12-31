@@ -25,6 +25,16 @@ if [ -x /usr/bin/niri ]; then
     windows() { niri msg --json windows; }
 else
     swaymsg -rt get_outputs | grep -Eq '"active" *: *true'
+    # Until the panel answers, Start would open in a window of its own.
+    count=0
+    until varco-panel --shown > /dev/null 2>&1; do
+        count=$((count + 1))
+        if [ "$count" -ge 100 ]; then
+            echo "Varco OS: timed out waiting for varco-panel"
+            exit 1
+        fi
+        sleep 0.3
+    done
     windows() { swaymsg -rt get_tree; }
 fi
 wait_for_app() {

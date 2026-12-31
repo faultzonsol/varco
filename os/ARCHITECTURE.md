@@ -20,7 +20,7 @@ when an installed system can be called ready for everyday use.
 | Layer | Decision | Current implementation |
 | --- | --- | --- |
 | Kernel, drivers and firmware | Use maintained Linux and redistributable firmware. Record versions and security updates in each image. | Debian amd64 kernel and modules in the live disk. OVMF runs outside the disk. |
-| System base | Use Debian 13 packages from a recorded snapshot for the initial image. Keep package resolution in the image build. | `prepare` stages files for Debian live-build. The VM builder assembles a RAM root from verified packages. |
+| System base | Use Debian 13 packages from a recorded snapshot for the initial image. Keep package resolution in the image build. | `prepare` stages files for Debian live-build. The VM builder assembles the system from verified packages. |
 | Boot and service management | Reuse a maintained UEFI bootloader, systemd, udev and D-Bus. Do not write a Rust PID 1 or bootloader for language uniformity. | systemd-boot, systemd, udev and D-Bus run inside the guest. |
 | Device and session services | Integrate NetworkManager, BlueZ, PipeWire/WirePlumber, UPower, logind and polkit through their supported interfaces. | The panel and Settings share [varco-system](../desktop/system): PipeWire through `wpctl`, NetworkManager, BlueZ and logind over D-Bus, battery and backlight from the kernel. The live image carries PipeWire, WirePlumber, logind and polkit. polkit is there for logind, which asks it whether a program may hold a sleep: the [lock screen](../desktop/lock) does, until it covers the session. UPower and polkit prompts are open. |
 | Display server | Build a Rust Wayland compositor with Smithay. Keep Sway as the development and comparison session until the replacement qualifies. | The [niri build](compositor) uses Smithay on DRM/KMS through VirGL. Sway remains available for software rendering. |
@@ -45,9 +45,10 @@ Do not remove the Debian references from scripts while they still depend on Debi
 
 ## Development disk
 
-The VM disk uses GPT with one FAT32 EFI System Partition. OVMF finds systemd-boot at the
-removable-media path. The boot entry loads the Debian kernel and a compressed initramfs that
-holds the whole live system. systemd runs as PID 1, creates the user and home, and starts
+The VM disk uses GPT with a FAT32 EFI System Partition and a partition named `varco`. OVMF finds
+systemd-boot at the removable-media path. The boot entry loads the Debian kernel and a small initramfs,
+whose [first program](live/init) mounts the system from the other partition: a compressed SquashFS, read
+as it is used, under an overlay that keeps in memory what changes. Then systemd runs as PID 1, creates the user and home, and starts
 udev, D-Bus, logind, the GLib schema cache and seatd. The [session service](live/varco-live.service)
 runs the desktop as user `varco`. seatd manages access to the guest display and input devices for
 the video group. The [niri override](live/niri.conf) selects the Rust compositor and enables

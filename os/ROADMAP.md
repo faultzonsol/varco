@@ -58,7 +58,7 @@ following VM tools as well.
 
 ```sh
 sudo apt install python3 apt ca-certificates debian-archive-keyring curl dpkg kmod cpio zstd \
-  fdisk mtools qemu-system-x86 qemu-system-gui ovmf e2fsprogs
+  squashfs-tools fdisk mtools qemu-system-x86 qemu-system-gui ovmf e2fsprogs
 ```
 
 As an ordinary user, run these commands at the repository root. The builder includes the entire
@@ -87,7 +87,7 @@ without running maintainer scripts and creates the partition and FAT filesystem 
 file without mounting anything. The disk is for VM development only.
 
 [run-live](run-live) boots `target/varco-vm/varco.img` with QEMU and OVMF, four virtual CPUs,
-6 GiB of RAM, half of which is the most the live system can fill, a virtual display and a virtio network adapter. It uses KVM when available and otherwise
+4 GiB of RAM, a virtual display and a virtio network adapter. It uses KVM when available and otherwise
 requests software emulation. Pass `--ovmf DIRECTORY` if `OVMF_CODE_4M.fd` and `OVMF_VARS_4M.fd`
 are outside `/usr/share/OVMF`. Each boot uses a fresh variable store and a temporary disk overlay.
 
@@ -102,14 +102,14 @@ This is the same browser people install, so [what it sends](../browser/README.md
 [limits](../SECURITY.md#what-protects-you-and-what-does-not-yet) are the same. The guest has no graphics card on Sway:
 pages are drawn by the processor.
 
-| Sway disk, measured on 31 December 2026 with Varco 0.5.0 | Disk | Browser in it, unpacked |
-| --- | --- | --- |
-| Without a browser | 631 MiB | |
-| With the browser | 703 MiB | 207 MiB |
+The system stays compressed on the disk and is read as it is used; only what changes is in memory. The Sway disk with
+Varco 0.5.0 is 709 MiB, and this is what is left when the browser has `https://example.com/` open, on 31 December 2026:
 
-The disk unpacks into memory, and Linux lets that take half of the machine's at most. With the browser it is about 2 GiB:
-a machine with 4 GiB does not start, one with 5 GiB opens `https://example.com/` and has 2.1 GiB left. `os/run-live` gives
-6 GiB, and `--memory` changes it.
+| Memory of the machine (`--memory`) | Left for the person |
+| --- | --- |
+| 4 GiB, what `os/run-live` gives | 3.0 GiB |
+| 2 GiB | 1.2 GiB |
+| 1 GiB | 0.2 GiB: it opens the page, and little more |
 
 Run `os/run-live --test-network` for a headless test that contacts `https://example.com/`.
 It verifies the DHCP route, DNS and HTTPS as user 1000. With the browser installed it also
@@ -189,7 +189,7 @@ Run `os/run-live --persistent` to keep files in `/home/varco`. This works with e
 the development disk. Rebuild an older disk with `os/build-live` first. The runner needs
 `e2fsprogs` on the host. The first run creates a private 1 GiB ext4 disk at
 `~/.local/share/varco-os/development/home.img`. An absolute `XDG_DATA_HOME` replaces
-`~/.local/share`. Only the guest mounts it. The OS still runs from RAM. Starting `os/run-live`
+`~/.local/share`. Only the guest mounts it. What changes in the rest of the system stays in memory and goes at shutdown. Starting `os/run-live`
 without options leaves the data disk detached.
 
 **To shut down, open Start, click the power icon and then Log out.** You can also press Super+Shift+E and

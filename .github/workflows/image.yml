@@ -44,7 +44,7 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends build-essential cmake pkg-config libclang-dev \
             libfontconfig1-dev libfreetype-dev libx11-dev libxcb1-dev libx11-xcb-dev libxkbcommon-dev \
             libxkbcommon-x11-dev libwayland-dev libasound2-dev \
-            cpio zstd fdisk mtools kmod qemu-system-x86 qemu-system-gui ovmf e2fsprogs
+            cpio zstd squashfs-tools fdisk mtools kmod qemu-system-x86 qemu-system-gui ovmf e2fsprogs
           # Ubuntu's copy of Debian's keys does not have those of Debian 13.
           curl -fsSL -o keys.deb https://snapshot.debian.org/archive/debian/20261201T000000Z/pool/main/d/debian-archive-keyring/debian-archive-keyring_2025.1_all.deb
           echo "9ea7778e443144ca490668737a8ab22dd3e748bb99e805e22ec055abeb3c7fac  keys.deb" | sha256sum -c

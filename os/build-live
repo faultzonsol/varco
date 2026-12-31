@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import json
+import lzma
 import os
 from pathlib import Path
 import shutil
@@ -85,7 +86,7 @@ def assemble(root, manifest):
         for deb in pool.map(download, manifest["packages"].values()):
             run("dpkg-deb", "--extract", deb, root)
     write_inventory(root, manifest, CACHE)
-    # This RAM root uses the package payloads directly. No package scripts run
+    # This root uses the package payloads directly. No package scripts run
     # on the builder. Supply the required alternatives and the live account.
     for name, target in [("init", "usr/lib/systemd/systemd"),
                          ("usr/bin/awk", "mawk"), ("usr/bin/x-terminal-emulator", "varco-terminal")]:
@@ -160,11 +161,29 @@ def add_browser(root, package):
         return [root / member.name for member in archive if not member.isdir()]
 
 
+def make_initrd(work, root, version):
+    # Only what finds the system on the disk (live/init).
+    first = work / "first"
+    for name in ("bin", "dev", "sys", "system", "changes", "root"):
+        (first / name).mkdir(parents=True)
+    shutil.copy(HERE / "live/init", first)
+    shutil.copy(root / "usr/bin/busybox", first / "bin")
+    modules = root / "lib/modules" / version / "kernel"
+    for name in ("drivers/block/virtio_blk", "fs/squashfs/squashfs", "fs/overlayfs/overlay"):
+        module = modules / f"{name}.ko.xz"
+        (first / f"{module.stem}").write_bytes(lzma.decompress(module.read_bytes()))
+    run("bash", "-o", "pipefail", "-c",
+        "find . -print0 | LC_ALL=C sort -z | cpio --null -o -H newc --owner=0:0 --reproducible | zstd -q -o ../initrd.zst",
+        cwd=first)
+    return work / "initrd.zst"
+
+
 def make_disk(work, root, kernel):
     esp = work / "esp"
     (esp / "EFI/BOOT").mkdir(parents=True)
     (esp / "loader/entries").mkdir(parents=True)
     shutil.copyfile(root / "usr/lib/systemd/boot/efi/systemd-bootx64.efi", esp / "EFI/BOOT/BOOTX64.EFI")
+    make_initrd(work, root, kernel.name.removeprefix("vmlinuz-")).rename(esp / "initrd.zst")
     kernel.rename(esp / "vmlinuz")
     (esp / "loader/loader.conf").write_text("default varco.conf\ntimeout 0\neditor no\n")
     # KMS presents the desktop directly. A second fbcon damage worker can
@@ -175,20 +194,22 @@ linux /vmlinuz
 initrd /initrd.zst
 options console=tty0 console=ttyS0,115200 systemd.unit=varco-live.service{video}
 """)
-    # The kernel unpacks this root entirely in guest RAM under uid 0,
-    # regardless of the user who built the disk.
-    run("bash", "-o", "pipefail", "-c",
-        "find . -print0 | LC_ALL=C sort -z | cpio --null -o -H newc --owner=0:0 --reproducible | zstd -q -T4 -o ../esp/initrd.zst",
-        cwd=root)
-    # Leave room for FAT metadata and align the ESP between both GPTs.
-    payload = sum(p.stat().st_size for p in esp.rglob("*") if p.is_file())
-    esp_mib = (payload >> 20) + 32
+    # The system belongs to uid 0, regardless of the user who built the disk.
+    system = work / "system"
+    run("mksquashfs", root, system, "-quiet", "-no-progress", "-all-root", "-no-xattrs", "-mkfs-time", "0",
+        "-comp", "zstd", "-Xcompression-level", "19")
+    # Both partitions between the two GPTs, on whole MiB.
+    esp_mib, system_mib = 64, (system.stat().st_size >> 20) + 1
     sectors = esp_mib * 2048
     image = work / "varco.img"
     with image.open("xb") as disk:
-        disk.truncate((esp_mib + 2) << 20)
+        disk.truncate((esp_mib + system_mib + 2) << 20)
+        disk.seek((esp_mib + 1) << 20)
+        with system.open("rb") as stream:
+            shutil.copyfileobj(stream, disk)
     run("sfdisk", "--quiet", "--no-reread", "--no-tell-kernel", image,
-        input=f"label: gpt\nstart=2048,size={sectors},type=U\n".encode())
+        input=(f"label: gpt\nstart=2048,size={sectors},type=U\n"
+               f"start={2048 + sectors},size={system_mib * 2048},type=L,name=varco\n").encode())
     fat = str(image) + "@@1048576"
     run("mformat", "-i", fat, "-T", str(sectors), "-F", "-v", "VARCO", "::")
     run("mcopy", "-i", fat, "-s", *esp.iterdir(), "::/")
