@@ -36,11 +36,14 @@ div().relative().size_full().flex().bg(p.page).text_color(p.text)
     .child(div().flex_1().min_w_0().flex().flex_col()
         .child(titlebar::bar("bar", window, cx)
             .child(titlebar::title(name, window, &p)).child(div().flex_1())
-            .child(menu::opens(opener("more", "ellipsis", "More", menu::is_open(window, cx), &p), rows))
+            .child(menu::opens(opener("more", "ellipsis", "More", menu::opened("more", window, cx), &p), rows))
             .children(titlebar::captions(window, &p, close)))
         .child(content))
     .children(titlebar::frame(window, cx, &p))
 ```
+
+`titlebar::sized` gives the `window_bounds`: as large as the window was left the last time.
+`titlebar::search` stands in place of the title while one searches.
 
 With two panes there is a bar over each, and the buttons of the window are in the last. `titlebar::titled` is the whole
 bar when there is only a title.

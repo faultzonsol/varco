@@ -66,6 +66,8 @@ struct Menu {
     corner: Anchor,
     least: Pixels,
     chosen: Option<usize>,
+    /// The control that opened it.
+    from: Option<ElementId>,
     scroll: ScrollHandle,
     _keys: Subscription,
 }
@@ -89,14 +91,17 @@ pub fn under(place: Bounds<Pixels>, rows: Vec<Option<Row>>, window: &mut Window,
 }
 
 /// Makes a press of `el` open a menu under it. For the `…` of a bar:
-/// `menu::opens(opener("more", "ellipsis", "More", menu::is_open(window, cx), &p), rows)`.
+/// `menu::opens(opener("more", "ellipsis", "More", menu::opened("more", window, cx), &p), rows)`.
 pub fn opens(el: Stateful<Div>, rows: impl Fn(&mut Window, &mut App) -> Vec<Option<Row>> + 'static) -> Stateful<Div> {
     let place: Rc<Cell<Bounds<Pixels>>> = Rc::default();
     let seen = place.clone();
-    el.relative().child(canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| {}).absolute().inset_0())
+    let mut el = el.relative();
+    let id = el.interactivity().element_id.clone();
+    el.child(canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| {}).absolute().inset_0())
         .on_click(move |_, window, cx| {
             let rows = rows(window, cx);
             under(place.get(), rows, window, cx);
+            if let Some(menu) = current(window, cx) { menu.update(cx, |menu, _| menu.from = id.clone()) }
         })
 }
 
@@ -112,7 +117,7 @@ fn open(rows: Vec<Option<Row>>, at: Point<Pixels>, corner: Anchor, least: Pixels
     });
     // From the keyboard the first line is ready to be chosen.
     let chosen = window.last_input_was_keyboard().then(|| step(&rows, None, true)).flatten();
-    let menu = cx.new(|_| Menu { rows, at, corner, least, chosen, scroll: ScrollHandle::new(), _keys: keys });
+    let menu = cx.new(|_| Menu { rows, at, corner, least, chosen, from: None, scroll: ScrollHandle::new(), _keys: keys });
     cx.default_global::<Open>().0.push((id, menu));
     window.refresh();
 }
@@ -124,6 +129,11 @@ fn current(window: &Window, cx: &App) -> Option<Entity<Menu>> {
 
 pub fn is_open(window: &Window, cx: &App) -> bool {
     current(window, cx).is_some()
+}
+
+/// Whether the menu that is open is the one of the control `id`, which stays lit: see [`opens`].
+pub fn opened(id: impl Into<ElementId>, window: &Window, cx: &App) -> bool {
+    current(window, cx).is_some_and(|menu| menu.read(cx).from == Some(id.into()))
 }
 
 pub fn close(window: &mut Window, cx: &mut App) {

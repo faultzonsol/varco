@@ -1,10 +1,15 @@
 //! The top and the edge of every window: one bar with its title and its tools, and what is drawn over all
 //! the rest. Outside the Varco session GPUI Kit's root supplies the outer frame, with resize handles at
 //! every exposed edge and corner.
+use std::cell::Cell;
+use std::path::PathBuf;
+
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::controls::{icon, moved, pressed, tip};
+use gpui_kit::component::input::InputState;
+
+use crate::controls::{field, icon, moved, pressed, small, tip};
 use crate::{menu, theme::{Palette, size}, wm};
 
 pub const HEIGHT: f32 = size::BAR;
@@ -34,6 +39,38 @@ pub fn options(title: &'static str) -> WindowOptions {
         window_background: WindowBackgroundAppearance::Transparent,
         ..Default::default()
     }
+}
+
+thread_local! {
+    /// How large the person left the last window that was drawn.
+    static LEFT: Cell<Option<Size<Pixels>>> = const { Cell::new(None) };
+}
+
+/// For `window_bounds`: as large as the last window of `app` was left, `first` when there was none, never
+/// more than the screen. The size is kept when the program ends.
+pub fn sized(app: &'static str, first: Size<Pixels>, cx: &mut App) -> Option<WindowBounds> {
+    let file = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|dir| dir.is_absolute())
+        .or_else(|| Some(std::env::home_dir()?.join(".local/state")))
+        .map(|dir| dir.join("varco/windows").join(app));
+    let left = file.as_ref().and_then(|file| {
+        let text = std::fs::read_to_string(file).ok()?;
+        let (w, h) = text.trim().split_once('x')?;
+        let side = |v: &str| v.parse::<u16>().ok().filter(|v| *v >= 200).map(|v| px(f32::from(v)));
+        Some(size(side(w)?, side(h)?))
+    });
+    cx.on_app_quit(move |_| {
+        if let (Some(file), Some(left)) = (&file, LEFT.get()) {
+            let _ = file.parent().map(std::fs::create_dir_all);
+            let _ = std::fs::write(file, format!("{}x{}", f32::from(left.width) as u16, f32::from(left.height) as u16));
+        }
+        std::future::ready(())
+    }).detach();
+    let mut wanted = left.unwrap_or(first);
+    if let Some(screen) = cx.primary_display().map(|d| d.bounds().size).filter(|s| s.width > px(400.) && s.height > px(400.)) {
+        // Less the panel, and a margin of 32.
+        wanted = size(wanted.width.min(screen.width - px(32.)), wanted.height.min(screen.height - px(HEIGHT + 32.)));
+    }
+    Some(WindowBounds::Windowed(Bounds::centered(None, wanted, cx)))
 }
 
 /// Whether the window draws its own buttons.
@@ -151,6 +188,14 @@ pub fn title(text: impl Into<SharedString>, window: &Window, p: &Palette) -> Div
         .text_color(if window.is_window_active() { p.text } else { p.muted }).child(text.into())
 }
 
+/// The search, in place of the title while it is open: the field, and the way back, which Escape is too.
+pub fn search(input: &Entity<InputState>, window: &Window, cx: &App, p: &Palette, close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
+    let focused = input.focus_handle(cx).is_focused(window);
+    div().flex().flex_1().min_w_0().items_center().gap(px(4.)).pr(px(4.))
+        .child(field(input, Some("search"), focused, p).flex_1().min_w_0().max_w(px(440.)))
+        .child(small("close-search", "x", "Close  Esc", p).on_click(close))
+}
+
 /// The whole bar of a window with a title and a few tools.
 pub fn titled(
     window: &mut Window, cx: &mut App, p: &Palette, text: impl Into<SharedString>, tools: Option<AnyElement>,
@@ -179,6 +224,7 @@ pub fn pointer_watch() -> Stateful<Div> {
 /// What every window draws last, over the rest of its root, which is `relative`: the edges to pull and the
 /// outline where the compositor draws the frame, the [menu](crate::menu) that is open, and [`pointer_watch`].
 pub fn frame(window: &Window, cx: &App, p: &Palette) -> Vec<AnyElement> {
+    if let WindowBounds::Windowed(bounds) = window.inner_window_bounds() { LEFT.set(Some(bounds.size)) }
     let mut over = vec![pointer_watch().into_any_element()];
     // In a frame of its own (`Client`) the window has the first two already.
     if desktop_session() && matches!(window.window_decorations(), Decorations::Server) && !window.is_fullscreen() && !window.is_maximized() {

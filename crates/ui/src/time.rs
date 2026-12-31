@@ -44,6 +44,11 @@ pub fn clock(seconds: i64) -> String {
     local(seconds).map(|at| at.strftime("%H:%M").to_string()).unwrap_or_default()
 }
 
+/// `Today, 14:02`, `Tuesday, 14:02`, `28 December, 14:02`. Empty for a time nobody gave.
+pub fn long(seconds: i64) -> String {
+    if seconds > 0 { format!("{}, {}", heading(seconds), clock(seconds)) } else { String::new() }
+}
+
 /// `28 December 2026, 14:02`
 pub fn full(seconds: i64) -> String {
     match local(seconds) {

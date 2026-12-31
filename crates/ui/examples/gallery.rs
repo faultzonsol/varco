@@ -128,7 +128,7 @@ impl Render for Gallery {
         let bar = titlebar::bar("bar", window, cx)
             .child(titlebar::title(PAGES[self.page].1, window, &p)).child(div().flex_1()).child(view)
             .child(tool("find", "search", "Find  Ctrl+F", true, &p))
-            .child(menu::opens(opener("more", "ellipsis", "More", menu::is_open(window, cx), &p), |_, _| Self::more()))
+            .child(menu::opens(opener("more", "ellipsis", "More", menu::opened("more", window, cx), &p), |_, _| Self::more()))
             .children(titlebar::captions(window, &p, |_, window, _| window.remove_window()));
         let body = match self.page { 0 => self.controls(&p, cx), 1 => self.lists(&p, cx), _ => self.looks(&p) };
         let main = div().flex_1().min_w_0().flex().flex_col().child(bar)
