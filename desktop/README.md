@@ -24,6 +24,9 @@ varco-notepad
 notifications and the calendar. A second one in the same session refuses to start. Applications and the lock screen are
 programs of their own.
 
+The panel and the background follow a change of the display's resolution, as when the window of a virtual machine is resized. What
+is open from the panel closes then.
+
 | To | Mouse | Keys |
 | --- | --- | --- |
 | Find an app, a file, a page of Settings, a sum, take a screenshot | Start, the arch at the end of the panel | Super+Space |

@@ -14216,6 +14216,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "tempfile",
+ "uuid",
  "varco-preferences",
  "varco-shell",
  "varco-system",

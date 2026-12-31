@@ -173,7 +173,7 @@ pub fn tip(name: SharedString, x: Pixels, display: DisplayId, cx: &mut App) {
     if shared.read(cx).popup.is_some() || name.is_empty() { return }
     let wide = (name.chars().count() as f32 * 7.2 + 26.).clamp(44., 380.);
     let (left, bottom) = { let desk = shared.read(cx); ((f32::from(x) - wide / 2.).max(6.), desk.prefs.bottom) };
-    let screen = cx.displays().into_iter().find(|known| known.id() == display).map_or(f32::MAX, |display| f32::from(display.bounds().size.width));
+    let screen = crate::desk::size_of(display, cx).map_or(f32::MAX, |size| f32::from(size.width));
     let left = left.min(screen - wide - 6.);
     let edge = if bottom { Anchor::BOTTOM } else { Anchor::TOP };
     let opened = cx.open_window(options("tip", Some(display), size(px(wide), px(30.)), Anchor::LEFT | edge, (6., 0., 6., left)), |_, cx| cx.new(|_| Tip(name)));

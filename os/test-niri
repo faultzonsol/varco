@@ -369,6 +369,18 @@ def session(hands):
     until("the US keyboard", lambda: chosen() == "English (US)")
     print("The keyboard layout changes while the session runs")
 
+    # Another resolution, as when the window of a virtual machine changes: Start is still in the corner.
+    host = next(iter(glob.glob(f"{runtime}/sway-ipc.*.sock")))
+    for name, wide, high in (("smaller", 1024, 700), ("larger", 1600, 1000), ("same", *SIZE)):
+        ask("swaymsg", "-s", host, "--", "output", "*", "mode", "--custom", f"{wide}x{high}")
+        until(f"a display of {wide} x {high}", lambda: [(place["width"], place["height"]) for output in niri("outputs").values() if (place := output["logical"])] == [(wide, high)])
+        picture(f"resolution-{name}", 3)
+        hands.click(round(25 * SIZE[0] / wide), round((high - 22) * SIZE[1] / high))
+        shows("start")
+        hands.press("Escape")
+        shows("")
+    print("The panel and the background follow the resolution")
+
     # The lock screen.
     hands.press("Super+L")
     until("the lock screen without a password", locked)

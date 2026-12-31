@@ -116,6 +116,24 @@ fn niri_tasks(workspaces: &Value, windows: &Value, own: bool) -> io::Result<Vec<
     }).collect())
 }
 
+/// The name of every display that is on, and its size as windows see it.
+fn sizes<'a>(outputs: impl Iterator<Item = (Option<&'a str>, &'a Value)>) -> Vec<(String, (u32, u32))> {
+    let side = |place: &Value, name: &str| place[name].as_u64().and_then(|side| u32::try_from(side).ok()).filter(|side| *side > 0);
+    let mut all: Vec<_> = outputs.filter_map(|(name, place)| Some((name?.to_owned(), (side(place, "width")?, side(place, "height")?)))).collect();
+    all.sort();
+    all
+}
+
+fn niri_displays(outputs: &Value) -> io::Result<Vec<(String, (u32, u32))>> {
+    let outputs = outputs["Outputs"].as_object().ok_or_else(|| io::Error::other("Missing niri outputs"))?;
+    Ok(sizes(outputs.iter().map(|(name, output)| (Some(name.as_str()), &output["logical"]))))
+}
+
+fn sway_displays(outputs: &Value) -> io::Result<Vec<(String, (u32, u32))>> {
+    let outputs = outputs.as_array().ok_or_else(|| io::Error::other("Missing Sway outputs"))?;
+    Ok(sizes(outputs.iter().filter(|output| output["active"] == true).map(|output| (output["name"].as_str(), &output["rect"]))))
+}
+
 /// Waits on the compositor's own event stream and calls `changed` for every message about windows,
 /// until it says to stop or the connection ends.
 fn niri_events(changed: &mut dyn FnMut() -> bool) -> io::Result<()> {
@@ -164,6 +182,14 @@ impl Session {
 
     /// Every window that is open, oldest first.
     pub fn tasks(self) -> io::Result<Vec<Task>> { self.list(false) }
+
+    /// Every display that is on, by name, with its size as windows see it.
+    pub fn displays(self) -> io::Result<Vec<(String, (u32, u32))>> {
+        match self {
+            Self::Niri => niri_displays(&niri(json!("Outputs"))?),
+            Self::Sway => sway_displays(&sway(3, "")?),
+        }
+    }
 
     /// The same with the place where Start was when it was a window.
     pub fn desktop(self) -> io::Result<(Vec<Task>, Option<u64>)> { Ok((self.tasks()?, None)) }
@@ -331,6 +357,21 @@ mod tests {
         assert_eq!(tasks[0].title, "AB");
         assert!(tasks[1].minimized);
         assert_eq!(niri_tasks(&spaces, &windows, true).unwrap(), tasks[..1]);
+    }
+
+    #[test]
+    fn displays_have_the_size_that_windows_see() {
+        let niri = json!({"Outputs":{
+            "eDP-1":{"modes":[{"width":2880,"height":1800}],"current_mode":0,"logical":{"x":0,"y":0,"width":1440,"height":900,"scale":2.0}},
+            "DP-1":{"modes":[],"current_mode":null,"logical":null}
+        }});
+        assert_eq!(niri_displays(&niri).unwrap(), [("eDP-1".to_owned(), (1440, 900))]);
+        let sway = json!([
+            {"name":"HEADLESS-1","active":true,"rect":{"x":0,"y":0,"width":720,"height":900}},
+            {"name":"HEADLESS-2","active":false,"rect":{"x":0,"y":0,"width":0,"height":0}}
+        ]);
+        assert_eq!(sway_displays(&sway).unwrap(), [("HEADLESS-1".to_owned(), (720, 900))]);
+        assert!(niri_displays(&sway).is_err() && sway_displays(&niri).is_err());
     }
 
     #[test]

@@ -4,13 +4,14 @@ use std::{collections::HashMap, fs, path::PathBuf, sync::{Arc, mpsc::RecvTimeout
 
 use chrono::{DateTime, Local, Timelike};
 use gpui_kit::*;
+use uuid::Uuid;
 use varco_preferences::{self as config, Preferences};
 use varco_shell::{apps::{self, Program}, start};
 use varco_system::{bluetooth, network::{self, Network}, power::{self, Battery}, sound::{self, Level}};
 use varco_ui::theme::Palette;
 use varco_windows::{Session, Task};
 
-use crate::{bar::Bar, bus::{Bus, Event, Note}, float::{self, Osd}, popup::{self, Popup}, wall::{Shade, Wall}};
+use crate::{bar::{Bar, HEIGHT}, bus::{Bus, Event, Note}, float::{self, Osd}, popup::{self, Popup}, wall::{Shade, Wall}};
 
 /// What a key of the compositor may ask, as `varco-panel --name`.
 pub const COMMANDS: &[&str] = &[
@@ -52,7 +53,10 @@ pub struct Desk {
     pub popup: Option<(Popup, AnyWindowHandle)>,
     pub floats: float::Floats,
     read: Option<SystemTime>,
+    /// The background and the panel of each display.
     screens: HashMap<DisplayId, [AnyWindowHandle; 2]>,
+    /// The displays by name, with their sizes, as the compositor has them now.
+    sizes: Vec<(String, (u32, u32))>,
     bus: Option<Bus>,
 }
 
@@ -73,7 +77,7 @@ pub fn run() {
         let desk = cx.new(|_| Desk {
             prefs, now, apps: apps::own(), tasks: Vec::new(), session: Session::current(), status: Status::default(),
             notes: Vec::new(), unread: 0, toasts: Vec::new(), temporary: temporary(), desktop: Vec::new(), shade: None, power: Vec::new(), popup: None, floats: Default::default(),
-            read: changed(file), screens: HashMap::new(), bus,
+            read: changed(file), screens: HashMap::new(), sizes: Vec::new(), bus,
         });
         cx.set_global(Shared(desk.clone()));
 
@@ -83,6 +87,7 @@ pub fn run() {
             cx.background_executor().timer(Duration::from_secs(1)).await;
         }).detach();
         follow_windows(cx);
+        follow_displays(cx);
         follow_system(cx);
         find_apps(cx);
         cx.spawn(async move |cx| while let Ok(event) = heard.recv().await {
@@ -211,6 +216,7 @@ fn screens(desk: &Entity<Desk>, cx: &mut App) {
         gone.into_iter().filter_map(|id| desk.screens.remove(&id)).flatten().collect()
     });
     for window in gone { shut(window, cx); }
+    fit(desk, cx);
     for id in there {
         if desk.read(cx).screens.contains_key(&id) { continue }
         match (Wall::open(id, cx), Bar::open(id, cx)) {
@@ -218,6 +224,30 @@ fn screens(desk: &Entity<Desk>, cx: &mut App) {
             (wall, bar) => {
                 for error in [wall.err(), bar.err()].into_iter().flatten() { eprintln!("Could not open the desktop on a display: {error}"); }
             }
+        }
+    }
+}
+
+/// The size of a display now: what GPUI says of one is from when it was first seen.
+pub fn size_of(display: DisplayId, cx: &App) -> Option<Size<Pixels>> {
+    let name = cx.displays().into_iter().find(|known| known.id() == display)?.uuid().ok()?;
+    // GPUI makes its identifier from the name.
+    desk(cx).read(cx).sizes.iter().find(|(known, _)| Uuid::new_v5(&Uuid::NAMESPACE_DNS, known.as_bytes()) == name)
+        .map(|(_, (wide, high))| size(px(*wide as f32), px(*high as f32)))
+}
+
+/// Gives the background and the panel the size of their display. GPUI holds a surface at the size it
+/// had first, so the compositor does not stretch it when the resolution changes.
+fn fit(desk: &Entity<Desk>, cx: &mut App) {
+    let screens: Vec<_> = desk.read(cx).screens.iter().map(|(id, windows)| (*id, *windows)).collect();
+    for (id, [wall, bar]) in screens {
+        let Some(now) = size_of(id, cx) else { continue };
+        for (window, wanted) in [(wall, now), (bar, size(now.width, px(HEIGHT)))] {
+            let _ = window.update(cx, |_, window, _| {
+                let has = window.viewport_size();
+                // With a fractional scale the compositor rounds, so one more or less is right already.
+                if (has.width - wanted.width).abs() > px(1.) || (has.height - wanted.height).abs() > px(1.) { window.resize(wanted); }
+            });
         }
     }
 }
@@ -246,6 +276,31 @@ fn follow_windows(cx: &mut App) {
     cx.spawn(async move |cx| while let Ok(tasks) = seen.recv().await {
         let Ok(tasks) = tasks else { continue };
         cx.update(|cx| desk(cx).update(cx, |desk, cx| if desk.tasks != tasks { desk.tasks = tasks; cx.notify(); }));
+    }).detach();
+}
+
+/// niri has no event for a display that changes, so the two compositors are asked.
+fn follow_displays(cx: &mut App) {
+    let Some(session) = Session::current() else { return };
+    let (send, seen) = async_channel::unbounded();
+    std::thread::spawn(move || {
+        let mut known = Vec::new();
+        loop {
+            if let Ok(now) = session.displays() && now != known {
+                known.clone_from(&now);
+                if send.try_send(now).is_err() { return }
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    });
+    cx.spawn(async move |cx| while let Ok(sizes) = seen.recv().await {
+        cx.update(|cx| {
+            let desk = desk(cx);
+            let before = desk.update(cx, |desk, _| std::mem::replace(&mut desk.sizes, sizes));
+            // What is open was placed on the display as it was.
+            if !before.is_empty() { popup::close(cx); float::hide_tip(cx); }
+            fit(&desk, cx);
+        });
     }).detach();
 }
 
