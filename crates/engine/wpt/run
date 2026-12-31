@@ -23,13 +23,8 @@ run() {
         --test-types testharness reftest crashtest wdspec test262 --processes "$(nproc)" --binary "$program" --log-wptreport "$1" --log-mach - --log-mach-level error "${@:2}"
 }
 CHUNK=${CHUNK:-1/1}
-rm -f "${report%.json}"-again-*.json
 run "$report" --chunk-type id_hash --this-chunk "${CHUNK%/*}" --total-chunks "${CHUNK#*/}" servo "$@"
-# What did worse than known.txt says has three more tries, one at a time and in a new browser: some miss their time on
-# a busy machine, and some pages with windows at any time. One that broke passes none.
-for again in 1 2 3; do
-    if [ ! -s "$here/known.txt" ] || python3 -B "$here/table.py" --worse "${report%.json}"*.json > "$report.again"; then
-        break
-    fi
-    run "${report%.json}-again-$again.json" --processes 1 --include-file "$report.again" servo
-done
+# What did worse than known.txt says has another try, one at a time: on a busy machine some miss their time.
+if [ -s "$here/known.txt" ] && ! python3 -B "$here/table.py" --worse "$report" > "$report.again"; then
+    run "${report%.json}-again.json" --processes 1 --include-file "$report.again" servo
+fi
