@@ -203,7 +203,9 @@ impl Settings {
             }
             "escape" => {
                 cx.stop_propagation();
-                let _ = this.update(cx, |this, cx| this.answered(window, cx));
+                // Once the key is over: the window hears it too, after this.
+                let this = this.clone();
+                window.defer(cx, move |window, cx| { let _ = this.update(cx, |this, cx| this.answered(window, cx)); });
             }
             _ => {}
         }));
@@ -218,7 +220,7 @@ impl Settings {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if menu::is_open(window, cx) { return }
+        if menu::is_open(window, cx) || self.asking.is_some() { return }
         match event.keystroke.key.as_str() {
             "f" if event.keystroke.modifiers.control => {
                 self.column = true;

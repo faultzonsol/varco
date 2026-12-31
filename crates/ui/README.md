@@ -73,8 +73,8 @@ bar when there is only a title.
 `Palette::system` follows the desktop's light or dark setting. Call `theme::apply` before drawing, so that
 text fields, menus and tooltips of the toolkit take the same colours.
 
-A menu leaves the focus where it is. A window that reads the keys with `capture_key_down` hears them before the menu:
-there, begin with `if menu::is_open(window, cx) { return }`.
+A menu leaves the focus where it is. A window that reads the keys with `capture_key_down` hears them too, Escape and Enter
+included: there, begin with `if menu::is_open(window, cx) { return }`.
 
 ## The frame
 

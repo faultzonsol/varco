@@ -2,7 +2,7 @@
 //! needed: [`frame`](crate::titlebar::frame), which every window draws last, draws it.
 //!
 //! The focus stays where it was: a field keeps its text and its caret. The keys go to the menu while it is
-//! open, but a window that reads them itself with `capture_key_down` hears them first: there, begin with
+//! open, but a window that reads them itself with `capture_key_down` hears them too: there, begin with
 //! `if menu::is_open(window, cx) { return }`.
 
 use std::cell::Cell;
@@ -176,8 +176,13 @@ fn pressed(menu: &Entity<Menu>, stroke: &Keystroke, window: &mut Window, cx: &mu
         let enter = matches!(stroke.key.as_str(), "enter" | "space");
         (chosen, chosen.filter(|_| enter).and_then(|i| menu.rows[i].as_ref()).map(|row| row.act.clone()))
     };
-    if act.is_some() || stroke.key == "escape" { close(window, cx) }
-    if let Some(act) = act { return run(act, window, cx) }
+    // Once the key is over: the window hears it too, after this, and must still find the menu open.
+    if act.is_some() || stroke.key == "escape" {
+        return window.defer(cx, move |window, cx| {
+            close(window, cx);
+            if let Some(act) = act { act(window, cx) }
+        });
+    }
     menu.update(cx, |menu, cx| {
         menu.chosen = chosen;
         if let Some(i) = chosen { menu.scroll.scroll_to_item(i) }
