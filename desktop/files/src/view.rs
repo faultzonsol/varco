@@ -107,7 +107,8 @@ impl Files {
             if written(one) { rows.push(entry("file-pen", "Edit in Notepad", "Ctrl+E", Act::Edit)) }
             if self.search.is_some() { rows.push(entry("folder", "Show in its folder", "", Act::Reveal)) }
             if one.folder {
-                rows.push(if self.pinned.contains(&one.path) { entry("pin-off", "Unpin from the side", "", Act::Unpin) } else { entry("pin", "Pin to the side", "", Act::Pin) });
+                if self.pinned.contains(&one.path) { rows.push(entry("pin-off", "Unpin from the side", "", Act::Unpin)) }
+                else if !self.personal.iter().any(|place| place.path == one.path) { rows.push(entry("pin", "Pin to the side", "", Act::Pin)) }
             }
         }
         rows.extend([None, entry("scissors", "Cut", "Ctrl+X", Act::Cut), entry("copy", "Copy", "Ctrl+C", Act::Copy), entry("layers", "Duplicate", "Ctrl+D", Act::Duplicate)]);

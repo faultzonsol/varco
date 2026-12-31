@@ -1118,6 +1118,7 @@ impl Files {
                 self.edit_text(Edit::Location, text, None, window, cx);
             }
             Act::Search => if folder.is_some() {
+                if self.quick.is_some() { self.close_look(cx) }
                 if self.search.is_none() {
                     self.search = Some(Search { words: String::new(), stop: Arc::default(), running: false, more: false });
                     let hint = format!("Search in {}", folder.as_deref().map(|dir| self.name_of(dir)).unwrap_or_default());
