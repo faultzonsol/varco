@@ -22,7 +22,7 @@ use grammers_session::types::{PeerId, PeerKind, PeerRef};
 use service::{Chat, Kind, Letter, Line, Parcel, Part, Reaction, Reply, Request, State, Step};
 use signin::SignIn;
 use varco_documents::choose::{Choice, choose, landed};
-use varco_ui::{notify, titlebar};
+use varco_ui::{controls::FOOT, notify, titlebar};
 use vault::{Session, Vault};
 
 const TITLE: &str = "Chat";
@@ -32,7 +32,7 @@ const LEAVING: i64 = 1 << 40;
 const CAPTION: usize = 1024;
 /// Where a conversation takes them all. Telegram has more, these are the ones people use.
 const REACTIONS: [&str; 12] = ["👍", "❤", "🔥", "🥰", "👏", "😁", "🎉", "🤔", "😱", "😢", "🙏", "👎"];
-/// Reactions in a row of the menu.
+/// Reactions in a row of the ones to choose from.
 const ACROSS: usize = 6;
 
 type Inbox = varco_chat_core::Inbox<Chat, Line>;
@@ -46,14 +46,6 @@ enum Page {
     Key,
     Step(Step),
     Chats,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Menu {
-    Account,
-    Chat(PeerId),
-    Line(i64),
-    React(i64),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -128,7 +120,8 @@ struct ChatWindow {
     chosen: Option<i64>,
     /// The reactions this conversation takes, when it does not take them all.
     taken: Option<Vec<String>>,
-    /// The one the keys are on, in the menu.
+    /// The line to react to, with the reactions open beside it, and the one the keys are on.
+    reacting: Option<(i64, Point<Pixels>)>,
     pointed: usize,
     find: Entity<InputState>,
     finding: Option<Finding>,
@@ -146,7 +139,10 @@ struct ChatWindow {
     typing: HashMap<PeerId, Instant>,
     said_typing: Option<Instant>,
     online: bool,
-    menu: Option<(Menu, Point<Pixels>)>,
+    /// The search is open, in place of the title of the list.
+    searching: bool,
+    /// The list and the conversation take turns.
+    alone: bool,
     question: Option<Ask>,
     help: bool,
     notice: Option<Notice>,
@@ -315,6 +311,7 @@ impl ChatWindow {
             below: 0,
             chosen: None,
             taken: None,
+            reacting: None,
             pointed: 0,
             find,
             finding: None,
@@ -330,7 +327,8 @@ impl ChatWindow {
             typing: HashMap::new(),
             said_typing: None,
             online: true,
-            menu: None,
+            searching: false,
+            alone: false,
             question: None,
             help: false,
             notice: None,
@@ -434,7 +432,11 @@ impl ChatWindow {
 
     fn open(&mut self, chat: Chat, window: &mut Window, cx: &mut Context<Self>) {
         let peer = chat.peer;
-        self.menu = None;
+        self.reacting = None;
+        if self.searching {
+            self.searching = false;
+            self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        }
         if !self.inbox.chats.iter().any(|c| c.peer.id == peer.id) {
             self.inbox.chats.push(chat.clone());
             self.inbox.raise(&peer.id);
@@ -553,6 +555,27 @@ impl ChatWindow {
         cx.notify();
     }
 
+    /// Of a conversation, by its name. It has to be in sight: where there is one pane, the open one makes room.
+    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.alone && self.inbox.current.is_some() {
+            self.close_chat(window, cx);
+        }
+        self.searching = true;
+        self.search.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.searching = false;
+        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        if self.inbox.selected().is_some_and(|c| c.writable) {
+            self.write.update(cx, |w, cx| w.focus(window, cx));
+        } else {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
     fn start_finding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.finding.is_none() && self.inbox.current.is_some() {
             self.finding = Some(Finding::default());
@@ -620,7 +643,7 @@ impl ChatWindow {
             let own = self.line(id).is_some_and(|l| l.mine);
             let place = point(if own { all.right() - px(300.) } else { all.left() + px(40.) }, place);
             self.pointed = 0;
-            self.menu = Some((Menu::React(id), place));
+            self.reacting = Some((id, place));
         }
     }
 
@@ -668,7 +691,7 @@ impl ChatWindow {
             }
             Reply::SignedIn => {
                 self.show(Page::Chats, window, cx);
-                self.search.update(cx, |s, cx| s.focus(window, cx));
+                self.focus.focus(window, cx);
                 self.ask(Request::List);
             }
             Reply::SignedOut => {
@@ -716,11 +739,11 @@ impl ChatWindow {
                 if self.here(peer) {
                     let face = self.reactions().get(self.pointed).cloned();
                     self.taken = Some(some);
-                    // The one the keys are on stays, or the menu goes.
-                    if matches!(self.menu, Some((Menu::React(_), _))) {
+                    // The one the keys are on stays, or they all go.
+                    if self.reacting.is_some() {
                         match self.reactions().iter().position(|r| Some(r) == face.as_ref()) {
                             Some(at) => self.pointed = at,
-                            None => self.menu = None,
+                            None => self.reacting = None,
                         }
                     }
                 }
@@ -862,8 +885,8 @@ impl ChatWindow {
         self.apart.clear();
         self.found = Default::default();
         self.listed = false;
-        (self.menu, self.question, self.notice, self.looking, self.editing, self.reply) = (None, None, None, None, None, None);
-        (self.finding, self.forwarding) = (None, None);
+        (self.reacting, self.question, self.notice, self.looking, self.editing, self.reply) = (None, None, None, None, None, None);
+        (self.finding, self.forwarding, self.searching) = (None, None, false);
         self.write.update(cx, |w, cx| w.set_value("", window, cx));
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
     }
@@ -1377,7 +1400,7 @@ impl ChatWindow {
         self.notices += 1;
         let number = self.notices;
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(6)).await;
+            cx.background_executor().timer(FOOT).await;
             let _ = this.update(cx, |this, cx| {
                 if this.notices == number && this.notice.as_ref().is_some_and(|n| !n.error) {
                     this.notice = None;
@@ -1424,7 +1447,7 @@ impl ChatWindow {
             [one, two, rest @ ..] => format!("{one}, {two} and {} more", rest.len()),
         };
         self.quitting = false;
-        self.menu = None;
+        self.reacting = None;
         self.question = Some(Ask::Close(names));
         cx.notify();
         false
@@ -1475,7 +1498,7 @@ impl ChatWindow {
             cx.stop_propagation();
             return cx.notify();
         }
-        if let Some((Menu::React(id), _)) = self.menu {
+        if let Some((id, _)) = self.reacting {
             let reactions = self.reactions();
             let last = reactions.len().saturating_sub(1);
             match key {
@@ -1484,7 +1507,7 @@ impl ChatWindow {
                 "up" => self.pointed = self.pointed.checked_sub(ACROSS).unwrap_or(self.pointed),
                 "down" => self.pointed = if self.pointed + ACROSS <= last { self.pointed + ACROSS } else { self.pointed },
                 "enter" | "escape" => {
-                    self.menu = None;
+                    self.reacting = None;
                     if key == "enter" && let Some(emoji) = reactions.get(self.pointed) {
                         self.react(id, emoji);
                     }
@@ -1494,9 +1517,9 @@ impl ChatWindow {
             cx.stop_propagation();
             return cx.notify();
         }
-        if self.question.is_some() || self.menu.is_some() || self.help || self.looking.is_some() {
+        if self.question.is_some() || self.help || self.looking.is_some() {
             match key {
-                "escape" => (self.question, self.menu, self.help, self.looking) = (None, None, false, None),
+                "escape" => (self.question, self.help, self.looking) = (None, false, None),
                 "enter" if self.question.is_some() => self.confirm(window, cx),
                 "left" => self.look_beside(-1, cx),
                 "right" => self.look_beside(1, cx),
@@ -1511,17 +1534,18 @@ impl ChatWindow {
         }
         let typed = self.write.read(cx).value().to_string();
         let writing = self.write.read(cx).focus_handle(cx).is_focused(window);
-        let searching = self.search.read(cx).focus_handle(cx).is_focused(window);
+        let searching = self.searching && self.search.read(cx).focus_handle(cx).is_focused(window);
         let finding = self.finding.is_some() && self.find.read(cx).focus_handle(cx).is_focused(window);
         match key {
             "enter" if finding => self.look_on(!m.shift, cx),
             "up" if finding && !ctrl && !m.alt => self.look_on(true, cx),
             "down" if finding && !ctrl && !m.alt => self.look_on(false, cx),
             "escape" if finding => self.stop_finding(window, cx),
+            "escape" if searching => self.close_search(window, cx),
             "f" if ctrl && m.shift && let Some(id) = self.chosen => self.start_forwarding(id, window, cx),
             "f" if ctrl && self.inbox.current.is_some() => self.start_finding(window, cx),
             "l" if ctrl && let Some(id) = self.chosen => self.point(id),
-            "k" | "f" if ctrl => self.search.update(cx, |s, cx| s.focus(window, cx)),
+            "k" | "f" if ctrl => self.open_search(window, cx),
             "o" if ctrl => self.pick(window, cx),
             "down" if m.alt => self.step(1, window, cx),
             "up" if m.alt => self.step(-1, window, cx),
@@ -1552,7 +1576,7 @@ impl ChatWindow {
             "escape" if self.reply.is_some() => self.reply = None,
             "escape" if self.finding.is_some() => self.stop_finding(window, cx),
             "escape" if self.chosen.is_some() => self.chosen = None,
-            "escape" if searching && !self.search.read(cx).value().is_empty() => self.search.update(cx, |s, cx| s.set_value("", window, cx)),
+            "escape" if self.searching => self.close_search(window, cx),
             "escape" if self.inbox.current.is_some() => self.close_chat(window, cx),
             _ => return,
         }
@@ -1565,8 +1589,8 @@ fn main() {
     varco_ui::run(|cx| {
         let options = WindowOptions {
             app_id: Some("varco-chat".into()),
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1020.), px(720.)), cx))),
-            window_min_size: Some(size(px(380.), px(420.))),
+            window_bounds: titlebar::sized("varco-chat", size(px(1100.), px(720.)), cx),
+            window_min_size: Some(size(px(400.), px(300.))),
             ..titlebar::options(TITLE)
         };
         cx.on_window_closed(|cx, _| cx.quit()).detach();

@@ -14,7 +14,7 @@ cargo run --locked -p varco-chat
 ```
 
 Telegram wants every app to sign in with an API ID and hash of its own. The first window walks through it once: it opens
-[my.telegram.org](https://my.telegram.org/apps), and **Paste what I copied** finds both values in the copied page.
+[my.telegram.org](https://my.telegram.org/apps), and **Paste it** finds both values in the copied page.
 Follow the [API terms](https://core.telegram.org/api/terms). After that come the phone number, the code Telegram sends
 and the account's password if it has one. From then on Chat opens straight on the conversations.
 

@@ -2,8 +2,9 @@
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use varco_ui::controls::{button, field, icon, spinner};
-use varco_ui::theme::Palette;
+use varco_ui::controls::{Tone, banner, button, field, heading, icon, spinner, tip};
+use varco_ui::theme::{Palette, size as sizes};
+use varco_ui::titlebar;
 
 use crate::{ChatWindow, Page, service::{Request, Step}};
 
@@ -151,16 +152,17 @@ impl ChatWindow {
         let s = &self.sign_in;
         let input = |label: &'static str, state: &Entity<InputState>| {
             let focused = state.read(cx).focus_handle(cx).is_focused(window);
-            div().flex().flex_col().gap(px(6.)).child(div().text_size(px(13.)).text_color(p.muted).child(label)).child(field(state, None, focused, p).h(px(40.)))
+            div().flex().flex_col().gap(px(4.)).child(heading(label, p).line_height(px(16.))).child(field(state, None, focused, p))
         };
-        let step = |n: &'static str, body: AnyElement| {
-            div().flex().gap(px(12.)).items_start()
-                .child(div().flex().flex_none().items_center().justify_center().size(px(22.)).rounded_full().bg(p.selected).text_color(p.accent).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(n))
-                .child(div().flex_1().min_w_0().line_height(px(21.)).child(body))
+        let step = |n: &'static str, text: &'static str, act: Option<Stateful<Div>>| {
+            div().flex().gap(px(12.)).items_center()
+                .child(div().flex_none().w(px(8.)).text_color(p.muted).child(n))
+                .child(div().flex_1().min_w_0().child(text))
+                .children(act)
         };
         let (title, detail) = match &self.page {
-            Page::Key => ("Connect your Telegram account".to_owned(), "Telegram wants every app to come with a key of its own. You make yours once, for free, and it stays in this computer's secret storage.".to_owned()),
-            Page::Step(Step::Phone) => ("Your phone number".into(), "The one of your Telegram account. A code to confirm it is you comes in the Telegram app of another device, or by text message.".into()),
+            Page::Key => ("Connect your Telegram account".to_owned(), "Telegram gives every app a key of its own. You make yours once, for free, and it stays in this computer's secret storage.".to_owned()),
+            Page::Step(Step::Phone) => ("Sign in to Telegram".into(), "A code comes in the Telegram app of another device, or by text message.".into()),
             Page::Step(Step::Code) => ("Enter the code".into(), format!("Telegram has sent it for {}.", s.number.read(cx).value())),
             Page::Step(Step::Password(hint)) => ("Your Telegram password".into(), match hint.as_deref().filter(|h| !h.is_empty()) {
                 Some(hint) => format!("Your account asks for a password too. Your hint: {hint}"),
@@ -169,35 +171,35 @@ impl ChatWindow {
             _ => return div().into_any_element(),
         };
         let key = self.page == Page::Key;
-        let form = div().w(px(if key { 470. } else { 380. })).max_w_full().flex().flex_col().gap(px(16.))
-            .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(div().text_color(p.muted).line_height(px(21.)).child(detail))
+        let form = div().w(px(if key { 440. } else { 320. })).max_w_full().flex().flex_col().gap(px(12.)).line_height(px(18.))
+            .child(div().flex().flex_col().gap(px(4.)).pb(px(4.))
+                .child(div().text_size(px(sizes::PAGE)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().text_color(p.muted).child(detail)))
             .map(|el| match &self.page {
                 Page::Key => el
-                    .when(self.earlier.is_some(), |el| el.child(div().p(px(12.)).rounded(px(10.)).bg(p.selected).line_height(px(20.)).child("You are still signed in from before: after this step your chats open straight away.")))
-                    .child(div().flex().flex_col().gap(px(12.)).py(px(4.))
-                        .child(step("1", div().flex().flex_col().items_start().gap(px(8.)).child("Open Telegram's page and sign in there with your number.").child(
-                            button("keys", "Open my.telegram.org", false, p).h(px(32.)).on_click(|_, _, cx| cx.open_url(KEYS))).into_any_element()))
-                        .child(step("2", "Under “API development tools” give the app any title and short name, and create it.".into_any_element()))
-                        .child(step("3", div().flex().flex_col().items_start().gap(px(8.)).child("Copy the whole page that follows. Both values are found in it.").child(
-                            button("paste", "Paste what I copied", false, p).h(px(32.)).on_click(cx.listener(|this, _, window, cx| this.paste_key(window, cx)))).into_any_element())))
+                    .when(self.earlier.is_some(), |el| el.child(banner(Tone::Info, "You are still signed in from before: after this step your chats open straight away.", p)))
+                    .child(div().flex().flex_col().gap(px(10.)).pb(px(8.))
+                        .child(step("1", "Sign in on Telegram's page with your number.", Some(button("keys", "Open the page", false, p).tooltip(tip("my.telegram.org")).on_click(|_, _, cx| cx.open_url(KEYS)))))
+                        .child(step("2", "Under “API development tools” give the app any title and short name, and create it.", None))
+                        .child(step("3", "Copy the whole page that follows: both values are found in it.", Some(button("paste", "Paste it", false, p).on_click(cx.listener(|this, _, window, cx| this.paste_key(window, cx)))))))
                     .child(div().flex().gap(px(12.))
-                        .child(input("API ID", &s.id).w(px(150.)).flex_none())
+                        .child(input("API ID", &s.id).w(px(130.)).flex_none())
                         .child(input("API hash", &s.hash).flex_1().min_w_0())),
                 Page::Step(Step::Phone) => el.child(input("Phone number", &s.number)),
                 Page::Step(Step::Code) => el.child(input("Code", &s.code)),
                 _ => el.child(input("Password", &s.password)),
             })
-            .children(s.error.clone().map(|e| div().flex().gap(px(8.)).text_color(p.danger).line_height(px(20.)).child(div().pt(px(2.)).child(icon("circle-alert", 16., p.danger))).child(div().flex_1().min_w_0().child(e))))
-            .child(div().flex().items_center().gap(px(10.))
-                .child(button("next", if key { "Connect" } else { "Continue" }, true, p).h(px(38.)).px(px(20.)).on_click(cx.listener(|this, _, window, cx| this.next(window, cx))))
-                .when(!key, |el| el.child(button("back", if self.page == Page::Step(Step::Phone) { "Change the API ID" } else { "Back" }, false, p).h(px(38.)).on_click(cx.listener(|this, _, window, cx| {
+            .children(s.error.clone().map(|e| div().flex().gap(px(8.)).text_color(p.danger).child(icon("circle-alert", 16., p.danger).mt(px(1.))).child(div().flex_1().min_w_0().child(e))))
+            .when(!self.can_keep, |el| el.child(heading("This system has no secret storage, so nothing is kept: Chat will ask again the next time it opens.", p).line_height(px(16.))))
+            .child(div().flex().items_center().justify_end().gap(px(8.)).pt(px(4.))
+                .when(s.busy, |el| el.child(spinner("signing", 16., p.muted)))
+                .when(!key, |el| el.child(button("back", if self.page == Page::Step(Step::Phone) { "Change the key" } else { "Back" }, false, p).on_click(cx.listener(|this, _, window, cx| {
                     let to = if this.page == Page::Step(Step::Phone) { Page::Key } else { Page::Step(Step::Phone) };
                     this.show(to, window, cx);
                 }))))
-                .when(s.busy, |el| el.child(spinner("signing", 18., p.accent))))
-            .when(!self.can_keep, |el| el.child(div().text_size(px(12.5)).text_color(p.muted).line_height(px(18.)).child("This system has no secret storage, so nothing is kept: Chat will ask again the next time it opens.")));
-        div().id("sign-in").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().child(div().flex_1()).child(div().flex().flex_none().justify_center().p(px(28.)).child(form)).child(div().flex_1()).into_any_element()
+                .child(button("next", if key { "Connect" } else { "Continue" }, true, p).on_click(cx.listener(|this, _, window, cx| this.next(window, cx)))));
+        div().id("sign-in").flex_1().min_h_0().overflow_y_scroll()
+            .child(div().min_h_full().flex().items_center().justify_center().px(px(16.)).pb(px(titlebar::HEIGHT)).child(form)).into_any_element()
     }
 }
 
