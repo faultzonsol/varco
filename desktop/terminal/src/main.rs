@@ -595,20 +595,20 @@ impl Terminal {
             let group = SharedString::from(format!("tab-{id}"));
             strip = strip.child(
                 reachable(div().id(("tab", id as usize)), p).group(group.clone()).role(Role::Tab).aria_label(tab.label()).aria_selected(active)
-                    .flex().flex_initial().min_w(px(36.)).max_w(px(220.)).items_center().gap(px(4.))
-                    .relative().h(px(sizes::CONTROL)).pl(px(10.)).pr(px(if active { 3. } else { 10. })).rounded(px(sizes::RADIUS)).text_size(px(sizes::TEXT))
-                    .map(|el| if active { el.bg(p.selected).font_weight(FontWeight::SEMIBOLD) } else { el.text_color(p.muted).hover(move |s| s.bg(hover)) })
+                    .flex().flex_initial().min_w(px(36.)).max_w(px(190.)).items_center().gap(px(8.))
+                    .relative().h(px(sizes::CONTROL)).px(px(12.)).rounded(px(sizes::RADIUS)).text_size(px(sizes::TEXT))
+                    .map(|el| if active { el.bg(p.selected).font_weight(FontWeight::MEDIUM) } else { el.text_color(p.muted).hover(move |s| s.bg(hover)) })
                     .when(tab.rang, |el| el.child(div().size(px(6.)).flex_none().rounded_full().bg(p.accent)))
                     .child(div().flex_1().min_w_0().truncate().child(tab.label()))
-                    // On the others it is over the end of the name, and takes no room.
-                    .child(small(("close-tab", id as usize), "x", "Close tab  Ctrl+Shift+W", p)
-                        .when(!active, |el| el.absolute().right(px(3.)).top(px(3.)).bg(p.page).opacity(0.).group_hover(group, |s| s.opacity(1.)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            if let Some(i) = this.tabs.iter().position(|t| t.id == id) {
-                                this.ask_close(i, window, cx);
-                            }
-                        })))
+                    // Over the end of the name, as in Notepad: nothing moves when the pointer comes.
+                    .child(div().absolute().right(px(3.)).rounded(px(sizes::RADIUS)).bg(p.page).invisible().group_hover(group, |el| el.visible())
+                        .child(div().rounded(px(sizes::RADIUS)).bg(if active { p.selected } else { p.hover }).child(small(("close-tab", id as usize), "x", "Close tab  Ctrl+Shift+W", p)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                if let Some(i) = this.tabs.iter().position(|t| t.id == id) {
+                                    this.ask_close(i, window, cx);
+                                }
+                            })))))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| {
                         if let Some(i) = this.tabs.iter().position(|t| t.id == id) {
                             this.ask_close(i, window, cx);
@@ -727,7 +727,6 @@ impl Render for Terminal {
         let narrow = inside.size.width < px(640.);
         let several = self.tabs.len() > 1;
         let new = (!narrow).then(|| tool("new-tab", "plus", "New tab  Ctrl+Shift+T", true, &p).on_click(cx.listener(|this, _, window, cx| this.open_tab(window, cx))));
-        let (beside, apart) = if several { (new, None) } else { (None, new) };
         let view = cx.entity();
         let rows = view.clone();
         let more = menu::opens(opener("more", "ellipsis", "More", menu::opened("more", window, cx), &p), move |_, cx| rows.update(cx, |this, cx| this.menu(None, false, cx)));
@@ -736,10 +735,9 @@ impl Render for Terminal {
                 Some(find) => el.children(self.find_view(find, &p, window, cx)),
                 None => el
                     .map(|el| if several { el.child(self.tab_strip(&p, cx)) } else { el.child(titlebar::title(label, window, &p)) })
-                    .children(beside)
+                    .children(new)
                     // Some of the bar is always free, to move the window.
                     .child(div().flex_1().min_w(px(24.)))
-                    .children(apart)
                     .child(tool("find", "search", "Find  Ctrl+Shift+F", true, &p).on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx)))),
             })
             .child(more)
