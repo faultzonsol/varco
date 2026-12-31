@@ -2,6 +2,7 @@ dbus-user-session
 fonts-dejavu-core
 fonts-dejavu-mono
 fonts-noto-color-emoji
+fonts-wqy-microhei
 libxkbcommon-x11-0
 libgl1-mesa-dri
 mesa-vulkan-drivers
