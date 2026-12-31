@@ -26,6 +26,14 @@ pub fn save(name: &str, value: &Value) -> io::Result<()> {
     write(&dir.join("varco").join(name).with_extension("json"), &serde_json::to_vec_pretty(value)?)
 }
 
+/// Changes one choice and leaves the others as they are.
+pub fn set(name: &str, key: &str, value: Value) -> io::Result<()> {
+    let mut all = load(name);
+    if !all.is_object() { all = json!({}) }
+    all[key] = value;
+    save(name, &all)
+}
+
 /// Text that is in a window and not yet in a file. It is held while its program runs, so that a
 /// second one can tell a draft in use from one left behind.
 pub struct Draft {

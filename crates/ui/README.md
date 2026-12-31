@@ -43,7 +43,8 @@ div().relative().size_full().flex().bg(p.page).text_color(p.text)
 ```
 
 `titlebar::sized` gives the `window_bounds`: as large as the window was left the last time.
-`titlebar::search` stands in place of the title while one searches.
+`titlebar::search` stands in place of the title while one searches. `titlebar::closing` is for a window that only asks
+something: it has no other button than the way out.
 
 With two panes there is a bar over each, and the buttons of the window are in the last. `titlebar::titled` is the whole
 bar when there is only a title.
@@ -66,7 +67,7 @@ bar when there is only a title.
 | `row` | A line of a list. |
 | `group`, `setting`, `heading` | Settings, in groups with a name. |
 | `panel`, `menu_row`, `rule` | What else floats over a window. |
-| `banner`, `foot`, `dialog`, `empty` | Notices, what was done, questions, empty lists. |
+| `banner`, `foot`, `dialog`, `empty` | Notices, what was done, questions, empty lists. `foot_held` and `foot_clock` keep the message while the pointer is on it. |
 | `count`, `key`, `spinner` | Unread, keys, waiting. |
 
 `Palette::system` follows the desktop's light or dark setting. Call `theme::apply` before drawing, so that

@@ -518,7 +518,15 @@ pub fn banner(tone: Tone, text: impl Into<SharedString>, p: &Palette) -> Div {
 
 /// The message at the foot: what was just done. It goes by itself after [`FOOT`]. The window's root is `relative`.
 pub fn foot(text: impl Into<SharedString>, actions: impl IntoIterator<Item = Stateful<Div>>, p: &Palette) -> Div {
-    let plate = div().flex().items_center().gap(px(4.0)).h(px(38.0)).max_w(relative(0.9)).pl(px(14.0)).pr(px(6.0))
+    foot_held(text, actions, p, |_, _, _| {})
+}
+
+/// [`foot`], telling when the pointer comes over it and leaves: meanwhile it stays.
+pub fn foot_held(
+    text: impl Into<SharedString>, actions: impl IntoIterator<Item = Stateful<Div>>, p: &Palette,
+    over: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> Div {
+    let plate = div().id("foot").on_hover(over).flex().items_center().gap(px(4.0)).h(px(38.0)).max_w(relative(0.9)).pl(px(14.0)).pr(px(6.0))
         .rounded(px(8.0)).bg(p.fill).text_color(p.on_fill).text_size(px(size::TEXT)).shadow(shadow(p)).occlude()
         .child(div().min_w_0().truncate().pr(px(8.0)).child(text.into())).children(actions);
     div().absolute().bottom(px(16.0)).left_0().right_0().flex().justify_center().child(plate)
@@ -526,6 +534,24 @@ pub fn foot(text: impl Into<SharedString>, actions: impl IntoIterator<Item = Sta
 
 /// How long the message at the foot stays, unless the pointer is over it.
 pub const FOOT: Duration = Duration::from_secs(6);
+
+/// Takes the message away once it has been there for [`FOOT`]. `held` says whether the pointer is over it, when it
+/// waits, or `None` when that message is gone already.
+pub fn foot_clock<T: 'static>(cx: &mut Context<T>, held: impl Fn(&T) -> Option<bool> + 'static, gone: impl Fn(&mut T) + 'static) {
+    cx.spawn(async move |this, cx| {
+        let mut wait = FOOT;
+        loop {
+            cx.background_executor().timer(wait).await;
+            wait = Duration::from_secs(1);
+            let again = this.update(cx, |this, cx| {
+                let held = held(this);
+                if held == Some(false) { gone(this); cx.notify() }
+                held == Some(true)
+            });
+            if !again.unwrap_or(false) { break }
+        }
+    }).detach();
+}
 
 /// `Undo`, in the message at the foot.
 pub fn foot_action(id: impl Into<ElementId>, label: impl Into<SharedString>, p: &Palette) -> Stateful<Div> {

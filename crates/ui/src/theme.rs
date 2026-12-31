@@ -3,9 +3,10 @@
 //! Text reaches 4.5 to 1 on what is behind it (WCAG AA), `faint` left out: that is for icons and
 //! lines alone.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
-use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::component::text::TextViewStyle;
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::*;
 
 use crate::assets;
@@ -211,6 +212,23 @@ pub fn apply(p: &Palette, cx: &mut App) {
 struct Made(Vec<(Palette, Theme, base::Theme)>);
 
 impl Global for Made {}
+
+/// How formatted text is laid out, for a `TextView` whose text is `letter` high: titles that keep to the
+/// sizes of the windows, and tables of thin lines and nothing else.
+pub fn reading(letter: f32, p: &Palette, cx: &App) -> TextViewStyle {
+    TextViewStyle {
+        paragraph_gap: rems(0.6),
+        heading_base_font_size: px(letter),
+        heading_font_size: Some(Arc::new(|level, base| match level { 1 => base * 20.0 / 14.0, 2 => base * 15.0 / 14.0, _ => base })),
+        highlight_theme: cx.theme().highlight_theme.clone(),
+        is_dark: p.dark,
+        code_block: StyleRefinement::default().bg(p.field).rounded(px(size::RADIUS)),
+        table: StyleRefinement::default().border_0().bg(transparent_black()),
+        table_head: StyleRefinement::default().bg(transparent_black()).text_color(p.text).font_weight(FontWeight::MEDIUM),
+        table_cell: StyleRefinement::default().px(px(0.0)).py(px(6.0)).border_r_0(),
+        ..Default::default()
+    }
+}
 
 #[cfg(test)]
 mod tests {

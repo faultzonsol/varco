@@ -123,28 +123,35 @@ pub fn captions(window: &Window, p: &Palette, close: impl Fn(&ClickEvent, &mut W
     if !visible(window) { return None }
     let restore = window.is_maximized() || window.is_fullscreen();
     let (glyph, label) = if restore { ("copy", "Restore") } else { ("square", "Maximize") };
-    let rest = if window.is_window_active() { p.muted } else { p.faint };
-    let button = |id: &'static str, name: &str, label, area, glyph_size| {
-        let (bg, ink) = (p.selected, if area == WindowControlArea::Close { p.danger } else { p.text });
-        // The whole height answers, and the last one up to the corner of the screen. What lights up is smaller.
-        div().id(id).group(id).flex().items_center().justify_center()
-            .w(px(32.)).h_full().occlude().window_control_area(area).tooltip(tip(label))
-            .when(area == WindowControlArea::Close, |el| el.w(px(40.)).pr(px(8.)))
-            .child(div().flex().items_center().justify_center().w(px(32.)).h(px(size::CONTROL)).rounded(px(size::RADIUS))
-                .group_hover(id, move |el| el.bg(bg))
-                .child(icon(name, glyph_size, rest).group_hover(id, move |el| el.text_color(ink))))
-    };
     Some(div().flex().flex_none().h_full().ml(px(4.)).mr(px(-8.))
-        .child(button("window-min", "minus", "Minimize", WindowControlArea::Min, 14.)
+        .child(caption("window-min", "minus", "Minimize", WindowControlArea::Min, 14., window, p)
             .on_click(|_, window, _| if !wm::minimize() { window.minimize_window(); }))
-        .child(button("window-max", glyph, label, WindowControlArea::Max, 12.)
+        .child(caption("window-max", glyph, label, WindowControlArea::Max, 12., window, p)
             .on_mouse_down(MouseButton::Right, |event, window, cx| {
                 cx.stop_propagation();
                 window_menu(event.position, window, cx);
             })
             .on_click(|_, window, _| toggle_maximized(window)))
-        .child(button("window-close", "x", "Close", WindowControlArea::Close, 15.)
+        .child(caption("window-close", "x", "Close", WindowControlArea::Close, 15., window, p)
             .on_click(close)))
+}
+
+/// Only the way out, for a window that asks something for another one.
+pub fn closing(window: &Window, p: &Palette, close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Option<Div> {
+    visible(window).then(|| div().flex().flex_none().h_full().ml(px(4.)).mr(px(-8.))
+        .child(caption("window-close", "x", "Close", WindowControlArea::Close, 15., window, p).on_click(close)))
+}
+
+fn caption(id: &'static str, name: &str, label: &'static str, area: WindowControlArea, glyph_size: f32, window: &Window, p: &Palette) -> Stateful<Div> {
+    let rest = if window.is_window_active() { p.muted } else { p.faint };
+    let (bg, ink) = (p.selected, if area == WindowControlArea::Close { p.danger } else { p.text });
+    // The whole height answers, and the last one up to the corner of the screen. What lights up is smaller.
+    div().id(id).group(id).flex().items_center().justify_center()
+        .w(px(32.)).h_full().occlude().window_control_area(area).tooltip(tip(label))
+        .when(area == WindowControlArea::Close, |el| el.w(px(40.)).pr(px(8.)))
+        .child(div().flex().items_center().justify_center().w(px(32.)).h(px(size::CONTROL)).rounded(px(size::RADIUS))
+            .group_hover(id, move |el| el.bg(bg))
+            .child(icon(name, glyph_size, rest).group_hover(id, move |el| el.text_color(ink))))
 }
 
 /// The one bar of a window, empty: put in it, in this order, what goes back and forward, the [`title`] or
