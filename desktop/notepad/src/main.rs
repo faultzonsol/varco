@@ -5,27 +5,27 @@ mod view;
 
 use gpui_kit::component::RopeExt as _;
 use gpui_kit::component::input::{EditorState, InputEvent, InputState, Position, Redo, Undo};
-use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::*;
 use serde_json::json;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::cell::Cell;
+use std::rc::Rc;
 use std::{env, io};
 use varco_documents::choose::{Choice, choose, program};
 use varco_documents::store::{self, Draft};
 use varco_documents::transfer::{display_name, free_name, plain};
 use varco_documents::trash::Bin;
 use varco_documents::{AUTOSAVE, Document, Kind, diff, formats::kind_of, preview};
-use varco_ui::controls::Tone;
+use varco_ui::controls::{Tone, foot_clock};
 use varco_ui::titlebar;
 
 /// The panel's key finds the window of the quick notes by this.
 const QUICK: &str = "Quick notes - Notepad";
-const TEXT: f32 = 15.;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Act {
-    New, Open, Save, SaveAs, Find, Replace, Line, Undo, Redo, Wrap, Numbers, Bigger, Smaller, Usual,
+    New, Open, Recent, Save, SaveAs, Find, Replace, Line, Undo, Redo, Wrap, Numbers, Bigger, Smaller, Usual,
     Write, Both, Read, Changes, Reveal, CopyPath, Close,
 }
 
@@ -70,6 +70,22 @@ impl Tab {
     }
 }
 
+/// The words looked for, in the bar in place of the names of the files.
+struct Find {
+    words: Entity<InputState>,
+    with: Entity<InputState>,
+    replace: bool,
+    /// Capitals count.
+    exact: bool,
+    _tab: Subscription,
+}
+
+/// What just happened, at the foot, for a few seconds.
+struct Foot {
+    text: String,
+    held: bool,
+}
+
 struct Pad {
     focus: FocusHandle,
     quick: bool,
@@ -77,14 +93,23 @@ struct Pad {
     active: usize,
     last: usize,
     note: Option<(Tone, String)>,
+    foot: Option<Foot>,
+    feet: usize,
+    find: Option<Find>,
     line: Option<Entity<InputState>>,
-    menu: Option<(Point<Pixels>, Entity<PopupMenu>, Subscription)>,
     choosing: bool,
     left: Vec<store::Left>,
     recent: Vec<PathBuf>,
     wrap: bool,
     numbers: bool,
-    text: f32,
+    /// How much larger than usual the text is.
+    zoom: f32,
+    /// Where the `…` is, for a menu that takes the place of its own.
+    dots: Rc<Cell<Bounds<Pixels>>>,
+    names: ScrollHandle,
+    page: ScrollHandle,
+    /// The page goes on under the words at the foot.
+    long: bool,
     title: String,
 }
 
@@ -109,12 +134,14 @@ impl Pad {
     fn new(quick: bool, files: Vec<PathBuf>, w: &mut Window, cx: &mut Context<Self>) -> Self {
         let kept = store::load("notepad");
         let mut pad = Self {
-            focus: cx.focus_handle(), quick, tabs: vec![], active: 0, last: 0, note: None, line: None, menu: None, choosing: false,
+            focus: cx.focus_handle(), quick, tabs: vec![], active: 0, last: 0, note: None, foot: None, feet: 0, find: None, line: None, choosing: false,
             left: vec![],
             recent: kept["recent"].as_array().into_iter().flatten().filter_map(|path| path.as_str().map(PathBuf::from)).collect(),
             wrap: kept["wrap"].as_bool().unwrap_or(true),
             numbers: kept["numbers"].as_bool().unwrap_or_default(),
-            text: kept["text"].as_f64().map_or(TEXT, |size| size as f32).clamp(10., 40.),
+            // Once it was the size itself, 15 as a rule.
+            zoom: kept["zoom"].as_f64().or_else(|| Some(kept["text"].as_f64()? - 15.)).map_or(0., |zoom| zoom as f32).clamp(-4., 26.),
+            dots: Rc::default(), names: ScrollHandle::new(), page: ScrollHandle::new(), long: false,
             title: String::new(),
         };
         if quick {
@@ -145,15 +172,18 @@ impl Pad {
         let words = text.split_whitespace().count();
         let editor = cx.new(|cx| {
             EditorState::new(w, cx).default_value(text).placeholder(if self.quick { "Write anything. It is saved by itself." } else { "Start writing, or drop a file here" })
-                .smart_indent(false).auto_close(false).soft_wrap(self.wrap).line_number(self.numbers).searchable(true).replaceable(true)
+                .smart_indent(false).auto_close(false).soft_wrap(self.wrap).line_number(self.numbers).searchable(false).replaceable(true)
         });
         self.last += 1;
         let id = self.last;
         cx.subscribe_in(&editor, w, move |this, _, event, _, cx| if matches!(event, InputEvent::Change) { this.changed(id, cx) }).detach();
         cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+        editor.update(cx, |editor, _| editor.on_context_menu(view::text_menu()));
         editor.update(cx, |editor, cx| editor.focus(w, cx));
         self.tabs.push(Tab { id, doc, editor, dirty: false, words, view: View::Write, rich: "".into(), ask: None, mine: false, draft: None, timer: None });
         self.active = self.tabs.len() - 1;
+        self.names.scroll_to_item(self.active);
+        self.stop_finding(cx);
         cx.notify();
         self.active
     }
@@ -228,7 +258,10 @@ impl Pad {
 
     fn keep(&mut self) {
         let recent: Vec<_> = self.recent.iter().filter_map(|path| path.to_str()).collect();
-        let _ = store::save("notepad", &json!({ "recent": recent, "wrap": self.wrap, "numbers": self.numbers, "text": self.text }));
+        let mut all = store::load("notepad");
+        if !all.is_object() { all = json!({}) }
+        (all["recent"], all["wrap"], all["numbers"], all["zoom"]) = (json!(recent), json!(self.wrap), json!(self.numbers), json!(self.zoom));
+        let _ = store::save("notepad", &all);
     }
 
     fn remember(&mut self, path: &Path) {
@@ -237,6 +270,15 @@ impl Pad {
         self.recent.insert(0, path.to_owned());
         self.recent.truncate(10);
         self.keep();
+    }
+
+    /// What was just done, which needs no answer.
+    fn say(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.foot = Some(Foot { text: text.into(), held: false });
+        self.feet += 1;
+        let ours = self.feet;
+        foot_clock(cx, move |this| this.foot.as_ref().filter(|_| this.feet == ours).map(|foot| foot.held), |this| this.foot = None);
+        cx.notify();
     }
 
     // ---- Files
@@ -274,7 +316,7 @@ impl Pad {
             doc.since(left.base.as_deref());
             if doc.changed() { tab.ask = Some(Ask::Changed { gone: false }) }
         }
-        self.note = Some((Tone::Info, "This is the text you had not saved. Undo brings back the file's".into()));
+        self.note = Some((Tone::Info, format!("“{}” has the text you had not saved. Undo brings back the file's", self.tabs[index].name())));
         self.draw(index, cx);
     }
 
@@ -300,7 +342,7 @@ impl Pad {
                 }
             }
         }
-        if self.left.is_empty() { self.note = Some((Tone::Good, if count == 1 { "The text is in the trash".into() } else { format!("{count} texts are in the trash") })) }
+        if self.left.is_empty() { self.say(if count == 1 { "The text is in the trash".into() } else { format!("{count} texts are in the trash") }, cx) }
         cx.notify();
     }
 
@@ -382,8 +424,7 @@ impl Pad {
                 this.remember(&path);
                 if this.quick {
                     // The notes go on being the notes.
-                    this.note = Some((Tone::Good, format!("Saved a copy as “{}”", display_name(&path))));
-                    return cx.notify();
+                    return this.say(format!("Saved a copy as “{}”", display_name(&path)), cx);
                 }
                 let tab = &mut this.tabs[index];
                 (tab.doc, tab.dirty, tab.mine, tab.ask) = (Some(copy), false, false, None);
@@ -488,8 +529,11 @@ impl Pad {
     // ---- Tabs
 
     fn go(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let before = self.tab().id;
         self.active = index.min(self.tabs.len() - 1);
         self.line = None;
+        self.names.scroll_to_item(self.active);
+        if self.tab().id != before { self.stop_finding(cx) }
         self.to_editor(w, cx);
     }
 
@@ -500,6 +544,7 @@ impl Pad {
     }
 
     fn remove(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.stop_finding(cx);
         let tab = self.tabs.remove(index);
         if let Some(draft) = tab.draft { draft.discard() }
         if self.active > index || self.active >= self.tabs.len() { self.active = self.active.saturating_sub(1) }
@@ -510,12 +555,25 @@ impl Pad {
         if self.quick || self.tabs.len() == 1 {
             if self.leave(w, cx) { w.remove_window() }
         } else if self.unsaved(index, cx) {
-            self.go(index, w, cx);
-            self.tabs[index].ask = Some(Ask::Close { window: false });
+            self.ask_first(index, false, w, cx);
         } else {
             self.remove(index, w, cx);
         }
         cx.notify();
+    }
+
+    fn ask_first(&mut self, index: usize, window: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.active != index { self.go(index, w, cx) }
+        self.tabs[index].ask = Some(Ask::Close { window });
+        // The question hears the keys, not the text behind it.
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+
+    fn stay(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let index = self.active;
+        self.tabs[index].ask = None;
+        self.to_editor(w, cx);
     }
 
     fn unsaved(&mut self, index: usize, cx: &App) -> bool {
@@ -528,15 +586,13 @@ impl Pad {
     fn leave(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.quick {
             return !self.tabs[0].dirty || self.save(0, cx) || {
-                if self.tabs[0].ask.is_none() { self.tabs[0].ask = Some(Ask::Close { window: true }) }
+                if self.tabs[0].ask.is_none() { self.ask_first(0, true, w, cx) }
                 false
             };
         }
         match (0..self.tabs.len()).find(|index| self.unsaved(*index, cx)) {
             Some(index) => {
-                self.go(index, w, cx);
-                self.tabs[index].ask = Some(Ask::Close { window: true });
-                cx.notify();
+                self.ask_first(index, true, w, cx);
                 false
             }
             None => {
@@ -570,6 +626,110 @@ impl Pad {
         if self.quick { w.remove_window() } else { self.closed(index, window, w, cx) }
     }
 
+    // ---- Finding
+
+    fn start_finding(&mut self, replace: bool, w: &mut Window, cx: &mut Context<Self>) {
+        // What is selected, if it is a word or two, is what one looks for.
+        let marked = self.tab().editor.read(cx).selected_value();
+        let marked = Some(marked).filter(|text| !text.is_empty() && !text.contains('\n') && text.chars().count() < 100);
+        if self.find.is_none() {
+            let words = cx.new(|cx| InputState::new(w, cx).placeholder("Find"));
+            let with = cx.new(|cx| InputState::new(w, cx).placeholder("Replace with"));
+            cx.subscribe_in(&words, w, |this, _, event: &InputEvent, _, cx| if matches!(event, InputEvent::Change) { this.look_for(cx) }).detach();
+            // Tab goes from one field to the other, before the toolkit takes it to the buttons between them.
+            let pad = cx.entity().downgrade();
+            let _tab = cx.intercept_keystrokes(move |event, w, cx| {
+                let (key, m) = (&event.keystroke.key, event.keystroke.modifiers);
+                if key != "tab" || m.control || m.alt || m.platform { return }
+                let Some(pad) = pad.upgrade() else { return };
+                let Some(find) = pad.read(cx).find.as_ref().filter(|find| find.replace) else { return };
+                let (from, to) = if m.shift { (&find.with, &find.words) } else { (&find.words, &find.with) };
+                if !from.focus_handle(cx).is_focused(w) { return }
+                let to = to.clone();
+                cx.stop_propagation();
+                to.update(cx, |input, cx| input.focus(w, cx));
+            });
+            self.find = Some(Find { words, with, replace, exact: false, _tab });
+        }
+        let Some(find) = &mut self.find else { return };
+        find.replace |= replace;
+        find.words.clone().update(cx, |input, cx| {
+            if let Some(marked) = marked { input.set_value(marked, w, cx) }
+            input.focus(w, cx);
+            let end = input.value().len();
+            input.set_selected_range(0..end, cx);
+        });
+        self.look_for(cx);
+    }
+
+    /// Marks the words in the text, and goes to the first place from where the caret is.
+    fn look_for(&mut self, cx: &mut Context<Self>) {
+        let Some(find) = &self.find else { return };
+        let (words, exact) = (find.words.read(cx).value(), find.exact);
+        self.tab().editor.update(cx, |editor, cx| {
+            editor.set_search_query(words.to_string(), !exact, cx);
+            let places = editor.search_session().matcher.matched_ranges();
+            let at = editor.selected_range().start;
+            let first = places.partition_point(|place| place.start < at);
+            // The matcher only goes one at a time: a text with more than these begins from the top.
+            if places.len() > 1 {
+                if first < places.len() && first < 2000 { for _ in 0..first { editor.next_search_match(cx); } }
+                if first == 0 || first == places.len() { editor.next_search_match(cx); editor.previous_search_match(cx); }
+            } else if !places.is_empty() {
+                editor.next_search_match(cx);
+            }
+        });
+        cx.notify();
+    }
+
+    fn another_match(&mut self, back: bool, cx: &mut Context<Self>) {
+        self.tab().editor.update(cx, |editor, cx| if back { editor.previous_search_match(cx) } else { editor.next_search_match(cx) });
+        cx.notify();
+    }
+
+    fn put_instead(&mut self, all: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(find) = &self.find else { return };
+        let with = find.with.read(cx).value();
+        let count = self.tab().editor.clone().update(cx, |editor, cx| {
+            if all { editor.replace_all_search_matches(&with, w, cx) } else { editor.replace_current_search_match(&with, w, cx); 0 }
+        });
+        if all { self.say(match count { 0 => "Nothing to replace".into(), 1 => "Replaced once".into(), n => format!("Replaced {n} times") }, cx) }
+        cx.notify();
+    }
+
+    fn stop_finding(&mut self, cx: &mut Context<Self>) {
+        if self.find.take().is_none() { return }
+        for tab in &self.tabs { tab.editor.update(cx, |editor, cx| editor.close_search(cx)) }
+    }
+
+    /// Back to the text, with what was found selected.
+    fn end_finding(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.tab().editor.clone().update(cx, |editor, cx| {
+            let found = editor.search_session().matcher.matched_ranges();
+            let at = editor.search_session().matcher.current_match_index();
+            if let Some(place) = found.get(at).cloned() { editor.set_selected_range(place, cx) }
+        });
+        self.stop_finding(cx);
+        self.to_editor(w, cx);
+    }
+
+    /// True when the key was for the bar where one writes what to find.
+    fn finding_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(find) = &self.find else { return false };
+        let words = find.words.focus_handle(cx).is_focused(w);
+        let with = find.with.focus_handle(cx).is_focused(w);
+        let shift = e.keystroke.modifiers.shift;
+        match e.keystroke.key.as_str() {
+            "escape" => self.end_finding(w, cx),
+            "f3" => self.another_match(shift, cx),
+            "enter" if words => self.another_match(shift, cx),
+            "enter" if with => self.put_instead(false, w, cx),
+            "down" | "up" if words => self.another_match(e.keystroke.key == "up", cx),
+            _ => return false,
+        }
+        true
+    }
+
     // ---- Commands
 
     fn show(&mut self, view: View, w: &mut Window, cx: &mut Context<Self>) {
@@ -588,12 +748,13 @@ impl Pad {
             Act::New if self.quick => self.another(&[], cx),
             Act::New => { self.add(None, w, cx); }
             Act::Open => self.ask_open(w, cx),
+            Act::Recent => self.recents(w, cx),
             Act::Save if self.tab().doc.is_none() => self.save_as(index, None, w, cx),
             Act::Save => { self.save(index, cx); }
             Act::SaveAs => self.save_as(index, None, w, cx),
             Act::Find | Act::Replace => {
                 if matches!(self.tab().view, View::Read | View::Changes) { self.show(View::Write, w, cx) }
-                editor.update(cx, |editor, cx| { editor.focus(w, cx); editor.open_search(act == Act::Replace, cx) });
+                self.start_finding(act == Act::Replace, w, cx);
             }
             Act::Line => {
                 if matches!(self.tab().view, View::Read | View::Changes) { self.show(View::Write, w, cx) }
@@ -624,7 +785,7 @@ impl Pad {
                 self.keep();
             }
             Act::Bigger | Act::Smaller | Act::Usual => {
-                self.text = match act { Act::Bigger => self.text + 1., Act::Smaller => self.text - 1., _ => TEXT }.clamp(10., 40.);
+                self.zoom = match act { Act::Bigger => self.zoom + 1., Act::Smaller => self.zoom - 1., _ => 0. }.clamp(-4., 26.);
                 self.keep();
             }
             Act::Write => self.show(View::Write, w, cx),
@@ -638,7 +799,7 @@ impl Pad {
             },
             Act::CopyPath => if let Some(path) = self.tab().path() {
                 cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
-                self.note = Some((Tone::Info, "Path copied".into()));
+                self.say("Path copied", cx);
             },
             Act::Close => self.close(index, w, cx),
         }
@@ -647,15 +808,19 @@ impl Pad {
 
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let m = e.keystroke.modifiers;
-        if self.menu.is_some() || varco_ui::menu::is_open(w, cx) { return }
+        if varco_ui::menu::is_open(w, cx) { return }
+        if let Some(Ask::Close { window }) = self.tab().ask {
+            match e.keystroke.key.as_str() {
+                "escape" => self.stay(w, cx),
+                "enter" if self.focus.is_focused(w) => self.save_and_close(window, w, cx),
+                "tab" | "enter" | "space" => return,
+                _ => {}
+            }
+            return cx.stop_propagation();
+        }
+        if self.finding_key(e, w, cx) { return cx.stop_propagation() }
         let act = match e.keystroke.key.as_str() {
             "escape" if self.line.take().is_some() => { self.to_editor(w, cx); return cx.stop_propagation() }
-            "escape" if matches!(self.tab().ask, Some(Ask::Close { .. })) => {
-                let index = self.active;
-                self.tabs[index].ask = None;
-                self.to_editor(w, cx);
-                return cx.stop_propagation();
-            }
             "escape" if self.tab().view != View::Write && self.focus.is_focused(w) => Act::Write,
             "tab" if m.control => {
                 let count = self.tabs.len();
@@ -705,8 +870,8 @@ fn main() {
     varco_ui::run(move |cx| {
         let options = WindowOptions {
             app_id: Some("varco-notepad".into()),
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, if quick { size(px(620.), px(560.)) } else { size(px(860.), px(640.)) }, cx))),
-            window_min_size: Some(size(px(420.), px(280.))),
+            window_bounds: if quick { titlebar::sized("varco-notepad-quick", size(px(620.), px(560.)), cx) } else { titlebar::sized("varco-notepad", size(px(860.), px(640.)), cx) },
+            window_min_size: Some(size(px(400.), px(300.))),
             ..titlebar::options(if quick { QUICK } else { "Notepad" })
         };
         cx.on_window_closed(|cx, _| cx.quit()).detach();
