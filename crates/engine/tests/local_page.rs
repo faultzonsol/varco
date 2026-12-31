@@ -1131,9 +1131,6 @@ impl Engine {
         self.browser.send(Command::Close { tab });
     }
 
-    /// H.264 of the plain Baseline kind, which cards do not take. After its first error the
-    /// decoder leaves out the rest without another word, and a video that short is over by then:
-    /// FFmpeg shows it.
     /// A drawing too large to be drawn where it is asked for is seen all the time that it moves, and moving:
     /// whether it moves by itself or a script starts it in a page where nothing else does.
     fn moving_drawings(&self, tab: TabId, dir: &std::path::Path) {
@@ -1176,6 +1173,9 @@ impl Engine {
         self.browser.send(Command::Close { tab });
     }
 
+    /// H.264 of the plain Baseline kind, which cards do not take. After its first error the
+    /// decoder leaves out the rest without another word, and a video that short is over by then:
+    /// FFmpeg shows it.
     fn plain_baseline(&self, tab: TabId, dir: &std::path::Path) {
         for (name, how) in [("plain.mp4", "+faststart"), ("pieces.mp4", "+frag_keyframe+empty_moov+default_base_moof")] {
             let made = std::process::Command::new(ffmpeg())
