@@ -5,7 +5,8 @@ use std::{fs, path::{Path, PathBuf}, time::SystemTime};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use varco_preferences::{BACKGROUNDS, KEYBOARDS, password};
-use varco_ui::controls::{Tone, banner, button, group, danger, field, heading, icon, key, reachable, tabs, setting, switch};
+use varco_shell::apps::Program;
+use varco_ui::controls::{Tone, app_icon, banner, button, choice, danger, field, group, heading, key, reachable, setting, switch, tool};
 use varco_ui::theme::{Palette, size};
 
 use crate::window::Settings;
@@ -45,8 +46,78 @@ fn title(name: &str) -> String {
     letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
+/// The name of a part of a page.
+pub fn section(name: &'static str, p: &Palette) -> Div { heading(name, p).pt(px(20.)).pb(px(4.)) }
+
+/// A line under what it is about.
+pub fn words(text: impl Into<SharedString>, p: &Palette) -> Div {
+    div().pt(px(6.)).text_size(px(size::SMALL)).line_height(px(16.)).text_color(p.muted).child(text.into())
+}
+
+/// How wide each of `many` pictures is in a row as long as `room`.
+fn part(room: f32, many: usize) -> f32 { ((room + BETWEEN) / many as f32 - BETWEEN).floor() }
+
+/// Between two pictures.
+const BETWEEN: f32 = 20.;
+/// Around a picture and its name: the ring of the chosen one and of the keyboard go there.
+const AROUND: f32 = 6.;
+
+fn pictures_row() -> Div { div().flex().flex_wrap().mx(px(-AROUND)).gap_x(px(BETWEEN - AROUND * 2.)).gap_y(px(2.)) }
+
+/// A picture to choose, with its name under it.
+fn picture(id: impl Into<ElementId>, name: String, chosen: bool, wide: f32, picture: AnyElement, p: &Palette) -> Stateful<Div> {
+    let hover = p.hover;
+    let high = (wide * 0.57).round();
+    reachable(div().id(id).role(Role::RadioButton).aria_label(name.clone()).aria_toggled(if chosen { Toggled::True } else { Toggled::False }), p)
+        .flex_none().w(px(wide + AROUND * 2.)).p(px(AROUND)).rounded(px(size::FLOAT)).when(!chosen, |el| el.hover(move |s| s.bg(hover)))
+        .child(div().relative().w(px(wide)).h(px(high)).child(div().absolute().top_0().left_0().w(px(wide)).h(px(high)).flex().overflow_hidden().child(picture)).map(|el| if chosen {
+            el.child(div().absolute().inset(px(-4.)).rounded(px(size::FLOAT)).border_2().border_color(p.accent))
+        } else {
+            el.child(div().absolute().inset_0().rounded(px(size::RADIUS)).border_1().border_color(p.line))
+        }))
+        .child(div().pt(px(8.)).text_center().truncate().map(|el| if chosen { el.font_weight(FontWeight::MEDIUM) } else { el.text_color(p.muted) }).child(name))
+}
+
+/// A window on a desktop, as it is in the light or in the dark.
+fn sketch(dark: bool, wide: f32) -> Div {
+    let p = if dark { Palette::dark() } else { Palette::light() };
+    let at = move |x: f32| px(x * wide / 148.);
+    let line = move |top: f32, long: f32, ink: f32| div().absolute().left(at(40.)).top(at(top)).w(at(long)).h(at(4.)).rounded_full().bg(p.faint.opacity(ink));
+    div().absolute().top_0().w(px(wide)).h_full().child(
+        div().absolute().left(at(22.)).top(at(16.)).w(at(104.)).bottom_0().rounded_t(at(5.)).bg(p.page).border_1().border_b_0().border_color(p.line)
+            .child(div().absolute().left_0().top_0().bottom_0().w(at(30.)).rounded_tl(at(4.)).bg(p.side))
+            .child(line(14., 44., 0.8)).child(line(26., 54., 0.45)))
+}
+
+/// Light, dark, and half of each.
+fn looks(i: usize, wide: f32) -> AnyElement {
+    let desk = |dark: bool| rgb(if dark { 0x0f0f0e } else { 0xd9d3c8 });
+    let round = px(size::RADIUS);
+    let half = px(wide / 2.);
+    match i {
+        0 | 1 => div().relative().size_full().rounded(round).bg(desk(i == 1)).child(sketch(i == 1, wide)),
+        _ => div().relative().size_full()
+            .child(div().absolute().left_0().top_0().h_full().w(half).overflow_hidden().rounded_l(round).bg(desk(false)).child(sketch(false, wide)))
+            .child(div().absolute().left(half).top_0().h_full().w(half).overflow_hidden().rounded_r(round).bg(desk(true)).child(sketch(true, wide).left(-half))),
+    }.into_any_element()
+}
+
+/// An application's own icon, or Varco's for it.
+fn face(app: &Program, edge: f32) -> AnyElement {
+    match &app.picture {
+        Some(path) => img(path.clone()).flex_none().size(px(edge)).object_fit(ObjectFit::Contain).into_any_element(),
+        None => app_icon(&app.id, edge).into_any_element(),
+    }
+}
+
+/// Puts `app` beside `other`, which is before or after it, with those that are not in sight left where they are.
+fn trade(pins: &mut [String], app: &str, other: &str) {
+    let place = |name: &str| pins.iter().position(|pin| pin == name);
+    if let (Some(a), Some(b)) = (place(app), place(other)) { pins.swap(a, b); }
+}
+
 impl Settings {
-    pub fn body(&self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub fn body(&mut self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match self.page {
             "appearance" => self.appearance(p, cx),
             "panel" => self.panel(p, cx),
@@ -60,87 +131,114 @@ impl Settings {
         }
     }
 
-    fn toggle(&self, glyph: &str, name: &'static str, note: &'static str, on: bool, p: &Palette, cx: &Context<Self>, change: impl Fn(&mut varco_preferences::Preferences) + 'static) -> AnyElement {
+    fn toggle(&self, name: &'static str, note: &'static str, on: bool, p: &Palette, cx: &Context<Self>, change: impl Fn(&mut varco_preferences::Preferences) + 'static) -> AnyElement {
         let change = std::rc::Rc::new(change);
-        setting(glyph, name, note, switch(name, name, on, p).on_click(cx.listener(move |this, _, _, cx| {
+        setting("", name, note, switch(name, name, on, p).on_click(cx.listener(move |this, _, _, cx| {
             let change = change.clone();
             this.change(cx, move |prefs| change(prefs));
         })), p)
     }
 
+    /// One of several, in a menu.
+    fn select(&self, id: &'static str, name: &'static str, note: &'static str, options: &[&'static str], chosen: usize, p: &Palette, cx: &Context<Self>,
+        change: impl Fn(usize, &mut varco_preferences::Preferences) + 'static) -> AnyElement {
+        let (this, change) = (cx.entity(), std::rc::Rc::new(change));
+        setting("", name, note, choice(id, name, options, chosen, p, move |i, _, cx| {
+            let change = change.clone();
+            this.update(cx, |this, cx| this.change(cx, move |prefs| change(i, prefs)));
+        }), p)
+    }
+
     fn appearance(&self, p: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
         let prefs = &self.prefs;
-        let this = cx.entity();
         let look = if prefs.automatic { 2 } else { usize::from(!prefs.light) };
-        let look = tabs("look", &[("sun", "Light"), ("moon", "Dark"), ("contrast", "Automatic")], look, p, move |i, _, cx| this.update(cx, |this, cx| {
-            this.change(cx, |prefs| { prefs.automatic = i == 2; if i < 2 { prefs.light = i == 0; } });
-        }));
+        // One grid for both, but the three looks always stay on a line.
+        let across = if self.wide < 480. { 2 } else { 4 };
+        let wide = part(self.wide, across.max(3));
+        let looks = ["Light", "Dark", "Automatic"].into_iter().enumerate().map(|(i, name)| {
+            picture(("look", i), name.into(), i == look, wide, looks(i, wide), p)
+                .on_click(cx.listener(move |this, _, _, cx| this.change(cx, |prefs| { prefs.automatic = i == 2; if i < 2 { prefs.light = i == 0; } })))
+        });
         let now = prefs.background().to_owned();
-        let pick = |id: usize, name: String, label: String, picture: AnyElement| {
-            let chosen = now == name;
-            let ring = if chosen { p.accent } else { transparent_black() };
-            reachable(div().id(("background", id)).role(Role::RadioButton).aria_label(label.clone()), p).flex().flex_col().gap(px(6.)).w(px(150.)).rounded(px(size::FLOAT))
-                .child(div().w_full().h(px(94.)).p(px(3.)).rounded(px(size::FLOAT)).border_2().border_color(ring)
-                    .child(div().size_full().rounded(px(size::RADIUS)).overflow_hidden().child(picture)))
-                .child(div().flex().items_center().justify_center().gap(px(5.)).text_size(px(size::SMALL)).text_color(if chosen { p.accent } else { p.muted })
-                    .when(chosen, |el| el.child(icon("check", 13., p.accent))).child(div().truncate().child(label)))
-                .on_click(cx.listener(move |this, _, _, cx| { let name = name.clone(); this.change(cx, move |prefs| prefs.set_background(&name)); }))
+        let wide = part(self.wide, across);
+        let pick = |id: usize, value: String, label: String, face: AnyElement| {
+            picture(("background", id), label, now == value, wide, face, p)
+                .on_click(cx.listener(move |this, _, _, cx| { let value = value.clone(); this.change(cx, move |prefs| prefs.set_background(&value)); }))
         };
         let photo = |path: PathBuf| img(path).size_full().rounded(px(size::RADIUS)).object_fit(ObjectFit::Cover).into_any_element();
         let dark = p.dark;
-        let own = BACKGROUNDS.iter().enumerate().map(|(i, (name, top, bottom))| {
-            let own = varco_preferences::Preferences { background: (*name).into(), ..Default::default() }.picture(dark);
-            let picture = match own {
+        let own = BACKGROUNDS.iter().enumerate().map(|(i, (name, ..))| {
+            let one = varco_preferences::Preferences { background: (*name).into(), ..Default::default() };
+            let (top, bottom) = one.colours(dark);
+            let face = match one.picture(dark) {
                 Some(path) => photo(path),
-                _ => div().size_full().rounded(px(size::RADIUS)).bg(linear_gradient(165., linear_color_stop(rgb(*top), 0.), linear_color_stop(rgb(*bottom), 1.))).into_any_element(),
+                None => div().size_full().rounded(px(size::RADIUS)).bg(linear_gradient(165., linear_color_stop(rgb(top), 0.), linear_color_stop(rgb(bottom), 1.))).into_any_element(),
             };
-            pick(i, (*name).to_owned(), title(name), picture)
+            pick(i, (*name).to_owned(), title(name), face)
         });
         let theirs: Vec<_> = self.seen.pictures.iter().enumerate().map(|(i, path)| {
             pick(100 + i, path.display().to_string(), path.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(), photo(path.clone()))
         }).collect();
-        let none = theirs.is_empty();
-        let grid = || div().flex().flex_wrap().gap(px(12.));
         vec![
-            group([setting("palette", "Colours", if prefs.automatic { "Light from 7 to 19, dark in the evening" } else { "Of the desktop and of every app" }, look, p)], p).into_any_element(),
-            heading("Background", p).mt(px(8.)).into_any_element(),
-            grid().children(own).into_any_element(),
-            heading("Your pictures", p).mt(px(8.)).into_any_element(),
-            if none { div().text_color(p.muted).child("Pictures you put in the Pictures folder appear here.").into_any_element() } else { grid().children(theirs).into_any_element() },
+            section("Colours", p).into_any_element(),
+            pictures_row().pt(px(2.)).children(looks).into_any_element(),
+            words("Automatic is light from 7 to 19, dark in the evening.", p).into_any_element(),
+            section("Background", p).into_any_element(),
+            pictures_row().pt(px(2.)).children(own).into_any_element(),
+            section("Your pictures", p).into_any_element(),
+            if theirs.is_empty() { words(if self.ready { "Pictures you put in the Pictures folder appear here." } else { "" }, p).into_any_element() } else { pictures_row().pt(px(2.)).children(theirs).into_any_element() },
         ]
     }
 
     fn panel(&self, p: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
         let prefs = &self.prefs;
-        let (edge, hours, reset) = (cx.entity(), cx.entity(), self.sure);
+        // The panel shows only what is installed.
+        let pins: Vec<&Program> = prefs.pins.iter().filter_map(|pin| self.seen.apps.iter().find(|app| app.id == *pin)).collect();
+        let rows = pins.iter().enumerate().map(|(i, app)| {
+            let side = |id: &'static str, glyph: &str, label: &'static str, other: Option<&&Program>| {
+                let (app, other) = (app.id.clone(), other.map(|other| other.id.clone()));
+                // By its name: the focus goes along with the app.
+                tool(ElementId::from(SharedString::from(format!("{id}-{app}"))), glyph, label, other.is_some(), p).when_some(other, |el, other| el.on_click(cx.listener(move |this, _, _, cx| {
+                    let (app, other) = (app.clone(), other.clone());
+                    this.change(cx, move |prefs| trade(&mut prefs.pins, &app, &other));
+                })))
+            };
+            let (id, name) = (app.id.clone(), app.name.clone());
+            div().flex().items_center().gap(px(12.)).h(px(44.)).child(face(app, 22.)).child(div().flex_1().min_w_0().truncate().child(app.name.clone()))
+                .child(div().flex().flex_none()
+                    .child(side("up", "arrow-up", "Before", i.checked_sub(1).and_then(|i| pins.get(i))))
+                    .child(side("down", "arrow-down", "After", pins.get(i + 1)))
+                    .child(tool(ElementId::from(SharedString::from(format!("unpin-{id}"))), "x", "Take out of the panel", true, p).on_click(cx.listener(move |this, _, _, cx| {
+                        let (id, before) = (id.clone(), this.prefs.pins.clone());
+                        this.change(cx, move |prefs| prefs.pins.retain(|pin| *pin != id));
+                        if this.message.is_none() { this.say(format!("{name} is out of the panel."), Some(before), cx); }
+                    }))))
+                .into_any_element()
+        });
         vec![
+            section("Panel", p).into_any_element(),
             group([
-                setting("panel-bottom", "Position", "", tabs("edge", &[("", "Bottom"), ("", "Top")], usize::from(!prefs.bottom), p,
-                    move |i, _, cx| edge.update(cx, |this, cx| this.change(cx, |prefs| prefs.bottom = i == 0))), p),
-                self.toggle("folder", "Files on the desktop", "What is in your Desktop folder", prefs.desktop_files, p, cx, |prefs| prefs.desktop_files = !prefs.desktop_files),
+                self.select("edge", "Position", "", &["Bottom", "Top"], usize::from(!prefs.bottom), p, cx, |i, prefs| prefs.bottom = i == 0),
+                self.select("hours", "Clock", "Hours of the day", &["24 hours", "12 hours"], usize::from(prefs.twelve_hour), p, cx, |i, prefs| prefs.twelve_hour = i == 1),
+                self.toggle("Seconds", "", prefs.seconds, p, cx, |prefs| prefs.seconds = !prefs.seconds),
             ], p).into_any_element(),
-            heading("Clock", p).mt(px(8.)).into_any_element(),
+            section("Apps in the panel", p).into_any_element(),
+            group(rows, p).into_any_element(),
+            words("To add one, click it in Start with the right button, or choose it there and press Ctrl+P. Super+1 to 9 open them in this order.", p).into_any_element(),
+            section("Desktop", p).into_any_element(),
             group([
-                setting("clock", "Hours", "", tabs("hours", &[("", "24 hours"), ("", "12 hours")], usize::from(prefs.twelve_hour), p,
-                    move |i, _, cx| hours.update(cx, |this, cx| this.change(cx, |prefs| prefs.twelve_hour = i == 1))), p),
-                self.toggle("activity", "Seconds", "", prefs.seconds, p, cx, |prefs| prefs.seconds = !prefs.seconds),
+                self.toggle("Files on the desktop", "What is in your Desktop folder", prefs.desktop_files, p, cx, |prefs| prefs.desktop_files = !prefs.desktop_files),
+                setting("", "Every choice about the desktop", "Your files and passwords stay", danger("ask", "Reset…", p).on_click(cx.listener(|this, _, window, cx| this.ask(window, cx))), p),
             ], p).into_any_element(),
-            heading("Apps in the panel", p).mt(px(8.)).into_any_element(),
-            div().text_color(p.muted).child("In Start, click an app with the right button, or choose it and press Ctrl+P, to keep it in the panel. The keys Super+1 to 9 open them in their order.").into_any_element(),
-            div().mt(px(10.)).flex().items_center().gap(px(8.)).map(|row| if reset {
-                row.child(div().flex_1().child("Put back every choice about the desktop? Your files and passwords stay."))
-                    .child(button("keep", "Cancel", false, p).on_click(cx.listener(|this, _, _, cx| { this.sure = false; cx.notify(); })))
-                    .child(danger("reset", "Reset", p).on_click(cx.listener(|this, _, _, cx| { this.sure = false; this.change(cx, |prefs| *prefs = Default::default()); })))
-            } else {
-                row.child(button("ask", "Reset the desktop…", false, p).on_click(cx.listener(|this, _, _, cx| { this.sure = true; cx.notify(); })))
-            }).into_any_element(),
         ]
     }
 
     fn notifications(&self, p: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
         vec![
-            group([self.toggle("bell-off", "Do not disturb", "Notifications go straight to the list, without popping up. Urgent ones still appear.", self.prefs.quiet, p, cx, |prefs| prefs.quiet = !prefs.quiet)], p).into_any_element(),
-            div().flex().items_center().gap(px(8.)).text_color(p.muted).child("The list opens from the clock, or with").child(key("Super+V", p)).into_any_element(),
+            group([
+                self.toggle("Do not disturb", "Notifications go straight to the list, without popping up. Urgent ones still appear.", self.prefs.quiet, p, cx, |prefs| prefs.quiet = !prefs.quiet),
+                setting("", "Open the list", "Or click the clock", key("Super+V", p), p),
+            ], p).into_any_element(),
         ]
     }
 
@@ -155,78 +253,99 @@ impl Settings {
             self.message = Some((Tone::Bad, "The two passwords are not the same.".into()));
             return cx.notify();
         }
-        self.message = Some(match password::set(&first) {
-            Ok(()) => (Tone::Good, "The screen now asks for this password.".into()),
-            Err(error) => (Tone::Bad, format!("Could not save the password: {error}")),
-        });
-        self.sure = false;
+        self.message = None;
+        match password::set(&first) {
+            Ok(()) => self.say("The screen now asks for this password.", None, cx),
+            Err(error) => self.message = Some((Tone::Bad, format!("Could not save the password: {error}"))),
+        }
+        self.changing = false;
         self.wipe(window, cx);
         cx.notify();
     }
 
     fn lock(&self, p: &Palette, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
         let set = password::is_set();
-        let this = cx.entity();
         const AFTER: [u32; 5] = [0, 5, 10, 20, 60];
         let after = AFTER.iter().rposition(|minutes| *minutes <= self.prefs.lock_after).unwrap_or(0);
-        let after = tabs("after", &[("", "Never"), ("", "5 min"), ("", "10 min"), ("", "20 min"), ("", "1 hour")], after, p,
-            move |i, _, cx| this.update(cx, |this, cx| this.change(cx, |prefs| prefs.lock_after = AFTER[i])));
-        let editing = !set || self.sure;
-        let focused = |input: &Entity<component::input::InputState>| input.read(cx).focus_handle(cx).is_focused(window);
-        let mut rows = vec![setting(if set { "lock" } else { "lock-open" }, "Password", if set { "Asked by the lock screen" } else { "Without one, any key opens the locked screen" },
-            div().flex().gap(px(8.)).when(set && !editing, |el| el
-                .child(button("change", "Change", false, p).on_click(cx.listener(|this, _, _, cx| { this.sure = true; cx.notify(); })))
-                .child(button("remove", "Remove", false, p).on_click(cx.listener(|this, _, _, cx| {
-                    this.message = Some(match password::remove() { Ok(()) => (Tone::Info, "The screen no longer asks for a password.".into()), Err(error) => (Tone::Bad, error.to_string()) });
-                    cx.notify();
-                })))), p)];
-        if editing {
-            rows.push(div().flex().items_center().gap(px(8.)).p(px(size::PAD))
-                .child(div().flex_1().child(field(&self.secret, Some("key-round"), focused(&self.secret), p)))
-                .child(div().flex_1().child(field(&self.again, Some("key-round"), focused(&self.again), p)))
-                .when(set, |el| el.child(button("cancel", "Cancel", false, p).on_click(cx.listener(|this, _, window, cx| { this.sure = false; this.wipe(window, cx); cx.notify(); }))))
-                .child(button("save", "Set password", true, p).on_click(cx.listener(|this, _, window, cx| this.protect(window, cx)))).into_any_element());
-        }
+        let editing = !set || self.changing;
+        let written = |input: &Entity<component::input::InputState>| div().flex_1().min_w(px(170.)).child(field(input, Some("key-round"), input.read(cx).focus_handle(cx).is_focused(window), p));
+        let actions = div().flex().gap(px(size::GAP)).when(!editing, |el| el
+            .child(button("remove", "Remove", false, p).on_click(cx.listener(|this, _, _, cx| {
+                this.message = None;
+                match password::remove() { Ok(()) => this.say("The screen no longer asks for a password.", None, cx), Err(error) => this.message = Some((Tone::Bad, error.to_string())) }
+                cx.notify();
+            })))
+            .child(button("change", "Change", false, p).on_click(cx.listener(|this, _, window, cx| {
+                this.changing = true;
+                this.secret.update(cx, |input, cx| input.focus(window, cx));
+                cx.notify();
+            }))));
+        let row = setting("", if set { "Asked by the lock screen" } else { "No password" }, if set { "" } else { "Any key opens the locked screen" }, actions, p);
         vec![
-            group(rows, p).into_any_element(),
-            group([setting("clock", "Lock after", if set { "Without a key or the mouse" } else { "Once there is a password" }, after, p)], p).into_any_element(),
-            div().flex().items_center().gap(px(8.)).text_color(p.muted).child("Lock the screen at any time with").child(key("Super+L", p)).into_any_element(),
-            banner(Tone::Info, "The password keeps out who passes by while you are away. It does not encrypt your files.", p).into_any_element(),
+            section("Password", p).into_any_element(),
+            div().child(row).when(editing, |el| el.child(div().flex().flex_wrap().items_center().gap(px(size::GAP)).pt(px(2.)).pb(px(8.))
+                .child(written(&self.secret)).child(written(&self.again))
+                .child(div().flex().gap(px(size::GAP))
+                    .when(set, |el| el.child(button("cancel", "Cancel", false, p).on_click(cx.listener(|this, _, window, cx| { this.changing = false; this.wipe(window, cx); cx.notify(); }))))
+                    .child(button("save", "Set password", true, p).on_click(cx.listener(|this, _, window, cx| this.protect(window, cx))))))).into_any_element(),
+            words("It keeps out who passes by while you are away. It does not encrypt your files.", p).into_any_element(),
+            section("When you are away", p).into_any_element(),
+            group([
+                self.select("after", "Lock after", if set { "Without a key or the mouse" } else { "Once there is a password" }, &["Never", "5 minutes", "10 minutes", "20 minutes", "1 hour"], after, p, cx, |i, prefs| prefs.lock_after = AFTER[i]),
+                setting("", "Lock now", "", key("Super+L", p), p),
+            ], p).into_any_element(),
         ]
     }
 
     fn keyboard(&self, p: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
-        let chosen = if self.prefs.keyboard.is_empty() { "us" } else { &self.prefs.keyboard };
-        let layouts = KEYBOARDS.iter().map(|(code, name)| {
-            let on = *code == chosen;
-            let hover = p.hover;
-            reachable(div().id(*code).role(Role::RadioButton).aria_label(*name), p).flex().items_center().gap(px(6.)).h(px(30.)).px(px(11.)).rounded(px(size::RADIUS))
-                .border_1().border_color(if on { p.accent } else { p.line })
-                .map(|el| if on { el.bg(p.selected).font_weight(FontWeight::MEDIUM) } else { el.hover(move |s| s.bg(hover)) })
-                .when(on, |el| el.child(icon("check", 13., p.accent))).child(*name)
-                .on_click(cx.listener(move |this, _, _, cx| this.change(cx, |prefs| prefs.keyboard = (*code).into())))
-        });
-        let mut all = vec![heading("Layout", p).into_any_element(), div().flex().flex_wrap().gap(px(7.)).children(layouts).into_any_element()];
+        let chosen = KEYBOARDS.iter().position(|(code, _)| *code == self.prefs.keyboard).unwrap_or(0);
+        let names: Vec<_> = KEYBOARDS.iter().map(|(_, name)| *name).collect();
+        let mut all = vec![
+            section("Writing", p).into_any_element(),
+            group([self.select("layout", "Layout", "", &names, chosen, p, cx, |i, prefs| prefs.keyboard = KEYBOARDS[i].0.into())], p).into_any_element(),
+        ];
         for (name, keys) in KEYS {
-            all.push(heading(*name, p).mt(px(8.)).into_any_element());
-            all.push(group(keys.iter().map(|(name, keys)| div().flex().items_center().h(px(40.)).px(px(size::PAD)).child(div().flex_1().child(*name)).child(key(keys, p)).into_any_element()), p).into_any_element());
+            all.push(section(name, p).into_any_element());
+            all.push(group(keys.iter().map(|(name, keys)| div().flex().items_center().gap(px(12.)).min_h(px(36.)).py(px(4.)).child(div().flex_1().min_w_0().child(*name)).child(key(keys, p)).into_any_element()), p).into_any_element());
         }
         all
     }
 
     fn about(&self, p: &Palette) -> Vec<AnyElement> {
         let Some(about) = &self.seen.about else { return Vec::new() };
-        let rows = about.rows.iter().map(|(glyph, name, value)| setting(glyph, *name, "", div().max_w(px(380.)).text_color(p.muted).text_right().child(value.clone()), p));
+        let rows = about.rows.iter().map(|(name, value)| setting("", *name, "", div().max_w_full().text_color(p.muted).child(value.clone()), p));
         let mut all = vec![
-            div().flex().items_center().gap(px(16.)).py(px(6.)).child(varco_ui::controls::app_icon("varco", 60.))
-                .child(div().child(div().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).child("Varco OS")).child(div().text_color(p.muted).child("Development version. Free software, under the MPL 2.0."))).into_any_element(),
-            group(rows, p).into_any_element(),
+            div().flex().items_center().gap(px(16.)).pt(px(14.)).pb(px(18.)).child(app_icon("varco", 48.))
+                .child(div().flex_1().min_w_0().child(div().text_size(px(size::PAGE)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD).child("Varco OS"))
+                    .child(div().text_color(p.muted).child("Development version. Free software, under the MPL 2.0."))).into_any_element(),
         ];
-        match about.temporary {
-            Some(true) => all.push(banner(Tone::Warning, "This is a live session: files in the home folder are lost when it ends. Start it with a data disk to keep them.", p).into_any_element()),
-            Some(false) => all.push(banner(Tone::Good, "Your home folder is on its own disk and stays between sessions.", p).into_any_element()),
-            None => {}
+        if about.temporary == Some(true) {
+            all.push(banner(Tone::Warning, "This is a live session: files in the home folder are lost when it ends. Start it with a data disk to keep them.", p).mb(px(8.)).into_any_element());
         }
+        all.push(group(rows, p).into_any_element());
+        if about.temporary == Some(false) { all.push(words("Your home folder is on its own disk and stays between sessions.", p).into_any_element()); }
         all
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BETWEEN, part, trade};
+
+    #[test]
+    fn pictures_fill_the_page_at_every_width() {
+        assert_eq!((part(604., 4), part(368., 2)), (136., 174.));
+        for room in 300..=720 {
+            for many in 2..=4 { assert!(many as f32 * (part(room as f32, many) + BETWEEN) - BETWEEN <= room as f32); }
+        }
+    }
+
+    #[test]
+    fn an_app_moves_past_the_one_in_sight() {
+        let mut pins = ["files", "gone", "mail"].map(str::to_owned);
+        trade(&mut pins, "mail", "files");
+        assert_eq!(pins, ["mail", "gone", "files"]);
+        trade(&mut pins, "mail", "nowhere");
+        assert_eq!(pins, ["mail", "gone", "files"]);
     }
 }

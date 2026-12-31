@@ -4,9 +4,10 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use varco_preferences::{self as config, Preferences};
-use varco_shell::find::SETTINGS;
+use varco_shell::{apps::{self, Program}, find::SETTINGS};
 use varco_system::{bluetooth::{self, Bluetooth, Code, Device}, network::{self, Network, Spot}, sound::{self, Sound}};
-use varco_ui::controls::{Tone, banner, field, side, side_row, small};
+use varco_ui::controls::{FOOT, Tone, banner, button, danger, dialog, field, foot, foot_action, side, side_over, side_row, small, spinner, tool};
+use varco_ui::menu;
 use varco_ui::theme::{self, Palette, size};
 use varco_ui::titlebar;
 use varco_windows::Session;
@@ -24,6 +25,15 @@ pub struct Seen {
     pub bluetooth: Option<Bluetooth>,
     pub about: Option<About>,
     pub pictures: Vec<PathBuf>,
+    pub apps: Vec<Program>,
+}
+
+/// What was just done, at the foot of the window for a while.
+struct Done {
+    text: String,
+    /// The apps that were in the panel, where one was taken away.
+    before: Option<Vec<String>>,
+    _end: Task<()>,
 }
 
 /// Dropping it gives the pairing up.
@@ -40,20 +50,33 @@ pub struct Settings {
     pub seen: Seen,
     /// Whether the page was read once: before, nothing is said to be missing.
     pub ready: bool,
+    /// It is taking long: a service of the system answers late.
+    late: bool,
     /// The network or the device something is being done with.
     pub busy: Option<String>,
     /// The network whose password is asked.
     pub asked: Option<Spot>,
     pub secret: Entity<InputState>,
     pub again: Entity<InputState>,
-    pub sure: bool,
+    /// Whether the password of the lock screen is being changed.
+    pub changing: bool,
+    /// The question of the reset, and its two buttons.
+    asking: Option<Subscription>,
+    answers: [FocusHandle; 2],
     /// The device that is being paired.
     pub pairing: Option<Pairing>,
     pub code: Entity<InputState>,
+    /// The column of the pages is open over a narrow window.
+    column: bool,
+    /// The page: its width, for what goes in columns, and the height a page with nothing in it takes.
+    pub wide: f32,
+    pub high: f32,
+    focus: FocusHandle,
     scroll: ScrollHandle,
     /// The row of the page that is brought in sight.
     pub row: ScrollAnchor,
     pub message: Option<(Tone, String)>,
+    done: Option<Done>,
     search: Entity<InputState>,
     reading: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -69,6 +92,7 @@ fn read(page: &str) -> Seen {
         "bluetooth" => seen.bluetooth = bluetooth::read(),
         "about" => seen.about = Some(About::read()),
         "appearance" => seen.pictures = crate::pages::pictures(),
+        "panel" => seen.apps = apps::all(),
         _ => {}
     }
     seen
@@ -76,13 +100,13 @@ fn read(page: &str) -> Seen {
 
 impl Settings {
     fn new(first: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let hidden = |words: &'static str, window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx).placeholder(words).masked(true));
         let (secret, again) = (hidden("Password", window, cx), hidden("The same again", window, cx));
         let code = cx.new(|cx| InputState::new(window, cx).placeholder("Code"));
         let subscriptions = vec![
             cx.subscribe_in(&search, window, |this, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) && let Some((_, page, _)) = this.found(cx).first() { this.open(page, cx); }
+                if matches!(event, InputEvent::PressEnter { .. }) && let Some((_, page, _)) = this.found(cx).first() { this.open(page, cx); this.column = false; }
                 cx.notify();
             }),
             cx.subscribe_in(&secret, window, |this, _, event: &InputEvent, window, cx| if matches!(event, InputEvent::PressEnter { .. }) { this.entered(window, cx) }),
@@ -97,7 +121,8 @@ impl Settings {
         let scroll = ScrollHandle::new();
         let mut this = Self {
             row: ScrollAnchor::for_handle(scroll.clone()), scroll,
-            page: "", prefs, seen: Seen::default(), ready: false, busy: None, asked: None, secret, again, sure: false, pairing: None, code, message, search, reading: None, _subscriptions: subscriptions,
+            column: false, wide: 0., high: 0., focus: cx.focus_handle(), changing: false, asking: None, answers: [cx.focus_handle(), cx.focus_handle()], done: None,
+            page: "", prefs, seen: Seen::default(), ready: false, late: false, busy: None, asked: None, secret, again, pairing: None, code, message, search, reading: None, _subscriptions: subscriptions,
         };
         let message = this.message.take();
         this.open(page(first), cx);
@@ -107,7 +132,10 @@ impl Settings {
 
     fn found(&self, cx: &App) -> Vec<&'static (&'static str, &'static str, &'static str)> {
         let query = self.search.read(cx).value().to_lowercase();
-        SETTINGS.iter().filter(|(name, _, words)| query.split_whitespace().all(|word| name.to_lowercase().contains(word) || words.split(' ').any(|known| known.starts_with(word)))).collect()
+        let mut found: Vec<_> = SETTINGS.iter().filter(|(name, _, words)| query.split_whitespace().all(|word| name.to_lowercase().contains(word) || words.split(' ').any(|known| known.starts_with(word)))).collect();
+        // Before the others the page that has the word in its name.
+        found.sort_by_key(|(name, ..)| !name.to_lowercase().contains(query.trim()));
+        found
     }
 
     pub fn open(&mut self, page: &'static str, cx: &mut Context<Self>) {
@@ -116,7 +144,8 @@ impl Settings {
             cx.background_executor().spawn(async move { let _ = seen.search(false); }).detach();
         }
         self.give_up(cx);
-        (self.page, self.ready, self.busy, self.asked, self.message, self.sure) = (page, false, None, None, None, false);
+        (self.page, self.ready, self.late, self.busy, self.asked, self.message, self.changing) = (page, false, false, None, None, None, false);
+        self.scroll.set_offset(point(px(0.), px(0.)));
         self.look(cx);
         cx.notify();
     }
@@ -124,6 +153,12 @@ impl Settings {
     /// Reads the page now and every few seconds. A new call takes the place of the one before.
     fn look(&mut self, cx: &mut Context<Self>) {
         let page = self.page;
+        if !self.ready {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(700)).await;
+                let _ = this.update(cx, |this, cx| if this.page == page && !this.ready { this.late = true; cx.notify(); });
+            }).detach();
+        }
         self.reading = Some(cx.spawn(async move |this, cx| {
             if page == "network" { cx.background_executor().spawn(async { network::scan() }).detach(); }
             loop {
@@ -144,6 +179,68 @@ impl Settings {
             Ok(prefs) => (self.prefs, self.message) = (prefs, None),
             Err(error) => self.message = Some((Tone::Bad, format!("Could not save: {error}"))),
         }
+        cx.notify();
+    }
+
+    /// Says what was just done, for a while.
+    pub fn say(&mut self, text: impl Into<String>, before: Option<Vec<String>>, cx: &mut Context<Self>) {
+        let end = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FOOT).await;
+            let _ = this.update(cx, |this, cx| { this.done = None; cx.notify(); });
+        });
+        self.done = Some(Done { text: text.into(), before, _end: end });
+        cx.notify();
+    }
+
+    /// Asks before every choice is put back. The keys stay between the two answers.
+    pub fn ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let answers = self.answers.clone();
+        let this = cx.weak_entity();
+        self.asking = Some(cx.intercept_keystrokes(move |event, window, cx| match event.keystroke.key.as_str() {
+            "tab" | "left" | "right" => {
+                cx.stop_propagation();
+                answers[usize::from(answers[0].is_focused(window))].focus(window, cx);
+            }
+            "escape" => {
+                cx.stop_propagation();
+                let _ = this.update(cx, |this, cx| this.answered(window, cx));
+            }
+            _ => {}
+        }));
+        self.answers[0].focus(window, cx);
+        cx.notify();
+    }
+
+    fn answered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.asking = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if menu::is_open(window, cx) { return }
+        match event.keystroke.key.as_str() {
+            "f" if event.keystroke.modifiers.control => {
+                self.column = true;
+                self.search.update(cx, |input, cx| input.focus(window, cx));
+            }
+            "escape" if !self.search.read(cx).value().is_empty() => self.search.update(cx, |input, cx| input.set_value("", window, cx)),
+            "escape" if self.column => self.leave_column(window, cx),
+            "escape" if self.asked.is_some() || self.changing => {
+                (self.asked, self.changing) = (None, false);
+                self.wipe(window, cx);
+                self.focus.focus(window, cx);
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Closes the column that lies over a narrow window. What had the focus in it is gone.
+    fn leave_column(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.column = false;
+        self.focus.focus(window, cx);
         cx.notify();
     }
 
@@ -188,37 +285,84 @@ impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::system(window.appearance());
         theme::apply(&p, cx);
+        let room = titlebar::content_bounds(window).size;
+        let whole = f32::from(room.width);
+        self.high = f32::from(room.height) - size::BAR * 2.;
+        let narrow = whole < size::FOLD;
+        let edge = if narrow { size::PAD } else { 28. };
+        self.column &= narrow;
+        self.wide = (whole - if narrow { 0. } else { size::SIDE } - edge * 2.).min(720.);
+        let name = SETTINGS.iter().find(|(_, page, _)| *page == self.page).map_or("", |(name, ..)| name);
+        let page = if self.late && !self.ready && matches!(self.page, "sound" | "network" | "bluetooth" | "about") {
+            vec![div().flex().items_center().gap(px(10.)).h(px(44.)).text_color(p.muted).child(spinner("late", 16., p.muted)).child("Asking the system").into_any_element()]
+        } else { self.body(&p, window, cx) };
+        let column = (!narrow || self.column).then(|| self.pages(&p, window, cx));
+        // The name of a first part stands a little closer to the bar than those after it.
+        let first = matches!(self.page, "appearance" | "panel" | "lock" | "keyboard") || self.page == "sound" && self.seen.sound.running;
+        let scrolled = titlebar::scrolled(&self.scroll);
+        let bar = titlebar::bar("bar", window, cx).when(scrolled, |el| el.border_color(p.line))
+            .when(narrow, |el| el.child(tool("pages", "panel-left", "Pages  Ctrl+F", true, &p).on_click(cx.listener(|this, _, window, cx| {
+                this.column = true;
+                this.search.update(cx, |input, cx| input.focus(window, cx));
+                cx.notify();
+            }))))
+            .child(titlebar::title(name, window, &p).when(!narrow, |el| el.pl(px(20.))))
+            .child(div().flex_1())
+            .children(titlebar::captions(window, &p, |_, window, _| window.remove_window()));
+        let content = div().id(self.page).flex_1().min_h_0().w_full().overflow_y_scroll().track_scroll(&self.scroll)
+            .child(div().mt(px(if first { -10. } else { 0. })).flex().flex_col().w(px(self.wide + edge * 2.)).px(px(edge)).pb(px(24.)).children(page));
+        let main = div().flex().flex_col().flex_1().min_w_0().h_full().child(bar)
+            .children(self.message.as_ref().map(|(tone, text)| banner(*tone, text.clone(), &p).mx(px(8.)).mb(px(8.)).child(
+                small("seen", "x", "Close", &p).on_click(cx.listener(|this, _, _, cx| { this.message = None; cx.notify(); })))))
+            .child(content);
+        let this = cx.weak_entity();
+        let (docked, over) = match column {
+            Some(column) if narrow => (None, Some(side_over(column, &p, move |window, cx| { let _ = this.update(cx, |this, cx| this.leave_column(window, cx)); }))),
+            column => (column, None),
+        };
+        let done = self.done.as_ref().map(|done| foot(done.text.clone(), done.before.clone().map(|before| {
+            foot_action("undo", "Undo", &p).on_click(cx.listener(move |this, _, _, cx| {
+                let before = before.clone();
+                this.done = None;
+                this.change(cx, move |prefs| prefs.pins = before);
+            }))
+        }), &p));
+        let question = self.asking.is_some().then(|| dialog("Reset the desktop?", "Every choice about the desktop goes back to how it was at first. Your files and passwords stay.", None, [
+            button("keep", "Cancel", false, &p).track_focus(&self.answers[0]).on_click(cx.listener(|this, _, window, cx| this.answered(window, cx))),
+            danger("reset", "Reset", &p).track_focus(&self.answers[1]).on_click(cx.listener(|this, _, window, cx| {
+                this.answered(window, cx);
+                this.change(cx, |prefs| *prefs = Default::default());
+                if this.message.is_none() { this.say("The desktop is as it was at first.", None, cx); }
+            })),
+        ], &p));
+        div().id("settings").track_focus(&self.focus).capture_key_down(cx.listener(Self::key))
+            .relative().size_full().flex().font_family(varco_ui::assets::FONT).text_size(px(size::TEXT)).line_height(px(18.)).bg(p.page).text_color(p.text)
+            .children(docked).child(main).children(over).children(done).children(question)
+            .children(titlebar::frame(window, cx, &p))
+    }
+}
+
+impl Settings {
+    /// The search and the pages, at the left.
+    fn pages(&self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> Div {
         let found = self.found(cx);
         let searching = !self.search.read(cx).value().is_empty();
+        let writing = self.search.read(cx).focus_handle(cx).is_focused(window);
         let rows: Vec<_> = found.iter().map(|(name, page, _)| {
             let glyph = SETTINGS.iter().position(|(_, known, _)| known == page).map_or("settings", |i| GLYPHS[i]);
-            side_row(*page, glyph, *name, self.page == *page, &p).on_click(cx.listener(move |this, _, _, cx| this.open(page, cx)))
-        }).collect();
-        let name = SETTINGS.iter().find(|(_, page, _)| *page == self.page).map_or("", |(name, ..)| name);
-        let body = self.body(&p, window, cx);
-        let content = div().id(self.page).flex_1().min_w_0().h_full().overflow_y_scroll().track_scroll(&self.scroll).child(
-            div().w_full().max_w(px(720.)).mx_auto().flex().flex_col().gap(px(14.)).px(px(26.)).pt(px(20.)).pb(px(30.))
-                .child(div().text_size(px(size::PAGE)).font_weight(FontWeight::SEMIBOLD).child(name))
-                .children(self.message.as_ref().map(|(tone, text)| banner(*tone, text.clone(), &p).child(
-                    small("seen", "x", "Close", &p).on_click(cx.listener(|this, _, _, cx| { this.message = None; cx.notify(); })))))
-                .children(body));
-        
-        div().size_full().flex().flex_col().font_family(varco_ui::assets::FONT).text_size(px(size::TEXT)).bg(p.page).text_color(p.text)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.modifiers.control && event.keystroke.key == "f" { this.search.update(cx, |input, cx| input.focus(window, cx)); cx.stop_propagation(); }
+            side_row(*page, glyph, *name, self.page == *page, p).on_click(cx.listener(move |this, _, window, cx| {
+                this.open(page, cx);
+                if this.column { this.leave_column(window, cx); }
             }))
-            .when(titlebar::visible(window), |el| el.child(titlebar::titled(window, cx, &p, "Settings", None, |_, window, _| window.remove_window())))
-            .child(div().flex().flex_1().min_h_0()
-                .child(side(&p).w(px(216.))
-                    .child(field(&self.search, Some("search"), false, &p).flex_none().mb(px(8.)).pr(px(4.)).when(searching, |el| el.child(
-                        small("clear", "x", "Clear the search", &p).on_click(cx.listener(|this, _, window, cx| {
-                            this.search.update(cx, |input, cx| input.set_value("", window, cx));
-                            cx.notify();
-                        })))))
-                    .when(rows.is_empty(), |el| el.child(div().px(px(10.)).py(px(6.)).text_color(p.muted).child("Nothing with that name")))
-                    .children(rows))
-                .child(content))
-            .children(titlebar::frame(window, cx, &p))
+        }).collect();
+        side(p)
+            .child(field(&self.search, Some("search"), writing, p).flex_none().mb(px(8.)).pl(px(8.5)).pr(px(4.)).when(!writing && !searching, |el| el.bg(transparent_black()))
+                .when(searching, |el| el.child(small("clear", "x", "Clear the search  Esc", p).on_click(cx.listener(|this, _, window, cx| {
+                    this.search.update(cx, |input, cx| input.set_value("", window, cx));
+                    cx.notify();
+                })))))
+            .when(rows.is_empty(), |el| el.child(div().px(px(10.)).py(px(6.)).text_color(p.muted).child("Nothing with that name")))
+            .child(div().id("rows").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(1.)).children(rows))
     }
 }
 
@@ -232,13 +376,15 @@ pub fn run(first: String) {
         let options = WindowOptions {
             app_id: Some("varco-settings".into()),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(860.), px(620.)), cx))),
-            window_min_size: Some(size(px(560.), px(380.))),
+            window_min_size: Some(size(px(400.), px(300.))),
             ..titlebar::options("Settings")
         };
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let (_, settings) = open_window(options, cx, |window, cx| {
             window.set_window_title("Settings");
-            cx.new(|cx| Settings::new(&first, window, cx))
+            let settings = cx.new(|cx| Settings::new(&first, window, cx));
+            settings.read(cx).focus.clone().focus(window, cx);
+            settings
         }).expect("open the settings");
         cx.activate(true);
         let (tell, told) = async_channel::unbounded();

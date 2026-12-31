@@ -22,6 +22,8 @@ pub struct Device {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sound {
+    /// Whether the sound server answers. Without it there are no devices either.
+    pub running: bool,
     pub output: Option<Level>,
     pub input: Option<Level>,
     pub outputs: Vec<Device>,
@@ -67,6 +69,7 @@ pub fn read() -> Sound {
     let outputs = devices(&status, "Sinks");
     let inputs = devices(&status, "Sources");
     Sound {
+        running: true,
         output: output().filter(|_| !outputs.is_empty()),
         input: ask(&["get-volume", MICROPHONE]).as_deref().and_then(level).filter(|_| !inputs.is_empty()),
         outputs, inputs,

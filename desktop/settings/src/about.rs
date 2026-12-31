@@ -4,7 +4,7 @@ use std::{fs, process::Command};
 use varco_system::power;
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct About { pub rows: Vec<(&'static str, &'static str, String)>, pub temporary: Option<bool> }
+pub struct About { pub rows: Vec<(&'static str, String)>, pub temporary: Option<bool> }
 
 /// `NAME="value"` of os-release.
 fn named(text: &str, name: &str) -> Option<String> {
@@ -35,17 +35,17 @@ impl About {
         let memory = after(&read("/proc/meminfo"), "MemTotal").and_then(|value| value.split(' ').next()?.parse().ok()).map(size);
         let processor = read("/proc/cpuinfo");
         let rows = [
-            ("monitor", "System", named(&read("/etc/os-release"), "PRETTY_NAME")),
-            ("layers", "Kernel", Some(read("/proc/sys/kernel/osrelease").trim().to_owned())),
-            ("laptop", "Computer", Some(read("/etc/hostname").trim().to_owned())),
-            ("cpu", "Processor", after(&processor, "model name").map(|name| format!("{name}, {} threads", processor.matches("\nprocessor").count() + 1))),
-            ("memory-stick", "Memory", memory),
-            ("hard-drive", "Home folder", disk(&df)),
-            ("battery", "Battery", power::battery().map(|battery| battery.words())),
+            ("System", named(&read("/etc/os-release"), "PRETTY_NAME")),
+            ("Kernel", Some(read("/proc/sys/kernel/osrelease").trim().to_owned())),
+            ("Computer", Some(read("/etc/hostname").trim().to_owned())),
+            ("Processor", after(&processor, "model name").map(|name| format!("{name}, {} threads", processor.matches("\nprocessor").count() + 1))),
+            ("Memory", memory),
+            ("Home folder", disk(&df)),
+            ("Battery", power::battery().map(|battery| battery.words())),
         ];
         let live = home == std::path::Path::new("/home/varco");
         Self {
-            rows: rows.into_iter().filter_map(|(glyph, name, value)| Some((glyph, name, value.filter(|value| !value.is_empty())?))).collect(),
+            rows: rows.into_iter().filter_map(|(name, value)| Some((name, value.filter(|value| !value.is_empty())?))).collect(),
             temporary: live.then(|| !read("/proc/self/mountinfo").lines().any(|line| line.split_ascii_whitespace().nth(4) == Some("/home/varco"))),
         }
     }

@@ -3,27 +3,88 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use varco_system::{bluetooth::{self, Code}, network::{self, Link, Spot}, sound::{self, Level}};
-use varco_ui::controls::{Tone, button, group, empty, field, heading, icon, setting, slider, small, spinner, switch};
+use varco_ui::controls::{Tone, button, empty, field, group, heading, icon, opener, reachable, setting, slider, small, spinner, switch};
+use varco_ui::menu::{self, Row};
 use varco_ui::theme::{Palette, size};
 
+use crate::pages::{section, words};
 use crate::window::{Pairing, Settings};
 
-fn nothing(glyph: &str, title: &'static str, note: &'static str, p: &Palette) -> Vec<AnyElement> {
-    vec![div().h(px(320.)).child(empty(glyph, title, note, p)).into_any_element()]
+fn nothing(high: f32, glyph: &str, title: &'static str, note: &'static str, p: &Palette) -> Vec<AnyElement> {
+    vec![empty(glyph, title, note, p).h(px(high)).into_any_element()]
+}
+
+/// What can be done with a network or a device: a menu, from its `…` or the right button.
+type Rows = std::rc::Rc<dyn Fn() -> Vec<Option<Row>>>;
+
+/// A network or a device. A click does what `does` says, or opens the menu of the one in use.
+struct Line {
+    id: ElementId,
+    glyph: &'static str,
+    name: String,
+    note: String,
+    /// It asks for a password.
+    locked: bool,
+    using: bool,
+    busy: bool,
+    does: &'static str,
+    more: Option<Rows>,
+}
+
+impl Line {
+    fn draw(self, p: &Palette, act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
+        let Self { id, glyph, name, note, locked, using, busy, does, more } = self;
+        let group: SharedString = format!("line-{id}").into();
+        let hover = p.hover;
+        let end = if busy { spinner("busy", 16., p.muted).into_any_element() } else if using { icon("check", 16., p.accent).into_any_element() } else {
+            div().flex_none().text_color(p.muted).invisible().group_hover(group.clone(), |el| el.visible()).child(does).into_any_element()
+        };
+        let press = div().id(ElementId::from((id.clone(), "press"))).role(Role::Button).aria_label(format!("{does} {name}")).group(group)
+            .flex().flex_1().min_w_0().items_center().gap(px(12.)).min_h(px(if note.is_empty() { 40. } else { 48. })).px(px(10.)).rounded(px(size::RADIUS))
+            .child(if glyph.starts_with("wifi-") {
+                // What is missing to a full signal, faint.
+                div().relative().flex_none().size(px(16.)).child(icon("wifi", 16., p.muted.opacity(0.35)).absolute()).child(icon(glyph, 16., p.muted).absolute()).into_any_element()
+            } else { icon(glyph, 16., p.muted).into_any_element() })
+            .child(div().flex_1().min_w_0()
+                .child(div().flex().items_center().gap(px(6.)).child(div().min_w_0().truncate().child(name)).when(locked, |el| el.child(icon("lock", 12., p.muted))))
+                .when(!note.is_empty(), |el| el.child(div().text_size(px(size::SMALL)).line_height(px(16.)).text_color(p.muted).truncate().child(note))))
+            .child(end)
+            .when(!busy, |el| {
+                let el = reachable(el, p).hover(move |s| s.bg(hover));
+                match &more {
+                    Some(rows) if using => { let rows = rows.clone(); menu::opens(el, move |_, _| rows()) }
+                    _ => el.on_click(act),
+                }
+            });
+        let (dots, pointer) = (more.clone(), more);
+        div().flex().items_center().gap(px(2.)).py(px(2.)).mx(px(-10.)).child(press)
+            .children(dots.filter(|_| !busy).map(|rows| menu::opens(opener((id, "more"), "ellipsis", "More", false, p), move |_, _| rows())))
+            .when_some(pointer.filter(|_| !busy), |el, rows| el.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                cx.stop_propagation();
+                menu::show(rows(), event.position, window, cx);
+            }))
+    }
 }
 
 fn strength(spot: &Spot) -> &'static str { match spot.strength { 0..=33 => "wifi-low", 34..=66 => "wifi-high", _ => "wifi" } }
+
+/// What a line asks, under its name.
+fn under() -> Div { div().flex().flex_wrap().items_center().gap(px(size::GAP)).pl(px(28.)).pt(px(2.)).pb(px(12.)) }
 
 impl Settings {
     pub fn sound(&self, p: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
         let seen = &self.seen.sound;
         if seen.output.is_none() && seen.input.is_none() {
-            return if self.ready { nothing("volume-x", "No sound device", "Connect speakers or headphones and they appear here.", p) } else { Vec::new() };
+            return if !self.ready { Vec::new() } else if seen.running {
+                nothing(self.high, "volume-x", "No sound device", "Connect speakers or headphones and they appear here.", p)
+            } else {
+                nothing(self.high, "volume-x", "Sound is not running", "The sound service of the system does not answer. This page fills in when it does.", p)
+            };
         }
         let level = |id: &'static str, glyph: &'static str, name: &'static str, level: Level, set: fn(f32) -> varco_system::Result<()>, mute: fn(bool) -> varco_system::Result<()>| {
             let (this, other) = (cx.entity(), cx.entity());
-            let control = div().flex().items_center().gap(px(10.)).w(px(300.))
-                .child(small((id, 1usize), if level.muted { "volume-x" } else { glyph }, if level.muted { "Turn on" } else { "Turn off" }, p).size(px(30.)).on_click(move |_, _, cx| other.update(cx, |this, cx| {
+            let control = div().flex().items_center().gap(px(10.)).w(px(if self.wide < 440. { self.wide } else { 280. }))
+                .child(small((id, 1usize), if level.muted { "volume-x" } else { glyph }, if level.muted { "Turn on" } else { "Turn off" }, p).on_click(move |_, _, cx| other.update(cx, |this, cx| {
                     let known = if id == "output" { &mut this.seen.sound.output } else { &mut this.seen.sound.input };
                     if let Some(known) = known { known.muted = !level.muted; }
                     this.work("", cx, move || mute(!level.muted));
@@ -33,25 +94,23 @@ impl Settings {
                     *known = Some(Level { volume: value, muted: false });
                     this.work("", cx, move || { set(value)?; mute(false) });
                 })))
-                .child(div().w(px(38.)).text_right().text_color(p.muted).child(if level.muted { "Off".to_owned() } else { format!("{:.0}%", level.volume * 100.) }));
+                .child(div().w(px(34.)).flex_none().text_right().text_color(p.muted).child(if level.muted { "Off".to_owned() } else { format!("{:.0}%", level.volume * 100.) }));
             setting("", name, "", control, p)
         };
         let choices = |id: &'static str, devices: &[sound::Device]| devices.iter().map(|device| {
             let (number, chosen) = (device.id, device.chosen);
-            setting("", device.name.clone(), "", if chosen {
-                div().flex().items_center().gap(px(6.)).text_color(p.accent).child(icon("check", 15., p.accent)).child("In use").into_any_element()
-            } else {
+            setting("", device.name.clone(), if chosen { "In use" } else { "" }, if chosen { icon("check", 16., p.accent).into_any_element() } else {
                 button((id, number as usize), "Use", false, p).on_click(cx.listener(move |this, _, _, cx| this.work("", cx, move || sound::choose(number)))).into_any_element()
             }, p)
         }).collect::<Vec<_>>();
         let mut all = Vec::new();
         if let Some(output) = seen.output {
-            all.push(heading("Output", p).into_any_element());
-            all.push(group(std::iter::once(level("output", "volume-2", "Volume", output, sound::set_output, sound::mute_output)).chain(choices("out", &seen.outputs)), p).into_any_element());
+            all.push(section("Output", p).into_any_element());
+            all.push(group(choices("out", &seen.outputs).into_iter().chain([level("output", "volume-2", "Volume", output, sound::set_output, sound::mute_output)]), p).into_any_element());
         }
         if let Some(input) = seen.input {
-            all.push(heading("Microphone", p).mt(px(8.)).into_any_element());
-            all.push(group(std::iter::once(level("input", "mic", "Level", input, sound::set_input, sound::mute_input)).chain(choices("in", &seen.inputs)), p).into_any_element());
+            all.push(section("Microphone", p).into_any_element());
+            all.push(group(choices("in", &seen.inputs).into_iter().chain([level("input", "mic", "Level", input, sound::set_input, sound::mute_input)]), p).into_any_element());
         }
         all
     }
@@ -88,113 +147,137 @@ impl Settings {
     pub fn network(&self, p: &Palette, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
         if !self.ready { return Vec::new() }
         let seen = &self.seen.network;
-        let state = match &seen.link {
-            Link::Offline => ("wifi-off", "Not connected", String::new()),
-            Link::Connecting => ("wifi-zero", "Connecting…", String::new()),
-            Link::Wired => ("ethernet-port", "Connected", "By cable".to_owned()),
-            Link::Wifi(name, _) => ("wifi", "Connected", format!("To {name}")),
-        };
+        if seen.wifi.is_none() && seen.link == Link::Offline {
+            return nothing(self.high, "wifi-off", "Not connected", "Plug in a network cable. There is no Wi-Fi card that can be used from here.", p);
+        }
         // The list below says it of a Wi-Fi network.
         let listed = matches!(&seen.link, Link::Wifi(name, _) if self.seen.spots.iter().any(|spot| spot.connected && spot.name == *name));
-        let mut first = if listed { Vec::new() } else { vec![setting(state.0, state.1, state.2, div(), p)] };
+        let (name, note, on) = match &seen.link {
+            Link::Offline => ("Not connected", "", false),
+            Link::Connecting => ("Connecting…", "", false),
+            Link::Wired => ("Cable", "Connected", true),
+            Link::Wifi(name, _) => (name.as_str(), "Connected", true),
+        };
+        let mut first = if listed { Vec::new() } else { vec![setting("", name.to_owned(), note, div().when(on, |el| el.child(icon("check", 16., p.accent))), p)] };
         if let Some(on) = seen.wifi {
-            first.push(setting("wifi", "Wi-Fi", "", switch("wifi", "Wi-Fi", on, p).on_click(cx.listener(move |this, _, _, cx| {
+            first.push(setting("", "Wi-Fi", "", switch("wifi", "Wi-Fi", on, p).on_click(cx.listener(move |this, _, _, cx| {
                 this.seen.network.wifi = Some(!on);
                 this.work("", cx, move || network::set_wifi(!on));
             })), p));
         }
         let mut all = vec![group(first, p).into_any_element()];
-        if seen.wifi != Some(true) { return all }
-        all.push(heading("Networks nearby", p).mt(px(8.)).into_any_element());
+        match seen.wifi {
+            None => { all.push(words("There is no Wi-Fi card that can be used from here.", p).into_any_element()); return all }
+            Some(false) => { all.push(words("With Wi-Fi on, the networks nearby are listed here.", p).into_any_element()); return all }
+            Some(true) => {}
+        }
+        all.push(section("Networks nearby", p).into_any_element());
         if self.seen.spots.is_empty() {
-            all.push(div().flex().items_center().gap(px(10.)).text_color(p.muted).child(spinner("scan", 15., p.muted)).child("Looking for networks").into_any_element());
+            all.push(div().flex().items_center().gap(px(10.)).h(px(44.)).text_color(p.muted).child(spinner("scan", 16., p.muted)).child("Looking for networks").into_any_element());
             return all;
         }
         all.push(group(self.seen.spots.iter().enumerate().map(|(i, spot)| {
-            let busy = self.busy.as_deref() == Some(spot.name.as_str());
             let asking = self.asked.as_ref().is_some_and(|asked| asked.name == spot.name);
-            let note = if spot.connected { "Connected" } else if spot.known { "Saved" } else if spot.locked { "" } else { "Open to everybody" };
-            let (join, forget) = (spot.clone(), spot.clone());
-            let controls = div().flex().items_center().gap(px(8.)).when(spot.locked, |el| el.child(icon("lock", 14., p.muted))).map(|el| if busy {
-                el.child(spinner("busy", 16., p.accent))
-            } else if asking { el } else {
-                el.when(spot.known, |el| el.child(button(("forget", i), "Forget", false, p).on_click(cx.listener(move |this, _, _, cx| { let spot = forget.clone(); this.work("", cx, move || network::forget(&spot)); }))))
-                    .child(if spot.connected {
-                        button(("leave", i), "Disconnect", false, p).on_click(cx.listener(|this, _, _, cx| this.work("", cx, network::disconnect)))
+            let more: Option<Rows> = (spot.known || spot.connected).then(|| {
+                let (this, spot) = (cx.entity(), spot.clone());
+                std::rc::Rc::new(move || {
+                    let (go, forget) = ((this.clone(), spot.clone()), (this.clone(), spot.clone()));
+                    let mut rows = vec![Some(if spot.connected {
+                        menu::row("wifi-off", "Disconnect", "", move |_, cx| go.0.update(cx, |this, cx| this.work("", cx, network::disconnect)))
                     } else {
-                        button(("join", i), "Connect", false, p).on_click(cx.listener(move |this, _, window, cx| {
-                            if join.locked && !join.known {
-                                this.wipe(window, cx);
-                                this.asked = Some(join.clone());
-                                this.secret.update(cx, |input, cx| input.focus(window, cx));
-                                cx.notify();
-                            } else { this.connect(join.clone(), None, cx) }
-                        }))
-                    })
+                        menu::row("wifi", "Connect", "", move |_, cx| go.0.update(cx, |this, cx| this.connect(go.1.clone(), None, cx)))
+                    })];
+                    if spot.known { rows.push(Some(menu::row("trash", "Forget", "", move |_, cx| { let spot = forget.1.clone(); forget.0.update(cx, |this, cx| this.work("", cx, move || network::forget(&spot))) }))); }
+                    rows
+                }) as Rows
             });
-            let row = setting(strength(spot), spot.name.clone(), note, controls, p);
-            if !asking { return row }
+            let join = spot.clone();
+            let line = Line {
+                id: ("spot", i).into(), glyph: strength(spot), name: spot.name.clone(), locked: spot.locked, using: spot.connected, more,
+                note: if spot.connected { "Connected" } else if spot.known { "Saved" } else if spot.locked { "" } else { "Open to everybody" }.into(),
+                busy: self.busy.as_deref() == Some(spot.name.as_str()), does: "Connect",
+            }.draw(p, cx.listener(move |this, _, window, cx| if join.locked && !join.known {
+                this.wipe(window, cx);
+                this.asked = Some(join.clone());
+                this.secret.update(cx, |input, cx| input.focus(window, cx));
+                cx.notify();
+            } else { this.connect(join.clone(), None, cx) }));
+            if !asking { return line.into_any_element() }
             let focused = self.secret.read(cx).focus_handle(cx).is_focused(window);
-            div().child(row).child(div().flex().gap(px(8.)).px(px(16.)).pb(px(14.))
-                .child(div().flex_1().child(field(&self.secret, Some("key-round"), focused, p)))
-                .child(button("no", "Cancel", false, p).on_click(cx.listener(|this, _, _, cx| { this.asked = None; cx.notify(); })))
-                .child(button("yes", "Connect", true, p).on_click(cx.listener(|this, _, window, cx| this.join(window, cx))))).into_any_element()
+            div().child(line).child(under().child(div().flex_1().min_w(px(170.)).child(field(&self.secret, Some("key-round"), focused, p)))
+                .child(div().flex().gap(px(size::GAP))
+                    .child(button("no", "Cancel", false, p).on_click(cx.listener(|this, _, _, cx| { this.asked = None; cx.notify(); })))
+                    .child(button("yes", "Connect", true, p).on_click(cx.listener(|this, _, window, cx| this.join(window, cx)))))).into_any_element()
         }), p).into_any_element());
         all
     }
 
     pub fn bluetooth(&self, p: &Palette, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
         let Some(seen) = &self.seen.bluetooth else {
-            return if self.ready { nothing("bluetooth-off", "No Bluetooth here", "This computer has no Bluetooth adapter that the system can use.", p) } else { Vec::new() };
+            return if self.ready { nothing(self.high, "bluetooth-off", "No Bluetooth here", "This computer has no Bluetooth adapter that the system can use.", p) } else { Vec::new() };
         };
         let on = seen.on;
-        let mut all = vec![group([setting("bluetooth", "Bluetooth", "", switch("on", "Bluetooth", on, p).on_click(cx.listener(move |this, _, _, cx| {
+        let mut all = vec![group([setting("", "Bluetooth", "", switch("on", "Bluetooth", on, p).on_click(cx.listener(move |this, _, _, cx| {
             let Some(seen) = &mut this.seen.bluetooth else { return };
             seen.on = !on;
             let seen = seen.clone();
             this.work("", cx, move || seen.set(!on));
         })), p)], p).into_any_element()];
-        if !on { return all }
+        if !on {
+            all.push(words("With Bluetooth on, your devices are listed here.", p).into_any_element());
+            return all;
+        }
         let row = |i: usize, device: &bluetooth::Device| {
-            let busy = self.busy.as_deref() == Some(device.name.as_str());
+            let pairing = self.pairing.as_ref().filter(|pairing| pairing.device.is(device));
             let note = match (device.connected, device.battery) {
+                _ if pairing.is_some() => "Pairing".into(),
                 (true, Some(battery)) => format!("Connected, battery {battery}%"),
                 (true, None) => "Connected".into(),
                 _ if device.paired => "Not connected".into(),
                 _ => String::new(),
             };
-            let (act, forget) = (device.clone(), device.clone());
-            let controls = div().flex().items_center().gap(px(8.)).map(|el| if busy { el.child(spinner("busy", 16., p.accent)) } else {
-                el.when(device.paired, |el| el.child(button(("forget", i), "Forget", false, p).on_click(cx.listener(move |this, _, _, cx| {
-                    let (Some(seen), device) = (this.seen.bluetooth.clone(), forget.clone()) else { return };
-                    this.work("", cx, move || seen.forget(&device));
-                }))))
-                .child(button(("act", i), if device.connected { "Disconnect" } else if device.paired { "Connect" } else { "Pair" }, false, p).on_click(cx.listener(move |this, _, window, cx| {
-                    let device = act.clone();
-                    if !device.paired { return this.pair(device, window, cx) }
-                    this.work(device.name.clone(), cx, move || if device.connected { device.disconnect() } else { device.connect() });
-                })))
+            let more: Option<Rows> = device.paired.then(|| {
+                let (this, device) = (cx.entity(), device.clone());
+                std::rc::Rc::new(move || {
+                    let (go, forget) = ((this.clone(), device.clone()), (this.clone(), device.clone()));
+                    let (glyph, name) = if device.connected { ("bluetooth-off", "Disconnect") } else { ("bluetooth", "Connect") };
+                    vec![
+                        Some(menu::row(glyph, name, "", move |_, cx| go.0.update(cx, |this, cx| this.link(go.1.clone(), cx)))),
+                        Some(menu::row("trash", "Forget", "", move |_, cx| forget.0.update(cx, |this, cx| {
+                            let (Some(seen), device) = (this.seen.bluetooth.clone(), forget.1.clone()) else { return };
+                            this.work("", cx, move || seen.forget(&device));
+                        }))),
+                    ]
+                }) as Rows
             });
-            let Some(pairing) = self.pairing.as_ref().filter(|pairing| pairing.device.is(device)) else {
-                return setting(device.glyph(), device.name.clone(), note, controls, p);
-            };
-            div().id("pairing").anchor_scroll(Some(self.row.clone())).child(setting(device.glyph(), device.name.clone(), "Pairing", controls, p)).child(self.wanted(pairing, p, window, cx)).into_any_element()
+            let act = device.clone();
+            let line = Line {
+                id: ("device", i).into(), glyph: device.glyph(), name: device.name.clone(), note, locked: false, using: device.connected, more,
+                busy: self.busy.as_deref() == Some(device.name.as_str()), does: if device.paired { "Connect" } else { "Pair" },
+            }.draw(p, cx.listener(move |this, _, window, cx| if act.paired { this.link(act.clone(), cx) } else { this.pair(act.clone(), window, cx) }));
+            let Some(pairing) = pairing else { return line.into_any_element() };
+            div().id("pairing").anchor_scroll(Some(self.row.clone())).child(line).child(self.wanted(pairing, p, window, cx)).into_any_element()
         };
         let (paired, near): (Vec<_>, Vec<_>) = seen.devices.iter().enumerate().partition(|(_, device)| device.paired);
         if !paired.is_empty() {
-            all.push(heading("Your devices", p).mt(px(8.)).into_any_element());
+            all.push(section("Your devices", p).into_any_element());
             all.push(group(paired.into_iter().map(|(i, device)| row(i, device)), p).into_any_element());
         }
         let (searching, asked) = (seen.searching, seen.clone());
-        all.push(div().mt(px(8.)).flex().items_center().gap(px(10.)).child(heading("Nearby", p)).child(div().flex_1()).when(searching, |el| el.child(spinner("search", 15., p.muted)))
+        all.push(div().flex().items_center().gap(px(10.)).pt(px(12.)).child(heading("Nearby", p)).child(div().flex_1()).when(searching, |el| el.child(spinner("search", 16., p.muted)))
             .child(button("search", if searching { "Stop" } else { "Look for devices" }, false, p).on_click(cx.listener(move |this, _, _, cx| {
                 let seen = asked.clone();
                 this.work("", cx, move || seen.search(!searching));
             }))).into_any_element());
-        all.push(if near.is_empty() {
-            div().text_color(p.muted).child("Put the device in pairing mode, then look for it.").into_any_element()
-        } else { group(near.into_iter().map(|(i, device)| row(i, device)), p).into_any_element() });
+        all.push(if near.is_empty() { words("Put the device in pairing mode, then look for it.", p).into_any_element() } else {
+            group(near.into_iter().map(|(i, device)| row(i, device)), p).into_any_element()
+        });
         all
+    }
+
+    /// Connects a paired device, or lets it go.
+    fn link(&mut self, device: bluetooth::Device, cx: &mut Context<Self>) {
+        self.work(device.name.clone(), cx, move || if device.connected { device.disconnect() } else { device.connect() });
     }
 
     fn pair(&mut self, device: bluetooth::Device, window: &mut Window, cx: &mut Context<Self>) {
@@ -245,8 +328,8 @@ impl Settings {
             div().flex().items_center().justify_center().w(px(30.)).h(px(38.)).rounded(px(size::RADIUS)).text_size(px(20.)).font_weight(FontWeight::SEMIBOLD)
                 .map(|el| if i < arrived { el.bg(p.fill).text_color(p.on_fill) } else { el.bg(p.hover) }).child(digit.to_string())
         }));
-        let words = |text: String| div().flex_1().min_w_0().text_color(p.muted).child(text);
-        let row = div().flex().flex_wrap().items_center().gap(px(12.)).px(px(size::PAD)).pb(px(14.));
+        let words = |text: String| div().flex_1().min_w(px(150.)).text_color(p.muted).child(text);
+        let row = under();
         match &pairing.wants {
             None => row.child(words("Waiting for the device".into())).child(stop),
             Some(Code::Type(code, arrived)) => row.child(digits(code, *arrived)).child(words(format!("Type this on {name}, then press Enter there."))).child(stop),
@@ -258,7 +341,7 @@ impl Settings {
                     cx.notify();
                 }))),
             Some(Code::Tell) => row.child(div().w_full().text_color(p.muted).child(format!("The code of {name}. It is on its display or in its papers, and often 0000 or 1234.")))
-                .child(div().flex_1().child(field(&self.code, Some("key-round"), self.code.read(cx).focus_handle(cx).is_focused(window), p)))
+                .child(div().flex_1().min_w(px(120.)).child(field(&self.code, Some("key-round"), self.code.read(cx).focus_handle(cx).is_focused(window), p)))
                 .child(stop).child(button("tell", "Pair", true, p).on_click(cx.listener(|this, _, _, cx| this.tell(cx)))),
         }
     }

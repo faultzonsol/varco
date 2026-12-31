@@ -31,7 +31,7 @@ corner to show the desktop. See the [complete shortcut list](compositor/README.m
 | [Monitor](../desktop/monitor) | Ctrl+Shift+Escape shows processor, memory, disk and network, and ends the program that uses too much of them. |
 | [Mail](../desktop/mail) | Search Start for Mail. [Sign in with an address and a password](../desktop/README.md#mail). |
 | [Terminal](../desktop/terminal) | Super+Enter starts Bash on a pseudoterminal using [Alacritty's Rust terminal library](https://github.com/alacritty/alacritty/tree/master/alacritty_terminal). Tabs, search and links. Drag to select and use Ctrl+Shift+C or Ctrl+Shift+V to copy or paste. |
-| [Settings](../desktop/settings) | Super+I. Light, dark or automatic colours for every app, backgrounds, panel, clock, notifications, sound, network, Bluetooth, lock screen, keyboard layout. Preferences are saved in `$XDG_CONFIG_HOME/varco/desktop.json` or `~/.config/varco/desktop.json`. |
+| [Settings](../desktop/settings) | Super+I. Light, dark or automatic colours for every app, backgrounds, panel, the order of its apps, clock, notifications, sound, network, Bluetooth, lock screen, keyboard layout. Ctrl+F searches the pages; in a narrow window the first icon opens them. Preferences are saved in `$XDG_CONFIG_HOME/varco/desktop.json` or `~/.config/varco/desktop.json`. |
 | [Panel](../desktop/panel) | On every display: apps, windows, the state of the computer and the clock. Super+A or the icons at the right open quick settings; Super+V or the clock the notifications and the month. |
 | [Lock screen](../desktop/lock) | Super+L. Choose its password in Settings: it then also locks after some minutes away. |
 
