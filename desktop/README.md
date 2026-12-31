@@ -65,8 +65,14 @@ write the code the device has. BlueZ gives the codes, and only the device that i
 ## Files
 
 The side has the home, the folders that `user-dirs.dirs` names (or Desktop, Documents, Downloads, Pictures, Music and
-Videos) as far as they exist, the folders you pin, the disks and the trash. The path at the top is made of folders to
-click. Click beside them, or press Ctrl+L, to type a path. The list follows changes made by other programs.
+Videos) as far as they exist, the folders you pin, the disks and the trash. At its foot are the number of items and the
+free space, or what is selected, and the copies in progress, each with its Stop. In a window narrower than 640 the side is
+behind the first button of the bar, and its foot is the last line of `…`.
+
+The bar has back, forward, the path, the search, the list or the grid, and `…` with everything else: what to make, the
+order, hidden files, Terminal, a new window. The path is made of folders to click. Click beside them, or press Ctrl+L, to
+type one. The heads of the columns change the order too. What can be done with an item is in the menu of the right click.
+The list follows changes made by other programs.
 
 | To | Keys |
 | --- | --- |
@@ -118,8 +124,14 @@ standard output, each followed by a NUL, or nothing if the person cancels. `varc
 Quick notes save themselves while you write, in `$XDG_DATA_HOME/varco/floating-notes.md` (normally
 `~/.local/share/varco/floating-notes.md`).
 
-Files open in tabs. Ctrl+S saves, Ctrl+Shift+S saves elsewhere, Ctrl+W closes, Ctrl+Tab goes to the next tab, Ctrl+F finds,
-Ctrl+H replaces and Ctrl+G goes to a line. Ctrl+Plus, Ctrl+Minus and Ctrl+0 change the size of the text. Markdown, tables and Jupyter
+One file is a title in the bar, and several are tabs in its place, with a dot on what is not saved. In a window narrower
+than 560 the others are in a menu under the name. The book opens the three
+ways of a text that can be read formatted: write, both, read. `…` has the rest: the recent files, find and replace, wrapping,
+the numbers of the lines, the size of the text. Prose is written in a column of 640 in the middle of the window, code and
+tables across it. In the lower corner are the line, the column and the words: click there, or press Ctrl+G, to go to a line.
+
+Ctrl+S saves, Ctrl+Shift+S saves elsewhere, Ctrl+W closes, Ctrl+Tab goes to the next tab, Ctrl+F finds,
+Ctrl+H replaces. Ctrl+Plus, Ctrl+Minus and Ctrl+0 change the size of the text. Markdown, tables and Jupyter
 notebooks can be read formatted (Ctrl+P), also beside the text (Ctrl+Shift+P). Notebook cells are never run.
 Ctrl+Shift+D shows what changed since the last save.
 
@@ -133,6 +145,9 @@ Quick notes may be longer.
 
 ## Viewer
 
+The bar has the file before and after, the name and which one it is, the size, turn and trash for a picture, the search for a
+PDF, and `…` with the rest. The size and the weight of a file are in the tooltip of its name.
+
 The arrows go to the other pictures of the folder. Use the wheel, + and - to zoom, drag to move, 0 to fit the window, 1 for
 the actual size, R to turn (only on the screen, the file stays as it is). F11 is full screen. Delete moves the file to the
 trash and shows the next one, with Undo.
@@ -142,7 +157,8 @@ select it, or double-click a word, and Ctrl+C copies it. Ctrl+F finds words, Ent
 one before. A scanned page has text only if the file has it.
 
 For sound and video, Space plays and pauses, Left and Right go ten seconds back and on, Up and Down change the volume and M
-mutes. Music goes on with the next file of the folder. Both need FFmpeg. Ctrl+Left and Ctrl+Right change file in every case.
+mutes. The controls are over the foot of a video and go when the pointer rests for two seconds. Music goes on with the next
+file of the folder. Both need FFmpeg. Ctrl+Left and Ctrl+Right change file in every case.
 
 ## Mail
 
