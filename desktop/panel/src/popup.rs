@@ -89,6 +89,7 @@ pub fn toggle(popup: Popup, display: Option<DisplayId>, cx: &mut App) {
         cx.new(|cx| {
             let (focus, first) = (cx.focus_handle(), cx.focus_handle().tab_stop(true));
             // The ways to leave wait for Enter on the first one.
+            cx.observe_window_activation(window, |_, window, cx| if window.is_window_active() { desk(cx).update(cx, |desk, _| desk.asked.clear()) }).detach();
             if kind == Popup::Power { first.focus(window, cx) } else if !matches!(content, Content::Start(_)) { focus.focus(window, cx) }
             Overlay { popup: kind, content, focus, first, started: false, pressed: Pressed::default(), _follow: cx.observe(&shared, |_, _, cx| cx.notify()) }
         })
@@ -102,7 +103,7 @@ pub fn toggle(popup: Popup, display: Option<DisplayId>, cx: &mut App) {
 /// What was open.
 pub fn close(cx: &mut App) -> Option<Popup> {
     let shared = desk(cx);
-    let (popup, window) = shared.update(cx, |desk, cx| { cx.notify(); desk.popup.take() })?;
+    let (popup, window) = shared.update(cx, |desk, cx| { cx.notify(); desk.asked.clear(); desk.popup.take() })?;
     show("");
     if popup == Popup::Start { desk::find_apps(cx); }
     desk::shut(window, cx);

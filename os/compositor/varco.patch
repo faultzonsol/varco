@@ -1,26 +1,205 @@
-Changes of Varco to niri.
-
-A maximized window belongs to the tiled layer of niri, which is drawn below every floating window. On
-a desktop of floating windows it would stay behind the others even while it is the one in use. As
-niri does for a fullscreen one, the floating windows are hidden while a maximized one has the focus.
-
-niri asks before it ends the session, and Enter is a yes on the lock screen too. The question is taken
-away when the session locks, and cannot be asked until it is open again.
-
-A floating window goes on a half of the screen: dragged to the left or the right edge, with a sign of
-where it will land, or by `swap-window-left` and `swap-window-right`, which do nothing else to one.
-Dragged away from there it has its size again.
-
-A new floating window is no larger than the screen less 16 on each side. It opens in the middle, or 32
-further right and down for as long as it would hide a whole other one.
-
-The windows that Alt+Tab shows are on a lighter, warm backdrop, with their titles in the desktop's font.
-
+diff --git a/niri-config/src/binds.rs b/niri-config/src/binds.rs
+index 0be7596..7ed1835 100644
+--- a/niri-config/src/binds.rs
++++ b/niri-config/src/binds.rs
+@@ -111,6 +111,8 @@ pub enum Action {
+     DebugToggleDamage,
+     Spawn(#[knuffel(arguments)] Vec<String>),
+     SpawnSh(#[knuffel(argument)] String),
++    /// Keys pressed before the command ends go to whoever has the keyboard then.
++    SpawnShHoldingKeys(#[knuffel(argument)] String),
+     DoScreenTransition(#[knuffel(property(name = "delay-ms"))] Option<u16>),
+     #[knuffel(skip)]
+     ConfirmScreenshot {
 diff --git a/src/input/mod.rs b/src/input/mod.rs
-index f1ad493..7bda1dd 100644
+index f1ad493..dfcb3a2 100644
 --- a/src/input/mod.rs
 +++ b/src/input/mod.rs
-@@ -4589,7 +4589,8 @@ fn should_reset_pointer_inactivity_timer<I: InputBackend>(event: &InputEvent<I>)
+@@ -2,9 +2,12 @@ use std::any::Any;
+ use std::cmp::min;
+ use std::collections::hash_map::Entry;
+ use std::collections::HashSet;
++use std::io::{PipeReader, Read as _};
+ use std::time::Duration;
+ 
++use calloop::generic::Generic;
+ use calloop::timer::{TimeoutAction, Timer};
++use calloop::{Interest, Mode, PostAction, RegistrationToken};
+ use input::event::gesture::GestureEventCoordinates as _;
+ use niri_config::{
+     Action, Bind, Binds, Config, Key, ModKey, Modifiers, MruDirection, SwitchBinds, Trigger,
+@@ -38,6 +41,7 @@ use smithay::utils::{Logical, Point, Rectangle, Transform, SERIAL_COUNTER};
+ use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitor;
+ use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerConstraint};
+ use smithay::wayland::tablet_manager::{TabletDescriptor, TabletSeatTrait};
++use smithay::wayland::xdg_activation::XdgActivationToken;
+ use touch_overview_grab::TouchOverviewGrab;
+ 
+ use self::move_grab::MoveGrab;
+@@ -52,7 +56,7 @@ use crate::layout::{ActivateWindow, LayoutElement as _};
+ use crate::niri::{CastTarget, PointerVisibility, State};
+ use crate::ui::mru::{WindowMru, WindowMruUi};
+ use crate::ui::screenshot_ui::ScreenshotUi;
+-use crate::utils::spawning::{spawn, spawn_sh};
++use crate::utils::spawning::{spawn, spawn_sh, spawn_with_stdout};
+ use crate::utils::{center, get_monotonic_time, CastSessionId, ResizeEdge};
+ 
+ pub mod backend_ext;
+@@ -71,6 +75,12 @@ use backend_ext::{NiriInputBackend as InputBackend, NiriInputDevice as _};
+ 
+ pub const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(400);
+ 
++/// Keys pressed while a command runs, and what waits for its end or for too long a time.
++pub struct HeldKeys {
++    keys: Vec<(Keycode, KeyState, u32)>,
++    sources: [RegistrationToken; 2],
++}
++
+ #[derive(Debug, Clone, Copy, PartialEq)]
+ pub struct TabletData {
+     pub aspect_ratio: f64,
+@@ -367,12 +377,88 @@ impl State {
+         &mut self,
+         event: I::KeyboardKeyEvent,
+         consumed_by_a11y: &mut bool,
++    ) {
++        let time = Event::time_msec(&event);
++        self.on_key(event.key_code(), event.state(), time, consumed_by_a11y);
++    }
++
++    fn on_key(
++        &mut self,
++        key_code: Keycode,
++        key_state: KeyState,
++        time: u32,
++        consumed_by_a11y: &mut bool,
++    ) {
++        if self.niri.is_locked() {
++            self.release_keys(true);
++        }
++        if let Some(held) = &mut self.niri.held_keys {
++            held.keys.push((key_code, key_state, time));
++            return;
++        }
++        self.on_key_now(key_code, key_state, time, false, consumed_by_a11y);
++    }
++
++    /// Runs `command`. The keys wait until it ends: it opens what they are meant for.
++    fn spawn_sh_holding_keys(&mut self, command: String, token: Option<XdgActivationToken>) {
++        let (read, write) = match std::io::pipe() {
++            Ok(pipe) if self.niri.held_keys.is_none() => pipe,
++            _ => return spawn_sh(command, token),
++        };
++        // Its output closes when it ends, or was never started.
++        let source = Generic::new(read, Interest::READ, Mode::Level);
++        let ended = self.niri.event_loop.insert_source(source, |_, read, state| {
++            let mut read: &PipeReader = read;
++            if !matches!(read.read(&mut [0; 256]), Ok(1..)) {
++                state.release_keys(false);
++            }
++            Ok(PostAction::Continue)
++        });
++        // One that hangs does not keep the keyboard, and nobody else gets what was typed for it.
++        let limit = Timer::from_duration(Duration::from_secs(10));
++        let limit = self.niri.event_loop.insert_source(limit, |_, _, state| {
++            state.release_keys(true);
++            TimeoutAction::Drop
++        });
++        self.niri.held_keys = Some(HeldKeys {
++            keys: Vec::new(),
++            sources: [ended.unwrap(), limit.unwrap()],
++        });
++        let command = vec![String::from("sh"), String::from("-c"), command];
++        spawn_with_stdout(command, token, write.into());
++    }
++
++    fn release_keys(&mut self, lost: bool) {
++        let Some(held) = self.niri.held_keys.take() else {
++            return;
++        };
++        for source in held.sources {
++            self.niri.event_loop.remove(source);
++        }
++        self.update_keyboard_focus();
++        for (key_code, key_state, time) in held.keys {
++            // One of them may hold the next ones again.
++            if let Some(held) = &mut self.niri.held_keys {
++                held.keys.push((key_code, key_state, time));
++            } else {
++                self.on_key_now(key_code, key_state, time, lost, &mut false);
++            }
++        }
++    }
++
++    /// Of `lost` keys only the modifiers count, and what was pressed before is let go.
++    fn on_key_now(
++        &mut self,
++        key_code: Keycode,
++        key_state: KeyState,
++        time: u32,
++        lost: bool,
++        consumed_by_a11y: &mut bool,
+     ) {
+         let mod_key = self.backend.mod_key(&self.niri.config.borrow());
+ 
+         let serial = SERIAL_COUNTER.next_serial();
+-        let time = Event::time_msec(&event);
+-        let pressed = event.state() == KeyState::Pressed;
++        let pressed = key_state == KeyState::Pressed;
+ 
+         // Stop bind key repeat on any release. This won't work 100% correctly in cases like:
+         // 1. Press Mod
+@@ -402,8 +488,8 @@ impl State {
+         let block = {
+             let block = self.a11y_process_key(
+                 Duration::from_millis(u64::from(time)),
+-                event.key_code(),
+-                event.state(),
++                key_code,
++                key_state,
+             );
+             if block != KbMonBlock::Pass {
+                 *consumed_by_a11y = true;
+@@ -420,12 +506,11 @@ impl State {
+ 
+         let Some(Some(bind)) = self.niri.seat.get_keyboard().unwrap().input(
+             self,
+-            event.key_code(),
+-            event.state(),
++            key_code,
++            key_state,
+             serial,
+             time,
+             |this, mods, keysym| {
+-                let key_code = event.key_code();
+                 let modified = keysym.modified_sym();
+                 let raw = keysym.raw_latin_sym_or_raw_current_sym();
+                 let modifiers = modifiers_from_state(*mods);
+@@ -468,6 +553,11 @@ impl State {
+                     }
+                 }
+ 
++                if lost && pressed && !modified.is_modifier_key() {
++                    this.niri.suppressed_keys.insert(key_code);
++                    return FilterResult::Intercept(None);
++                }
++
+                 if this.niri.exit_confirm_dialog.is_open() && pressed {
+                     if raw == Some(Keysym::Return) {
+                         info!("quitting after confirming exit dialog");
+@@ -701,6 +791,11 @@ impl State {
+                 let (token, _) = self.niri.activation_state.create_external_token(None);
+                 spawn_sh(command, Some(token.clone()));
+             }
++            Action::SpawnShHoldingKeys(command) => {
++                let (token, _) = self.niri.activation_state.create_external_token(None);
++                let token = token.clone();
++                self.spawn_sh_holding_keys(command, Some(token));
++            }
+             Action::DoScreenTransition(delay_ms) => {
+                 self.backend.with_primary_renderer(|renderer| {
+                     self.niri.do_screen_transition(renderer, delay_ms);
+@@ -4589,7 +4684,8 @@ fn should_reset_pointer_inactivity_timer<I: InputBackend>(event: &InputEvent<I>)
  fn allowed_when_locked(action: &Action) -> bool {
      matches!(
          action,
@@ -313,10 +492,27 @@ index 49548a8..5860b65 100644
      }
  
 diff --git a/src/niri.rs b/src/niri.rs
-index ec40e01..ce5ca5d 100644
+index ec40e01..a51139f 100644
 --- a/src/niri.rs
 +++ b/src/niri.rs
-@@ -5860,6 +5860,7 @@ impl Niri {
+@@ -324,6 +324,8 @@ pub struct Niri {
+     pub seat: Seat<State>,
+     /// Scancodes of the keys to suppress.
+     pub suppressed_keys: HashSet<Keycode>,
++    /// Keys that wait for a command to end.
++    pub held_keys: Option<crate::input::HeldKeys>,
+     /// Button codes of the mouse buttons to suppress.
+     pub suppressed_buttons: HashSet<u32>,
+     pub bind_cooldown_timers: HashMap<Key, RegistrationToken>,
+@@ -2551,6 +2553,7 @@ impl Niri {
+             popups: PopupManager::default(),
+             popup_grab: None,
+             suppressed_keys: HashSet::new(),
++            held_keys: None,
+             suppressed_buttons: HashSet::new(),
+             bind_cooldown_timers: HashMap::new(),
+             bind_repeat_timer: Option::default(),
+@@ -5860,6 +5863,7 @@ impl Niri {
  
          if self.output_state.is_empty() {
              // There are no outputs, lock the session right away.
@@ -324,7 +520,7 @@ index ec40e01..ce5ca5d 100644
              self.screenshot_ui.close();
              self.cursor_manager
                  .set_cursor_image(CursorImageStatus::default_named());
-@@ -5920,6 +5921,7 @@ impl Niri {
+@@ -5920,6 +5924,7 @@ impl Niri {
              } => {
                  self.event_loop.remove(deadline_token);
  
@@ -332,6 +528,28 @@ index ec40e01..ce5ca5d 100644
                  self.screenshot_ui.close();
                  self.cursor_manager
                      .set_cursor_image(CursorImageStatus::default_named());
+diff --git a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
+index b8fdca1..0fff2da 100644
+--- a/src/ui/hotkey_overlay.rs
++++ b/src/ui/hotkey_overlay.rs
+@@ -280,7 +280,7 @@ fn collect_actions(config: &Config) -> Vec<&Action> {
+ 
+     // Add the spawn actions.
+     for bind in binds.iter().filter(|bind| {
+-        matches!(bind.action, Action::Spawn(_) | Action::SpawnSh(_))
++        matches!(bind.action, Action::Spawn(_) | Action::SpawnSh(_) | Action::SpawnShHoldingKeys(_))
+             // Only show binds with Mod or Super to filter out stuff like volume up/down.
+             && (bind.key.modifiers.contains(Modifiers::COMPOSITOR)
+                 || bind.key.modifiers.contains(Modifiers::SUPER))
+@@ -484,7 +484,7 @@ fn action_name(action: &Action) -> String {
+             "Spawn <span face='monospace' bgcolor='#000000'>{}</span>",
+             args.first().unwrap_or(&String::new())
+         ),
+-        Action::SpawnSh(command) => format!(
++        Action::SpawnSh(command) | Action::SpawnShHoldingKeys(command) => format!(
+             "Spawn <span face='monospace' bgcolor='#000000'>{}</span>",
+             // Fairly crude but should get the job done in most cases.
+             command.split_ascii_whitespace().next().unwrap_or("")
 diff --git a/src/ui/mru.rs b/src/ui/mru.rs
 index d8ec6de..b11b36f 100644
 --- a/src/ui/mru.rs
@@ -375,3 +593,48 @@ index d8ec6de..b11b36f 100644
          if let Some(texture) = panel_texture {
              let padding = round_logical_in_physical(scale, f64::from(PANEL_PADDING));
  
+diff --git a/src/utils/spawning.rs b/src/utils/spawning.rs
+index b3ba57b..977f2c8 100644
+--- a/src/utils/spawning.rs
++++ b/src/utils/spawning.rs
+@@ -64,6 +64,14 @@ pub fn restore_nofile_rlimit() {
+ 
+ /// Spawns the command to run independently of the compositor.
+ pub fn spawn<T: AsRef<OsStr> + Send + 'static>(command: Vec<T>, token: Option<XdgActivationToken>) {
++    spawn_with_stdout(command, token, Stdio::null());
++}
++
++pub fn spawn_with_stdout<T: AsRef<OsStr> + Send + 'static>(
++    command: Vec<T>,
++    token: Option<XdgActivationToken>,
++    stdout: Stdio,
++) {
+     let _span = tracy_client::span!();
+ 
+     if command.is_empty() {
+@@ -75,7 +83,7 @@ pub fn spawn<T: AsRef<OsStr> + Send + 'static>(command: Vec<T>, token: Option<Xd
+         .name("Command Spawner".to_owned())
+         .spawn(move || {
+             let (command, args) = command.split_first().unwrap();
+-            spawn_sync(command, args, token);
++            spawn_sync(command, args, token, stdout);
+         });
+ 
+     if let Err(err) = res {
+@@ -97,6 +105,7 @@ fn spawn_sync(
+     command: impl AsRef<OsStr>,
+     args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+     token: Option<XdgActivationToken>,
++    stdout: Stdio,
+ ) {
+     let _span = tracy_client::span!();
+ 
+@@ -116,7 +125,7 @@ fn spawn_sync(
+     process
+         .args(args)
+         .stdin(Stdio::null())
+-        .stdout(Stdio::null())
++        .stdout(stdout)
+         .stderr(Stdio::null());
+ 
+     // Remove RUST_BACKTRACE and RUST_LIB_BACKTRACE from the environment if needed.

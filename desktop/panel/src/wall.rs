@@ -46,6 +46,8 @@ impl Wall {
     fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let (key, held) = (&event.keystroke, event.keystroke.modifiers);
         if !self.pressed.here(event) || held.control || held.alt || held.platform { return }
+        // The menu asked for a moment ago: until it has the keyboard, its keys are not for the files.
+        if desk(cx).read(cx).popup.is_some() { return cx.stop_propagation() }
         let files = &desk(cx).read(cx).desktop;
         let at = self.chosen.as_ref().and_then(|chosen| files.iter().position(|path| path == chosen));
         let menu = key.key == "menu" || key.key == "f10" && held.shift;

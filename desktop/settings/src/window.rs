@@ -393,7 +393,7 @@ pub fn run(first: String) {
         cx.activate(true);
         let (tell, told) = async_channel::unbounded();
         std::thread::spawn(move || {
-            if let Err(error) = varco_windows::talk::listen("settings", |line| { let _ = tell.try_send(line); String::new() }) { eprintln!("Settings will open more than once: {error}"); }
+            if let Err(error) = varco_windows::talk::listen("settings", |line| { let _ = tell.try_send(line); String::new }) { eprintln!("Settings will open more than once: {error}"); }
         });
         cx.spawn(async move |cx| while let Ok(line) = told.recv().await {
             cx.update(|cx| if !line.is_empty() { settings.update(cx, |settings, cx| settings.open(page(&line), cx)); });

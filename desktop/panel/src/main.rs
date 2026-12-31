@@ -32,6 +32,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "--show-desktop" => session()?.show_desktop()?,
         "--snap-left" | "--snap-right" => session()?.snap(action == "--snap-right")?,
         _ => match action.strip_prefix("--").filter(|name| desk::COMMANDS.contains(name)) {
+            // Ends when what it opens has the keyboard: until then the compositor keeps what is typed.
+            Some(command) if std::env::args().nth(2).as_deref() == Some("--wait") => { varco_windows::talk::ask("panel", command)?; }
             Some(command) => varco_windows::talk::tell("panel", command)?,
             None => return Err(format!("Unknown panel operation: {action}. Known: {}", desk::COMMANDS.join(", ")).into()),
         },

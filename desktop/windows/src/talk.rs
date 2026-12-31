@@ -24,9 +24,9 @@ pub fn ask(who: &str, line: &str) -> io::Result<String> {
     Ok(answer.trim().to_owned())
 }
 
-/// Waits for lines on this thread and sends back what `heard` answers. The folder of the socket is
-/// this person's alone.
-pub fn listen(who: &str, mut heard: impl FnMut(String) -> String) -> io::Result<()> {
+/// Waits for lines on this thread and sends back what `heard` answers, which may take its time: the
+/// next line does not wait for it. The folder of the socket is this person's alone.
+pub fn listen<A: FnOnce() -> String + Send + 'static>(who: &str, mut heard: impl FnMut(String) -> A) -> io::Result<()> {
     let path = path(who)?;
     if UnixStream::connect(&path).is_ok() { return Err(io::Error::other(format!("{who} is already running"))) }
     let _ = fs::remove_file(&path);
@@ -35,8 +35,9 @@ pub fn listen(who: &str, mut heard: impl FnMut(String) -> String) -> io::Result<
         let Ok(mut stream) = stream else { continue };
         let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
         if BufReader::new((&stream).take(4096)).read_line(&mut line).is_ok() {
+            let answer = heard(line.trim().to_owned());
             // Who told and left does not wait for this.
-            let _ = writeln!(stream, "{}", heard(line.trim().to_owned()));
+            std::thread::spawn(move || writeln!(stream, "{}", answer()));
         }
     }
     Ok(())

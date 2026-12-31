@@ -203,6 +203,42 @@ def saved(before, name):
             return struct.unpack(">II", data[16:24])
 
 
+def at_once(hands):
+    """Keys pressed right after the one that opens something of the panel are for it, not for the window in front."""
+    panel = int(ask("pgrep", "-x", "varco-panel"))
+    def stopped(seconds, *keys):
+        """The panel does nothing meanwhile, as on a computer that is far too slow."""
+        os.kill(panel, signal.SIGSTOP)
+        for key in keys:
+            hands.press(key)
+        time.sleep(seconds)
+        os.kill(panel, signal.SIGCONT)
+    copied = lambda: ask("wl-paste", "--no-newline")
+    # Longer than niri waits: nobody gets the keys, and those after them work.
+    stopped(11, "Super+Space", *"lost", "Return")
+    shows("start")
+    picture("start-late")
+    hands.press("Escape")
+    shows("")
+    # Start copies the result of a sum. Without one of its digits it is another.
+    hands.press("Super+Space")
+    hands.type("9876-1234")
+    hands.press("Return")
+    until("the sum typed at once", lambda: copied() == "8642")
+    shows("")
+    stopped(3, "Super+Space", *"8765-4321", "Return")
+    until("the sum typed with the panel stopped", lambda: copied() == "4444")
+    shows("")
+    for keys in ("Super+A", "Super+V", "Super+Shift+E", "Ctrl+Escape"):
+        stopped(1, keys, "Escape")
+        time.sleep(2)
+        shows("")
+    if not focused("varco-notepad"):
+        raise SystemExit("The keys typed at once changed the window in front")
+    picture("notepad-untouched")
+    print("What is typed right after Super+Space and the like goes to what they open")
+
+
 def session(hands):
     hands.move(SIZE[0] // 2, 40)
     until("the bar and the background", lambda: {"varco-panel", "varco-background"} <= {layer["namespace"] for layer in niri("layers")}, 60)
@@ -223,6 +259,7 @@ def session(hands):
     hands.press("Escape")
     shows("")
     print("Start opens, finds and closes")
+    at_once(hands)
 
     for number in range(1, 4):
         ask("gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications", "--object-path", "/org/freedesktop/Notifications",

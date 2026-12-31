@@ -1,6 +1,6 @@
 //! What the desktop knows, and what happens when something of it changes.
 
-use std::{collections::HashMap, fs, path::PathBuf, sync::{Arc, mpsc::RecvTimeoutError}, time::{Duration, Instant, SystemTime}};
+use std::{collections::HashMap, fs, path::PathBuf, sync::{Arc, mpsc::{self, RecvTimeoutError}}, time::{Duration, Instant, SystemTime}};
 
 use chrono::{DateTime, Local, Timelike};
 use gpui_kit::*;
@@ -51,6 +51,8 @@ pub struct Desk {
     pub shade: Option<(PathBuf, Option<Arc<Shade>>)>,
     pub power: Vec<power::Action>,
     pub popup: Option<(Popup, AnyWindowHandle)>,
+    /// Who asked for it with a key. Dropped, it tells them that it has the keyboard, or is closed.
+    pub asked: Vec<mpsc::Sender<()>>,
     pub floats: float::Floats,
     read: Option<SystemTime>,
     /// The background and the panel of each display.
@@ -76,7 +78,7 @@ pub fn run() {
         let bus = Bus::serve(events, prefs.dark(now.hour())).map_err(|error| eprintln!("Panel notifications unavailable: {error}")).ok();
         let desk = cx.new(|_| Desk {
             prefs, now, apps: apps::own(), tasks: Vec::new(), session: Session::current(), status: Status::default(),
-            notes: Vec::new(), unread: 0, toasts: Vec::new(), temporary: temporary(), desktop: Vec::new(), shade: None, power: Vec::new(), popup: None, floats: Default::default(),
+            notes: Vec::new(), unread: 0, toasts: Vec::new(), temporary: temporary(), desktop: Vec::new(), shade: None, power: Vec::new(), popup: None, asked: Vec::new(), floats: Default::default(),
             read: changed(file), screens: HashMap::new(), sizes: Vec::new(), bus,
         });
         cx.set_global(Shared(desk.clone()));
@@ -100,16 +102,21 @@ pub fn run() {
         let (tell, told) = async_channel::unbounded();
         std::thread::spawn(move || {
             let hear = |command: String| {
-                if command == "shown" { return popup::shown().to_owned() }
-                let _ = tell.try_send(command);
-                String::new()
+                let (asked, done) = mpsc::channel::<()>();
+                let answer = if command == "shown" { popup::shown() } else { let _ = tell.try_send((command, asked)); "" };
+                move || { let _ = done.recv(); answer.to_owned() }
             };
             if let Err(error) = varco_windows::talk::listen("panel", hear) {
                 eprintln!("Keyboard shortcuts for the panel are unavailable: {error}");
             }
         });
-        cx.spawn(async move |cx| while let Ok(command) = told.recv().await {
-            cx.update(|cx| obey(&command, cx));
+        cx.spawn(async move |cx| while let Ok((command, asked)) = told.recv().await {
+            cx.update(|cx| {
+                obey(&command, cx);
+                let popup = self::desk(cx).read(cx).popup.as_ref().map(|(_, window)| *window);
+                let waits = popup.is_some_and(|window| window.update(cx, |_, window, _| !window.is_window_active()).unwrap_or(false));
+                if waits { self::desk(cx).update(cx, |desk, _| desk.asked.push(asked)); }
+            });
         }).detach();
         let (prefs, session) = { let desk = self::desk(cx); let desk = desk.read(cx); (desk.prefs.clone(), desk.session) };
         keyboard(&prefs, session, cx);

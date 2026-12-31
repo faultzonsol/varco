@@ -68,10 +68,11 @@ recent-windows {
 }
 
 binds {
-    Super+Space repeat=false hotkey-overlay-title="Start and search" { spawn "varco-shell" "--toggle"; }
-    Ctrl+Escape repeat=false { spawn "varco-shell" "--toggle"; }
-    Super+A repeat=false hotkey-overlay-title="Quick settings" { spawn "varco-panel" "--quick"; }
-    Super+V repeat=false hotkey-overlay-title="Notifications and calendar" { spawn "varco-panel" "--notifications"; }
+    // What is typed after one of these waits until its panel has the keyboard: our patch.
+    Super+Space repeat=false hotkey-overlay-title="Start and search" { spawn-sh-holding-keys "varco-panel --start --wait || exec varco-shell > /dev/null"; }
+    Ctrl+Escape repeat=false { spawn-sh-holding-keys "varco-panel --start --wait || exec varco-shell > /dev/null"; }
+    Super+A repeat=false hotkey-overlay-title="Quick settings" { spawn-sh-holding-keys "varco-panel --quick --wait"; }
+    Super+V repeat=false hotkey-overlay-title="Notifications and calendar" { spawn-sh-holding-keys "varco-panel --notifications --wait"; }
     Super+L repeat=false hotkey-overlay-title="Lock the screen" { spawn "varco-lock"; }
     Super+1 repeat=false { spawn "varco-panel" "--pin-1"; }
     Super+2 repeat=false { spawn "varco-panel" "--pin-2"; }
@@ -108,10 +109,10 @@ binds {
 
     Alt+F4 repeat=false { close-window; }
     Super+Shift+Q repeat=false { close-window; }
-    Super+Shift+E repeat=false allow-inhibiting=false hotkey-overlay-title="Leave the desktop" { spawn "varco-panel" "--power"; }
+    Super+Shift+E repeat=false allow-inhibiting=false hotkey-overlay-title="Leave the desktop" { spawn-sh-holding-keys "varco-panel --power --wait"; }
     // The same. Without a panel it still ends the session, after a question of niri's own, which our
     // patch keeps off the lock screen.
-    Ctrl+Alt+Delete repeat=false allow-inhibiting=false hotkey-overlay-title=null { spawn-sh "varco-panel --power || niri msg action quit"; }
+    Ctrl+Alt+Delete repeat=false allow-inhibiting=false hotkey-overlay-title=null { spawn-sh-holding-keys "varco-panel --power --wait || niri msg action quit"; }
 }
 
 // The keyboard layout chosen in Settings.

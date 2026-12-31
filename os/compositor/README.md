@@ -67,6 +67,9 @@ A maximized window covers the others while it is in use: niri alone would leave 
 which the patch changes. A new window opens in the middle, or a step to the right and down from one it would hide.
 Super+Left and Super+Right, or a drag to the left or the right edge, put a window on that half; a grey tint shows where it
 will land, and dragging it away gives it its size again. The patch also takes niri's own question before it quits away when the screen locks: Enter would answer it there.
+What is typed right after Super+Space, or another shortcut that opens something of the panel, is for what opens. The patch adds
+`spawn-sh-holding-keys` for it: niri keeps the keys until the command ends, then gives them to who has the keyboard, and
+`varco-panel --start --wait` ends when Start has it. After ten seconds the keys are dropped, never given to the window in front.
 Alt+Tab cycles through visible windows; while it is open, A, W and O choose all of them, the desktop's or the display's. Show desktop hides all visible windows,
 then brings back all minimized windows when used on an empty desktop.
 
