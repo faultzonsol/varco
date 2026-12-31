@@ -867,6 +867,8 @@ impl Engine {
         );
         heard(&["default,undefined,true", "prompt", "denied", "default", "none error"]);
         // A click in the frame of another site: no question either (the next one is the page's).
+        // The frame is drawn after the page around it, and before that it is not under the mouse.
+        self.shows(tab, &json!([[100, 250, "eeeeee"]])).expect("the frame is drawn");
         click(100.0, 250.0);
         heard(&["frame asked denied"]);
 
