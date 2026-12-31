@@ -222,7 +222,7 @@ impl Shell {
                         .rounded(px(size::RADIUS))
                         .text_center()
                         .hover(move |s| s.bg(hover))
-                        .tooltip(tip("Reset zoom  Ctrl+0"))
+                        .tooltip(tip("Usual size  Ctrl+0"))
                         .child(format!("{}%", (zoom * 100.0).round()))
                         .reach(p)
                         .on_click(by(0)),
@@ -314,7 +314,7 @@ impl Shell {
                                 .text_size(px(size::SMALL))
                                 .text_color(p.muted)
                                 .hover(move |s| s.bg(hover))
-                                .tooltip(tip("Reset zoom  Ctrl+0"))
+                                .tooltip(tip("Usual size  Ctrl+0"))
                                 .child(format!("{}%", (zoom * 100.0).round()))
                                 .reach(&p)
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

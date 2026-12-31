@@ -1720,7 +1720,7 @@ impl Render for Shell {
                             .w_full()
                             .bg(p.page)
                             .child(body)
-                            .children(self.render_find(cx))
+                            .children(self.render_find(window, cx))
                             .children(self.render_hovered(cx))
                             .children(self.render_notice(cx))
                             .when(asking, |el| el.child(crate::frame::round(varco_ui::controls::veil(), under))),

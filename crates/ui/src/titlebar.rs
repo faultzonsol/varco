@@ -14,7 +14,8 @@ use crate::{menu, theme::{Palette, size}, wm};
 
 pub const HEIGHT: f32 = size::BAR;
 
-fn desktop_session() -> bool {
+/// Whether this is the Varco session, with its panel and its apps.
+pub fn desktop_session() -> bool {
     cfg!(target_os = "linux") && std::env::var_os("VARCO_SESSION").is_some()
 }
 

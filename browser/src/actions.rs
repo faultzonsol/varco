@@ -39,7 +39,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         ("Reading view", "F9"),
         ("Find in page", "Ctrl+F"),
         ("Next or previous match", "F3, Shift+F3"),
-        ("Zoom in, out, reset", "Ctrl++, Ctrl+-, Ctrl+0"),
+        ("Zoom in, out, usual size", "Ctrl++, Ctrl+-, Ctrl+0"),
         ("Save page", "Ctrl+S"),
         ("Full screen", "F11"),
     ]),

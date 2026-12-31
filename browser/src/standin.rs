@@ -102,9 +102,9 @@ impl Standin {
                 }
             }
             Command::Find { text, again, forward, .. } => {
-                // As many places as letters: enough to see the bar work.
-                let total = text.len() * 3;
-                let current = if !again { 1 } else if forward { 2 } else { total };
+                // As many places as letters, and none for a number: enough to see the bar work.
+                let total = text.chars().filter(|c| c.is_alphabetic()).count() * 3;
+                let current = if total == 0 { 0 } else if !again { 1 } else if forward { 2 } else { total };
                 self.say(Event::Found { tab, current, total });
             }
             Command::Eval { id, .. } => {

@@ -1,16 +1,16 @@
 //! What opens over the page: the downloads, what a site is and may do, its questions, the search in the
 //! page, and the dialogs.
 
-use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use varco_ui::titlebar;
 use varco_view::{DownloadProgress, Failure, name_end};
 use varco_view::api::{Command, DownloadState, PermissionKind};
 
 use crate::shell::{Own, Panel, Shell};
 use crate::store::{Download, ONCE_IN, store};
 use crate::theme::size;
-use crate::ui::{Reach as _, button, bytes, face_row, foot, foot_action, heading, icon, left, menu_row, panel, plain, quiet, rule, setting, site_icon, small, switch, tool_on};
+use crate::ui::{Reach as _, button, bytes, face_row, foot, foot_action, heading, icon, left, menu_row, panel, plain, quiet, rule, setting, site_icon, small, switch, tool, tool_on};
 use crate::address;
 
 /// How wide the cards under the bar are.
@@ -240,7 +240,9 @@ impl Shell {
             })
             .when(failed, |el| el.child(small("d-again", "refresh-cw", "Download again", &p).on_click(cx.listener(move |this, _, window, cx| this.download_again(n, &again, window, cx)))))
             .when(done, |el| {
-                el.child(quiet(small("d-show", "folder-open", "Show in folder", &p), "download", &p).on_click(cx.listener(move |this, _, _, cx| {
+                // Files is there in the Varco session alone.
+                let label = if titlebar::desktop_session() { "Show in Files" } else { "Show in folder" };
+                el.child(quiet(small("d-show", "folder", label, &p), "download", &p).on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     if meant(this) && this.still_there(&folder, cx) {
                         cx.reveal_path(&folder);
@@ -417,32 +419,34 @@ impl Shell {
     }
 
     /// The search in the page, over its upper right corner.
-    pub fn render_find(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn render_find(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.palette;
         let find = self.find.as_ref()?;
         let typed = !self.find_text.read(cx).value().is_empty();
-        let none = typed && find.total == 0;
-        let case = find.match_case;
-        let count = if typed { format!("{} of {}", find.current, find.total) } else { String::new() };
+        let (some, exact) = (find.total > 0, find.match_case);
+        let found = if !typed {
+            String::new()
+        } else if some {
+            format!("{} of {}", find.current, find.total)
+        } else {
+            "Nothing found".into()
+        };
         let bar = panel(&p)
             .flex_row()
             .items_center()
-            .gap(px(2.0))
-            .h(px(40.0))
-            .pl(px(2.0))
-            .pr(px(7.0))
+            .w(px(460.0))
             .max_w_full()
-            .child(div().w(px(200.0)).min_w_0().child(Input::new(&self.find_text).appearance(false).text_size(px(size::TEXT))))
-            .child(div().flex_none().min_w(px(52.0)).text_right().pr(px(6.0)).text_size(px(size::SMALL)).text_color(if none { p.danger } else { p.muted }).child(count))
-            .child(small("f-prev", "chevron-up", "Previous  Shift+F3", &p).on_click(cx.listener(|this, _, _, cx| this.find_next(false, true, cx))))
-            .child(small("f-next", "chevron-down", "Next  F3", &p).on_click(cx.listener(|this, _, _, cx| this.find_next(true, true, cx))))
-            .child(tool_on("f-case", "case-sensitive", "Match case", case, &p).size(px(24.0)).on_click(cx.listener(|this, _, _, cx| {
+            .h(px(40.0))
+            .px(px(4.0))
+            .child(titlebar::search(&self.find_text, found, window, cx, &p, cx.listener(|this, _, window, cx| this.close_find(window, cx))))
+            .child(tool("f-prev", "chevron-up", "Previous  Shift+Enter", some, &p).on_click(cx.listener(|this, _, _, cx| this.find_next(false, true, cx))))
+            .child(tool("f-next", "chevron-down", "Next  Enter", some, &p).on_click(cx.listener(|this, _, _, cx| this.find_next(true, true, cx))))
+            .child(tool_on("f-case", "case-sensitive", "Capitals count", exact, &p).on_click(cx.listener(|this, _, _, cx| {
                 if let Some(find) = &mut this.find {
                     find.match_case = !find.match_case;
                 }
                 this.find_next(true, false, cx);
-            })))
-            .child(small("f-close", "x", "Close  Esc", &p).on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))));
+            })));
         Some(deferred(div().absolute().top(px(8.0)).left(px(8.0)).right(px(8.0)).flex().justify_end().child(bar)).with_priority(1).into_any_element())
     }
 }
