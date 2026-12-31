@@ -487,7 +487,9 @@ impl Mail {
                 return;
             }
             this.loading = false;
-            this.unreachable = result.is_err();
+            let back = std::mem::replace(&mut this.unreachable, result.is_err()) && !this.unreachable;
+            // What it said when the server did not answer is over.
+            if back && this.notice.as_ref().is_some_and(|n| n.error && n.undo.is_none()) { this.notice = None }
             match result {
                 Ok(Outcome::Listed(listing)) => this.listed(listing, loaded > 0),
                 Ok(_) => {}
