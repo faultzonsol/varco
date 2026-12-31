@@ -156,7 +156,7 @@ impl Shell {
                 }))
                 .child(small("volume-down", "minus", "Decrease by 1%", &p)
                     .on_click(cx.listener(move |this, _, _, cx| this.volume_to(level.saturating_sub(1), true, cx))))
-                .child(div().flex_1().min_w_0().child(Slider::new(&self.volume_slider).bg(color).text_color(p.card)))
+                .child(div().flex_1().min_w_0().child(Slider::new(&self.volume_slider).bg(color).text_color(p.page)))
                 .child(small("volume-up", "plus", "Increase by 1%", &p)
                     .on_click(cx.listener(move |this, _, _, cx| this.volume_to(level + 1, true, cx)))))
             .child(row().children(presets))

@@ -1663,7 +1663,7 @@ impl Render for Shell {
             Dismiss => |this, window, cx| this.dismiss(window, cx),
         );
         crate::frame::round(root, corners)
-            .bg(p.bar)
+            .bg(p.side)
             .text_color(p.text)
             .text_size(px(13.0))
             .font_family(crate::assets::FONT)

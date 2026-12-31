@@ -35,7 +35,7 @@ impl Render for DragView {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::system(window.appearance());
         div().pl(self.at.x + px(12.)).pt(self.at.y + px(10.)).child(
-            div().px(px(12.)).py(px(6.)).rounded(px(size::RADIUS)).bg(p.accent).text_color(p.on_accent)
+            div().px(px(12.)).py(px(6.)).rounded(px(size::RADIUS)).bg(p.fill).text_color(p.on_fill)
                 .font_family(varco_ui::assets::FONT).text_size(px(size::TEXT)).child(self.label.clone()))
     }
 }
@@ -187,7 +187,7 @@ impl Files {
     }
 
     fn target<E: InteractiveElement + Sized>(&self, el: E, dir: Option<PathBuf>, p: &Palette, cx: &Context<Self>) -> E {
-        let (wash, line) = (p.wash, p.accent);
+        let (wash, line) = (p.selected, p.accent);
         let light = move |style: StyleRefinement| style.bg(wash).border_color(line);
         let to = dir.clone();
         el.drag_over::<Dragged>(move |style, _, _, _| light(style)).drag_over::<ExternalPaths>(move |style, _, _, _| light(style))
@@ -350,7 +350,7 @@ impl Files {
         let chosen = self.selected.contains(&item.path);
         let hover = p.hover;
         let el = el.border_1().border_color(if index == self.cursor && chosen && self.selected.len() > 1 { p.accent.opacity(0.5) } else { transparent_black() })
-            .when(chosen, |el| el.bg(p.wash)).when(!chosen, |el| el.hover(move |s| s.bg(hover)))
+            .when(chosen, |el| el.bg(p.selected)).when(!chosen, |el| el.hover(move |s| s.bg(hover)))
             .when(self.cut.contains(&item.path), |el| el.opacity(0.5))
             .role(Role::ListItem).aria_label(item.name.clone()).aria_selected(chosen)
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
@@ -393,7 +393,7 @@ impl Files {
         let item = &self.items[index];
         let note = |text: String| div().flex_none().w(px(140.)).truncate().text_size(px(size::SMALL)).text_color(p.muted).child(text);
         let when = match &item.trashed { Some(trashed) => thrown(&trashed.deleted), None => item.modified.map(day).unwrap_or_default() };
-        let glyph = icon(item.glyph(), 18., if item.folder { p.accent } else { p.muted });
+        let glyph = icon(item.glyph(), 18., if item.folder { p.folder } else { p.muted });
         let row = div().id(index).size_full().flex().items_center().gap(px(10.)).px(px(10.)).rounded(px(size::RADIUS))
             .child(div().flex_1().min_w_0().h_full().flex().items_center().gap(px(8.)).child(match self.name(item) {
                 Some(input) => div().flex_1().flex().items_center().gap(px(10.)).child(glyph).child(div().flex_1().child(input)).into_any_element(),
@@ -415,7 +415,7 @@ impl Files {
             self.wanted.push(item.clone());
             self.draw_small(cx);
         }
-        let glyph = icon(item.glyph(), 46., if item.folder { p.accent } else { p.faint }).into_any_element();
+        let glyph = icon(item.glyph(), 46., if item.folder { p.folder } else { p.faint }).into_any_element();
         let picture = match self.small.get(&item.path) {
             Some((_, Some(image))) => img(image.clone()).max_w_full().max_h_full().object_fit(ObjectFit::Contain).rounded(px(4.)).into_any_element(),
             _ if vector(&item) => img(item.path.clone()).size(px(72.)).object_fit(ObjectFit::Contain).into_any_element(),
@@ -520,12 +520,12 @@ impl Files {
             let stopping = progress.cancel.load(Relaxed);
             let (done, total) = (progress.done.load(Relaxed), progress.total.load(Relaxed));
             let name = progress.name.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            div().flex().flex_none().items_center().gap(px(12.)).mx(px(12.)).mb(px(8.)).px(px(12.)).py(px(8.)).rounded(px(size::RADIUS)).bg(p.card).border_1().border_color(p.line)
+            div().flex().flex_none().items_center().gap(px(12.)).mx(px(12.)).mb(px(8.)).px(px(12.)).py(px(8.)).rounded(px(size::RADIUS)).bg(p.page).border_1().border_color(p.line)
                 .child(spinner(("job", job.id), 16., p.accent))
                 .child(div().flex_1().min_w_0().flex().flex_col().gap(px(5.))
                     .child(div().truncate().child(if stopping { "Stopping…".into() } else { job.label.clone() }))
                     .when(total > 0, |el| el
-                        .child(div().h(px(4.)).w_full().rounded_full().bg(p.pressed).child(div().h_full().rounded_full().bg(p.accent).w(relative(progress.fraction()))))
+                        .child(div().h(px(4.)).w_full().rounded_full().bg(p.selected).child(div().h_full().rounded_full().bg(p.accent).w(relative(progress.fraction()))))
                         .child(div().truncate().text_size(px(size::SMALL)).text_color(p.muted).child(format!("{} of {}   {name}", display_size(done), display_size(total))))))
                 .child(button(("stop", job.id), "Stop", false, p).on_click(cx.listener(move |_, _, _, cx| { progress.cancel.store(true, Relaxed); cx.notify() })))
                 .into_any_element()
@@ -561,7 +561,7 @@ impl Files {
         };
         let ready = !answer.is_empty();
         let confirm = button("answer", label, true, p).when(!ready, |el| el.opacity(0.45)).on_click(cx.listener(|this, _, window, cx| this.choose_now(window, cx)));
-        div().flex().flex_none().items_center().gap(px(8.)).p(px(12.)).border_t_1().border_color(p.line).bg(p.bar)
+        div().flex().flex_none().items_center().gap(px(8.)).p(px(12.)).border_t_1().border_color(p.line).bg(p.side)
             .map(|el| if choose == Choose::Save { el.child(field(&self.name_input, None, self.name_input.focus_handle(cx).is_focused(window), p).flex_1().min_w_0().pl(px(4.))) }
                 else { el.child(div().flex_1().min_w_0().truncate().text_color(p.muted).child(hint)) })
             .child(button("leave", "Cancel", false, p).on_click(cx.listener(|this, _, _, cx| this.leave(cx))))
@@ -593,7 +593,7 @@ impl Files {
             Content::Archive { rows, .. } if rows.is_empty() => body.child(note("archive", "Nothing inside".into())),
             Content::Archive { rows, more } => body.overflow_y_scroll().children(rows.iter().map(|row| {
                 div().flex().items_center().gap(px(10.)).h(px(28.)).pl(px(row.deep as f32 * 20.))
-                    .child(icon(if row.folder { "folder-filled" } else { glyph_of(&row.name) }, 16., if row.folder { p.accent } else { p.muted }))
+                    .child(icon(if row.folder { "folder-filled" } else { glyph_of(&row.name) }, 16., if row.folder { p.folder } else { p.muted }))
                     .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
                     .children(row.bytes.map(|bytes| div().flex_none().text_size(px(size::SMALL)).text_color(p.muted).child(display_size(bytes))))
             })).when(*more, |el| el.child(div().pt(px(14.)).text_color(p.muted).child("Only the beginning is shown here."))),
@@ -605,8 +605,8 @@ impl Files {
             .child(panel(p).size_full().max_w(px(900.)).bg(p.page).rounded(px(size::FLOAT)).overflow_hidden().text_size(px(size::TEXT))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .id("quick-panel").on_click(|_, _, cx| cx.stop_propagation())
-                .child(div().flex().flex_none().items_center().gap(px(8.)).h(px(52.)).px(px(14.)).border_b_1().border_color(p.line).bg(p.bar)
-                    .child(icon(item.glyph(), 18., if item.folder { p.accent } else { p.muted }))
+                .child(div().flex().flex_none().items_center().gap(px(8.)).h(px(52.)).px(px(14.)).border_b_1().border_color(p.line).bg(p.side)
+                    .child(icon(item.glyph(), 18., if item.folder { p.folder } else { p.muted }))
                     .child(div().flex_1().min_w_0().flex().flex_col()
                         .child(div().truncate().font_weight(FontWeight::MEDIUM).child(item.name.clone()))
                         .child(div().truncate().text_size(px(size::SMALL)).text_color(p.muted).child(facts.join("  ·  "))))
@@ -702,8 +702,8 @@ impl Render for Files {
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|this, _, window, cx| this.act(Act::Back, window, cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|this, _, window, cx| this.act(Act::Forward, window, cx)))
             .size_full().flex().flex_col().bg(p.page).text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(size::TEXT))
-            .when(titlebar::visible(window), |el| el.child(titlebar::bar_with_close(window, cx, &p, "folder", title, None, close)))
+            .when(titlebar::visible(window), |el| el.child(titlebar::titled(window, cx, &p, title, None, close)))
             .child(body).children(menu)
-            .children(titlebar::resize_handles(window))
+            .children(titlebar::frame(window, cx, &p))
     }
 }

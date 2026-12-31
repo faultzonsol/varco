@@ -5,7 +5,7 @@ use std::{fs, path::{Path, PathBuf}, time::SystemTime};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use varco_preferences::{BACKGROUNDS, KEYBOARDS, password};
-use varco_ui::controls::{Tone, banner, button, card, danger, field, heading, icon, key, reachable, segmented, setting, switch};
+use varco_ui::controls::{Tone, banner, button, group, danger, field, heading, icon, key, reachable, tabs, setting, switch};
 use varco_ui::theme::{Palette, size};
 
 use crate::window::Settings;
@@ -72,15 +72,15 @@ impl Settings {
         let prefs = &self.prefs;
         let this = cx.entity();
         let look = if prefs.automatic { 2 } else { usize::from(!prefs.light) };
-        let look = segmented("look", &[("sun", "Light"), ("moon", "Dark"), ("contrast", "Automatic")], look, p, move |i, _, cx| this.update(cx, |this, cx| {
+        let look = tabs("look", &[("sun", "Light"), ("moon", "Dark"), ("contrast", "Automatic")], look, p, move |i, _, cx| this.update(cx, |this, cx| {
             this.change(cx, |prefs| { prefs.automatic = i == 2; if i < 2 { prefs.light = i == 0; } });
         }));
         let now = prefs.background().to_owned();
         let pick = |id: usize, name: String, label: String, picture: AnyElement| {
             let chosen = now == name;
             let ring = if chosen { p.accent } else { transparent_black() };
-            reachable(div().id(("background", id)).role(Role::RadioButton).aria_label(label.clone()), p).flex().flex_col().gap(px(6.)).w(px(150.)).rounded(px(size::CARD))
-                .child(div().w_full().h(px(94.)).p(px(3.)).rounded(px(size::CARD)).border_2().border_color(ring)
+            reachable(div().id(("background", id)).role(Role::RadioButton).aria_label(label.clone()), p).flex().flex_col().gap(px(6.)).w(px(150.)).rounded(px(size::FLOAT))
+                .child(div().w_full().h(px(94.)).p(px(3.)).rounded(px(size::FLOAT)).border_2().border_color(ring)
                     .child(div().size_full().rounded(px(size::RADIUS)).overflow_hidden().child(picture)))
                 .child(div().flex().items_center().justify_center().gap(px(5.)).text_size(px(size::SMALL)).text_color(if chosen { p.accent } else { p.muted })
                     .when(chosen, |el| el.child(icon("check", 13., p.accent))).child(div().truncate().child(label)))
@@ -101,7 +101,7 @@ impl Settings {
         let none = theirs.is_empty();
         let grid = || div().flex().flex_wrap().gap(px(12.));
         vec![
-            card([setting("palette", "Colours", if prefs.automatic { "Light from 7 to 19, dark in the evening" } else { "Of the desktop and of every app" }, look, p)], p).into_any_element(),
+            group([setting("palette", "Colours", if prefs.automatic { "Light from 7 to 19, dark in the evening" } else { "Of the desktop and of every app" }, look, p)], p).into_any_element(),
             heading("Background", p).mt(px(8.)).into_any_element(),
             grid().children(own).into_any_element(),
             heading("Your pictures", p).mt(px(8.)).into_any_element(),
@@ -113,14 +113,14 @@ impl Settings {
         let prefs = &self.prefs;
         let (edge, hours, reset) = (cx.entity(), cx.entity(), self.sure);
         vec![
-            card([
-                setting("panel-bottom", "Position", "", segmented("edge", &[("", "Bottom"), ("", "Top")], usize::from(!prefs.bottom), p,
+            group([
+                setting("panel-bottom", "Position", "", tabs("edge", &[("", "Bottom"), ("", "Top")], usize::from(!prefs.bottom), p,
                     move |i, _, cx| edge.update(cx, |this, cx| this.change(cx, |prefs| prefs.bottom = i == 0))), p),
                 self.toggle("folder", "Files on the desktop", "What is in your Desktop folder", prefs.desktop_files, p, cx, |prefs| prefs.desktop_files = !prefs.desktop_files),
             ], p).into_any_element(),
             heading("Clock", p).mt(px(8.)).into_any_element(),
-            card([
-                setting("clock", "Hours", "", segmented("hours", &[("", "24 hours"), ("", "12 hours")], usize::from(prefs.twelve_hour), p,
+            group([
+                setting("clock", "Hours", "", tabs("hours", &[("", "24 hours"), ("", "12 hours")], usize::from(prefs.twelve_hour), p,
                     move |i, _, cx| hours.update(cx, |this, cx| this.change(cx, |prefs| prefs.twelve_hour = i == 1))), p),
                 self.toggle("activity", "Seconds", "", prefs.seconds, p, cx, |prefs| prefs.seconds = !prefs.seconds),
             ], p).into_any_element(),
@@ -138,7 +138,7 @@ impl Settings {
 
     fn notifications(&self, p: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
         vec![
-            card([self.toggle("bell-off", "Do not disturb", "Notifications go straight to the list, without popping up. Urgent ones still appear.", self.prefs.quiet, p, cx, |prefs| prefs.quiet = !prefs.quiet)], p).into_any_element(),
+            group([self.toggle("bell-off", "Do not disturb", "Notifications go straight to the list, without popping up. Urgent ones still appear.", self.prefs.quiet, p, cx, |prefs| prefs.quiet = !prefs.quiet)], p).into_any_element(),
             div().flex().items_center().gap(px(8.)).text_color(p.muted).child("The list opens from the clock, or with").child(key("Super+V", p)).into_any_element(),
         ]
     }
@@ -168,7 +168,7 @@ impl Settings {
         let this = cx.entity();
         const AFTER: [u32; 5] = [0, 5, 10, 20, 60];
         let after = AFTER.iter().rposition(|minutes| *minutes <= self.prefs.lock_after).unwrap_or(0);
-        let after = segmented("after", &[("", "Never"), ("", "5 min"), ("", "10 min"), ("", "20 min"), ("", "1 hour")], after, p,
+        let after = tabs("after", &[("", "Never"), ("", "5 min"), ("", "10 min"), ("", "20 min"), ("", "1 hour")], after, p,
             move |i, _, cx| this.update(cx, |this, cx| this.change(cx, |prefs| prefs.lock_after = AFTER[i])));
         let editing = !set || self.sure;
         let focused = |input: &Entity<component::input::InputState>| input.read(cx).focus_handle(cx).is_focused(window);
@@ -187,8 +187,8 @@ impl Settings {
                 .child(button("save", "Set password", true, p).on_click(cx.listener(|this, _, window, cx| this.protect(window, cx)))).into_any_element());
         }
         vec![
-            card(rows, p).into_any_element(),
-            card([setting("clock", "Lock after", if set { "Without a key or the mouse" } else { "Once there is a password" }, after, p)], p).into_any_element(),
+            group(rows, p).into_any_element(),
+            group([setting("clock", "Lock after", if set { "Without a key or the mouse" } else { "Once there is a password" }, after, p)], p).into_any_element(),
             div().flex().items_center().gap(px(8.)).text_color(p.muted).child("Lock the screen at any time with").child(key("Super+L", p)).into_any_element(),
             banner(Tone::Info, "The password keeps out who passes by while you are away. It does not encrypt your files.", p).into_any_element(),
         ]
@@ -201,14 +201,14 @@ impl Settings {
             let hover = p.hover;
             reachable(div().id(*code).role(Role::RadioButton).aria_label(*name), p).flex().items_center().gap(px(6.)).h(px(30.)).px(px(11.)).rounded(px(size::RADIUS))
                 .border_1().border_color(if on { p.accent } else { p.line })
-                .map(|el| if on { el.bg(p.wash).text_color(p.accent) } else { el.hover(move |s| s.bg(hover)) })
+                .map(|el| if on { el.bg(p.selected).font_weight(FontWeight::MEDIUM) } else { el.hover(move |s| s.bg(hover)) })
                 .when(on, |el| el.child(icon("check", 13., p.accent))).child(*name)
                 .on_click(cx.listener(move |this, _, _, cx| this.change(cx, |prefs| prefs.keyboard = (*code).into())))
         });
         let mut all = vec![heading("Layout", p).into_any_element(), div().flex().flex_wrap().gap(px(7.)).children(layouts).into_any_element()];
-        for (group, keys) in KEYS {
-            all.push(heading(*group, p).mt(px(8.)).into_any_element());
-            all.push(card(keys.iter().map(|(name, keys)| div().flex().items_center().h(px(40.)).px(px(size::PAD)).child(div().flex_1().child(*name)).child(key(keys, p)).into_any_element()), p).into_any_element());
+        for (name, keys) in KEYS {
+            all.push(heading(*name, p).mt(px(8.)).into_any_element());
+            all.push(group(keys.iter().map(|(name, keys)| div().flex().items_center().h(px(40.)).px(px(size::PAD)).child(div().flex_1().child(*name)).child(key(keys, p)).into_any_element()), p).into_any_element());
         }
         all
     }
@@ -219,7 +219,7 @@ impl Settings {
         let mut all = vec![
             div().flex().items_center().gap(px(16.)).py(px(6.)).child(varco_ui::controls::app_icon("varco", 60.))
                 .child(div().child(div().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).child("Varco OS")).child(div().text_color(p.muted).child("Development version. Free software, under the MPL 2.0."))).into_any_element(),
-            card(rows, p).into_any_element(),
+            group(rows, p).into_any_element(),
         ];
         match about.temporary {
             Some(true) => all.push(banner(Tone::Warning, "This is a live session: files in the home folder are lost when it ends. Start it with a data disk to keep them.", p).into_any_element()),

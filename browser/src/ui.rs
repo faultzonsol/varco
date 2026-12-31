@@ -25,7 +25,7 @@ impl Reach for Stateful<Div> {
 
 /// A button of a row, seen when the pointer is on the row or the keys on the button.
 pub fn quiet(button: Stateful<Div>, group: &'static str, p: &Palette) -> Stateful<Div> {
-    let (wash, accent) = (p.wash, p.accent);
+    let (wash, accent) = (p.selected, p.accent);
     button.opacity(0.0).group_hover(group, |s| s.opacity(1.0)).focus_visible(move |s| s.opacity(1.0).bg(wash).text_color(accent))
 }
 

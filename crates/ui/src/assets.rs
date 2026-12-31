@@ -1,11 +1,12 @@
-//! What the window draws that is not code: Inter (OFL) and Lucide's icons (ISC), in the
-//! program.
+//! What the window draws that is not code, in the program: Inter and JetBrains Mono (OFL), Lucide's icons (ISC).
 
 use std::borrow::Cow;
 
 use gpui_kit::{App, AssetSource, Result, SharedString};
 
 pub const FONT: &str = "Inter";
+/// For code and the terminal.
+pub const MONO: &str = "JetBrains Mono";
 
 macro_rules! icons {
     ($($name:literal),* $(,)?) => {
@@ -126,6 +127,7 @@ icons!(
     "palette",
     "panel-bottom",
     "panel-left",
+    "panel-right",
     "panel-top",
     "paperclip",
     "pause",
@@ -166,6 +168,7 @@ icons!(
     "star-filled",
     "sun",
     "sun-dim",
+    "table",
     "tag",
     "terminal",
     "thermometer",
@@ -225,9 +228,11 @@ pub fn register_fonts(cx: &mut App) {
         &include_bytes!("../assets/fonts/Inter-Regular.ttf")[..],
         &include_bytes!("../assets/fonts/Inter-Medium.ttf")[..],
         &include_bytes!("../assets/fonts/Inter-SemiBold.ttf")[..],
+        &include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf")[..],
+        &include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf")[..],
     ];
     if let Err(why) = cx.text_system().add_fonts(fonts.map(Cow::Borrowed).to_vec()) {
-        eprintln!("the window's font was not loaded: {why}");
+        eprintln!("the window's fonts were not loaded: {why}");
     }
 }
 

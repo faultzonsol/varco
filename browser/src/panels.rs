@@ -371,7 +371,7 @@ impl Shell {
                     .gap(px(3.0))
                     .child(div().truncate().child(name))
                     .when(running, |el| {
-                        el.child(div().h(px(4.0)).rounded(px(2.0)).bg(p.pressed).child(div().h_full().w(relative(part.unwrap_or(0.08))).rounded(px(2.0)).bg(p.accent)))
+                        el.child(div().h(px(4.0)).rounded(px(2.0)).bg(p.selected).child(div().h_full().w(relative(part.unwrap_or(0.08))).rounded(px(2.0)).bg(p.accent)))
                     })
                     .child(div().truncate().text_size(px(12.0)).text_color(p.muted).child(words)),
             )
@@ -566,7 +566,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(12.0))
-                    .child(div().flex().flex_none().items_center().justify_center().size(px(36.0)).rounded(px(10.0)).bg(p.wash).child(icon(name, 18.0, p.accent)))
+                    .child(div().flex().flex_none().items_center().justify_center().size(px(36.0)).rounded(px(10.0)).bg(p.selected).child(icon(name, 18.0, p.accent)))
                     .child(div().flex_1().min_w_0().text_size(px(14.0)).child(div().font_weight(FontWeight::SEMIBOLD).child(host)).child(div().text_color(p.muted).child(format!("wants to {words}")))),
             )
             .child(
@@ -615,7 +615,7 @@ impl Shell {
             .child(div().w(px(1.0)).h(px(20.0)).mr(px(4.0)).bg(p.line))
             .child(small("f-prev", "chevron-up", "Previous", &p).size(px(28.0)).on_click(cx.listener(|this, _, _, cx| this.find_next(false, true, cx))))
             .child(small("f-next", "chevron-down", "Next", &p).size(px(28.0)).on_click(cx.listener(|this, _, _, cx| this.find_next(true, true, cx))))
-            .child(small("f-case", "case-sensitive", "Match case", &p).size(px(28.0)).when(case, |el| el.bg(p.wash)).on_click(cx.listener(|this, _, _, cx| {
+            .child(small("f-case", "case-sensitive", "Match case", &p).size(px(28.0)).when(case, |el| el.bg(p.selected)).on_click(cx.listener(|this, _, _, cx| {
                 if let Some(find) = &mut this.find {
                     find.match_case = !find.match_case;
                 }

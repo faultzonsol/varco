@@ -4,7 +4,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use varco_mail_core::{Header, Message, Person, Role, text::allowed};
 use varco_ui::{
-    controls::{button, danger, empty, field, icon, key, keys, menu_row, panel, reachable, rule, segmented, side, side_row, small, spinner, tip, tool},
+    controls::{button, danger, empty, field, icon, key, keys, menu_row, panel, reachable, rule, tabs, side, side_row, small, spinner, tip, tool},
     theme::{self, Palette, size},
     time, titlebar,
 };
@@ -105,7 +105,7 @@ impl Mail {
         let new = !header.seen;
         let mark = |name: &'static str, color: Hsla| icon(name, 13., color);
         div().id(("message", id.uid as usize)).w_full().flex().h(px(ROW)).pl(px(8.)).pr(px(14.)).py(px(11.)).gap(px(6.)).cursor_pointer().border_b_1().border_color(p.line)
-            .when(chosen, |el| el.bg(p.wash)).when(!chosen, |el| el.hover(move |s| s.bg(p.hover)))
+            .when(chosen, |el| el.bg(p.selected)).when(!chosen, |el| el.hover(move |s| s.bg(p.hover)))
             .child(div().flex_none().w(px(10.)).pt(px(6.)).when(new, |el| el.child(div().size(px(8.)).rounded_full().bg(p.accent))))
             .child(div().flex().flex_col().flex_1().min_w_0().gap(px(2.)).line_height(px(18.))
                 .child(div().flex().items_center().gap(px(6.))
@@ -159,7 +159,7 @@ impl Mail {
         })).track_scroll(&self.list).size_full();
         let focused = self.search.read(cx).focus_handle(cx).is_focused(window);
         let view = cx.weak_entity();
-        let which = segmented("which", &[("", "All"), ("", "Unread"), ("", "Starred")], if self.find.unread { 1 } else { 2 * usize::from(self.find.starred) }, p, move |i, _, cx| {
+        let which = tabs("which", &[("", "All"), ("", "Unread"), ("", "Starred")], if self.find.unread { 1 } else { 2 * usize::from(self.find.starred) }, p, move |i, _, cx| {
             let _ = view.update(cx, |this, cx| {
                 (this.find.unread, this.find.starred) = (i == 1, i == 2);
                 this.fresh(cx);
@@ -298,7 +298,7 @@ impl Mail {
     }
 
     fn reader(&self, p: &Palette, cx: &Context<Self>) -> AnyElement {
-        let pane = div().flex_1().min_w_0().h_full().flex().flex_col().bg(p.card);
+        let pane = div().flex_1().min_w_0().h_full().flex().flex_col().bg(p.page);
         let chosen = self.selected.len();
         if chosen > 1 {
             return pane.child(self.actions(p, cx)).child(empty("mail", format!("{chosen} messages chosen"), "The buttons above act on all of them.", p)).into_any_element();
@@ -497,7 +497,7 @@ impl Render for Mail {
         }
         let bar = titlebar::visible(window).then(|| {
             let view = cx.entity();
-            titlebar::bar_with_close(window, cx, &p, "mail", title, None, move |_, window, cx| {
+            titlebar::titled(window, cx, &p, title, None, move |_, window, cx| {
                 if view.update(cx, |this, cx| this.may_close(cx)) {
                     window.remove_window();
                 }
@@ -540,6 +540,6 @@ impl Render for Mail {
             .children(self.menu.map(|(menu, at)| self.menu_view(menu, at, &p, cx)))
             .children(self.question.as_ref().map(|q| self.question_view(q, &p, cx)))
             .when(self.help, |el| el.child(self.help_view(&p, cx)))
-            .children(titlebar::resize_handles(window))
+            .children(titlebar::frame(window, cx, &p))
     }
 }

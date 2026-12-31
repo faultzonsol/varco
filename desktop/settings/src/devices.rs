@@ -3,7 +3,7 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use varco_system::{bluetooth::{self, Code}, network::{self, Link, Spot}, sound::{self, Level}};
-use varco_ui::controls::{Tone, button, card, empty, field, heading, icon, setting, slider, small, spinner, switch};
+use varco_ui::controls::{Tone, button, group, empty, field, heading, icon, setting, slider, small, spinner, switch};
 use varco_ui::theme::{Palette, size};
 
 use crate::window::{Pairing, Settings};
@@ -47,11 +47,11 @@ impl Settings {
         let mut all = Vec::new();
         if let Some(output) = seen.output {
             all.push(heading("Output", p).into_any_element());
-            all.push(card(std::iter::once(level("output", "volume-2", "Volume", output, sound::set_output, sound::mute_output)).chain(choices("out", &seen.outputs)), p).into_any_element());
+            all.push(group(std::iter::once(level("output", "volume-2", "Volume", output, sound::set_output, sound::mute_output)).chain(choices("out", &seen.outputs)), p).into_any_element());
         }
         if let Some(input) = seen.input {
             all.push(heading("Microphone", p).mt(px(8.)).into_any_element());
-            all.push(card(std::iter::once(level("input", "mic", "Level", input, sound::set_input, sound::mute_input)).chain(choices("in", &seen.inputs)), p).into_any_element());
+            all.push(group(std::iter::once(level("input", "mic", "Level", input, sound::set_input, sound::mute_input)).chain(choices("in", &seen.inputs)), p).into_any_element());
         }
         all
     }
@@ -103,14 +103,14 @@ impl Settings {
                 this.work("", cx, move || network::set_wifi(!on));
             })), p));
         }
-        let mut all = vec![card(first, p).into_any_element()];
+        let mut all = vec![group(first, p).into_any_element()];
         if seen.wifi != Some(true) { return all }
         all.push(heading("Networks nearby", p).mt(px(8.)).into_any_element());
         if self.seen.spots.is_empty() {
             all.push(div().flex().items_center().gap(px(10.)).text_color(p.muted).child(spinner("scan", 15., p.muted)).child("Looking for networks").into_any_element());
             return all;
         }
-        all.push(card(self.seen.spots.iter().enumerate().map(|(i, spot)| {
+        all.push(group(self.seen.spots.iter().enumerate().map(|(i, spot)| {
             let busy = self.busy.as_deref() == Some(spot.name.as_str());
             let asking = self.asked.as_ref().is_some_and(|asked| asked.name == spot.name);
             let note = if spot.connected { "Connected" } else if spot.known { "Saved" } else if spot.locked { "" } else { "Open to everybody" };
@@ -148,7 +148,7 @@ impl Settings {
             return if self.ready { nothing("bluetooth-off", "No Bluetooth here", "This computer has no Bluetooth adapter that the system can use.", p) } else { Vec::new() };
         };
         let on = seen.on;
-        let mut all = vec![card([setting("bluetooth", "Bluetooth", "", switch("on", "Bluetooth", on, p).on_click(cx.listener(move |this, _, _, cx| {
+        let mut all = vec![group([setting("bluetooth", "Bluetooth", "", switch("on", "Bluetooth", on, p).on_click(cx.listener(move |this, _, _, cx| {
             let Some(seen) = &mut this.seen.bluetooth else { return };
             seen.on = !on;
             let seen = seen.clone();
@@ -183,7 +183,7 @@ impl Settings {
         let (paired, near): (Vec<_>, Vec<_>) = seen.devices.iter().enumerate().partition(|(_, device)| device.paired);
         if !paired.is_empty() {
             all.push(heading("Your devices", p).mt(px(8.)).into_any_element());
-            all.push(card(paired.into_iter().map(|(i, device)| row(i, device)), p).into_any_element());
+            all.push(group(paired.into_iter().map(|(i, device)| row(i, device)), p).into_any_element());
         }
         let (searching, asked) = (seen.searching, seen.clone());
         all.push(div().mt(px(8.)).flex().items_center().gap(px(10.)).child(heading("Nearby", p)).child(div().flex_1()).when(searching, |el| el.child(spinner("search", 15., p.muted)))
@@ -193,7 +193,7 @@ impl Settings {
             }))).into_any_element());
         all.push(if near.is_empty() {
             div().text_color(p.muted).child("Put the device in pairing mode, then look for it.").into_any_element()
-        } else { card(near.into_iter().map(|(i, device)| row(i, device)), p).into_any_element() });
+        } else { group(near.into_iter().map(|(i, device)| row(i, device)), p).into_any_element() });
         all
     }
 
@@ -243,7 +243,7 @@ impl Settings {
         // Large and apart, to be read from the keyboard on the knees.
         let digits = |code: &str, arrived: usize| div().flex().gap(px(5.)).children(code.chars().enumerate().map(|(i, digit)| {
             div().flex().items_center().justify_center().w(px(30.)).h(px(38.)).rounded(px(size::RADIUS)).text_size(px(20.)).font_weight(FontWeight::SEMIBOLD)
-                .map(|el| if i < arrived { el.bg(p.accent).text_color(p.on_accent) } else { el.bg(p.hover) }).child(digit.to_string())
+                .map(|el| if i < arrived { el.bg(p.fill).text_color(p.on_fill) } else { el.bg(p.hover) }).child(digit.to_string())
         }));
         let words = |text: String| div().flex_1().min_w_0().text_color(p.muted).child(text);
         let row = div().flex().flex_wrap().items_center().gap(px(12.)).px(px(size::PAD)).pb(px(14.));

@@ -200,7 +200,7 @@ impl Overlay {
         let offer = desk.offer();
         let hover = p.hover;
         let choice = |id: &'static str, glyph: &'static str, name: &'static str, what: start::Ask| {
-            reachable(div().id(id).role(Role::Button).aria_label(name), p).flex().flex_col().items_center().justify_center().gap(px(10.)).w(px(96.)).h(px(92.)).rounded(px(size::CARD))
+            reachable(div().id(id).role(Role::Button).aria_label(name), p).flex().flex_col().items_center().justify_center().gap(px(10.)).w(px(96.)).h(px(92.)).rounded(px(size::FLOAT))
                 .hover(move |s| s.bg(hover)).child(icon(glyph, 26., p.text)).child(name)
                 .on_click(move |_, _, cx| desk::ask(what.clone(), cx))
         };

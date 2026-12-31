@@ -125,7 +125,7 @@ impl Shell {
             .rounded(px(12.0))
             .border_1()
             .border_color(p.line)
-            .bg(p.card)
+            .bg(p.page)
             .hover(move |s| s.border_color(p.faint.opacity(0.6)))
             .reach(&p)
             .child(site_icon(store(cx).read(cx).icon(&tile.url), &host, 28.0, &p))
@@ -220,7 +220,7 @@ impl Shell {
             (left, store.imported.is_empty(), store.importing.clone(), store.offer_import, store.settings.updates.is_none())
         };
         let card = |name: &str, title: &'static str, words: &'static str, buttons: Div| {
-            div().mt(px(32.0)).flex().gap(px(14.0)).p(px(18.0)).rounded(px(14.0)).border_1().border_color(p.line).bg(p.card).child(div().pt(px(1.0)).child(icon(name, 18.0, p.accent))).child(
+            div().mt(px(32.0)).flex().gap(px(14.0)).p(px(18.0)).rounded(px(14.0)).border_1().border_color(p.line).bg(p.page).child(div().pt(px(1.0)).child(icon(name, 18.0, p.accent))).child(
                 div()
                     .flex_1()
                     .min_w_0()

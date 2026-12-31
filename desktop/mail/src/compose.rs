@@ -508,7 +508,7 @@ impl Mail {
         };
         let files = (!compose.files.is_empty()).then(|| {
             div().flex().flex_none().flex_wrap().gap(px(8.)).px(px(20.)).pb(px(12.)).children(compose.files.iter().enumerate().map(|(i, file)| {
-                div().flex().items_center().gap(px(8.)).h(px(32.)).pl(px(10.)).pr(px(4.)).rounded(px(8.)).border_1().border_color(p.line).bg(p.card)
+                div().flex().items_center().gap(px(8.)).h(px(32.)).pl(px(10.)).pr(px(4.)).rounded(px(8.)).border_1().border_color(p.line).bg(p.page)
                     .child(icon("paperclip", 14., p.muted))
                     .child(div().max_w(px(220.)).truncate().child(file.name.clone()))
                     .child(div().text_size(px(12.)).text_color(p.muted).child(crate::view::size_label(file.bytes.len())))
@@ -521,7 +521,7 @@ impl Mail {
                     })))
             }))
         });
-        div().id("compose").flex_1().min_w_0().h_full().flex().flex_col().bg(p.card)
+        div().id("compose").flex_1().min_w_0().h_full().flex().flex_col().bg(p.page)
             .on_drop(cx.listener({
                 let to = compose.number;
                 move |this, files: &ExternalPaths, _, cx| this.attach(to, files.paths().to_vec(), cx)
@@ -547,8 +547,8 @@ impl Mail {
                 let on = compose.quoted;
                 el.child(div().flex().flex_none().px(px(20.)).pb(px(12.)).child(
                     reachable(div().id("quote"), p).flex().items_center().gap(px(8.)).cursor_pointer().text_size(px(13.)).text_color(p.muted)
-                        .child(div().flex().items_center().justify_center().size(px(16.)).rounded(px(4.)).border_1().border_color(if on { p.accent } else { p.faint })
-                            .when(on, |el| el.bg(p.accent).child(icon("check", 11., p.on_accent))))
+                        .child(div().flex().items_center().justify_center().size(px(16.)).rounded(px(4.)).border_1().border_color(if on { p.fill } else { p.faint })
+                            .when(on, |el| el.bg(p.fill).child(icon("check", 11., p.on_fill))))
                         .child(if compose.kind == Kind::Forward { "Include the forwarded message" } else { "Include the message you are answering" })
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(compose) = &mut this.compose {

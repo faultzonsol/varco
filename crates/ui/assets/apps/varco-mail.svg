@@ -1,9 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <defs>
-    <linearGradient id="a" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#62b5ff"/><stop offset="1" stop-color="#2368e8"/></linearGradient>
-  </defs>
-  <rect x="3" y="3" width="58" height="58" rx="15" fill="url(#a)"/>
-  <rect x="3.75" y="3.75" width="56.5" height="56.5" rx="14.25" fill="none" stroke="#fff" stroke-opacity=".16" stroke-width="1.5"/>
-  <rect x="13" y="19" width="38" height="27" rx="5" fill="#fff"/>
-  <path d="M15 23l17 12.5L49 23" fill="none" stroke="#2368e8" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="2" y="2" width="60" height="60" rx="14" fill="#464440"/><rect x="2.500" y="2.500" width="59" height="59" rx="13.500" fill="none" stroke="#fff" stroke-opacity=".13"/><path d="M12 27l17.800 10.600a4.300 4.300 0 0 0 4.400 0L52 27v16a4 4 0 0 1-4 4H16a4 4 0 0 1-4-4z" fill="#fff"/><path d="M12 22.500A4.500 4.500 0 0 1 16.500 18h31a4.500 4.500 0 0 1 4.500 4.500v.5L33.200 34.200a2.400 2.400 0 0 1-2.400 0L12 23z" fill="#fff" fill-opacity=".55"/></svg>

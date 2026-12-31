@@ -2,6 +2,7 @@
 
 pub mod assets;
 pub mod controls;
+pub mod menu;
 pub mod notify;
 pub mod theme;
 pub mod time;

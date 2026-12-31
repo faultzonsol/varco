@@ -10,7 +10,7 @@ use varco_view::api::Command;
 use crate::own::{column, in_column};
 use crate::shell::{Clear, Panel, Shell};
 use crate::store::{Visit, now, store};
-use crate::ui::{button, danger, panel, quiet, segmented, small, switch};
+use crate::ui::{button, danger, panel, quiet, tabs, small, switch};
 
 const DAY: i64 = 86_400;
 
@@ -132,7 +132,7 @@ impl Shell {
         const SINCE: [Option<i64>; 4] = [Some(3600), Some(DAY), Some(7 * DAY), None];
         let at = SINCE.iter().position(|since| *since == clear.since).unwrap_or(0);
         let shell = cx.weak_entity();
-        let since = segmented("clear-since", &[("", "Last hour"), ("", "Last day"), ("", "Last week"), ("", "All time")], at, &p, move |n, _, cx| {
+        let since = tabs("clear-since", &[("", "Last hour"), ("", "Last day"), ("", "Last week"), ("", "All time")], at, &p, move |n, _, cx| {
             let _ = shell.update(cx, |this, cx| {
                 this.clear.since = SINCE[n];
                 cx.notify();

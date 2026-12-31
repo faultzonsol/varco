@@ -10,7 +10,7 @@ use gpui_kit::*;
 use varco_documents::Kind;
 use varco_documents::choose::program;
 use varco_documents::transfer::{display_name, display_place};
-use varco_ui::controls::{Tone, banner, button, field, icon, keys, opener, reachable, segmented, small, tip, tool};
+use varco_ui::controls::{Tone, banner, button, field, icon, keys, opener, reachable, tabs, small, tip, tool};
 use varco_ui::theme::{self, Palette, size};
 use varco_ui::titlebar;
 
@@ -79,7 +79,7 @@ impl Pad {
             .when(!self.quick, |bar| bar.child(tool("save", "save", "Save  Ctrl+S", tab.dirty || tab.doc.is_none(), p).on_click(act(Act::Save))))
             .child(tool("find", "search", "Find  Ctrl+F", true, p).on_click(act(Act::Find)))
             .child(div().flex_1())
-            .when(views, |bar| bar.child(segmented("view", if wide { &[("pencil", "Write"), ("columns-2", "Both"), ("eye", "Read")] } else { &[("pencil", ""), ("columns-2", ""), ("eye", "")] }, chosen, p, move |i, w, cx| {
+            .when(views, |bar| bar.child(tabs("view", if wide { &[("pencil", "Write"), ("columns-2", "Both"), ("eye", "Read")] } else { &[("pencil", ""), ("columns-2", ""), ("eye", "")] }, chosen, p, move |i, w, cx| {
                 let _ = pad.update(cx, |this, cx| this.act([Act::Write, Act::Both, Act::Read][i], w, cx));
             })))
             .child(opener("more", "ellipsis", "More", self.menu.is_some(), p).ml(px(4.)).on_click(cx.listener(|this, event: &ClickEvent, w, cx| this.more(event.position() - point(px(230.), px(-16.)), w, cx))))
@@ -87,7 +87,7 @@ impl Pad {
 
     fn tab_row(&self, p: &Palette, cx: &Context<Self>) -> Stateful<Div> {
         let names: Vec<String> = self.tabs.iter().map(Tab::name).collect();
-        div().id("tabs").flex().flex_none().items_center().gap(px(2.)).h(px(40.)).px(px(8.)).bg(p.bar).border_b_1().border_color(p.line).overflow_x_scroll()
+        div().id("tabs").flex().flex_none().items_center().gap(px(2.)).h(px(40.)).px(px(8.)).bg(p.side).border_b_1().border_color(p.line).overflow_x_scroll()
             .children(self.tabs.iter().enumerate().map(|(i, tab)| {
                 let on = i == self.active;
                 let hover = p.hover;
@@ -95,7 +95,7 @@ impl Pad {
                 let folder = tab.path().and_then(|path| path.parent()).filter(|_| names.iter().filter(|name| **name == names[i]).count() > 1).map(display_name);
                 reachable(div().id(("tab", tab.id)), p).role(Role::Tab).aria_label(names[i].clone()).aria_selected(on)
                     .flex().flex_none().items_center().gap(px(7.)).h(px(30.)).max_w(px(220.)).pl(px(11.)).pr(px(4.)).rounded(px(size::RADIUS)).text_size(px(13.))
-                    .when(on, |el| el.bg(p.tab).font_weight(FontWeight::MEDIUM)).when(!on, |el| el.text_color(p.muted).hover(move |s| s.bg(hover)))
+                    .when(on, |el| el.bg(p.page).font_weight(FontWeight::MEDIUM)).when(!on, |el| el.text_color(p.muted).hover(move |s| s.bg(hover)))
                     .when(tab.dirty, |el| el.child(div().flex_none().size(px(7.)).rounded_full().bg(p.accent)))
                     .child(div().min_w_0().truncate().child(names[i].clone()))
                     .when_some(folder, |el, folder| el.child(div().flex_none().text_size(px(size::SMALL)).text_color(p.muted).child(folder)))
@@ -233,23 +233,23 @@ impl Render for Pad {
             self.title = title.clone();
         }
         let wide = titlebar::content_bounds(w).size.width >= px(640.);
-        let (wash, close) = (p.wash, cx.listener(|this, _, w, cx| if this.leave(w, cx) { w.remove_window() }));
+        let (wash, close) = (p.selected, cx.listener(|this, _, w, cx| if this.leave(w, cx) { w.remove_window() }));
         let banners = self.banners(&p, cx);
         let menu = self.menu.as_ref().map(|(at, menu, _)| deferred(anchored().position(*at).snap_to_window_with_margin(px(8.)).child(menu.clone())).with_priority(2));
         div().id("pad").track_focus(&self.focus).capture_key_down(cx.listener(Self::key))
             .size_full().flex().flex_col().bg(p.page).text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(size::TEXT))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(wash))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, w, cx| this.open_all(paths.paths().to_vec(), w, cx)))
-            .when(titlebar::visible(w), |el| el.child(titlebar::bar_with_close(w, cx, &p, "notebook-pen", title, None, close)))
+            .when(titlebar::visible(w), |el| el.child(titlebar::titled(w, cx, &p, title, None, close)))
             .when(self.tabs.len() > 1, |el| el.child(self.tab_row(&p, cx)))
             .child(self.toolbar(wide, &p, cx))
             .when(!banners.is_empty(), |el| el.child(div().flex().flex_none().flex_col().gap(px(8.)).px(px(12.)).pt(px(10.)).children(banners)))
-            .child(div().flex_1().min_h_0().flex().bg(p.card).children(editor)
+            .child(div().flex_1().min_h_0().flex().bg(p.page).children(editor)
                 .when(view == View::Both, |el| el.child(div().flex_none().w(px(1.)).h_full().bg(p.line)))
                 .when(view == View::Changes, |el| el.child(self.changes(&p, cx)))
                 .when(matches!(view, View::Both | View::Read), |el| el.child(self.reader(&p))))
             .child(self.status(&p, cx))
             .children(menu)
-            .children(titlebar::resize_handles(w))
+            .children(titlebar::frame(w, cx, &p))
     }
 }

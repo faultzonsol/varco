@@ -124,8 +124,8 @@ impl Viewer {
         let (this, loud) = (cx.entity().downgrade(), cx.entity().downgrade());
         let level = if media.muted { 0. } else { self.level };
         let main = button("play", "", true, p).px(px(0.)).size(px(40.)).rounded_full().tooltip(tip(if playing { "Pause  Space" } else { "Play  Space" }))
-            .child(icon(if playing { "pause" } else if media.ended { "rotate-ccw" } else { "play" }, 18., p.on_accent)).on_click(act(Act::Play));
-        Some(div().flex().flex_none().items_center().gap(px(6.)).h(px(64.)).px(px(16.)).border_t_1().border_color(p.line).bg(p.bar)
+            .child(icon(if playing { "pause" } else if media.ended { "rotate-ccw" } else { "play" }, 18., p.on_fill)).on_click(act(Act::Play));
+        Some(div().flex().flex_none().items_center().gap(px(6.)).h(px(64.)).px(px(16.)).border_t_1().border_color(p.line).bg(p.side)
             .child(tool("back", "skip-back", "Back 10 seconds  ←", true, p).on_click(act(Act::Back)))
             .child(main)
             .child(tool("on", "skip-forward", "On 10 seconds  →", true, p).on_click(act(Act::On)))
@@ -241,7 +241,7 @@ impl Viewer {
                 body.when(!sound, |el| el.bg(black()))
                     .when_some(image.clone(), |el, image| el.child(img(image).absolute().size_full().object_fit(ObjectFit::Contain)))
                     .when(sound, |el| el.child(div().size_full().flex().flex_col().items_center().justify_center().gap(px(18.)).p(px(24.))
-                        .child(div().flex().items_center().justify_center().size(px(132.)).rounded(px(28.)).bg(p.wash).child(icon("music", 56., p.accent)))
+                        .child(div().flex().items_center().justify_center().size(px(132.)).rounded(px(28.)).bg(p.selected).child(icon("music", 56., p.accent)))
                         .child(div().max_w_full().truncate().text_size(px(size::PAGE)).font_weight(FontWeight::MEDIUM).when(dark, |el| el.text_color(white())).child(name))))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, w, cx| {
                         this.focus.focus(w, cx);
@@ -275,7 +275,7 @@ impl Render for Viewer {
                 .when(self.thrown.is_some(), |el| el.child(button("undo", "Undo", false, &p).h(px(26.)).tooltip(tip("Undo  Ctrl+Z")).on_click(cx.listener(|this, _, w, cx| this.act(Act::Undo, w, cx)))))
                 .child(small("dismiss", "x", "Dismiss", &p).on_click(cx.listener(|this, _, _, cx| { this.note = None; this.thrown = None; cx.notify() }))))));
         let menu = self.menu.as_ref().map(|(at, menu, _)| deferred(anchored().position(*at).snap_to_window_with_margin(px(8.)).child(menu.clone())).with_priority(2));
-        let wash = p.wash;
+        let wash = p.selected;
         let body = if full {
             // Over the picture, which does not move when they come.
             div().relative().flex_1().min_h_0().flex().flex_col().child(canvas)
@@ -297,8 +297,8 @@ impl Render for Viewer {
             }))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(wash))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| if let Some(path) = paths.paths().first() { this.open(path.clone(), cx) }))
-            .when(titlebar::visible(w) && !full, |el| el.child(titlebar::bar(w, cx, &p, "image", title, None)))
+            .when(titlebar::visible(w) && !full, |el| el.child(titlebar::titled(w, cx, &p, title, None, |_, w, _| w.remove_window())))
             .child(body.children(note)).children(menu)
-            .children(titlebar::resize_handles(w))
+            .children(titlebar::frame(w, cx, &p))
     }
 }

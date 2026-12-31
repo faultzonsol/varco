@@ -1136,7 +1136,7 @@ impl Files {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let m = event.keystroke.modifiers;
-        if self.menu.is_some() { return }
+        if self.menu.is_some() || varco_ui::menu::is_open(window, cx) { return }
         // Tab goes round the buttons of a question; Enter on one of them presses it.
         let list = self.focus.is_focused(window);
         if self.ask.is_some() {

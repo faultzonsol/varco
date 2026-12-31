@@ -34,9 +34,9 @@ fn main() {
     impl Render for Framed {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let p = Palette::system(window.appearance());
-            let bar = titlebar::visible(window).then(|| titlebar::bar(window, cx, &p, "layout-grid", "Start", None));
+            let bar = titlebar::visible(window).then(|| titlebar::titled(window, cx, &p, "Start", None, |_, window, _| window.remove_window()));
             div().size_full().flex().flex_col().bg(p.page).children(bar).child(div().flex_1().min_h_0().child(self.0.clone()))
-                .children(titlebar::resize_handles(window))
+                .children(titlebar::frame(window, cx, &p))
         }
     }
 }

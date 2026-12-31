@@ -110,9 +110,9 @@ impl Bar {
     }
 
     fn part(id: impl Into<ElementId>, open: bool, p: &Palette) -> Stateful<Div> {
-        let (hover, pressed) = (p.hover, p.pressed);
+        let (hover, pressed) = (p.hover, p.selected);
         div().id(id).role(Role::Button).flex().flex_none().items_center().h(px(38.)).rounded(px(size::RADIUS + 1.)).cursor_pointer()
-            .map(|el| if open { el.bg(p.wash) } else { el.hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)) })
+            .map(|el| if open { el.bg(p.selected) } else { el.hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)) })
     }
 
     fn slot(&self, slot: &Slot, wide: bool, desk: &Desk, p: &Palette, cx: &Context<Self>) -> AnyElement {
@@ -137,12 +137,12 @@ impl Bar {
                 // The name again only when it is not all on the button.
                 let name = if wide && task.title.chars().count() <= 15 { String::new() } else { task.title.clone() };
                 self.named(Self::part(("window", id), open, p), name, cx).relative().min_w(px(SLOT)).gap(px(9.))
-                    .when(active, |el| el.bg(p.pressed))
+                    .when(active, |el| el.bg(p.selected))
                     .map(|el| if wide { el.w(px(WINDOW)).flex_shrink_1().pl(px(9.)).pr(px(10.)) } else { el.w(px(SLOT)).justify_center() })
                     .child(div().flex_none().when(task.minimized, |el| el.opacity(0.55)).child(image))
                     .when(wide, |el| el.child(div().flex_1().min_w_0().truncate().text_size(px(13.))
                         .text_color(if task.minimized { p.muted } else { p.text }).child(task.title.clone())))
-                    .child(if active { line(p.accent, 22.) } else { line(p.faint, if task.minimized { 5. } else { 10. }) })
+                    .child(if active { line(p.text, 16.) } else { line(p.faint, if task.minimized { 5. } else { 10. }) })
                     .on_click(cx.listener(move |this, _, _, cx| { this.held = None; float::hide_tip(cx); desk::windows(cx, move |session| session.activate(id)) }))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |_, _, _, cx| desk::windows(cx, move |session| session.close(id))))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, _, cx| this.press(Popup::Window(id, event.position.x), cx)))
@@ -223,7 +223,7 @@ impl Render for Bar {
             .child(if unread > 0 && !desk.prefs.quiet { count(unread, &p).into_any_element() }
                 else { icon(if desk.prefs.quiet { "bell-off" } else { "bell" }, 17., if unread > 0 { p.accent } else { p.muted }).into_any_element() })
             .on_click(cx.listener(|this, _, _, cx| this.press(Popup::Center, cx)));
-        div().child(varco_ui::titlebar::pointer_watch()).size_full().flex().items_center().gap(px(4.)).pl(px(6.)).bg(p.bar).text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(13.))
+        div().child(varco_ui::titlebar::pointer_watch()).size_full().flex().items_center().gap(px(4.)).pl(px(6.)).bg(p.side).text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(13.))
             .map(|el| if desk.prefs.bottom { el.border_t_1() } else { el.border_b_1() }).border_color(p.line)
             .child(self.named(Self::part("start", open(&Popup::Start), &p), "Apps, files and search", cx).gap(px(8.)).pl(px(9.)).pr(px(12.))
                 .child(icon("mark", 22., p.accent)).child(div().font_weight(FontWeight::MEDIUM).child("Start"))
@@ -238,7 +238,7 @@ impl Render for Bar {
             .child(state).child(clock)
             // Up to the corner of the screen, where the pointer lands without aiming.
             .child(self.named(div().id("desktop").role(Role::Button), "Show the desktop", cx).flex_none().w(px(12.)).h_full().border_l_1().border_color(p.line)
-                .hover(move |s| s.bg(p.pressed)).on_click(|_, _, cx| desk::windows(cx, |session| session.show_desktop())))
+                .hover(move |s| s.bg(p.selected)).on_click(|_, _, cx| desk::windows(cx, |session| session.show_desktop())))
             .map(|el| { theme::apply(&p, cx); el })
     }
 }

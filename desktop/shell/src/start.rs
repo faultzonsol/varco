@@ -228,8 +228,8 @@ impl Start {
         let hover = p.hover;
         div().id(("app", index)).role(Role::Button).aria_label(app.name.clone())
             .flex_1().min_w_0().h(px(TILE)).flex().flex_col().items_center().justify_center().gap(px(8.)).px(px(4.))
-            .rounded(px(size::CARD)).text_size(px(12.5))
-            .map(|el| if chosen { el.bg(p.wash) } else { el.hover(move |s| s.bg(hover)) })
+            .rounded(px(size::FLOAT)).text_size(px(12.5))
+            .map(|el| if chosen { el.bg(p.selected) } else { el.hover(move |s| s.bg(hover)) })
             .child(Self::picture(app, 44.))
             .child(div().w_full().truncate().text_center().child(app.name.clone()))
             .on_click(cx.listener(move |this, _, window, cx| this.open(index, window, cx)))
@@ -256,7 +256,7 @@ impl Start {
         };
         div().id(("hit", index)).role(Role::Button).aria_label(name.clone())
             .flex().flex_none().items_center().gap(px(12.)).h(px(42.)).px(px(10.)).rounded(px(size::RADIUS))
-            .map(|el| if chosen { el.bg(p.wash) } else { el.hover(move |s| s.bg(hover)) })
+            .map(|el| if chosen { el.bg(p.selected) } else { el.hover(move |s| s.bg(hover)) })
             .child(picture)
             .child(div().flex_1().min_w_0().truncate().child(name))
             .child(div().max_w(px(220.)).truncate().text_size(px(size::SMALL)).text_color(p.muted).child(note))
@@ -266,7 +266,7 @@ impl Start {
     }
 
     fn footer(&self, p: &Palette, cx: &Context<Self>) -> Div {
-        let bar = div().flex().flex_none().items_center().gap(px(4.)).h(px(56.)).px(px(16.)).border_t_1().border_color(p.line).bg(p.bar).rounded_b(px(size::FLOAT - 1.));
+        let bar = div().flex().flex_none().items_center().gap(px(4.)).h(px(56.)).px(px(16.)).border_t_1().border_color(p.line).bg(p.side).rounded_b(px(size::FLOAT - 1.));
         let act = |id: &'static str, glyph: &'static str, name: &'static str, what: Ask| {
             let hover = p.hover;
             reachable(div().id(id).role(Role::Button).aria_label(name).flex().items_center().gap(px(7.)).h(px(size::CONTROL)).px(px(10.)).rounded(px(size::RADIUS))
@@ -282,7 +282,7 @@ impl Start {
         }
         let initial = self.user.chars().next().unwrap_or('V').to_uppercase().to_string();
         let error = self.error.clone();
-        bar.child(div().flex().flex_none().items_center().justify_center().size(px(28.)).rounded_full().bg(p.wash).text_color(p.accent)
+        bar.child(div().flex().flex_none().items_center().justify_center().size(px(28.)).rounded_full().bg(p.selected).text_color(p.accent)
                 .text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(initial))
             .child(div().flex_1().min_w_0().truncate().pl(px(8.)).text_size(px(13.))
                 .when(error.is_some(), |el| el.text_color(p.danger)).child(error.unwrap_or_else(|| self.user.clone())))
@@ -387,7 +387,7 @@ impl Render for Start {
             .capture_key_down(cx.listener(Self::key))
             .text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(size::TEXT))
             .child(div().flex_none().p(px(16.)).pb(px(10.)).child(
-                field(&self.search, Some("search"), true, &p).h(px(42.)).pl(px(13.)).pr(px(8.)).rounded(px(size::CARD))
+                field(&self.search, Some("search"), true, &p).h(px(42.)).pl(px(13.)).pr(px(8.)).rounded(px(size::FLOAT))
                     .when(writing, |el| el.child(small("clear", "x", "Clear the search", &p).on_click(cx.listener(|this, _, window, cx| this.clear(window, cx)))))))
             .child(div().id("hits").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).flex().flex_col().px(px(16.)).pb(px(12.))
                 .children(lines)

@@ -155,7 +155,7 @@ impl ChatWindow {
         };
         let step = |n: &'static str, body: AnyElement| {
             div().flex().gap(px(12.)).items_start()
-                .child(div().flex().flex_none().items_center().justify_center().size(px(22.)).rounded_full().bg(p.wash).text_color(p.accent).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(n))
+                .child(div().flex().flex_none().items_center().justify_center().size(px(22.)).rounded_full().bg(p.selected).text_color(p.accent).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(n))
                 .child(div().flex_1().min_w_0().line_height(px(21.)).child(body))
         };
         let (title, detail) = match &self.page {
@@ -174,7 +174,7 @@ impl ChatWindow {
             .child(div().text_color(p.muted).line_height(px(21.)).child(detail))
             .map(|el| match &self.page {
                 Page::Key => el
-                    .when(self.earlier.is_some(), |el| el.child(div().p(px(12.)).rounded(px(10.)).bg(p.wash).line_height(px(20.)).child("You are still signed in from before: after this step your chats open straight away.")))
+                    .when(self.earlier.is_some(), |el| el.child(div().p(px(12.)).rounded(px(10.)).bg(p.selected).line_height(px(20.)).child("You are still signed in from before: after this step your chats open straight away.")))
                     .child(div().flex().flex_col().gap(px(12.)).py(px(4.))
                         .child(step("1", div().flex().flex_col().items_start().gap(px(8.)).child("Open Telegram's page and sign in there with your number.").child(
                             button("keys", "Open my.telegram.org", false, p).h(px(32.)).on_click(|_, _, cx| cx.open_url(KEYS))).into_any_element()))

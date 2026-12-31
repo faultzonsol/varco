@@ -13,59 +13,65 @@ use crate::assets;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
     pub dark: bool,
-    /// Toolbars and other window chrome.
-    pub bar: Hsla,
-    /// The active tab.
-    pub tab: Hsla,
-    /// Text inputs at rest.
-    pub field: Hsla,
-    /// Content background.
+    /// What the window is about, and the bar over it.
     pub page: Hsla,
-    /// Cards on them.
-    pub card: Hsla,
-    /// Menus and panels.
+    /// The column of places, the desktop's panel, the browser's bar.
+    pub side: Hsla,
+    /// Menus, dialogs, what floats.
     pub over: Hsla,
     pub text: Hsla,
     pub muted: Hsla,
+    /// Icons that weigh nothing. Never text.
     pub faint: Hsla,
+    /// Between rows and groups.
     pub line: Hsla,
+    /// Around windows and what floats.
+    pub edge: Hsla,
     pub hover: Hsla,
-    pub pressed: Hsla,
+    /// The chosen row or tab, the tool whose panel is open. Its text stays `text`.
+    pub selected: Hsla,
+    /// Fields, second buttons, notices.
+    pub field: Hsla,
+    /// Focus, caret, links, unread, switches and sliders. Never a button nor a row.
     pub accent: Hsla,
-    pub on_accent: Hsla,
-    /// The accent as a tint.
-    pub wash: Hsla,
+    /// The one main button, ticks, today, the message at the foot.
+    pub fill: Hsla,
+    pub on_fill: Hsla,
     pub danger: Hsla,
     pub warning: Hsla,
     pub success: Hsla,
+    pub folder: Hsla,
+    /// Behind words that were searched.
+    pub found: Hsla,
 }
 
 /// Sizes in pixels. Few of them, so that two windows side by side line up.
 pub mod size {
-    /// Text of notes, captions and counters.
+    /// Text of notes, captions and keys.
     pub const SMALL: f32 = 12.0;
-    /// Text of controls, lists and menus.
-    pub const TEXT: f32 = 13.5;
-    /// The name of a section or a dialog.
+    /// Text of everything else.
+    pub const TEXT: f32 = 13.0;
+    /// The name of a dialog.
     pub const TITLE: f32 = 15.0;
-    /// The name of a page.
-    pub const PAGE: f32 = 21.0;
+    /// The one title of a page or a message.
+    pub const PAGE: f32 = 20.0;
 
     /// Between things that belong together, and between groups.
     pub const GAP: f32 = 8.0;
     pub const PAD: f32 = 16.0;
 
-    /// A button, a field, a choice.
-    pub const CONTROL: f32 = 32.0;
-    /// A line of a list.
-    pub const ROW: f32 = 36.0;
-    /// The list of places or pages beside the content.
+    /// The top of a window.
+    pub const BAR: f32 = 44.0;
+    /// A button, a tool, a line of a menu.
+    pub const CONTROL: f32 = 30.0;
+    /// A field, a line of a list.
+    pub const ROW: f32 = 32.0;
+    /// The column of places beside the content.
     pub const SIDE: f32 = 200.0;
 
-    /// Corners of controls, of cards, and of what floats over a window.
-    pub const RADIUS: f32 = 8.0;
-    pub const CARD: f32 = 12.0;
-    pub const FLOAT: f32 = 14.0;
+    /// Corners of controls and rows, and of windows and what floats.
+    pub const RADIUS: f32 = 6.0;
+    pub const FLOAT: f32 = 10.0;
 }
 
 fn c(hex: u32) -> Hsla {
@@ -80,48 +86,50 @@ impl Palette {
     pub fn light() -> Self {
         Palette {
             dark: false,
-            bar: c(0xf0f1f4),
-            tab: c(0xffffff),
-            field: c(0xffffff),
-            page: c(0xf9f9fb),
-            card: c(0xffffff),
+            page: c(0xffffff),
+            side: c(0xf6f5f3),
             over: c(0xffffff),
-            text: c(0x191b20),
-            muted: c(0x5b606d),
-            faint: c(0x8b919e),
-            line: ca(0x0a102017),
-            hover: ca(0x0a10200d),
-            pressed: ca(0x0a102019),
-            accent: c(0x2f56dc),
-            on_accent: c(0xffffff),
-            wash: ca(0x2f56dc17),
-            danger: c(0xbf2534),
-            warning: c(0x8a5000),
-            success: c(0x127343),
+            text: c(0x1c1b1a),
+            muted: c(0x66645f),
+            faint: c(0x8f8c86),
+            line: ca(0x1c1b1917),
+            edge: ca(0x1c1b1929),
+            hover: ca(0x1c1b190b),
+            selected: ca(0x1c1b1916),
+            field: ca(0x1c1b190d),
+            accent: c(0x2c54c0),
+            fill: c(0x1c1b1a),
+            on_fill: c(0xffffff),
+            danger: c(0xb3261e),
+            warning: c(0x865200),
+            success: c(0x1f6f45),
+            folder: c(0x8a97a8),
+            found: ca(0x2c54c029),
         }
     }
 
     pub fn dark() -> Self {
         Palette {
             dark: true,
-            bar: c(0x18191d),
-            tab: c(0x2c2e35),
-            field: c(0x26282e),
-            page: c(0x1d1e23),
-            card: c(0x26282e),
-            over: c(0x2a2c33),
-            text: c(0xf0f1f4),
-            muted: c(0xadb2be),
-            faint: c(0x757b89),
-            line: ca(0xffffff17),
-            hover: ca(0xffffff12),
-            pressed: ca(0xffffff1f),
-            accent: c(0x8aa8ff),
-            on_accent: c(0x0d1633),
-            wash: ca(0x8aa8ff22),
-            danger: c(0xff7b84),
-            warning: c(0xf0b355),
-            success: c(0x5fd39a),
+            page: c(0x1e1e1d),
+            side: c(0x262524),
+            over: c(0x2d2c2b),
+            text: c(0xedece9),
+            muted: c(0xb0ada7),
+            faint: c(0x7d7a74),
+            line: ca(0xffffff14),
+            edge: ca(0xffffff26),
+            hover: ca(0xffffff0d),
+            selected: ca(0xffffff1a),
+            field: ca(0xffffff0f),
+            accent: c(0x9db5f5),
+            fill: c(0xedece9),
+            on_fill: c(0x1e1e1d),
+            danger: c(0xff9a90),
+            warning: c(0xe8b566),
+            success: c(0x7ccfa0),
+            folder: c(0x8593a6),
+            found: ca(0x9db5f53d),
         }
     }
 
@@ -147,7 +155,7 @@ impl Palette {
 /// colours would go on forever: each theme is made once, and then only put in its place.
 pub fn apply(p: &Palette, cx: &mut App) {
     let theme = Theme::global(cx);
-    if theme.is_dark() == p.dark && theme.colors.popover == p.over && theme.colors.primary == p.accent && theme.font_family == assets::FONT {
+    if theme.is_dark() == p.dark && theme.colors.popover == p.over && theme.colors.caret == p.accent && theme.font_family == assets::FONT {
         return;
     }
     if let Some((_, theme, base)) = cx.default_global::<Made>().0.iter().find(|made| made.0 == *p).cloned() {
@@ -159,7 +167,10 @@ pub fn apply(p: &Palette, cx: &mut App) {
     Theme::change(if p.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
     Theme::update(cx, |t| {
         t.font_family = assets::FONT.into();
-        t.font_size = px(size::TEXT);
+        // What the toolkit counts its own sizes from: its small text comes to 12.
+        t.font_size = px(14.0);
+        t.mono_font_family = assets::MONO.into();
+        t.mono_font_size = px(size::TEXT);
         t.radius = px(size::RADIUS);
         t.focus_ring = false;
         let k = &mut t.colors;
@@ -174,15 +185,18 @@ pub fn apply(p: &Palette, cx: &mut App) {
         k.popover_foreground = p.text;
         k.muted = p.hover;
         k.muted_foreground = p.muted;
-        k.accent = p.hover;
+        k.accent = p.selected;
         k.accent_foreground = p.text;
-        k.primary = p.accent;
-        k.primary_hover = p.accent.opacity(0.88);
-        k.primary_foreground = p.on_accent;
-        k.secondary = p.pressed;
-        k.secondary_hover = p.pressed.opacity(1.4);
+        k.primary = p.fill;
+        k.primary_hover = p.fill.opacity(0.88);
+        k.primary_foreground = p.on_fill;
+        k.secondary = p.field;
+        k.secondary_hover = p.selected;
         k.secondary_foreground = p.text;
-        k.window_border = p.line;
+        k.window_border = p.edge;
+        k.link = p.accent;
+        k.link_hover = p.accent;
+        k.link_active = p.accent;
         k.table_head = p.hover;
         k.table_head_foreground = p.muted;
     });
@@ -219,19 +233,17 @@ mod tests {
     #[test]
     fn text_can_be_read_on_every_surface() {
         for p in [Palette::light(), Palette::dark()] {
-            for ground in [p.bar, p.tab, p.field, p.page, p.card, p.over] {
-                for wash in [None, Some(p.hover), Some(p.wash)] {
-                    for (name, ink) in [("text", p.text), ("muted", p.muted), ("accent", p.accent)] {
+            for ground in [p.page, p.side, p.over] {
+                for wash in [None, Some(p.hover), Some(p.selected), Some(p.field)] {
+                    let inks = [("text", p.text), ("muted", p.muted), ("accent", p.accent), ("danger", p.danger), ("warning", p.warning), ("success", p.success)];
+                    for (name, ink) in inks {
                         let seen = contrast(ink, wash, ground);
                         assert!(seen >= 4.5, "{name} at {seen:.2} on {ground:?} with {wash:?}, dark: {}", p.dark);
                     }
                 }
-                for (name, ink) in [("danger", p.danger), ("warning", p.warning), ("success", p.success)] {
-                    let seen = contrast(ink, None, ground);
-                    assert!(seen >= 4.5, "{name} at {seen:.2} on {ground:?}, dark: {}", p.dark);
-                }
+                assert!(contrast(p.text, Some(p.found), ground) >= 4.5);
             }
-            assert!(contrast(p.on_accent, None, p.accent) >= 4.5);
+            assert!(contrast(p.on_fill, None, p.fill) >= 4.5);
         }
     }
 

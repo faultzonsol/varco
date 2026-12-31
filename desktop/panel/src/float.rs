@@ -99,7 +99,7 @@ impl Render for Toasts {
             let app = desk.apps.iter().find(|app| app.id == note.entry || app.name == note.app);
             let image = app.map_or_else(|| app_icon("", 30.).into_any_element(), |app| bar::picture(app, 30.));
             // The card lights up under the pointer: what is behind it stays opaque.
-            div().flex_none().rounded(px(sizes::CARD)).bg(p.over).shadow(near(&p))
+            div().flex_none().rounded(px(sizes::FLOAT)).bg(p.over).shadow(near(&p))
                 .child(card(note, String::new(), Some(image), &p).h(px(height(note, cx))).border_1().border_color(p.line))
         }).collect();
         theme::apply(&p, cx);
@@ -144,7 +144,7 @@ impl Render for Message {
         let body = div().size_full().flex().items_center().gap(px(13.)).px(px(18.)).rounded(px(sizes::FLOAT)).border_1().border_color(p.line).bg(p.over).shadow(near(&p));
         div().size_full().px(px(14.)).pt(px(6.)).pb(px(18.)).text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(sizes::TEXT)).child(match &self.what {
             Osd::Level(glyph, value) => body.child(icon(glyph, 20., p.text))
-                .child(div().flex_1().h(px(5.)).rounded_full().bg(p.pressed).child(div().h_full().rounded_full().bg(p.accent).w(relative(value.clamp(0., 1.)))))
+                .child(div().flex_1().h(px(5.)).rounded_full().bg(p.selected).child(div().h_full().rounded_full().bg(p.accent).w(relative(value.clamp(0., 1.)))))
                 .child(div().w(px(36.)).text_right().text_size(px(12.5)).text_color(p.muted).child(format!("{:.0}%", *value * 100.))),
             Osd::Text(glyph, text) => body.child(icon(glyph, 19., p.warning)).child(div().flex_1().min_w_0().line_clamp(2).child(text.clone())),
         })

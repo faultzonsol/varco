@@ -26,12 +26,12 @@ impl Quick {
 
     fn tile(tile: Tile, p: &Palette) -> Div {
         let (on, act) = (tile.on, tile.act);
-        let hover = if on { p.accent.opacity(0.88) } else { p.pressed };
-        let (ink, note) = if on { (p.on_accent, p.on_accent.opacity(0.85)) } else { (p.text, p.muted) };
-        let stop = |el| if on { reachable_on(el, p.accent, p.on_accent) } else { reachable(el, p) };
+        let hover = if on { p.fill.opacity(0.88) } else { p.selected };
+        let (ink, note) = if on { (p.on_fill, p.on_fill.opacity(0.85)) } else { (p.text, p.muted) };
+        let stop = |el| if on { reachable_on(el, p) } else { reachable(el, p) };
         let body = stop(div().id(tile.id).role(Role::Switch).aria_label(tile.name).aria_toggled(if on { Toggled::True } else { Toggled::False }))
-            .flex().items_center().gap(px(11.)).size_full().pl(px(13.)).pr(px(if tile.page.is_some() { 34. } else { 10. })).rounded(px(size::CARD))
-            .bg(if on { p.accent } else { p.hover }).hover(move |s| s.bg(hover)).text_color(ink)
+            .flex().items_center().gap(px(11.)).size_full().pl(px(13.)).pr(px(if tile.page.is_some() { 34. } else { 10. })).rounded(px(size::FLOAT))
+            .bg(if on { p.fill } else { p.field }).hover(move |s| s.bg(hover)).text_color(ink)
             .child(icon(tile.glyph, 18., ink))
             .child(div().flex_1().min_w_0().child(div().truncate().font_weight(FontWeight::MEDIUM).line_height(px(17.)).child(tile.name))
                 .when(!tile.note.is_empty(), |el| el.child(div().truncate().text_size(px(11.5)).line_height(px(15.)).text_color(note).child(tile.note))))
@@ -95,7 +95,7 @@ impl Render for Quick {
                         div().id("light-icon").flex().items_center().justify_center().size(px(30.)).child(icon("sun", 16., p.muted)),
                         slider("light", "Screen light", light, &p, |value, _, cx| desk::light(value, cx)), light,
                     )))))
-            .child(div().flex().items_center().gap(px(4.)).h(px(50.)).px(px(12.)).border_t_1().border_color(p.line).bg(p.bar).rounded_b(px(size::FLOAT - 1.))
+            .child(div().flex().items_center().gap(px(4.)).h(px(50.)).px(px(12.)).border_t_1().border_color(p.line).bg(p.side).rounded_b(px(size::FLOAT - 1.))
                 .child(div().flex_1().min_w_0().flex().items_center().gap(px(8.)).pl(px(4.)).text_size(px(size::SMALL)).text_color(p.muted)
                     .when_some(status.battery, |el, battery| el.child(icon(battery.glyph(), 18., p.muted)).child(div().truncate().child(battery.words()))))
                 .when(shot, |el| el.child(tool("shot", "camera", "Take a screenshot", true, &p).on_click(|_, _, cx| { popup::close(cx); desk::windows(cx, Session::screenshot); })))

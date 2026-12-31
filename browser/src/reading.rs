@@ -128,14 +128,16 @@ fn paper(paper: Paper, window: &Palette) -> Palette {
         Paper::Dark => Palette::dark(),
         Paper::Sepia => Palette {
             page: rgb(0xf6ecd9).into(),
-            card: rgb(0xeee0c6).into(),
+            side: rgb(0xeee0c6).into(),
             text: rgb(0x3b2f20).into(),
             muted: rgb(0x6f5d45).into(),
             line: rgba(0x3b2f2026).into(),
             hover: rgba(0x3b2f2014).into(),
-            pressed: rgba(0x3b2f2026).into(),
+            selected: rgba(0x3b2f2026).into(),
             accent: rgb(0x8a4b12).into(),
-            wash: rgba(0x8a4b1220).into(),
+            fill: rgb(0x3b2f20).into(),
+            on_fill: rgb(0xf6ecd9).into(),
+            found: rgba(0x8a4b1229).into(),
             ..Palette::light()
         },
     }
@@ -358,7 +360,7 @@ impl Shell {
                 .mt(px(size))
                 .p(px(size * 0.8))
                 .rounded(px(10.0))
-                .bg(p.card)
+                .bg(p.page)
                 .border_1()
                 .border_color(p.line)
                 .overflow_x_scroll()

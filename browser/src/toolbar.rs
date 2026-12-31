@@ -42,7 +42,7 @@ impl Shell {
                 if let Some(page) = this.page() {
                     page.update(cx, |page, cx| page.back(cx));
                 }
-            })).when(self.panel == Some(Panel::Trail), |el| el.bg(p.pressed)).on_mouse_down(MouseButton::Right, cx.listener(|this, _, window, cx| {
+            })).when(self.panel == Some(Panel::Trail), |el| el.bg(p.selected)).on_mouse_down(MouseButton::Right, cx.listener(|this, _, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
                 if this.trail().next().is_some() {
@@ -70,8 +70,8 @@ impl Shell {
                 el.child(
                     opener("volume", if muted { "volume-x" } else { "volume-2" }, "Volume Booster", self.panel == Some(Panel::Volume), &p)
                         .occlude()
-                        .when(self.panel == Some(Panel::Volume), |el| el.bg(p.pressed))
-                        .when(level != 100, |el| el.w_auto().px(px(7.0)).gap(px(4.0)).bg(p.wash)
+                        .when(self.panel == Some(Panel::Volume), |el| el.bg(p.selected))
+                        .when(level != 100, |el| el.w_auto().px(px(7.0)).gap(px(4.0)).bg(p.selected)
                             .text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD)
                             .text_color(if level > varco_extensions::volume::STANDARD { p.danger } else { p.accent }).child(format!("{level}%")))
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(Panel::Volume, window, cx))),
@@ -82,14 +82,14 @@ impl Shell {
                 opener("downloads", "download", "Downloads", self.panel == Some(Panel::Downloads), &p)
                     .occlude()
                     .when(!any, |el| el.invisible())
-                    .when(self.panel == Some(Panel::Downloads), |el| el.bg(p.pressed))
+                    .when(self.panel == Some(Panel::Downloads), |el| el.bg(p.selected))
                     .when(downloading, |el| el.child(div().absolute().bottom(px(3.0)).left(px(8.0)).right(px(8.0)).h(px(2.0)).rounded(px(1.0)).bg(p.accent)))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(Panel::Downloads, window, cx))),
             )
             .child(
                 opener("menu", "menu", "Menu", self.panel == Some(Panel::Menu), &p)
                     .occlude()
-                    .when(self.panel == Some(Panel::Menu), |el| el.bg(p.pressed))
+                    .when(self.panel == Some(Panel::Menu), |el| el.bg(p.selected))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(Panel::Menu, window, cx))),
             )
             .when(own_buttons, |el| el.child(captions(window, &p, TOOLBAR_HEIGHT)))
@@ -111,7 +111,7 @@ impl Shell {
                 .h(px(28.0))
                 .px(px(10.0))
                 .rounded(px(8.0))
-                .bg(p.wash)
+                .bg(p.selected)
                 .text_color(p.accent)
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
@@ -149,7 +149,7 @@ impl Shell {
             .rounded(px(if large { 14.0 } else { 10.0 }))
             .border_1()
             .border_color(if typing { p.accent } else { p.line })
-            .bg(if typing || large { p.card } else { p.field })
+            .bg(if typing || large { p.page } else { p.field })
             .when(large, |el| el.shadow_sm())
             .child({
                 let place = self.field.clone();
@@ -209,7 +209,7 @@ impl Shell {
                     .on_mouse_down(MouseButton::Right, cx.listener(|this, event: &MouseDownEvent, window, cx| this.address_menu(event, window, cx))),
             )
             .when(web && zoom != usual, |el| {
-                let hover = p.pressed;
+                let hover = p.selected;
                 el.child(
                     div()
                         .id("zoom")
@@ -233,7 +233,7 @@ impl Shell {
                 el.child(
                     small("reading", "book-open", if on { "Back to the page (F9)" } else { "Reading view (F9)" }, &p)
                         .size(px(26.0))
-                        .when(on, |el| el.bg(p.wash).child(icon("book-open", 14.0, p.accent).absolute()))
+                        .when(on, |el| el.bg(p.selected).child(icon("book-open", 14.0, p.accent).absolute()))
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_reading(window, cx))),
                 )
             })
@@ -263,7 +263,7 @@ impl Shell {
             (_, true) => ("lock-open", p.warning),
             _ => ("info", p.faint),
         };
-        let hover = p.pressed;
+        let hover = p.selected;
         div()
             .id("site")
             .flex()
@@ -276,7 +276,7 @@ impl Shell {
             .hover(move |s| s.bg(hover))
             .child(icon(name, 14.0, color))
             .when(plain, |el| el.child(div().text_size(px(12.0)).text_color(p.warning).child("Not secure")))
-            .map(|el| if self.panel == Some(Panel::Site) || !tab.asks.is_empty() { el.bg(p.pressed) } else { el.tooltip(tip("Site information")) })
+            .map(|el| if self.panel == Some(Panel::Site) || !tab.asks.is_empty() { el.bg(p.selected) } else { el.tooltip(tip("Site information")) })
             .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(Panel::Site, window, cx)))
     }
 
@@ -343,7 +343,7 @@ impl Shell {
             .h(px(38.0))
             .px(px(10.0))
             .rounded(px(8.0))
-            .when(chosen, |el| el.bg(p.wash))
+            .when(chosen, |el| el.bg(p.selected))
             .when(!chosen, |el| el.hover(move |s| s.bg(hover)))
             .child(face)
             .child(div().flex_none().max_w(relative(0.62)).truncate().text_size(px(13.0)).child(marked(typed, text, p)))

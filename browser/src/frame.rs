@@ -6,7 +6,7 @@ use gpui_kit::*;
 
 use crate::shell::Shell;
 
-const RADIUS: f32 = 12.0;
+const RADIUS: f32 = crate::theme::size::FLOAT;
 /// The room around the window for its shadow.
 const SHADOW: f32 = 24.0;
 
@@ -53,9 +53,10 @@ impl Render for Frame {
             window.set_client_inset(px(SHADOW));
         }
         let Some(free) = free(window) else {
-            return div().relative().size_full().child(self.shell.clone()).children(varco_ui::titlebar::resize_handles(window));
+            let p = self.shell.read(cx).palette;
+            return div().relative().size_full().child(self.shell.clone()).children(varco_ui::titlebar::frame(window, cx, &p));
         };
-        let (corners, dark) = (corners(window), self.shell.read(cx).palette.dark);
+        let (corners, p) = (corners(window), self.shell.read(cx).palette);
         let whole = free.top && free.left && free.right && free.bottom;
         let strength = if window.is_window_active() { 1.0 } else { 0.6 };
         let layer = |y: f32, blur: f32, a: f32| BoxShadow {
@@ -81,13 +82,14 @@ impl Render for Frame {
                         round(div(), corners)
                             .absolute()
                             .inset_0()
-                            .border_color(if dark { hsla(0.0, 0.0, 1.0, 0.13) } else { hsla(0.0, 0.0, 0.0, 0.16) })
+                            .border_color(p.edge)
                             .when(free.top, |el| el.border_t_1())
                             .when(free.bottom, |el| el.border_b_1())
                             .when(free.left, |el| el.border_l_1())
                             .when(free.right, |el| el.border_r_1()),
                     )
-                    .children(strips(free)),
+                    .children(strips(free))
+                    .children(varco_ui::menu::layer(window, cx, &p)),
             )
     }
 }

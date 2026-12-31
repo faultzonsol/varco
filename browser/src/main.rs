@@ -240,7 +240,7 @@ pub fn open_window(private: bool, session: Session, cx: &mut App) {
             appears_transparent: true,
             traffic_light_position: Some(point(px(14.0), px(14.0))),
         }),
-        window_decorations: Some(WindowDecorations::Client),
+        window_decorations: Some(varco_ui::titlebar::decorations()),
         app_id: Some(brand::ID.into()),
         icon: brand::icon(),
         app_owns_titlebar_drag: true,

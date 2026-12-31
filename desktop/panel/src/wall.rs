@@ -79,7 +79,7 @@ impl Wall {
         let picture = matches!(ending.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg");
         let (path, folder) = (path.clone(), path.is_dir());
         let (first, second) = (path.clone(), path.clone());
-        div().id(("file", index)).role(Role::Button).aria_label(name.clone()).flex().flex_col().items_center().gap(px(6.)).w(px(WIDE)).h(px(HIGH)).p(px(6.)).rounded(px(size::CARD))
+        div().id(("file", index)).role(Role::Button).aria_label(name.clone()).flex().flex_col().items_center().gap(px(6.)).w(px(WIDE)).h(px(HIGH)).p(px(6.)).rounded(px(size::FLOAT))
             .map(|el| if chosen { el.bg(white().opacity(0.24)) } else { el.hover(|s| s.bg(white().opacity(0.12))) })
             .child(if picture && !folder {
                 img(path).size(px(48.)).rounded(px(6.)).object_fit(ObjectFit::Cover).into_any_element()

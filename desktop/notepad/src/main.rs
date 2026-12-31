@@ -647,7 +647,7 @@ impl Pad {
 
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let m = e.keystroke.modifiers;
-        if self.menu.is_some() { return }
+        if self.menu.is_some() || varco_ui::menu::is_open(w, cx) { return }
         let act = match e.keystroke.key.as_str() {
             "escape" if self.line.take().is_some() => { self.to_editor(w, cx); return cx.stop_propagation() }
             "escape" if matches!(self.tab().ask, Some(Ask::Close { .. })) => {

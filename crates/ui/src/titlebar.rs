@@ -1,16 +1,22 @@
-//! Shared chrome for the desktop applications. GPUI Kit's root supplies
-//! the outer frame, including resize handles at every exposed edge and corner.
+//! The top and the edge of every window: one bar with its title and its tools, and what is drawn over all
+//! the rest. Outside the Varco session GPUI Kit's root supplies the outer frame, with resize handles at
+//! every exposed edge and corner.
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::controls::{icon, moved, pressed, tip};
-use crate::{theme::{Palette, size}, wm};
+use crate::{menu, theme::{Palette, size}, wm};
 
-pub const HEIGHT: f32 = 40.;
-const BUTTON_WIDTH: f32 = 40.;
+pub const HEIGHT: f32 = size::BAR;
 
 fn desktop_session() -> bool {
     cfg!(target_os = "linux") && std::env::var_os("VARCO_SESSION").is_some()
+}
+
+/// Who draws the frame of a window. In the Varco session the compositor does: it rounds the corners of
+/// the whole window, which GPUI can't, and gives the shadow. Elsewhere the window does.
+pub fn decorations() -> WindowDecorations {
+    if desktop_session() { WindowDecorations::Server } else { WindowDecorations::Client }
 }
 
 pub fn options(title: &'static str) -> WindowOptions {
@@ -24,17 +30,18 @@ pub fn options(title: &'static str) -> WindowOptions {
             traffic_light_position: None,
         }),
         app_owns_titlebar_drag: true,
-        window_decorations: Some(WindowDecorations::Client),
+        window_decorations: Some(decorations()),
         window_background: WindowBackgroundAppearance::Transparent,
         ..Default::default()
     }
 }
 
+/// Whether the window draws its own buttons.
 pub fn visible(window: &Window) -> bool {
     desktop_session() || matches!(window.window_decorations(), Decorations::Client { .. })
 }
 
-/// The content (including title bar) inside GPUI Kit's shadow and one-pixel
+/// The content (including the bar) inside GPUI Kit's shadow and one-pixel
 /// border. Pointer coordinates and viewport size include both on Linux.
 pub fn content_bounds(window: &Window) -> Bounds<Pixels> {
     let mut inset = component::window_paddings(window);
@@ -55,52 +62,68 @@ fn toggle_maximized(window: &mut Window) {
     if !wm::maximize() { window.zoom_window(); }
 }
 
-fn captions(window: &Window, p: &Palette, close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
+/// What can be done with the window itself. Outside the Varco session the desktop has its own.
+fn window_menu(at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    if !wm::places() { return window.show_window_menu(at) }
+    let whole = window.is_maximized() || window.is_fullscreen();
+    let full = window.is_fullscreen();
+    menu::show(vec![
+        Some(menu::row("panel-left", "Left half", "Super+Left", |_, _| wm::half(false))),
+        Some(menu::row("panel-right", "Right half", "Super+Right", |_, _| wm::half(true))),
+        Some(menu::row(if whole { "copy" } else { "square" }, if whole { "Restore" } else { "Maximize" }, "Super+Up", move |window, _| {
+            if full { window.toggle_fullscreen() } else { toggle_maximized(window) }
+        })),
+        Some(menu::row("maximize", "Full screen", "Super+Shift+F", |window, _| window.toggle_fullscreen()).off(full)),
+        None,
+        Some(menu::row("minus", "Minimize", "Super+Down", |window, _| if !wm::minimize() { window.minimize_window() })),
+        Some(menu::row("x", "Close", "Alt+F4", |_, _| wm::close())),
+    ], at, window, cx);
+}
+
+/// Minimize, maximize and close, at the right end of the bar that reaches the corner. `None` where the
+/// desktop draws them. `close` lets an editor ask about what is not saved.
+pub fn captions(window: &Window, p: &Palette, close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Option<Div> {
+    if !visible(window) { return None }
     let restore = window.is_maximized() || window.is_fullscreen();
     let (glyph, label) = if restore { ("copy", "Restore") } else { ("square", "Maximize") };
+    let rest = if window.is_window_active() { p.muted } else { p.faint };
     let button = |id: &'static str, name: &str, label, area, glyph_size| {
-        let (bg, fg) = if area == WindowControlArea::Close {
-            (hsla(0.99, 0.72, 0.5, 1.), white())
-        } else {
-            (p.pressed, p.text)
-        };
-        // The whole height answers, up to the corner of the screen. What lights up is smaller.
+        let (bg, ink) = (p.selected, if area == WindowControlArea::Close { p.danger } else { p.text });
+        // The whole height answers, and the last one up to the corner of the screen. What lights up is smaller.
         div().id(id).group(id).flex().items_center().justify_center()
-            .w(px(BUTTON_WIDTH)).h_full().occlude().window_control_area(area).tooltip(tip(label))
-            .child(div().flex().items_center().justify_center().w(px(32.)).h(px(28.)).rounded(px(size::RADIUS))
+            .w(px(32.)).h_full().occlude().window_control_area(area).tooltip(tip(label))
+            .when(area == WindowControlArea::Close, |el| el.w(px(40.)).pr(px(8.)))
+            .child(div().flex().items_center().justify_center().w(px(32.)).h(px(size::CONTROL)).rounded(px(size::RADIUS))
                 .group_hover(id, move |el| el.bg(bg))
-                .child(icon(name, glyph_size, p.muted).group_hover(id, move |el| el.text_color(fg))))
+                .child(icon(name, glyph_size, rest).group_hover(id, move |el| el.text_color(ink))))
     };
-    div().flex().flex_none().h_full().pl(px(4.))
-        .child(button("window-min", "minus", "Minimize", WindowControlArea::Min, 15.)
+    Some(div().flex().flex_none().h_full().ml(px(4.)).mr(px(-8.))
+        .child(button("window-min", "minus", "Minimize", WindowControlArea::Min, 14.)
             .on_click(|_, window, _| if !wm::minimize() { window.minimize_window(); }))
         .child(button("window-max", glyph, label, WindowControlArea::Max, 12.)
+            .on_mouse_down(MouseButton::Right, |event, window, cx| {
+                cx.stop_propagation();
+                window_menu(event.position, window, cx);
+            })
             .on_click(|_, window, _| toggle_maximized(window)))
-        .child(button("window-close", "x", "Close", WindowControlArea::Close, 16.)
-            .on_click(close))
+        .child(button("window-close", "x", "Close", WindowControlArea::Close, 15.)
+            .on_click(close)))
 }
 
-/// `title` says what is open: `notes.txt - Notepad`. Give the same to `Window::set_window_title`,
-/// for the panel. Keep tools outside the drag target so clicks never move the window.
-pub fn bar(
-    window: &mut Window, cx: &mut App, p: &Palette, glyph: &str,
-    title: impl Into<SharedString>, tools: Option<AnyElement>,
-) -> Div {
-    bar_with_close(window, cx, p, glyph, title, tools, |_, w, _| w.remove_window())
-}
-
-/// Editors may need to flush a draft or ask about unsaved changes.
-pub fn bar_with_close(
-    window: &mut Window, cx: &mut App, p: &Palette, glyph: &str,
-    title: impl Into<SharedString>, tools: Option<AnyElement>,
-    close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Div {
-    let pending = window.use_state(cx, |_, _| false);
-    let drag = div().id("title-drag").flex_1().min_w_0().flex().items_center()
-        .h_full().gap(px(9.)).pl(px(14.)).window_control_area(WindowControlArea::Drag)
+/// The one bar of a window, empty: put in it, in this order, what goes back and forward, the [`title`] or
+/// the path, `div().flex_1()`, the search, one or two actions, `…`, and the [`captions`]. It moves the window
+/// where there is no control. A window with two panes has one over each, with ids of their own, and the
+/// captions in the last. It has no line under it: once the content below is scrolled, add
+/// `.border_color(p.line)`.
+pub fn bar(id: &'static str, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    let pending = window.use_keyed_state(id, cx, |_, _| false);
+    div().id(id).flex().flex_none().items_center().gap(px(2.)).h(px(HEIGHT)).px(px(8.))
+        .border_b_1().border_color(transparent_black())
         // Wait for motion before handing the gesture to the compositor, so
         // a stationary first click can still turn into a double-click.
+        // A control has already kept the press for itself.
         .on_mouse_down(MouseButton::Left, window.listener_for(&pending, |pending, event: &MouseDownEvent, window, _| {
+            if window.default_prevented() { return }
             *pending = event.click_count == 1;
             if event.click_count == 2 { toggle_maximized(window); }
         }))
@@ -111,14 +134,25 @@ pub fn bar_with_close(
                 window.start_window_move();
             }
         }))
-        .on_mouse_down(MouseButton::Right, |event, window, _| window.show_window_menu(event.position))
-        .child(icon(glyph, 17., p.accent))
-        .child(div().truncate().font_weight(FontWeight::MEDIUM).child(title.into()));
-    div().flex().items_center().flex_none().h(px(HEIGHT)).w_full()
-        .bg(p.bar).border_b_1().border_color(p.line)
-        .font_family(crate::assets::FONT).text_color(p.text).text_size(px(13.))
-        .child(drag).children(tools)
-        .when(visible(window), |bar| bar.child(captions(window, p, close)))
+        .on_mouse_down(MouseButton::Right, |event, window, cx| {
+            cx.stop_propagation();
+            window_menu(event.position, window, cx);
+        })
+}
+
+/// What is open, in the bar. The window's whole name, `notes.txt - Notepad`, goes to
+/// `Window::set_window_title`, for the panel and the switcher.
+pub fn title(text: impl Into<SharedString>, window: &Window, p: &Palette) -> Div {
+    div().min_w_0().truncate().px(px(8.)).text_size(px(size::TEXT)).font_weight(FontWeight::SEMIBOLD)
+        .text_color(if window.is_window_active() { p.text } else { p.muted }).child(text.into())
+}
+
+/// The whole bar of a window with a title and a few tools.
+pub fn titled(
+    window: &mut Window, cx: &mut App, p: &Palette, text: impl Into<SharedString>, tools: Option<AnyElement>,
+    close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    bar("bar", window, cx).child(title(text, window, p)).child(div().flex_1()).children(tools).children(captions(window, p, close))
 }
 
 /// Takes the light off what was under the pointer when it leaves the window: GPUI looks at that only
@@ -138,15 +172,20 @@ pub fn pointer_watch() -> Stateful<Div> {
     div().id("pointer-watch").absolute().child(listen)
 }
 
-/// Sway may negotiate server decorations even for a borderless window.
-/// Supply resize targets just inside that window. Client-decorated windows
-/// already have them in GPUI Kit's frame. Every window also gets [`pointer_watch`] here.
-pub fn resize_handles(window: &Window) -> Vec<Stateful<Div>> {
-    if !desktop_session() || !matches!(window.window_decorations(), Decorations::Server)
-        || window.is_fullscreen() || window.is_maximized()
-    {
-        return vec![pointer_watch()];
+/// What every window draws last, over the rest of its root, which is `relative`: the edges to pull and the
+/// outline where the compositor draws the frame, the [menu](crate::menu) that is open, and [`pointer_watch`].
+pub fn frame(window: &Window, cx: &App, p: &Palette) -> Vec<AnyElement> {
+    let mut over = vec![pointer_watch().into_any_element()];
+    // In a frame of its own (`Client`) the window has the first two already.
+    if desktop_session() && matches!(window.window_decorations(), Decorations::Server) && !window.is_fullscreen() && !window.is_maximized() {
+        over.push(div().absolute().inset_0().rounded(px(wm::corner())).border_1().border_color(p.edge).into_any_element());
+        over.extend(resize_handles().into_iter().map(IntoElement::into_any_element));
     }
+    over.extend(menu::layer(window, cx, p));
+    over
+}
+
+fn resize_handles() -> [Stateful<Div>; 8] {
     let handle = |edge: ResizeEdge, cursor| {
         div().id(("resize", edge as usize)).absolute().occlude().cursor(cursor)
             .on_mouse_down(MouseButton::Left, move |_, window, _| window.start_window_resize(edge))
@@ -155,8 +194,7 @@ pub fn resize_handles(window: &Window) -> Vec<Stateful<Div>> {
     let corner = px(10.);
     let (vertical, horizontal) = (CursorStyle::ResizeUpDown, CursorStyle::ResizeLeftRight);
     let (down, up) = (CursorStyle::ResizeUpLeftDownRight, CursorStyle::ResizeUpRightDownLeft);
-    vec![
-        pointer_watch(),
+    [
         handle(ResizeEdge::Top, vertical).top_0().left_0().right_0().h(side),
         handle(ResizeEdge::Bottom, vertical).bottom_0().left_0().right_0().h(side),
         handle(ResizeEdge::Left, horizontal).left_0().top_0().bottom_0().w(side),

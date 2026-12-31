@@ -207,7 +207,7 @@ impl Render for Settings {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.modifiers.control && event.keystroke.key == "f" { this.search.update(cx, |input, cx| input.focus(window, cx)); cx.stop_propagation(); }
             }))
-            .when(titlebar::visible(window), |el| el.child(titlebar::bar(window, cx, &p, "settings", "Settings", None)))
+            .when(titlebar::visible(window), |el| el.child(titlebar::titled(window, cx, &p, "Settings", None, |_, window, _| window.remove_window())))
             .child(div().flex().flex_1().min_h_0()
                 .child(side(&p).w(px(216.))
                     .child(field(&self.search, Some("search"), false, &p).flex_none().mb(px(8.)).pr(px(4.)).when(searching, |el| el.child(
@@ -218,7 +218,7 @@ impl Render for Settings {
                     .when(rows.is_empty(), |el| el.child(div().px(px(10.)).py(px(6.)).text_color(p.muted).child("Nothing with that name")))
                     .children(rows))
                 .child(content))
-            .children(titlebar::resize_handles(window))
+            .children(titlebar::frame(window, cx, &p))
     }
 }
 

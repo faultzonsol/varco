@@ -910,6 +910,7 @@ impl Mail {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if varco_ui::menu::is_open(window, cx) { return }
         let key = event.keystroke.key.as_str();
         let m = event.keystroke.modifiers;
         if self.page != Page::Mail {

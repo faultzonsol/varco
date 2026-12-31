@@ -117,7 +117,7 @@ impl Shell {
                     .h(px(40.0))
                     .px(px(10.0))
                     .rounded(px(8.0))
-                    .when(chosen, |el| el.bg(p.wash))
+                    .when(chosen, |el| el.bg(p.selected))
                     .when(!chosen, |el| el.hover(move |s| s.bg(hover)))
                     .child(if saved.url.is_empty() { icon("plus", 16.0, p.muted).into_any_element() } else { site_icon(store(cx).read(cx).icon(&saved.url), &address::host(&saved.url), 18.0, &p) })
                     .child(div().flex_none().max_w(relative(0.6)).truncate().child(if saved.title.is_empty() { address::short(&saved.url) } else { saved.title.clone() }))

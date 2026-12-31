@@ -50,7 +50,7 @@ impl Render for Dragged {
             .max_w(px(TAB_MOST))
             .px(px(12.0))
             .rounded(px(9.0))
-            .bg(p.tab.opacity(0.94))
+            .bg(p.page.opacity(0.94))
             .text_color(p.text)
             .text_size(px(12.5))
             .font_family(crate::assets::FONT)
@@ -138,7 +138,7 @@ impl Shell {
             .when(!peeking, |el| el.on_hover(cx.listener(|this, on: &bool, _, cx| this.peek(*on, cx))))
             .child(if peeking {
                 let side = side.id("rail-open").on_hover(cx.listener(|this, on: &bool, _, cx| this.peek(*on, cx)));
-                deferred(side.absolute().top_0().left_0().bottom_0().bg(self.palette.bar).shadow(shadow(&self.palette)).occlude()).with_priority(1).into_any_element()
+                deferred(side.absolute().top_0().left_0().bottom_0().bg(self.palette.side).shadow(shadow(&self.palette)).occlude()).with_priority(1).into_any_element()
             } else {
                 side.size_full().into_any_element()
             })
@@ -277,8 +277,7 @@ impl Shell {
             })
             .map(|el| {
                 if on_screen {
-                    let shade = BoxShadow { color: hsla(0.0, 0.0, 0.0, if p.dark { 0.25 } else { 0.10 }), offset: point(px(0.0), px(1.0)), blur_radius: px(3.0), spread_radius: px(0.0), inset: false };
-                    el.bg(p.tab).shadow(vec![shade])
+                    el.bg(p.selected)
                 } else {
                     el.hover(move |s| s.bg(hover))
                 }
@@ -311,7 +310,7 @@ impl Shell {
                     small("close", "x", "Close tab", &p)
                         .size(px(22.0))
                         // Over the end of the title, which has all the room until the pointer comes.
-                        .when(!on_screen, |el| el.absolute().right(px(5.0)).bg(p.bar).invisible().group_hover(name, |s| s.visible()))
+                        .when(!on_screen, |el| el.absolute().right(px(5.0)).bg(p.side).invisible().group_hover(name, |s| s.visible()))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.close(id, window, cx);
@@ -400,7 +399,7 @@ pub fn private_badge(p: &Palette, compact: bool) -> Stateful<Div> {
         .px(px(if compact { 6.0 } else { 10.0 }))
         .h(px(26.0))
         .rounded(px(13.0))
-        .bg(p.wash)
+        .bg(p.selected)
         .text_color(p.accent)
         .text_size(px(12.0))
         .font_weight(FontWeight::MEDIUM)
@@ -426,7 +425,7 @@ pub fn captions(window: &Window, p: &Palette, height: f32) -> impl IntoElement {
     let corner = crate::frame::corners(window).top_right;
     let max = if window.is_maximized() { "copy" } else { "square" };
     let button = |id: &'static str, name: &'static str, label: &'static str, area, size: f32| {
-        let (over, ink) = if id == "window-close" { (hsla(0.99, 0.72, 0.5, 1.0), white()) } else { (p.pressed, p.text) };
+        let (over, ink) = (p.selected, if id == "window-close" { p.danger } else { p.text });
         div()
             .id(id)
             .group(id)

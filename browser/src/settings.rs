@@ -8,7 +8,7 @@ use crate::actions::SHORTCUTS;
 use crate::shell::{Clear, Edit, Panel, Shell};
 use crate::store::{Appearance, Settings, TabLayout, store};
 use crate::theme::size;
-use crate::ui::{Reach as _, button, card, heading, icon, key, panel, segmented, setting, small, spinner, switch};
+use crate::ui::{Reach as _, button, group, heading, icon, key, panel, tabs, setting, small, spinner, switch};
 use crate::update::{self, Looking};
 use crate::{address, brand};
 
@@ -121,7 +121,7 @@ impl Shell {
                         .when(!line.words.is_empty(), |el| el.child(div().text_size(px(size::SMALL)).text_color(p.muted).child(line.words)));
                     div().flex().flex_col().gap(px(10.0)).p(px(size::PAD)).child(words).child(line.control).into_any_element()
                 });
-                let card = card(rows, &p).text_size(px(size::TEXT));
+                let card = group(rows, &p).text_size(px(size::TEXT));
                 let title = heading(section.name, &p).pb(px(8.0)).px(px(4.0));
                 div().child(title).child(card).into_any_element()
             })
@@ -139,7 +139,7 @@ impl Shell {
         if !cfg!(target_os = "macos") {
             general.extend(self.computer_lines(cx));
         }
-        let start = segmented("start", &[("", "Last tabs"), ("", "New tab")], usize::from(!settings.restore), &p, |n, _, cx| set(cx, |s| s.restore = n == 0));
+        let start = tabs("start", &[("", "Last tabs"), ("", "New tab")], usize::from(!settings.restore), &p, |n, _, cx| set(cx, |s| s.restore = n == 0));
         general.push(line("On startup, open", "", start));
         sections.push(Section { name: "General", lines: general });
 
@@ -147,7 +147,7 @@ impl Shell {
         let look = settings.appearance;
         const LOOKS: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearance::Dark];
         let at = LOOKS.iter().position(|one| *one == look).unwrap_or(0);
-        let looks = segmented("look", &[("monitor", "System"), ("sun", "Light"), ("moon", "Dark")], at, &p, |n, _, cx| set(cx, |s| s.appearance = LOOKS[n]));
+        let looks = tabs("look", &[("monitor", "System"), ("sun", "Light"), ("moon", "Dark")], at, &p, |n, _, cx| set(cx, |s| s.appearance = LOOKS[n]));
         let layouts = [
             (TabLayout::Compact, "Icons at the side", "The names open under the pointer"),
             (TabLayout::Expanded, "Names at the side", "Drag the edge for more room"),
@@ -166,7 +166,7 @@ impl Shell {
                 .rounded(px(10.0))
                 .border_1()
                 .border_color(if on { p.accent } else { p.line })
-                .map(|el| if on { el.bg(p.wash) } else { el.hover(move |s| s.bg(p.hover)) })
+                .map(|el| if on { el.bg(p.selected) } else { el.hover(move |s| s.bg(p.hover)) })
                 .child(self.layout_picture(layout))
                 .child(div().child(div().truncate().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(name)).child(div().truncate().text_size(px(11.5)).text_color(p.muted).child(words)))
                 .reach(&p)
@@ -175,7 +175,7 @@ impl Shell {
         const ZOOMS: [f32; 5] = [0.9, 1.0, 1.1, 1.2, 1.5];
         let at = ZOOMS.iter().position(|step| (settings.zoom - step).abs() < 0.001).unwrap_or(1);
         let shell = cx.weak_entity();
-        let zooms = segmented("zoom", &[("", "90%"), ("", "100%"), ("", "110%"), ("", "120%"), ("", "150%")], at, &p, move |n, _, cx| {
+        let zooms = tabs("zoom", &[("", "90%"), ("", "100%"), ("", "110%"), ("", "120%"), ("", "150%")], at, &p, move |n, _, cx| {
             store(cx).update(cx, |store, cx| {
                 store.settings.zoom = ZOOMS[n];
                 store.zooms.retain(|_, zoom| *zoom != ZOOMS[n]);
@@ -291,7 +291,7 @@ impl Shell {
         let bar = |on: bool| div().rounded(px(2.0)).bg(if on { p.accent } else { p.faint.opacity(0.45) });
         let page = || div().flex_1().bg(p.page).p(px(7.0)).flex().flex_col().gap(px(4.0)).child(div().w(relative(0.5)).h(px(4.0)).rounded(px(2.0)).bg(p.line)).child(div().w(relative(0.85)).h(px(4.0)).rounded(px(2.0)).bg(p.line)).child(div().w(relative(0.7)).h(px(4.0)).rounded(px(2.0)).bg(p.line));
         let field = || div().flex_1().h(px(6.0)).rounded(px(3.0)).bg(p.line);
-        let window = div().h(px(64.0)).rounded(px(6.0)).border_1().border_color(p.line).bg(p.bar).overflow_hidden().flex().flex_col();
+        let window = div().h(px(64.0)).rounded(px(6.0)).border_1().border_color(p.line).bg(p.side).overflow_hidden().flex().flex_col();
         let side = |wide: f32| div().flex().flex_col().gap(px(4.0)).p(px(5.0)).children((0..3).map(|n| bar(n == 0).h(px(6.0)).w(px(wide))));
         match layout {
             TabLayout::Compact => window.child(div().flex().p(px(5.0)).child(field())).child(div().flex().flex_1().child(side(6.0)).child(page())),

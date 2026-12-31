@@ -5,7 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use grammers_session::types::PeerId;
 use varco_ui::{
-    controls::{button, count, danger, empty, field, icon, key, keys, menu_row, panel, reachable, rule, segmented, small, spinner, tip, tool},
+    controls::{button, count, danger, empty, field, icon, key, keys, menu_row, panel, reachable, rule, tabs, small, spinner, tip, tool},
     theme::{self, Palette, size},
     time, titlebar,
 };
@@ -87,7 +87,7 @@ fn styles(line: &Line, uncovered: bool, found: &[Range<usize>], p: &Palette) -> 
                 match mark {
                     Mark::Bold => style.font_weight = Some(FontWeight::SEMIBOLD),
                     Mark::Italic => style.font_style = Some(FontStyle::Italic),
-                    Mark::Code => style.background_color = Some(p.pressed),
+                    Mark::Code => style.background_color = Some(p.selected),
                     Mark::Underlined => style.underline = Some(UnderlineStyle { thickness: px(1.), ..Default::default() }),
                     Mark::Struck => style.strikethrough = Some(StrikethroughStyle { thickness: px(1.), ..Default::default() }),
                     Mark::Link(..) => {
@@ -148,7 +148,7 @@ impl ChatWindow {
         };
         // The space at the sides is in the row: the list gives each one its whole width.
         let plate = div().size_full().flex().items_center().px(px(10.)).gap(px(11.)).rounded(px(10.))
-            .when(active, |el| el.bg(p.wash)).when(!active, |el| el.hover(move |s| s.bg(hover)))
+            .when(active, |el| el.bg(p.selected)).when(!active, |el| el.hover(move |s| s.bg(hover)))
             .child(self.face(chat, 42.))
             .child(div().flex().flex_col().flex_1().min_w_0().gap(px(3.))
                 .child(div().flex().items_center().gap(px(5.))
@@ -159,7 +159,7 @@ impl ChatWindow {
                 .child(div().flex().items_center().gap(px(6.)).h(px(18.))
                     .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(p.muted).child(below))
                     .map(|el| if chat.unread > 0 {
-                        el.child(count(chat.unread as usize, p).when(chat.muted, |el| el.bg(p.pressed).text_color(p.muted)))
+                        el.child(count(chat.unread as usize, p).when(chat.muted, |el| el.bg(p.selected).text_color(p.muted)))
                     } else if chat.pinned {
                         el.child(icon("pin", 12., p.faint))
                     } else {
@@ -192,13 +192,13 @@ impl ChatWindow {
         })).track_scroll(&self.list).size_full();
         let focused = self.search.read(cx).focus_handle(cx).is_focused(window);
         let view = cx.weak_entity();
-        let which = segmented("which", &[("", "All"), ("", "Unread")], usize::from(self.unread_only), p, move |i, _, cx| {
+        let which = tabs("which", &[("", "All"), ("", "Unread")], usize::from(self.unread_only), p, move |i, _, cx| {
             let _ = view.update(cx, |this, cx| {
                 this.unread_only = i == 1;
                 cx.notify();
             });
         });
-        div().h_full().flex().flex_col().bg(p.bar).map(|el| if alone { el.flex_1().min_w_0() } else { el.w(px(312.)).flex_none().border_r_1().border_color(p.line) })
+        div().h_full().flex().flex_col().bg(p.side).map(|el| if alone { el.flex_1().min_w_0() } else { el.w(px(312.)).flex_none().border_r_1().border_color(p.line) })
             .child(div().flex().flex_none().items_center().gap(px(6.)).pl(px(12.)).pr(px(8.)).pt(px(12.))
                 .child(field(&self.search, Some("search"), focused, p).flex_1().min_w_0())
                 .child(tool("account", "ellipsis", "Settings and sign out", true, p).on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
@@ -268,7 +268,7 @@ impl ChatWindow {
             Media::File { name, size } => {
                 let hover = p.hover;
                 reachable(div().id(("file", id as usize)), p).flex().items_center().gap(px(10.)).py(px(4.)).pr(px(6.)).rounded(px(8.)).cursor_pointer().hover(move |s| s.bg(hover))
-                    .child(div().flex().flex_none().items_center().justify_center().size(px(36.)).rounded(px(9.)).bg(p.accent).child(icon("file", 18., p.on_accent)))
+                    .child(div().flex().flex_none().items_center().justify_center().size(px(36.)).rounded(px(9.)).bg(p.fill).child(icon("file", 18., p.on_fill)))
                     .child(div().flex().flex_col().min_w_0().child(div().truncate().child(name)).child(div().text_size(px(12.)).text_color(p.muted).child(size_label(size))))
                     .when(id < LEAVING, |el| el.child(icon("download", 15., p.muted)).tooltip(tip("Save in Downloads")).on_click(cx.listener(move |this, _, _, cx| this.save(id, cx))))
                     .into_any_element()
@@ -294,7 +294,7 @@ impl ChatWindow {
     fn answered(&self, line: &Line, p: &Palette, cx: &Context<Self>) -> Div {
         let id = line.id;
         div().flex().flex_wrap().gap(px(5.)).pt(px(2.)).children(line.reactions.iter().map(|r| {
-            let (hover, mine) = (p.pressed, r.mine);
+            let (hover, mine) = (p.selected, r.mine);
             let plate = div().id(SharedString::from(format!("reaction-{id}-{}", r.emoji.as_deref().unwrap_or_default()))).flex().items_center().gap(px(5.)).h(px(24.)).px(px(8.)).rounded_full().border_1()
                 .border_color(if mine { p.accent } else { p.line }).bg(if mine { p.accent.opacity(0.16) } else { p.hover })
                 .text_size(px(12.)).text_color(if mine { p.accent } else { p.muted });
@@ -342,7 +342,7 @@ impl ChatWindow {
         let picture = matches!(line.media, Some(Media::Picture { .. }));
         let bubble = div().id(("bubble", id as usize)).min_w(px(64.)).max_w(px(560.)).flex().flex_col().gap(px(4.)).rounded(px(14.)).px(px(12.)).py(px(8.))
             .when(picture, |el| el.px(px(6.)).pt(px(6.)))
-            .bg(if line.mine { p.wash } else { p.card }).border_1().border_color(if chosen { p.accent } else if line.mine { p.wash } else { p.line })
+            .bg(if line.mine { p.selected } else { p.page }).border_1().border_color(if chosen { p.accent } else if line.mine { p.selected } else { p.line })
             .children(author.map(|a| div().when(picture, |el| el.px(px(6.))).truncate().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(author_color(&a, p)).child(a)))
             .children(line.forwarded.as_ref().map(|from| div().when(picture, |el| el.px(px(6.))).flex().items_center().gap(px(5.)).text_size(px(12.)).text_color(p.muted).child(icon("forward", 12., p.muted)).child(if from.is_empty() { "Forwarded".to_owned() } else { format!("Forwarded from {from}") })))
             .children(line.reply.map(|reply| self.quoted(reply, id, p, cx)))
@@ -398,7 +398,7 @@ impl ChatWindow {
                 Kind::Channel => Some("Channel"),
             }
         };
-        div().flex().flex_none().items_center().h(px(60.)).pl(px(if alone { 8. } else { 18. })).pr(px(12.)).gap(px(11.)).bg(p.card).border_b_1().border_color(p.line)
+        div().flex().flex_none().items_center().h(px(60.)).pl(px(if alone { 8. } else { 18. })).pr(px(12.)).gap(px(11.)).bg(p.page).border_b_1().border_color(p.line)
             .when(alone, |el| el.child(tool("back", "arrow-left", "All conversations (Esc)", true, p).on_click(cx.listener(|this, _, window, cx| this.close_chat(window, cx)))))
             .child(self.face(chat, 36.))
             .child(div().flex().flex_col().flex_1().min_w_0()
@@ -415,7 +415,7 @@ impl ChatWindow {
         let focused = self.find.read(cx).focus_handle(cx).is_focused(window);
         let count = finding.ids.len();
         let (older, newer) = (finding.at + 1 < finding.total, finding.at > 0);
-        div().flex().flex_none().items_center().gap(px(4.)).h(px(52.)).pl(px(14.)).pr(px(12.)).bg(p.card).border_b_1().border_color(p.line)
+        div().flex().flex_none().items_center().gap(px(4.)).h(px(52.)).pl(px(14.)).pr(px(12.)).bg(p.page).border_b_1().border_color(p.line)
             .child(field(&self.find, Some("search"), focused, p).flex_1().min_w_0())
             .child(div().flex().flex_none().justify_center().min_w(px(84.)).px(px(6.)).text_size(px(12.5)).text_color(p.muted).map(|el| if finding.busy {
                 el.child(spinner("finding", 15., p.accent))
@@ -448,7 +448,7 @@ impl ChatWindow {
     }
 
     fn composer(&self, chat: &Chat, p: &Palette, window: &Window, cx: &Context<Self>) -> Div {
-        let base = div().flex().flex_col().flex_none().px(px(14.)).py(px(11.)).bg(p.card).border_t_1().border_color(p.line);
+        let base = div().flex().flex_col().flex_none().px(px(14.)).py(px(11.)).bg(p.page).border_t_1().border_color(p.line);
         if !chat.writable {
             return base.items_center().text_color(p.muted).child(if chat.kind == Kind::Channel { "Only the channel's owners write here." } else { "You cannot write here." });
         }
@@ -479,8 +479,8 @@ impl ChatWindow {
                     Textarea::new(&self.write).appearance(false).text_size(px(size::TEXT)).on_paste(move |item, window, cx| view.update(cx, |this, cx| this.paste(item, window, cx)).unwrap_or_default())))
                 .child({
                     let label = if editing { "Save the change (Enter)" } else { "Send (Enter)" };
-                    let send = div().id("send").flex().flex_none().items_center().justify_center().size(px(38.)).rounded_full().bg(if ready { p.accent } else { p.hover })
-                        .child(icon(if editing { "check" } else { "send" }, 17., if ready { p.on_accent } else { p.faint }))
+                    let send = div().id("send").flex().flex_none().items_center().justify_center().size(px(38.)).rounded_full().bg(if ready { p.fill } else { p.hover })
+                        .child(icon(if editing { "check" } else { "send" }, 17., if ready { p.on_fill } else { p.faint }))
                         .tooltip(tip(label));
                     send.when(ready, |el| reachable(el, p).cursor_pointer().on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))))
                 }))
@@ -509,7 +509,7 @@ impl ChatWindow {
                 })
                 .when(away, |el| {
                     let hover = p.hover;
-                    el.child(reachable(div().id("latest"), p).absolute().bottom(px(14.)).right(px(18.)).flex().items_center().justify_center().gap(px(6.)).h(px(36.)).min_w(px(36.)).px(px(10.)).rounded_full().bg(p.card).border_1().border_color(p.line).shadow_md().cursor_pointer().hover(move |s| s.bg(hover))
+                    el.child(reachable(div().id("latest"), p).absolute().bottom(px(14.)).right(px(18.)).flex().items_center().justify_center().gap(px(6.)).h(px(36.)).min_w(px(36.)).px(px(10.)).rounded_full().bg(p.page).border_1().border_color(p.line).shadow_md().cursor_pointer().hover(move |s| s.bg(hover))
                         .when(self.below > 0, |el| el.child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.accent).child(self.below.to_string())))
                         .child(icon("chevron-down", 16., p.text))
                         .tooltip(tip("Latest messages (Ctrl+End)"))
@@ -551,7 +551,7 @@ impl ChatWindow {
                     let face = face.clone();
                     let mine = self.line(id).is_some_and(|l| l.reactions.iter().any(|r| r.mine && r.emoji.as_ref() == Some(&face)));
                     div().id(SharedString::from(format!("pick-{face}"))).flex().items_center().justify_center().size(px(38.)).rounded(px(9.)).border_1().border_color(if chosen { p.accent } else { transparent_black() })
-                        .cursor_pointer().when(mine, |el| el.bg(p.wash)).hover(move |s| s.bg(hover)).child(shown)
+                        .cursor_pointer().when(mine, |el| el.bg(p.selected)).hover(move |s| s.bg(hover)).child(shown)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.menu = None;
                             this.react(id, &face);
@@ -643,7 +643,7 @@ impl ChatWindow {
                         let (hover, to) = (p.hover, chat.peer);
                         let on = at == Some(to.id);
                         div().id(place("target", to.id)).flex().flex_none().items_center().gap(px(11.)).h(px(48.)).px(px(8.)).rounded(px(9.)).cursor_pointer()
-                            .when(on, |el| el.bg(p.wash)).when(!on, |el| el.hover(move |s| s.bg(hover)))
+                            .when(on, |el| el.bg(p.selected)).when(!on, |el| el.hover(move |s| s.bg(hover)))
                             .child(self.face(chat, 34.)).child(div().min_w_0().truncate().child(chat.name.clone()))
                             .on_click(cx.listener(move |this, _, window, cx| this.forward(to, window, cx)))
                     }))
@@ -736,7 +736,7 @@ impl Render for ChatWindow {
         }
         let bar = titlebar::visible(window).then(|| {
             let view = cx.entity();
-            titlebar::bar_with_close(window, cx, &p, "chat", title, None, move |_, window, cx| {
+            titlebar::titled(window, cx, &p, title, None, move |_, window, cx| {
                 if view.update(cx, |this, cx| this.may_close(cx)) {
                     window.remove_window();
                 }
@@ -781,7 +781,7 @@ impl Render for ChatWindow {
             .children(self.question.as_ref().map(|q| self.question_view(q, &p, cx)))
             .children(self.forwarding.map(|(id, at)| self.forwarding_view(id, at, &p, window, cx)))
             .when(self.help, |el| el.child(self.help_view(&p, cx)))
-            .children(titlebar::resize_handles(window))
+            .children(titlebar::frame(window, cx, &p))
     }
 }
 

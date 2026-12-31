@@ -4,7 +4,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use varco_metrics::{HISTORY, Series, bytes, duration, pct, rate};
 use varco_ui::{
-    controls::{button, danger, field, icon, panel, reachable, segmented, small, spinner, tip},
+    controls::{button, danger, field, icon, panel, reachable, tabs, small, spinner, tip},
     theme::{self, Palette},
     titlebar,
 };
@@ -97,7 +97,7 @@ impl Monitor {
             .rounded(px(12.))
             .border_1()
             .border_color(if open { p.accent } else { p.line })
-            .bg(p.card)
+            .bg(p.page)
             .overflow_hidden()
             .cursor_pointer()
             .when(!open, |el| el.hover(move |el| el.bg(hover)))
@@ -128,7 +128,7 @@ impl Monitor {
         let bar = |name: String, value: f32, more: String, color: Hsla| {
             div().flex().flex_col().gap(px(4.))
                 .child(div().flex().gap(px(8.)).child(div().flex_1().min_w_0().truncate().text_color(p.muted).child(name)).child(more))
-                .child(div().h(px(5.)).rounded_full().bg(p.pressed).child(div().h_full().rounded_full().bg(color).w(relative((value / 100.).clamp(0., 1.)))))
+                .child(div().h(px(5.)).rounded_full().bg(p.selected).child(div().h_full().rounded_full().bg(color).w(relative((value / 100.).clamp(0., 1.)))))
         };
         let mut side = div().id("facts").flex().flex_col().gap(px(10.)).w(px(260.)).flex_none().h_full().overflow_y_scroll().text_size(px(13.));
         side = match gauge {
@@ -136,7 +136,7 @@ impl Monitor {
                 .when(!s.processor.is_empty(), |el| el.child(div().text_color(p.muted).child(s.processor.clone())))
                 .child(div().flex().flex_wrap().gap(px(4.)).children(s.cores.iter().enumerate().map(|(i, used)| {
                     // A core each, filled from the bottom.
-                    div().id(("core", i)).flex().flex_col().justify_end().w(px(22.)).h(px(44.)).rounded(px(4.)).overflow_hidden().bg(p.pressed)
+                    div().id(("core", i)).flex().flex_col().justify_end().w(px(22.)).h(px(44.)).rounded(px(4.)).overflow_hidden().bg(p.selected)
                         .child(div().w_full().h(relative((used / 100.).clamp(0.02, 1.))).bg(p.accent))
                 }))),
             Gauge::Memory => side
@@ -157,7 +157,7 @@ impl Monitor {
             _ => rate(top as f64),
         };
         let note = |text: String| div().text_size(px(11.)).text_color(p.muted).child(text);
-        div().flex().flex_none().h(px(184.)).gap(px(20.)).p(px(16.)).rounded(px(12.)).border_1().border_color(p.line).bg(p.card)
+        div().flex().flex_none().h(px(184.)).gap(px(20.)).p(px(16.)).rounded(px(12.)).border_1().border_color(p.line).bg(p.page)
             .child(div().flex().flex_col().flex_1().min_w_0().h_full().gap(px(4.))
                 .child(note(top))
                 .child(div().flex_1().min_h_0().border_y_1().border_color(p.line).child(graph))
@@ -174,7 +174,7 @@ impl Monitor {
         }
         let age = now.saturating_sub(row.began());
         facts.push(if age < 60 { "started just now".into() } else { format!("running for {}", duration(age as f64)) });
-        div().flex().flex_none().items_center().gap(px(14.)).px(px(16.)).py(px(12.)).border_t_1().border_color(p.line).bg(p.bar)
+        div().flex().flex_none().items_center().gap(px(14.)).px(px(16.)).py(px(12.)).border_t_1().border_color(p.line).bg(p.side)
             .child(div().flex().flex_col().flex_1().min_w_0().gap(px(3.))
                 .child(div().flex().gap(px(10.)).items_baseline()
                     .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(row.name.to_string()))
@@ -238,13 +238,13 @@ impl Monitor {
                                 .h(px(32.))
                                 .items_center()
                                 .pl(px(16.))
-                                .when(selected, |el| el.bg(p.wash))
+                                .when(selected, |el| el.bg(p.selected))
                                 .when(!selected, |el| el.hover(move |el| el.bg(p.hover)))
                                 .child(
                                     div().flex().flex_1().min_w_0().gap(px(8.)).items_center()
                                         .child(div().truncate().child(row.name.to_string()))
                                         .when(row.pids.len() > 1, |el| {
-                                            el.child(div().flex_none().px(px(6.)).rounded_full().bg(p.pressed).text_size(px(11.)).text_color(p.muted).child(row.pids.len().to_string()))
+                                            el.child(div().flex_none().px(px(6.)).rounded_full().bg(p.selected).text_size(px(11.)).text_color(p.muted).child(row.pids.len().to_string()))
                                         }),
                                 )
                                 .when(!apps, |el| el.child(div().flex_none().w(px(84.)).px(px(12.)).text_right().text_color(p.muted).child(id.0.to_string())))
@@ -270,11 +270,11 @@ impl Render for Monitor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::system(window.appearance());
         theme::apply(&p, cx);
-        let bar = titlebar::visible(window).then(|| titlebar::bar(window, cx, &p, "monitor", TITLE, None));
+        let bar = titlebar::visible(window).then(|| titlebar::titled(window, cx, &p, TITLE, None, |_, window, _| window.remove_window()));
         let list = self.list(p, cx);
         let narrow = window.viewport_size().width < px(680.);
         let view = cx.weak_entity();
-        let which = segmented("which", &[("", "Programs"), ("", "Processes")], usize::from(!self.apps), &p, move |i, _, cx| {
+        let which = tabs("which", &[("", "Programs"), ("", "Processes")], usize::from(!self.apps), &p, move |i, _, cx| {
             let _ = view.update(cx, |this, cx| this.group(i == 0, cx));
         });
         let head = |id: &'static str, label: &'static str, order: Order, hint: &'static str| {
@@ -318,7 +318,7 @@ impl Render for Monitor {
                             this.paused = !this.paused;
                             cx.notify();
                         }))))
-                    .child(div().flex().flex_col().flex_1().min_h_0().rounded(px(12.)).border_1().border_color(p.line).bg(p.card).overflow_hidden()
+                    .child(div().flex().flex_col().flex_1().min_h_0().rounded(px(12.)).border_1().border_color(p.line).bg(p.page).overflow_hidden()
                         .child(div().flex().flex_none().items_center().h(px(34.)).pl(px(16.)).border_b_1().border_color(p.line).text_size(px(12.)).text_color(p.muted)
                             .child(div().flex_1().h_full().child(head("by-name", "Name", Order::Name, "Sort by name")))
                             .when(!self.apps, |el| el.child(div().flex().justify_end().w(px(84.)).px(px(12.)).h_full().child(head("by-pid", "PID", Order::Pid, "Sort by number"))))
@@ -352,7 +352,7 @@ impl Render for Monitor {
                 Some(Ending::Stuck(row)) => Some(self.ask(row, true, &p, cx)),
                 _ => None,
             })
-            .children(titlebar::resize_handles(window))
+            .children(titlebar::frame(window, cx, &p))
     }
 }
 

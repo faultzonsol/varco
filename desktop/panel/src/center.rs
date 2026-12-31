@@ -35,7 +35,7 @@ pub fn card(note: &Note, when: String, app: Option<AnyElement>, p: &Palette) -> 
     let (id, hover) = (note.id, p.hover);
     let answers: Vec<_> = note.actions.iter().filter(|(key, _)| key != "default").take(3).cloned().collect();
     let (whole, some) = (note.clone(), note.clone());
-    reachable(div().id(("note", id as usize)).role(Role::Button).aria_label(note.title.clone()), p).group("note").relative().flex().flex_none().gap(px(11.)).p(px(12.)).rounded(px(size::CARD))
+    reachable(div().id(("note", id as usize)).role(Role::Button).aria_label(note.title.clone()), p).group("note").relative().flex().flex_none().gap(px(11.)).p(px(12.)).rounded(px(size::FLOAT))
         .hover(move |s| s.bg(hover))
         .when(note.urgent, |el| el.border_l_2().border_color(p.danger))
         .children(app)
@@ -74,7 +74,7 @@ impl Center {
     fn calendar(&self, today: NaiveDate, p: &Palette, cx: &Context<Self>) -> Div {
         let (start, count) = weeks(self.month);
         let cell = || div().flex_1().h(px(28.)).flex().items_center().justify_center();
-        div().flex().flex_col().flex_none().px(px(16.)).py(px(12.)).border_t_1().border_color(p.line).bg(p.bar).rounded_b(px(size::FLOAT - 1.))
+        div().flex().flex_col().flex_none().px(px(16.)).py(px(12.)).border_t_1().border_color(p.line).bg(p.side).rounded_b(px(size::FLOAT - 1.))
             .child(div().flex().items_center().gap(px(2.)).pb(px(6.))
                 .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(self.month.format("%B %Y").to_string()))
                 .when((self.month.year(), self.month.month()) != (today.year(), today.month()), |el| el.child(
@@ -85,9 +85,9 @@ impl Center {
             .child(div().flex().text_size(px(11.5)).text_color(p.muted).children(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(|day| cell().h(px(22.)).child(day))))
             .children((0..count).map(|week| div().flex().text_size(px(12.5)).children((0..7).map(|day| {
                 let date = start + Days::new(week * 7 + day);
-                let ink = if date.month() == self.month.month() { p.text } else { p.faint };
+                let ink = if date.month() == self.month.month() { p.text } else { p.muted };
                 cell().child(div().size(px(26.)).flex().items_center().justify_center().rounded_full().text_color(ink)
-                    .when(date == today, |el| el.bg(p.accent).text_color(p.on_accent).font_weight(FontWeight::SEMIBOLD)).child(date.day().to_string()))
+                    .when(date == today, |el| el.bg(p.fill).text_color(p.on_fill).font_weight(FontWeight::SEMIBOLD)).child(date.day().to_string()))
             }))))
     }
 }

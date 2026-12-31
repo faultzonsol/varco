@@ -129,7 +129,7 @@ impl Shell {
                 .text_size(px(12.5))
                 .border_1()
                 .border_color(if on { p.accent } else { p.line })
-                .map(|el| if on { el.bg(p.wash).text_color(p.accent) } else { el.hover(move |s| s.bg(p.hover)) })
+                .map(|el| if on { el.bg(p.selected).text_color(p.accent) } else { el.hover(move |s| s.bg(p.hover)) })
                 .child(div().truncate().child(label))
                 .reach(&p)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -407,7 +407,7 @@ impl Shell {
         let p = self.palette;
         let here = bookmark.url.clone();
         let carried = Carried { url: here.clone(), title: bookmark.title.clone().into(), ground: p.over, ink: p.text };
-        el.on_drag(carried, |carried, _, _, cx| cx.new(|_| carried.clone())).drag_over::<Carried>(move |s, _, _, _| s.bg(p.wash)).on_drop(cx.listener(move |_, carried: &Carried, _, cx| {
+        el.on_drag(carried, |carried, _, _, cx| cx.new(|_| carried.clone())).drag_over::<Carried>(move |s, _, _, _| s.bg(p.selected)).on_drop(cx.listener(move |_, carried: &Carried, _, cx| {
             cx.stop_propagation();
             store(cx).update(cx, |store, cx| {
                 store.move_bookmark(&carried.url, &here);

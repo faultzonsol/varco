@@ -183,7 +183,7 @@ impl Mail {
             "This system has no secret storage: Mail will ask for the password again next time."
         };
         let card = div().w(px(440.)).flex_none().flex().flex_col().gap(px(16.)).p(px(28.))
-            .bg(p.card).border_1().border_color(p.line).rounded(px(16.))
+            .bg(p.page).border_1().border_color(p.line).rounded(px(16.))
             .child(div().flex().flex_col().gap(px(4.))
                 .child(div().text_size(px(21.)).font_weight(FontWeight::SEMIBOLD).child(if editing { "Account settings" } else { "Sign in to your mail" }))
                 .when(!editing, |el| el.child(div().text_color(p.muted).child("Works with any provider that offers IMAP."))))

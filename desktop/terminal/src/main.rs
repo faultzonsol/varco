@@ -349,6 +349,7 @@ impl Terminal {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if varco_ui::menu::is_open(window, cx) { return }
         let key = &event.keystroke;
         let m = key.modifiers;
         let name = key.key.to_lowercase();
@@ -588,14 +589,14 @@ impl Terminal {
     }
 
     fn tab_strip(&self, p: &Palette, cx: &Context<Self>) -> Div {
-        let mut strip = div().flex().flex_none().items_center().h(px(TABS)).px(px(8.)).gap(px(4.)).bg(p.bar).border_b_1().border_color(p.line);
+        let mut strip = div().flex().flex_none().items_center().h(px(TABS)).px(px(8.)).gap(px(4.)).bg(p.side).border_b_1().border_color(p.line);
         for (i, tab) in self.tabs.iter().enumerate() {
             let active = i == self.active;
             let (hover, id) = (p.hover, tab.id);
             strip = strip.child(
                 div().id(("tab", tab.id as usize)).flex().flex_1().min_w_0().max_w(px(240.)).items_center().gap(px(6.))
                     .h(px(28.)).pl(px(12.)).pr(px(4.)).rounded(px(7.)).text_size(px(13.))
-                    .when(active, |el| el.bg(p.tab)).when(!active, |el| el.text_color(p.muted).hover(move |s| s.bg(hover)))
+                    .when(active, |el| el.bg(p.page)).when(!active, |el| el.text_color(p.muted).hover(move |s| s.bg(hover)))
                     .when(tab.rang, |el| el.child(div().size(px(7.)).flex_none().rounded_full().bg(p.accent)))
                     .child(div().flex_1().min_w_0().truncate().child(tab.label()))
                     .child(small(("close-tab", tab.id as usize), "x", "Close tab (Ctrl+Shift+W)", p).on_click(cx.listener(move |this, _, window, cx| {
@@ -739,7 +740,7 @@ impl Render for Terminal {
                 cx.notify();
             })));
         let view = cx.entity();
-        let title = titlebar::bar_with_close(window, cx, &p, "terminal", label, Some(tools.into_any_element()), move |_, window, cx| {
+        let title = titlebar::titled(window, cx, &p, label, Some(tools.into_any_element()), move |_, window, cx| {
             if view.update(cx, |this, cx| this.may_close(cx)) {
                 window.remove_window();
             }
@@ -796,13 +797,13 @@ impl Render for Terminal {
                     .children(self.find.as_ref().map(|find| self.find_view(find, &p, window, cx))),
             )
             .when(self.tab().ended, |el| el.child(
-                div().flex().flex_none().items_center().gap(px(10.)).px(px(14.)).h(px(40.)).bg(p.bar).border_t_1().border_color(p.line)
+                div().flex().flex_none().items_center().gap(px(10.)).px(px(14.)).h(px(40.)).bg(p.side).border_t_1().border_color(p.line)
                     .child(icon("circle-check", 16., p.muted))
                     .child(div().flex_1().child("The command has ended."))
                     .child(button("done", "Close  ·  Enter", false, &p).on_click(cx.listener(|this, _, window, cx| this.close(this.tab().id, window, cx)))),
             ))
             .children(self.failure.clone().map(|why| {
-                div().flex().flex_none().items_center().gap(px(10.)).px(px(14.)).py(px(8.)).bg(p.bar).text_color(p.danger)
+                div().flex().flex_none().items_center().gap(px(10.)).px(px(14.)).py(px(8.)).bg(p.side).text_color(p.danger)
                     .child(div().flex_1().child(why))
                     .child(small("dismiss", "x", "Dismiss", &p).on_click(cx.listener(|this, _, _, cx| {
                         this.failure = None;
@@ -811,7 +812,7 @@ impl Render for Terminal {
             }))
             .children(self.menu.as_ref().map(|(at, link)| self.menu_view(*at, link, &p, cx)))
             .children(self.ask.as_ref().map(|ask| self.ask_view(ask, &p, cx)))
-            .children(titlebar::resize_handles(window))
+            .children(titlebar::frame(window, cx, &p))
     }
 }
 
