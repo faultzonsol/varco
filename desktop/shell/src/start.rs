@@ -1,21 +1,27 @@
-//! Start: every application, the files used last, and one search over all there is.
+//! Start: every application beside the files used last, and one search over all there is. As high as
+//! what is in it.
 
 use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
 
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use varco_ui::controls::{Pressed, app_icon, field, icon, key, menu_row, panel, reachable, rule, small, tool};
-use varco_ui::theme::{Palette, size};
+use varco_ui::controls::{Pressed, app_icon, icon, small, tool};
+use varco_ui::{menu, theme::{Palette, size}};
 
 use crate::{apps::{self, Program}, find::{self, File}};
 
-const COLUMNS: usize = 5;
-const TILE: f32 = 94.;
-pub const WIDTH: f32 = 580.;
-pub const HEIGHT: f32 = 600.;
+pub const WIDTH: f32 = 560.;
+/// The most it takes: then its lists scroll.
+pub const HEIGHT: f32 = 640.;
+/// The applications, with the files beside them where there is room for both.
+const APPS: f32 = 212.;
+const BOTH: f32 = 480.;
+const LINE: f32 = 34.;
+const FOUND: f32 = 38.;
+const RECENT: usize = 6;
 
 /// What Start asks of whoever shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +32,9 @@ pub enum Ask {
     Lock,
     LogOut,
     Power(usize),
+    /// The ways to leave the desktop, all of them.
+    Leave,
+    Screenshot,
 }
 
 /// What the session around it offers. All empty in a window on another desktop.
@@ -34,6 +43,7 @@ pub struct Session {
     pub pins: Option<Vec<String>>,
     pub lock: bool,
     pub log_out: bool,
+    pub screenshot: bool,
     /// Name and icon of what the computer lets this person do.
     pub power: Vec<(&'static str, &'static str)>,
 }
@@ -43,6 +53,7 @@ enum Hit {
     App(usize),
     Sum(String),
     Setting(usize),
+    Screenshot,
     File(File),
     Web(String),
 }
@@ -53,11 +64,11 @@ pub struct Start {
     files: Vec<File>,
     recent: Vec<File>,
     hits: Vec<Hit>,
-    /// How many of them are tiles.
-    tiles: usize,
+    /// How many of them are applications, with the recent files after them. 0 in a search.
+    known: usize,
+    /// The files stand beside the applications, not under them.
+    beside: bool,
     chosen: usize,
-    menu: Option<(usize, Point<Pixels>)>,
-    leaving: bool,
     pressed: Pressed,
     error: Option<String>,
     home: PathBuf,
@@ -83,13 +94,12 @@ impl Start {
             _ => {}
         });
         let home = std::env::home_dir().unwrap_or_else(|| "/".into());
-        let user = std::env::var("USER").ok().filter(|name| !name.trim().is_empty())
-            .or_else(|| home.file_name()?.to_str().map(str::to_owned)).unwrap_or_else(|| "Varco".into());
+        let user = varco_preferences::person();
         let look = {
             let home = home.clone();
             cx.background_executor().spawn(async move {
                 let files = find::files(&home);
-                (apps::all(), find::recent(&files, 4), files)
+                (apps::all(), find::recent(&files, RECENT), files)
             })
         };
         cx.spawn(async move |this, cx| {
@@ -107,8 +117,8 @@ impl Start {
             });
         }).detach();
         let mut this = Self {
-            search, apps: if known.is_empty() { apps::own() } else { known }, files: Vec::new(), recent: Vec::new(), hits: Vec::new(), tiles: 0, chosen: 0,
-            menu: None, leaving: false, pressed: Pressed::default(), error: None, home, user, session, scroll: ScrollHandle::new(), ask: Rc::new(ask), palette: Rc::new(palette),
+            search, apps: if known.is_empty() { apps::own() } else { known }, files: Vec::new(), recent: Vec::new(), hits: Vec::new(), known: 0, beside: true, chosen: 0,
+            pressed: Pressed::default(), error: None, home, user, session, scroll: ScrollHandle::new(), ask: Rc::new(ask), palette: Rc::new(palette),
             _subscriptions: vec![typed],
         };
         this.refresh(true, cx);
@@ -119,9 +129,8 @@ impl Start {
 
     fn refresh(&mut self, from_start: bool, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value().trim().to_owned();
-        self.hits = hits(&self.apps, &self.files, &self.recent, &query);
-        self.tiles = if query.is_empty() { self.apps.len() } else { 0 };
-        self.menu = None;
+        self.hits = hits(&self.apps, &self.files, &self.recent, &query, self.session.screenshot);
+        self.known = if query.is_empty() { self.apps.len() } else { 0 };
         if from_start {
             self.chosen = 0;
             self.error = None;
@@ -155,6 +164,7 @@ impl Start {
                 Ok(())
             }
             Hit::Setting(i) => settings(find::SETTINGS[i].1),
+            Hit::Screenshot => return self.say(Ask::Screenshot, window, cx),
             Hit::File(file) => apps::open_path(&file.path),
             Hit::Web(words) => {
                 let mut command = Command::new("varco");
@@ -166,27 +176,22 @@ impl Start {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if menu::is_open(window, cx) { return }
         if !self.pressed.here(event) { return cx.stop_propagation() }
         let mods = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
         let writing = self.search.read(cx).focus_handle(cx).is_focused(window);
         match key {
-            "escape" if self.menu.is_some() || self.leaving => {
-                self.menu = None;
-                self.leaving = false;
-            }
             "escape" if !self.search.read(cx).value().is_empty() => self.clear(window, cx),
             "escape" => self.say(Ask::Close, window, cx),
             "tab" => if mods.shift { window.focus_prev(cx) } else { window.focus_next(cx) },
             "p" if mods.control => self.pin(self.chosen, window, cx),
             _ if !writing || mods.modified() => return,
-            _ => match step(key, self.chosen, self.tiles, self.hits.len()) {
+            _ => match step(key, self.chosen, self.known, self.hits.len(), self.beside) {
                 Some(next) => {
                     self.chosen = next;
-                    self.menu = None;
-                    // The tiles are rows of the scrolled column, then come a title and the list.
-                    let row = if next < self.tiles { next / COLUMNS } else { self.tiles.div_ceil(COLUMNS) + usize::from(self.tiles > 0) + next - self.tiles };
-                    self.scroll.scroll_to_item(row);
+                    // Under the applications the files come after a title.
+                    if !self.beside || next < self.known || self.known == 0 { self.scroll.scroll_to_item(next + usize::from(self.known > 0 && next >= self.known)); }
                 }
                 None => return,
             },
@@ -209,7 +214,6 @@ impl Start {
         let Some(pins) = &mut self.session.pins else { return };
         let id = self.apps[*app].id.clone();
         if pins.contains(&id) { pins.retain(|pin| *pin != id) } else { pins.push(id.clone()) }
-        self.menu = None;
         self.say(Ask::Pin(id), window, cx);
         cx.notify();
     }
@@ -221,93 +225,91 @@ impl Start {
         }
     }
 
-    fn tile(&self, index: usize, p: &Palette, cx: &Context<Self>) -> AnyElement {
-        let Some(Hit::App(app)) = self.hits.get(index) else { return div().flex_1().px(px(4.)).into_any_element() };
-        let app = &self.apps[*app];
-        let chosen = self.chosen == index;
-        let hover = p.hover;
-        div().id(("app", index)).role(Role::Button).aria_label(app.name.clone())
-            .flex_1().min_w_0().h(px(TILE)).flex().flex_col().items_center().justify_center().gap(px(8.)).px(px(4.))
-            .rounded(px(size::FLOAT)).text_size(px(12.5))
-            .map(|el| if chosen { el.bg(p.selected) } else { el.hover(move |s| s.bg(hover)) })
-            .child(Self::picture(app, 44.))
-            .child(div().w_full().truncate().text_center().child(app.name.clone()))
+    fn line(&self, index: usize, high: f32, cx: &Context<Self>, p: &Palette) -> Stateful<Div> {
+        let id: ElementId = ("hit", index).into();
+        // Chosen with the arrows from the search: a stop of the Tab key for each would be one too many.
+        div().id(id).role(Role::Button).aria_selected(self.chosen == index).flex().flex_none().items_center().gap(px(12.)).h(px(high)).px(px(10.)).rounded(px(size::RADIUS))
+            .map(|el| if self.chosen == index { el.bg(p.selected) } else { let hover = p.hover; el.hover(move |s| s.bg(hover)) })
             .on_click(cx.listener(move |this, _, window, cx| this.open(index, window, cx)))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                (this.chosen, this.menu) = (index, Some((index, event.position)));
-                cx.stop_propagation();
-                cx.notify();
-            }))
+    }
+
+    fn app(&self, index: usize, p: &Palette, cx: &Context<Self>) -> AnyElement {
+        let app = &self.apps[index];
+        self.right(self.line(index, LINE, cx, p).aria_label(app.name.clone()), index, cx).child(Self::picture(app, 20.)).child(div().flex_1().min_w_0().truncate().child(app.name.clone())).into_any_element()
+    }
+
+    fn file(&self, index: usize, p: &Palette, cx: &Context<Self>) -> AnyElement {
+        let Hit::File(file) = &self.hits[index] else { return div().into_any_element() };
+        self.line(index, LINE, cx, p).aria_label(file.name.clone()).child(icon(picture_of(file), 16., p.muted)).child(div().flex_1().min_w_0().truncate().child(file.name.clone()))
+            .child(div().flex_none().max_w(px(120.)).truncate().text_size(px(size::SMALL)).text_color(p.muted).child(self.folder(file))).into_any_element()
+    }
+
+    /// The name of the folder a file is in.
+    fn folder(&self, file: &File) -> String {
+        file.path.parent().map(|dir| if dir == self.home { "Home".into() } else { dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default() }).unwrap_or_default()
+    }
+
+    fn found(&self, index: usize, query: &str, p: &Palette, cx: &Context<Self>) -> AnyElement {
+        let chosen = self.chosen == index;
+        let glyph = |name: &str| icon(name, 16., p.muted).into_any_element();
+        let (picture, name, note, kind): (AnyElement, String, String, &str) = match &self.hits[index] {
+            Hit::App(i) => (Self::picture(&self.apps[*i], 20.), self.apps[*i].name.clone(), String::new(), "App"),
+            Hit::Sum(result) => (glyph("calculator"), format!("= {result}"), String::new(), if chosen { "Enter to copy" } else { "Sum" }),
+            Hit::Setting(i) => (app_icon("varco-settings", 20.).into_any_element(), find::SETTINGS[*i].0.into(), "Settings".into(), "Settings"),
+            Hit::Screenshot => (glyph("camera"), "Take a screenshot".into(), String::new(), if chosen { "Enter" } else { "Print" }),
+            Hit::File(file) => (glyph(picture_of(file)), file.name.clone(), self.folder(file), if file.folder { "Folder" } else { "File" }),
+            Hit::Web(words) => (glyph("search"), format!("Look up “{words}”"), String::new(), "Web"),
+        };
+        let kind = if chosen && !kind.starts_with("Enter") { "Enter" } else { kind };
+        // What was typed stands out in the name. The last line is all of it.
+        let typed = found_in(&name, query).filter(|_| !matches!(self.hits[index], Hit::Web(_))).map(|range| (range, HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() }));
+        let line = self.line(index, FOUND, cx, p).aria_label(name.clone());
+        let line = if matches!(self.hits[index], Hit::App(_)) { self.right(line, index, cx) } else { line };
+        line.child(div().flex().flex_none().justify_center().w(px(20.)).child(picture))
+            .child(div().flex_1().min_w_0().flex().gap(px(6.)).child(div().min_w_0().truncate().child(StyledText::new(name).with_highlights(typed)))
+                .when(!note.is_empty(), |el| el.child(div().flex_none().max_w(px(160.)).truncate().text_color(p.muted).child(note))))
+            .child(div().flex_none().text_size(px(size::SMALL)).text_color(p.muted).child(kind))
             .into_any_element()
     }
 
-    fn row(&self, index: usize, p: &Palette, cx: &Context<Self>) -> AnyElement {
-        let chosen = self.chosen == index;
-        let hover = p.hover;
-        let glyph = |name: &str| div().flex().flex_none().items_center().justify_center().size(px(28.)).rounded(px(size::RADIUS)).bg(p.hover)
-            .child(icon(name, 16., p.muted)).into_any_element();
-        let (picture, name, note, does): (AnyElement, String, String, &str) = match &self.hits[index] {
-            Hit::App(i) => (Self::picture(&self.apps[*i], 28.), self.apps[*i].name.clone(), "App".into(), "Open"),
-            Hit::Sum(result) => (glyph("calculator"), format!("= {result}"), "Sum".into(), "Copy"),
-            Hit::Setting(i) => (glyph("settings"), find::SETTINGS[*i].0.into(), "Settings".into(), "Open"),
-            Hit::File(file) => (glyph(if file.folder { "folder" } else { picture_of(&file.name) }), file.name.clone(),
-                file.path.parent().map(|dir| find::place(dir, &self.home)).unwrap_or_default(), "Open"),
-            Hit::Web(words) => (glyph("globe"), format!("Look up “{words}”"), "Web".into(), "Open"),
-        };
-        div().id(("hit", index)).role(Role::Button).aria_label(name.clone())
-            .flex().flex_none().items_center().gap(px(12.)).h(px(42.)).px(px(10.)).rounded(px(size::RADIUS))
-            .map(|el| if chosen { el.bg(p.selected) } else { el.hover(move |s| s.bg(hover)) })
-            .child(picture)
-            .child(div().flex_1().min_w_0().truncate().child(name))
-            .child(div().max_w(px(220.)).truncate().text_size(px(size::SMALL)).text_color(p.muted).child(note))
-            .when(chosen, |row| row.child(key(does, p)))
-            .on_click(cx.listener(move |this, _, window, cx| this.open(index, window, cx)))
-            .into_any_element()
+    fn right(&self, line: Stateful<Div>, index: usize, cx: &Context<Self>) -> Stateful<Div> {
+        let this = cx.weak_entity();
+        line.on_mouse_down(MouseButton::Right, cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+            let Some(Hit::App(app)) = view.hits.get(index) else { return };
+            let kept = view.session.pins.as_ref().map(|pins| pins.contains(&view.apps[*app].id));
+            let (open, pin) = (this.clone(), this.clone());
+            let mut rows = vec![Some(menu::row("external-link", "Open", "Enter", move |window, cx| { let _ = open.update(cx, |this, cx| this.open(index, window, cx)); }))];
+            if let Some(kept) = kept {
+                let (glyph, words) = if kept { ("pin-off", "Remove from the panel") } else { ("pin", "Keep in the panel") };
+                rows.push(Some(menu::row(glyph, words, "Ctrl+P", move |window, cx| { let _ = pin.update(cx, |this, cx| this.pin(index, window, cx)); })));
+            }
+            view.chosen = index;
+            menu::show(rows, event.position, window, cx);
+            cx.stop_propagation();
+            cx.notify();
+        }))
     }
 
     fn footer(&self, p: &Palette, cx: &Context<Self>) -> Div {
-        let bar = div().flex().flex_none().items_center().gap(px(4.)).h(px(56.)).px(px(16.)).border_t_1().border_color(p.line).bg(p.side).rounded_b(px(size::FLOAT - 1.));
-        let act = |id: &'static str, glyph: &'static str, name: &'static str, what: Ask| {
-            let hover = p.hover;
-            reachable(div().id(id).role(Role::Button).aria_label(name).flex().items_center().gap(px(7.)).h(px(size::CONTROL)).px(px(10.)).rounded(px(size::RADIUS))
-                .hover(move |s| s.bg(hover)).child(icon(glyph, 16., p.muted)).child(name), p)
-                .on_click(cx.listener(move |this, _, window, cx| this.say(what.clone(), window, cx)))
-        };
-        if self.leaving {
-            return bar.text_size(px(13.))
-                .child(tool("stay", "arrow-left", "Back", true, p).on_click(cx.listener(|this, _, _, cx| { this.leaving = false; cx.notify(); })))
-                .child(div().flex_1())
-                .when(self.session.log_out, |bar| bar.child(act("log-out", "log-out", "Log out", Ask::LogOut)))
-                .children(self.session.power.iter().enumerate().map(|(i, (name, glyph))| act(name, glyph, name, Ask::Power(i))));
-        }
-        let initial = self.user.chars().next().unwrap_or('V').to_uppercase().to_string();
         let error = self.error.clone();
-        bar.child(div().flex().flex_none().items_center().justify_center().size(px(28.)).rounded_full().bg(p.selected).text_color(p.accent)
-                .text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(initial))
-            .child(div().flex_1().min_w_0().truncate().pl(px(8.)).text_size(px(13.))
-                .when(error.is_some(), |el| el.text_color(p.danger)).child(error.unwrap_or_else(|| self.user.clone())))
-            .when(self.session.pins.is_some(), |bar| bar.child(tool("settings", "settings", "Settings", true, p)
+        div().flex().flex_none().items_center().h(px(44.)).pl(px(18.)).pr(px(8.)).border_t_1().border_color(p.line)
+            .child(div().flex_1().min_w_0().truncate().when(error.is_some(), |el| el.text_color(p.danger)).child(error.unwrap_or_else(|| self.user.clone())))
+            .when(self.session.pins.is_some(), |bar| bar.child(tool("settings", "settings", "Settings  Super+I", true, p)
                 .on_click(cx.listener(|this, _, window, cx| this.done(settings(""), window, cx)))))
-            .when(self.session.lock, |bar| bar.child(tool("lock", "lock", "Lock the screen", true, p)
+            .when(self.session.lock, |bar| bar.child(tool("lock", "lock", "Lock the screen  Super+L", true, p)
                 .on_click(cx.listener(|this, _, window, cx| this.say(Ask::Lock, window, cx)))))
-            .when(self.session.log_out || !self.session.power.is_empty(), |bar| bar.child(tool("power", "power", "Log out or shut down", true, p)
-                .on_click(cx.listener(|this, _, _, cx| { this.leaving = true; cx.notify(); }))))
+            .when(self.session.log_out || !self.session.power.is_empty(), |bar| bar.child(tool("power", "power", "Log out or shut down  Super+Shift+E", true, p)
+                .on_click(cx.listener(|this, _, window, cx| this.say(Ask::Leave, window, cx)))))
     }
+}
 
-    fn menu(&self, index: usize, at: Point<Pixels>, p: &Palette, cx: &Context<Self>) -> Option<impl IntoElement> {
-        let Hit::App(app) = self.hits.get(index)? else { return None };
-        let id = &self.apps[*app].id;
-        let pinned = self.session.pins.as_ref().map(|pins| pins.contains(id));
-        Some(deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(
-            panel(p).w(px(260.)).p(px(5.))
-                .child(menu_row("menu-open", Some("external-link"), "Open", "Enter", p)
-                    .on_click(cx.listener(move |this, _, window, cx| this.open(index, window, cx))))
-                .when_some(pinned, |menu, pinned| menu.child(rule(p)).child(
-                    menu_row("menu-pin", Some(if pinned { "pin-off" } else { "pin" }), if pinned { "Remove from the panel" } else { "Keep in the panel" }, "Ctrl+P", p)
-                        .on_click(cx.listener(move |this, _, window, cx| this.pin(index, window, cx)))))
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| { this.menu = None; cx.notify(); })),
-        )).with_priority(1))
-    }
+/// Where `query` is in `name`, whatever the case of the letters.
+fn found_in(name: &str, query: &str) -> Option<std::ops::Range<usize>> {
+    let small = name.to_lowercase();
+    let at = small.find(&query.to_lowercase()).filter(|_| !query.is_empty())?;
+    // A letter that changes its length would move what follows.
+    let end = at + query.to_lowercase().len();
+    (small.len() == name.len() && name.is_char_boundary(at) && name.is_char_boundary(end)).then_some(at..end)
 }
 
 /// Opens Settings on a page. An empty name is where it was left.
@@ -317,17 +319,24 @@ pub fn settings(page: &str) -> std::io::Result<()> {
     apps::start(command)
 }
 
-fn picture_of(name: &str) -> &'static str {
+fn picture_of(file: &File) -> &'static str { if file.folder { "folder" } else { glyph_of(&file.name) } }
+
+/// The line icon of a file by the ending of its name.
+pub fn glyph_of(name: &str) -> &'static str {
     match name.rsplit_once('.').map(|(_, end)| end.to_lowercase()).as_deref() {
-        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "tiff") => "image",
-        Some("mp3" | "ogg" | "flac" | "wav" | "m4a" | "opus") => "music",
-        Some("mp4" | "webm" | "mkv" | "mov" | "avi") => "video",
-        Some("txt" | "md" | "pdf" | "csv") => "file-text",
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "tif" | "tiff") => "image",
+        Some("mp3" | "ogg" | "oga" | "flac" | "wav" | "m4a" | "aac" | "opus") => "music",
+        Some("mp4" | "m4v" | "webm" | "mkv" | "mov" | "avi") => "video",
+        Some("zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "7z") => "file-archive",
+        Some("csv" | "tsv" | "ods" | "xlsx") => "table",
+        Some("md" | "ipynb") => "notebook-pen",
+        Some("pdf") => "book-open",
+        Some("txt" | "doc" | "docx" | "odt" | "log") => "file-text",
         _ => "file",
     }
 }
 
-fn hits(apps: &[Program], files: &[File], recent: &[File], query: &str) -> Vec<Hit> {
+fn hits(apps: &[Program], files: &[File], recent: &[File], query: &str, screenshot: bool) -> Vec<Hit> {
     if query.is_empty() {
         return (0..apps.len()).map(Hit::App).chain(recent.iter().cloned().map(Hit::File)).collect();
     }
@@ -345,91 +354,100 @@ fn hits(apps: &[Program], files: &[File], recent: &[File], query: &str) -> Vec<H
         Hit::Setting(i) => !find::SETTINGS[*i].0.to_lowercase().starts_with(&start),
         _ => true,
     });
+    if screenshot && query.chars().count() > 2 && words.iter().all(|word| ["take", "a", "screenshot", "screen", "picture", "capture", "print"].iter().any(|known| known.starts_with(word.as_str()))) {
+        hits.push(Hit::Screenshot);
+    }
     if let Some(sum) = find::sum(query) { hits.insert(0, Hit::Sum(sum)); }
     hits.extend(find::named(files, query, 6).into_iter().map(Hit::File));
     if apps.iter().any(|app| app.id == "varco") { hits.push(Hit::Web(query.to_owned())); }
     hits
 }
 
-/// Where an arrow leads among `tiles` in rows, then the lines of the list.
-fn step(key: &str, at: usize, tiles: usize, all: usize) -> Option<usize> {
+/// Where an arrow leads among `known` applications and the files `beside` them, or in one list.
+fn step(key: &str, at: usize, known: usize, all: usize, beside: bool) -> Option<usize> {
     if all == 0 { return None }
-    let next = match key {
-        "left" if at < tiles => at.checked_sub(1).unwrap_or(all - 1),
-        "right" if at < tiles => at + 1,
-        "up" if at < tiles => at.checked_sub(COLUMNS).unwrap_or(all - 1),
-        "up" if at == tiles && tiles > 0 => (tiles - 1) / COLUMNS * COLUMNS,
-        "up" => at.checked_sub(1).unwrap_or(all - 1),
-        // From a full row over a short one, to the end of the short one.
-        "down" if at < tiles && at / COLUMNS < (tiles - 1) / COLUMNS => (at + COLUMNS).min(tiles - 1),
-        "down" if at < tiles => tiles,
-        "down" => at + 1,
-        "home" => 0,
-        "end" => all - 1,
+    let two = beside && known > 0 && known < all;
+    // The column it is in.
+    let (first, end) = match at { _ if !two => (0, all), _ if at < known => (0, known), _ => (known, all) };
+    Some(match key {
+        "up" => if at == first { end - 1 } else { at - 1 },
+        "down" => if at + 1 == end { first } else { at + 1 },
+        // The files begin a line lower, under their title.
+        "right" if two && at < known => (known + at.saturating_sub(1)).min(all - 1),
+        "left" if two && at >= known => (at - known + 1).min(known - 1),
+        "home" if known > 0 => 0,
+        "end" if known > 0 => all - 1,
         _ => return None,
-    };
-    Some(next % all)
+    })
 }
 
 impl Render for Start {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = (self.palette)(window);
         varco_ui::theme::apply(&p, cx);
+        let query = self.search.read(cx).value().trim().to_owned();
         let writing = !self.search.read(cx).value().is_empty();
-        let title = |text: &'static str| div().flex_none().px(px(10.)).pt(px(14.)).pb(px(6.)).text_size(px(size::SMALL)).font_weight(FontWeight::SEMIBOLD).text_color(p.muted).child(text);
-        let mut lines: Vec<AnyElement> = (0..self.tiles.div_ceil(COLUMNS))
-            .map(|row| div().flex().flex_none().gap(px(4.)).pb(px(4.)).children((0..COLUMNS).map(|column| self.tile(row * COLUMNS + column, &p, cx))).into_any_element())
-            .collect();
-        if self.tiles > 0 && self.hits.len() > self.tiles { lines.push(title("Recent files").into_any_element()); }
-        lines.extend((self.tiles..self.hits.len()).map(|index| self.row(index, &p, cx)));
-        let nothing = self.hits.is_empty();
-        div().id("start").size_full().overflow_hidden().flex().flex_col().relative()
+        self.beside = f32::from(window.viewport_size().width) >= BOTH;
+        let title = || div().flex_none().h(px(LINE)).px(px(10.)).flex().items_center().text_size(px(size::SMALL)).text_color(p.muted).child("Recent files");
+        let column = |id: &'static str| div().id(id).min_h_0().overflow_y_scroll().flex().flex_col().p(px(8.));
+        let files = (self.known > 0 && self.hits.len() > self.known).then(|| (self.known..self.hits.len()).map(|index| self.file(index, &p, cx)).collect::<Vec<_>>());
+        let apps = (0..self.known).map(|index| self.app(index, &p, cx)).collect::<Vec<_>>();
+        let body = match files {
+            _ if self.known == 0 => column("hits").track_scroll(&self.scroll).children((0..self.hits.len()).map(|index| self.found(index, &query, &p, cx)))
+                .when(self.hits.is_empty(), |el| el.child(div().flex().items_center().justify_center().h(px(76.)).text_color(p.muted).child("Nothing with that name"))).into_any_element(),
+            Some(files) if self.beside => div().flex().min_h_0()
+                .child(column("apps").flex_none().w(px(APPS + 16.)).track_scroll(&self.scroll).children(apps))
+                .child(column("files").flex_1().min_w_0().child(title()).children(files)).into_any_element(),
+            files => column("apps").track_scroll(&self.scroll).children(apps).when_some(files, |el, files| el.child(title()).children(files)).into_any_element(),
+        };
+        div().id("start").w_full().flex_grow_1().flex_shrink_1().min_h_0().overflow_hidden().flex().flex_col()
             .capture_key_down(cx.listener(Self::key))
             .text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(size::TEXT))
-            .child(div().flex_none().p(px(16.)).pb(px(10.)).child(
-                field(&self.search, Some("search"), true, &p).h(px(42.)).pl(px(13.)).pr(px(8.)).rounded(px(size::FLOAT))
-                    .when(writing, |el| el.child(small("clear", "x", "Clear the search", &p).on_click(cx.listener(|this, _, window, cx| this.clear(window, cx)))))))
-            .child(div().id("hits").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).flex().flex_col().px(px(16.)).pb(px(12.))
-                .children(lines)
-                .when(nothing, |el| el.child(div().flex().flex_col().items_center().gap(px(10.)).pt(px(90.)).text_color(p.muted)
-                    .child(icon("search", 26., p.faint)).child("Nothing with that name"))))
+            .child(div().flex().flex_none().items_center().gap(px(4.)).h(px(48.)).pl(px(18.)).pr(px(8.)).border_b_1().border_color(p.line)
+                .child(icon("search", 16., p.muted)).child(Input::new(&self.search).appearance(false).text_size(px(size::TEXT)))
+                .when(writing, |el| el.child(small("clear", "x", "Clear the search  Esc", &p).on_click(cx.listener(|this, _, window, cx| this.clear(window, cx))))))
+            .child(div().flex().flex_col().flex_grow_1().flex_shrink_1().min_h_0().child(body))
             .child(self.footer(&p, cx))
-            .children(self.menu.and_then(|(index, at)| self.menu(index, at, &p, cx)))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{File, Hit, apps, hits, step};
+    use super::{File, Hit, apps, found_in, hits, step};
 
     #[test]
-    fn arrows_walk_the_tiles_and_the_list_below() {
-        // Seven tiles in rows of five, three files.
-        let go = |key, at| step(key, at, 7, 10).unwrap();
-        assert_eq!(go("right", 4), 5);
-        assert_eq!(go("down", 1), 6);
-        assert_eq!(go("down", 4), 6);
-        assert_eq!(go("down", 6), 7);
-        assert_eq!(go("up", 7), 5);
-        assert_eq!(go("up", 6), 1);
-        assert_eq!(go("up", 2), 9);
-        assert_eq!(go("down", 9), 0);
-        assert_eq!(go("left", 0), 9);
+    fn arrows_walk_both_columns_and_the_results() {
+        // Seven applications beside three files.
+        let go = |key, at| step(key, at, 7, 10, true).unwrap();
+        assert_eq!((go("down", 0), go("down", 6), go("up", 0)), (1, 0, 6));
+        assert_eq!((go("right", 0), go("right", 1), go("right", 6)), (7, 7, 9));
+        assert_eq!((go("down", 9), go("up", 7), go("left", 7), go("left", 9)), (7, 9, 1, 3));
+        assert_eq!((go("home", 8), go("end", 0)), (0, 9));
+        // One under the other.
+        assert_eq!((step("down", 6, 7, 10, false), step("down", 9, 7, 10, false), step("right", 6, 7, 10, false)), (Some(7), Some(0), None));
         // In a search the side arrows belong to the text.
-        assert_eq!(step("left", 0, 0, 3), None);
-        assert_eq!(step("down", 2, 0, 3), Some(0));
-        assert_eq!(step("down", 0, 0, 0), None);
+        assert_eq!((step("left", 0, 0, 3, true), step("home", 2, 0, 3, true)), (None, None));
+        assert_eq!((step("down", 2, 0, 3, true), step("down", 0, 0, 0, true)), (Some(0), None));
+    }
+
+    #[test]
+    fn what_was_typed_is_marked_in_the_name() {
+        assert_eq!(found_in("South wall.jpg", "so"), Some(0..2));
+        assert_eq!(found_in("The Città map", "CITTÀ"), Some(4..10));
+        assert_eq!((found_in("Sound", ""), found_in("Sound", "x"), found_in("İstanbul", "stan")), (None, None, None));
     }
 
     #[test]
     fn a_search_brings_together_apps_settings_files_and_the_web() {
         let apps = apps::tests::own();
         let file = File { path: "/home/a/sound of rain.txt".into(), name: "sound of rain.txt".into(), changed: std::time::UNIX_EPOCH, folder: false };
-        let found = hits(&apps, std::slice::from_ref(&file), &[], "sound");
+        let found = hits(&apps, std::slice::from_ref(&file), &[], "sound", true);
         assert!(found[0] == Hit::Setting(3) && found.contains(&Hit::File(file)));
         assert_eq!(found.last(), Some(&Hit::Web("sound".into())));
-        assert_eq!(hits(&apps, &[], &[], "2*21")[0], Hit::Sum("42".into()));
-        assert_eq!(hits(&apps, &[], &[], "").len(), apps.len());
-        assert!(matches!(hits(&apps, &[], &[], "files")[0], Hit::App(1)));
+        assert_eq!(hits(&apps, &[], &[], "2*21", true)[0], Hit::Sum("42".into()));
+        assert_eq!(hits(&apps, &[], &[], "", true).len(), apps.len());
+        assert!(matches!(hits(&apps, &[], &[], "files", true)[0], Hit::App(1)));
+        assert_eq!(hits(&apps, &[], &[], "screensh", true)[0], Hit::Screenshot);
+        assert!(!hits(&apps, &[], &[], "screensh", false).contains(&Hit::Screenshot));
     }
 }

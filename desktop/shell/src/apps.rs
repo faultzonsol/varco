@@ -104,7 +104,10 @@ pub fn all() -> Vec<Program> {
 /// The places in `apps` of those that contain every word, the names that begin with it first.
 pub fn matching(apps: &[Program], query: &str) -> Vec<usize> {
     let query = query.trim().to_lowercase();
-    let mut result: Vec<_> = (0..apps.len()).filter(|&i| query.split_whitespace().all(|word| apps[i].words.contains(word))).collect();
+    let named = |app: &Program, word: &str| app.name.to_lowercase().contains(word);
+    // The keywords are not in sight: two letters of one would bring what nobody can explain.
+    let known = |app: &Program, word: &str| word.chars().count() > 2 && app.words.split([' ', ';', '.']).any(|known| known.starts_with(word));
+    let mut result: Vec<_> = (0..apps.len()).filter(|&i| query.split_whitespace().all(|word| named(&apps[i], word) || known(&apps[i], word))).collect();
     // Prefer a name match to a related application with the same keyword.
     result.sort_by_key(|&i| {
         let name = apps[i].name.to_lowercase();
@@ -278,6 +281,7 @@ pub(crate) mod tests {
         assert_eq!(matching(&apps, "").len(), 5);
         assert_eq!(matching(&apps, "  console "), [4, 2]);
         assert_eq!(matching(&apps, "RÉSEAU Ter"), [4]);
+        assert_eq!((matching(&apps, "so"), matching(&apps, "nso"), matching(&apps, "con")), (vec![4], vec![4], vec![4, 2]));
         assert!(matching(&apps, "unknown").is_empty());
         for typed in ["temrinal", "termnal", "terminall", "tarminal", "setings"] { assert_eq!(matching(&apps, typed).len(), 1, "{typed}"); }
         assert!(matching(&apps, "tremnial").is_empty());

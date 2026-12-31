@@ -1,6 +1,6 @@
 //! What the desktop knows, and what happens when something of it changes.
 
-use std::{collections::HashMap, fs, path::PathBuf, sync::mpsc::RecvTimeoutError, time::{Duration, Instant, SystemTime}};
+use std::{collections::HashMap, fs, path::PathBuf, sync::{Arc, mpsc::RecvTimeoutError}, time::{Duration, Instant, SystemTime}};
 
 use chrono::{DateTime, Local, Timelike};
 use gpui_kit::*;
@@ -10,7 +10,7 @@ use varco_system::{bluetooth, network::{self, Network}, power::{self, Battery}, 
 use varco_ui::theme::Palette;
 use varco_windows::{Session, Task};
 
-use crate::{bar::Bar, bus::{Bus, Event, Note}, float::{self, Osd}, popup::{self, Popup}, wall::Wall};
+use crate::{bar::Bar, bus::{Bus, Event, Note}, float::{self, Osd}, popup::{self, Popup}, wall::{Shade, Wall}};
 
 /// What a key of the compositor may ask, as `varco-panel --name`.
 pub const COMMANDS: &[&str] = &[
@@ -46,6 +46,8 @@ pub struct Desk {
     /// What is in the home folder ends with the session.
     pub temporary: bool,
     pub desktop: Vec<PathBuf>,
+    /// How light the picture of the background is, once it is read.
+    pub shade: Option<(PathBuf, Option<Arc<Shade>>)>,
     pub power: Vec<power::Action>,
     pub popup: Option<(Popup, AnyWindowHandle)>,
     pub floats: float::Floats,
@@ -70,7 +72,7 @@ pub fn run() {
         let bus = Bus::serve(events, prefs.dark(now.hour())).map_err(|error| eprintln!("Panel notifications unavailable: {error}")).ok();
         let desk = cx.new(|_| Desk {
             prefs, now, apps: apps::own(), tasks: Vec::new(), session: Session::current(), status: Status::default(),
-            notes: Vec::new(), unread: 0, toasts: Vec::new(), temporary: temporary(), desktop: Vec::new(), power: Vec::new(), popup: None, floats: Default::default(),
+            notes: Vec::new(), unread: 0, toasts: Vec::new(), temporary: temporary(), desktop: Vec::new(), shade: None, power: Vec::new(), popup: None, floats: Default::default(),
             read: changed(file), screens: HashMap::new(), bus,
         });
         cx.set_global(Shared(desk.clone()));
@@ -184,8 +186,21 @@ fn tick(desk: &Entity<Desk>, cx: &mut App) {
             cx.notify();
         }
     });
+    shade(desk, cx);
     screens(desk, cx);
     float::toasts(cx);
+}
+
+/// Looks at the picture of the background when it is another one, for the names written over it.
+fn shade(desk: &Entity<Desk>, cx: &mut App) {
+    let picture = { let desk = desk.read(cx); desk.prefs.picture(desk.dark()) };
+    let Some(path) = picture.filter(|path| desk.read(cx).shade.as_ref().is_none_or(|(known, _)| known != path)) else { return };
+    desk.update(cx, |desk, _| desk.shade = Some((path.clone(), None)));
+    let look = cx.background_executor().spawn(async move { Shade::read(&path).map(|shade| (path, Arc::new(shade))) });
+    let desk = desk.clone();
+    cx.spawn(async move |cx| if let Some((path, seen)) = look.await {
+        cx.update(|cx| desk.update(cx, |desk, cx| if desk.shade.as_ref().is_some_and(|(known, _)| *known == path) { desk.shade = Some((path, Some(seen))); cx.notify(); }));
+    }).detach();
 }
 
 /// A panel and a background on every display.
@@ -290,6 +305,15 @@ pub fn windows(cx: &mut App, act: impl FnOnce(Session) -> std::io::Result<()> + 
     if let Some(session) = desk(cx).read(cx).session { work(cx, move || Ok(act(session)?)); }
 }
 
+/// Once what is open is gone: it would be in the picture.
+pub fn screenshot(cx: &mut App) {
+    popup::close(cx);
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(Duration::from_millis(200)).await;
+        cx.update(|cx| windows(cx, Session::screenshot));
+    }).detach();
+}
+
 pub fn volume(value: f32, cx: &mut App) {
     set_level(cx, Level { volume: value, muted: false });
     work(cx, move || sound::set_output(value));
@@ -319,7 +343,7 @@ fn obey(command: &str, cx: &mut App) {
         "power" => popup::toggle(Popup::Power, None, cx),
         "windows" => popup::toggle(Popup::Windows, None, cx),
         "lock" => lock(cx),
-        "screenshot" => windows(cx, Session::screenshot),
+        "screenshot" => screenshot(cx),
         "volume-up" | "volume-down" => if let Some(level) = status.sound {
             let value = (level.volume + if command == "volume-up" { 0.05 } else { -0.05 }).clamp(0., 1.);
             volume(value, cx);
@@ -421,6 +445,8 @@ pub fn ask(what: start::Ask, cx: &mut App) {
         Ask::Close => {}
         Ask::Pin(id) => return change(cx, |prefs| { prefs.toggle_pin(&id); }),
         Ask::Lock => lock(cx),
+        Ask::Leave => return popup::toggle(Popup::Power, None, cx),
+        Ask::Screenshot => return screenshot(cx),
         Ask::LogOut => windows(cx, |session| { session.quit(); Ok(()) }),
         Ask::Power(i) => if let Some(action) = desk(cx).read(cx).power.get(i).copied() {
             // Before a suspend `varco-lock --watch` locks, as it does for the lid.
@@ -469,7 +495,7 @@ impl Desk {
     /// What Start may offer here.
     pub fn offer(&self) -> start::Session {
         start::Session {
-            pins: Some(self.prefs.pins.clone()), lock: apps::executable("varco-lock"), log_out: self.session.is_some(),
+            pins: Some(self.prefs.pins.clone()), lock: apps::executable("varco-lock"), log_out: self.session.is_some(), screenshot: matches!(self.session, Some(Session::Niri)),
             power: self.power.iter().map(|action| (action.label(), action.glyph())).collect(),
         }
     }

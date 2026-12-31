@@ -14572,6 +14572,7 @@ dependencies = [
  "async-channel",
  "chrono",
  "gpui-kit",
+ "image",
  "tempfile",
  "varco-preferences",
  "varco-shell",
@@ -14627,6 +14628,7 @@ dependencies = [
  "freedesktop-desktop-entry",
  "gpui-kit",
  "tempfile",
+ "varco-preferences",
  "varco-ui",
  "varco-windows",
 ]

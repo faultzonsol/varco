@@ -115,7 +115,7 @@ impl Action {
     pub fn glyph(self) -> &'static str {
         match self {
             Self::Suspend => "moon",
-            Self::Restart => "refresh-cw",
+            Self::Restart => "rotate-ccw",
             Self::ShutDown => "power",
         }
     }

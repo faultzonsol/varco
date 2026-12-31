@@ -1,22 +1,22 @@
 //! What is behind the windows: the background, and the files of the Desktop folder.
 
-use std::path::PathBuf;
+use std::{path::{Path, PathBuf}, sync::Arc};
 
 use gpui_kit::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use varco_preferences::Preferences;
-use varco_shell::apps;
+use varco_shell::{apps, start::glyph_of};
 use varco_ui::controls::{Pressed, icon};
-use varco_ui::theme::size;
+use varco_ui::theme::{Palette, size};
 
 use crate::{bar::HEIGHT, desk::{self, desk}, popup::{self, Popup}};
 
 /// The place of a file, what is between two, and around all.
-const WIDE: f32 = 100.;
-const HIGH: f32 = 96.;
-const GAP: f32 = 4.;
-const EDGE: f32 = 12.;
+const WIDE: f32 = 88.;
+const HIGH: f32 = 80.;
+const GAP: f32 = 2.;
+const EDGE: f32 = 16.;
 
 /// `rows` is how many files are in a column.
 pub struct Wall { display: DisplayId, chosen: Option<PathBuf>, rows: usize, focus: FocusHandle, pressed: Pressed, _follow: Subscription }
@@ -69,27 +69,28 @@ impl Wall {
     /// The middle of the picture of a file, where its menu opens.
     fn middle(&self, index: usize, cx: &App) -> Point<Pixels> {
         let top = if desk(cx).read(cx).prefs.bottom { 0. } else { HEIGHT };
-        point(px(EDGE + (index / self.rows) as f32 * (WIDE + GAP) + WIDE / 2.), px(top + EDGE + (index % self.rows) as f32 * (HIGH + GAP) + 30.))
+        point(px(EDGE + (index / self.rows) as f32 * (WIDE + GAP) + WIDE / 2.), px(top + EDGE + (index % self.rows) as f32 * (HIGH + GAP) + 24.))
     }
 
-    fn file(&self, index: usize, path: &PathBuf, cx: &Context<Self>) -> impl IntoElement {
+    /// `ink` is dark on a light part of the background and white on a dark one.
+    fn file(&self, index: usize, path: &Path, ink: Hsla, picture: bool, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let chosen = self.chosen.as_ref() == Some(path);
-        let ending = path.extension().and_then(|end| end.to_str()).unwrap_or_default().to_lowercase();
-        let picture = matches!(ending.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg");
-        let (path, folder) = (path.clone(), path.is_dir());
-        let (first, second) = (path.clone(), path.clone());
-        div().id(("file", index)).role(Role::Button).aria_label(name.clone()).flex().flex_col().items_center().gap(px(6.)).w(px(WIDE)).h(px(HIGH)).p(px(6.)).rounded(px(size::FLOAT))
-            .map(|el| if chosen { el.bg(white().opacity(0.24)) } else { el.hover(|s| s.bg(white().opacity(0.12))) })
-            .child(if picture && !folder {
-                img(path).size(px(48.)).rounded(px(6.)).object_fit(ObjectFit::Cover).into_any_element()
-            } else if folder {
-                varco_ui::controls::app_icon("varco-files", 48.).into_any_element()
+        let chosen = self.chosen.as_deref() == Some(path);
+        let glyph = glyph_of(&name);
+        let (first, second, folder) = (path.to_owned(), path.to_owned(), path.is_dir());
+        let light = ink == Hsla::from(white());
+        // GPUI has no shadow for text: a soft patch behind the letters does its work.
+        let soft = vec![BoxShadow { blur_radius: px(6.), ..BoxShadow::new(px(0.), px(0.), black().opacity(0.28)) }];
+        div().id(("file", index)).role(Role::Button).aria_label(name.clone()).flex().flex_col().items_center().w(px(WIDE)).h(px(HIGH)).px(px(2.)).pt(px(4.)).rounded(px(size::RADIUS))
+            .map(|el| if chosen { el.bg(ink.opacity(if light { 0.20 } else { 0.12 })) } else { el.hover(move |s| s.bg(ink.opacity(if light { 0.10 } else { 0.06 }))) })
+            .child(div().flex().flex_none().items_center().justify_center().h(px(42.)).child(if folder {
+                icon("folder-filled", 40., p.folder).into_any_element()
+            } else if glyph == "image" {
+                img(path.to_owned()).size(px(40.)).rounded(px(4.)).object_fit(ObjectFit::Cover).into_any_element()
             } else {
-                div().size(px(48.)).flex().items_center().justify_center().rounded(px(10.)).bg(white().opacity(0.94))
-                    .child(icon("file-text", 24., rgb(0x5b606d).into())).into_any_element()
-            })
-            .child(div().w_full().text_center().line_height(px(15.)).line_clamp(2).child(name))
+                icon(glyph, 34., ink.opacity(0.75)).into_any_element()
+            }))
+            .child(div().max_w_full().mt(px(2.)).text_center().line_height(px(16.)).line_clamp(2).text_color(ink).when(light && picture, |el| el.rounded(px(4.)).shadow(soft)).child(name))
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 this.chosen = Some(first.clone());
                 if event.click_count() == 2 { desk::launch(apps::open_path(&first), cx); }
@@ -129,11 +130,51 @@ fn named(letter: &str, at: Option<usize>, files: &[PathBuf]) -> Option<usize> {
 }
 
 /// The chosen background, for the whole of what is around it.
-pub fn background(prefs: &Preferences) -> AnyElement {
-    let (top, bottom) = prefs.colours();
+fn background(prefs: &Preferences, dark: bool) -> AnyElement {
+    let (top, bottom) = prefs.colours(dark);
     // The colours are there at once, also under a picture that is still being read.
     div().size_full().bg(linear_gradient(165., linear_color_stop(rgb(top), 0.), linear_color_stop(rgb(bottom), 1.)))
-        .children(prefs.picture().map(|path| img(path).size_full().object_fit(ObjectFit::Cover))).into_any_element()
+        .children(prefs.picture(dark).map(|path| img(path).size_full().object_fit(ObjectFit::Cover))).into_any_element()
+}
+
+/// How light a picture is, part by part: what is written over it goes by that.
+#[derive(Debug, PartialEq)]
+pub struct Shade { wide: f32, high: f32, parts: Vec<f32> }
+
+const PARTS: (u32, u32) = (48, 30);
+
+fn light(colour: [u8; 3]) -> f32 {
+    let part = |c: u8| { let c = c as f32 / 255.; if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } };
+    0.2126 * part(colour[0]) + 0.7152 * part(colour[1]) + 0.0722 * part(colour[2])
+}
+
+impl Shade {
+    pub fn read(path: &Path) -> Option<Self> {
+        let picture = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
+        let small = picture.thumbnail_exact(PARTS.0, PARTS.1).into_rgb8();
+        Some(Self { wide: picture.width() as f32, high: picture.height() as f32, parts: small.pixels().map(|px| light(px.0)).collect() })
+    }
+
+    /// At a place of a display that the picture covers, cut at the sides or above and below.
+    fn at(&self, (x, y): (f32, f32), (w, h): (f32, f32)) -> f32 {
+        let scale = (w / self.wide).max(h / self.high);
+        let part = |at: f32, all: f32, of: f32, parts: u32| (((at - (all - of * scale) / 2.) / (of * scale) * parts as f32) as u32).min(parts - 1);
+        self.parts[(part(y, h, self.high, PARTS.1) * PARTS.0 + part(x, w, self.wide, PARTS.0)) as usize]
+    }
+}
+
+/// White or ink, whichever stands out more over that much light.
+fn ink(light: f32) -> Hsla { if light > 0.18 { rgb(0x1c1b1a).into() } else { white() } }
+
+/// How light the background is there.
+fn under(prefs: &Preferences, dark: bool, shade: Option<&Arc<Shade>>, at: (f32, f32), size: (f32, f32)) -> f32 {
+    if let Some(shade) = shade { return shade.at(at, size) }
+    let (top, bottom) = prefs.colours(dark);
+    let part = |shift: u32| {
+        let (a, b) = ((top >> shift & 255) as f32, (bottom >> shift & 255) as f32);
+        (a + (b - a) * at.1 / size.1.max(1.)) as u8
+    };
+    light([part(16), part(8), part(0)])
 }
 
 impl Render for Wall {
@@ -142,13 +183,21 @@ impl Render for Wall {
         let desk = shared.read(cx);
         let rows = ((f32::from(window.viewport_size().height) - HEIGHT - 2. * EDGE) / (HIGH + GAP)).max(1.) as usize;
         self.rows = rows;
-        let light = desk.prefs.background() == "paper";
+        let (p, dark, display) = (desk.palette(), desk.dark(), (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height)));
+        let picture = desk.prefs.picture(dark);
+        let shade = desk.shade.as_ref().filter(|(path, _)| Some(path) == picture.as_ref()).and_then(|(_, shade)| shade.as_ref());
         let files = desk.desktop.chunks(rows).enumerate().map(|(column, files)| {
-            div().flex().flex_col().gap(px(GAP)).children(files.iter().enumerate().map(|(row, path)| self.file(column * rows + row, path, cx)))
+            div().flex().flex_col().gap(px(GAP)).children(files.iter().enumerate().map(|(row, path)| {
+                let index = column * rows + row;
+                // Under its name, where it is read.
+                let at = self.middle(index, cx);
+                let top = if desk.prefs.bottom { 0. } else { HEIGHT };
+                let ink = ink(under(&desk.prefs, dark, shade, (f32::from(at.x), top + EDGE + row as f32 * (HIGH + GAP) + 58.), display));
+                self.file(index, path, ink, picture.is_some(), &p, cx)
+            }))
         });
-        div().id("background").child(varco_ui::titlebar::pointer_watch()).relative().size_full().font_family(varco_ui::assets::FONT).text_size(px(12.5)).font_weight(FontWeight::MEDIUM)
-            .text_color(if light { rgb(0x191b20).into() } else { white() })
-            .child(div().absolute().inset_0().child(background(&desk.prefs)))
+        div().id("background").child(varco_ui::titlebar::pointer_watch()).relative().size_full().font_family(varco_ui::assets::FONT).text_size(px(size::SMALL))
+            .child(div().absolute().inset_0().child(background(&desk.prefs, dark)))
             .child(div().absolute().inset_0().p(px(EDGE)).flex().gap(px(GAP)).map(|el| if desk.prefs.bottom { el.pb(px(HEIGHT + EDGE)) } else { el.pt(px(HEIGHT + EDGE)) }).children(files))
             .track_focus(&self.focus).on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.key(event, cx)))
             .on_click(cx.listener(|this, _, _, cx| { this.chosen = None; popup::close(cx); cx.notify(); }))
@@ -162,7 +211,7 @@ impl Render for Wall {
 
 #[cfg(test)]
 mod tests {
-    use super::{named, reach};
+    use super::{Shade, ink, named, reach, white};
 
     #[test]
     fn arrows_and_letters_choose_among_the_files_of_the_desktop() {
@@ -176,5 +225,17 @@ mod tests {
         let files = ["/d/Bills", "/d/a.txt", "/d/b.png"].map(Into::into);
         assert_eq!((named("b", None, &files), named("b", Some(0), &files), named("b", Some(2), &files), named("z", None, &files)), (Some(0), Some(2), Some(0), None));
         assert_eq!(named("b", None, &[]), None);
+    }
+
+    #[test]
+    fn names_are_white_on_the_dark_part_of_a_picture_and_ink_on_the_light_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("half.png");
+        // Twice as wide as high, the left half black. A square display shows the middle of it.
+        image::RgbImage::from_fn(200, 100, |x, _| image::Rgb([if x < 100 { 0 } else { 255 }; 3])).save(&file).unwrap();
+        let shade = Shade::read(&file).unwrap();
+        let at = |x| ink(shade.at((x, 50.), (100., 100.)));
+        assert!(at(5.) == white() && at(40.) == white() && at(60.) != white() && at(99.) != white());
+        assert_eq!(Shade::read(&dir.path().join("none.png")), None);
     }
 }

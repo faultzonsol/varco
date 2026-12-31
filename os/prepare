@@ -34,7 +34,9 @@ install -Dm644 os/sway.conf "$root/etc/varco/sway.conf"
 install -Dm644 -t "$root/usr/share/fonts/truetype/varco" crates/ui/assets/fonts/*.ttf
 install -Dm644 -t "$root/usr/share/doc/varco-fonts" crates/ui/assets/fonts/*.txt
 install -Dm644 os/fonts.conf "$root/etc/fonts/conf.d/60-varco.conf"
-install -Dm644 os/live/arches.png "$root/usr/share/varco-arches.png"
+install -Dm644 os/live/arches-light.jpg "$root/usr/share/varco-arches-light.jpg"
+install -Dm644 os/live/arches-dark.jpg "$root/usr/share/varco-arches-dark.jpg"
+install -Dm644 os/live/sunset.png "$root/usr/share/varco-sunset.png"
 install -Dm644 os/varco.list.chroot "$config/package-lists/varco.list.chroot"
 if [[ ${2:-} == --with-chat ]]; then
     install -Dm644 desktop/chat/varco-chat.desktop "$root/usr/share/applications/varco-chat.desktop"

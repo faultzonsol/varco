@@ -36,15 +36,20 @@ pub const KEYBOARDS: &[(&str, &str)] = &[
     ("gr", "Greek"), ("tr", "Turkish"), ("ua", "Ukrainian"), ("ru", "Russian"), ("jp", "Japanese"),
 ];
 
-/// Name and the two colours of a gradient. The first is the picture that comes with the system.
+/// Name and the two colours of a gradient. The first is a picture that is light or dark as the windows
+/// are, the second one a picture too.
 pub const BACKGROUNDS: &[(&str, u32, u32)] = &[
-    ("arches", 0x4b62ad, 0xe59a84),
+    ("arches", 0xd6d0c6, 0xe6e1d8),
+    ("sunset", 0x4b62ad, 0xe59a84),
     ("dawn", 0x5a4b8c, 0xf0a07c),
     ("lagoon", 0x0f4c75, 0x3fb8a8),
     ("meadow", 0x27543f, 0xa3b86c),
     ("graphite", 0x30343f, 0x14161b),
     ("paper", 0xeceae4, 0xcfd3dc),
 ];
+
+/// The two colours of the first one when the windows are dark.
+const NIGHT: (u32, u32) = (0x1b1c1f, 0x242528);
 
 /// What a solid background was before there were others.
 const PLAIN: &str = "graphite";
@@ -58,6 +63,19 @@ impl Default for Preferences {
             desktop_files: true, lock_after: 10, keyboard: String::new(),
         }
     }
+}
+
+/// The name of who uses the computer, whole where the system knows it.
+pub fn person() -> String {
+    let user = env::var("USER").ok().filter(|name| !name.trim().is_empty())
+        .or_else(|| env::home_dir()?.file_name()?.to_str().map(str::to_owned)).unwrap_or_else(|| "Varco".into());
+    fs::read_to_string("/etc/passwd").ok().and_then(|users| full_name(&users, &user)).unwrap_or(user)
+}
+
+fn full_name(users: &str, user: &str) -> Option<String> {
+    let line = users.lines().find(|line| line.split(':').next() == Some(user))?;
+    let name = line.split(':').nth(4)?.split(',').next()?.trim();
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 pub fn path() -> io::Result<PathBuf> {
@@ -119,19 +137,25 @@ impl Preferences {
     }
 
     /// The picture behind the windows, if the background is one that can be read.
-    pub fn picture(&self) -> Option<PathBuf> {
-        let name = self.background();
-        let path = if name == BACKGROUNDS[0].0 {
-            // Beside the programs: /usr/bin and /usr/share in the system, the staged tree in a test.
-            env::current_exe().ok()?.parent()?.parent()?.join("share/varco-arches.png")
+    pub fn picture(&self, dark: bool) -> Option<PathBuf> {
+        let own = match self.background() {
+            "arches" if dark => "varco-arches-dark.jpg",
+            "arches" => "varco-arches-light.jpg",
+            "sunset" => "varco-sunset.png",
+            _ => "",
+        };
+        let path = if own.is_empty() {
+            PathBuf::from(self.background())
         } else {
-            PathBuf::from(name)
+            // Beside the programs: /usr/bin and /usr/share in the system, the staged tree in a test.
+            env::current_exe().ok()?.parent()?.parent()?.join("share").join(own)
         };
         (path.is_absolute() && path.is_file()).then_some(path)
     }
 
     /// The two colours that stand where there is no picture.
-    pub fn colours(&self) -> (u32, u32) {
+    pub fn colours(&self, dark: bool) -> (u32, u32) {
+        if dark && self.background() == BACKGROUNDS[0].0 { return NIGHT }
         let (_, top, bottom) = BACKGROUNDS.iter().find(|(name, ..)| *name == self.background()).unwrap_or(&BACKGROUNDS[0]);
         (*top, *bottom)
     }
@@ -181,6 +205,7 @@ mod tests {
         assert_eq!(prefs.background(), "graphite");
         prefs.set_background("arches");
         assert_eq!(prefs.background(), "arches");
+        assert!(prefs.colours(true) != prefs.colours(false));
     }
 
     #[test]
@@ -189,6 +214,13 @@ mod tests {
         assert!(prefs.dark(12) && prefs.dark(22));
         prefs.automatic = true;
         assert!(!prefs.dark(7) && !prefs.dark(18) && prefs.dark(19) && prefs.dark(6));
+    }
+
+    #[test]
+    fn the_whole_name_of_a_person() {
+        let users = "root:x:0:0:root:/root:/bin/sh\nrobin:x:1000:1000:Robin Vale,,,:/home/robin:/bin/sh\nleo:x:1001:1001:,,,:/home/leo:/bin/sh\n";
+        assert_eq!(full_name(users, "robin").as_deref(), Some("Robin Vale"));
+        assert_eq!((full_name(users, "leo"), full_name(users, "rob")), (None, None));
     }
 
     #[test]

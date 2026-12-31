@@ -87,10 +87,11 @@ impl Settings {
                 .on_click(cx.listener(move |this, _, _, cx| { let name = name.clone(); this.change(cx, move |prefs| prefs.set_background(&name)); }))
         };
         let photo = |path: PathBuf| img(path).size_full().rounded(px(size::RADIUS)).object_fit(ObjectFit::Cover).into_any_element();
+        let dark = p.dark;
         let own = BACKGROUNDS.iter().enumerate().map(|(i, (name, top, bottom))| {
-            let first = varco_preferences::Preferences { background: BACKGROUNDS[0].0.into(), ..Default::default() }.picture();
-            let picture = match first {
-                Some(path) if i == 0 => photo(path),
+            let own = varco_preferences::Preferences { background: (*name).into(), ..Default::default() }.picture(dark);
+            let picture = match own {
+                Some(path) => photo(path),
                 _ => div().size_full().rounded(px(size::RADIUS)).bg(linear_gradient(165., linear_color_stop(rgb(*top), 0.), linear_color_stop(rgb(*bottom), 1.))).into_any_element(),
             };
             pick(i, (*name).to_owned(), title(name), picture)

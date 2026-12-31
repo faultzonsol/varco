@@ -12,6 +12,7 @@ varco-ui.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 freedesktop-desktop-entry = { version = "0.8.4", default-features = false }
+varco-preferences = { path = "../preferences" }
 varco-windows = { path = "../windows" }
 
 [dev-dependencies]

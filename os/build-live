@@ -118,7 +118,6 @@ def assemble(root, manifest):
     shutil.copy(HERE / "live/check-session", root / "usr/lib/varco")
     shutil.copy(HERE / "live/check-packages", root / "usr/lib/varco")
     shutil.copy(HERE / "live/open-keyring", root / "usr/lib/varco")
-    shutil.copy(HERE / "live/arches.png", root / "usr/share/varco-arches.png")
     kernel, = (root / "boot").glob("vmlinuz-*")
     version = kernel.name.removeprefix("vmlinuz-")
     run("depmod", "-b", root, version)

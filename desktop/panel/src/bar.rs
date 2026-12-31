@@ -8,63 +8,56 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use varco_shell::apps::Program;
 use varco_system::network::Link;
-use varco_ui::controls::{app_icon, count, icon};
+use varco_ui::controls::{app_icon, icon};
 use varco_ui::theme::{self, Palette, size};
 use varco_windows::Task;
 
 use crate::{desk::{self, Desk, desk}, float, popup::{self, Popup}};
 
-pub const HEIGHT: f32 = 48.;
-/// A button with an icon alone, and the least a window's button shrinks to.
-const SLOT: f32 = 44.;
-const WINDOW: f32 = 176.;
-/// What the right end takes at its widest.
-const STATE: f32 = 330.;
+pub const HEIGHT: f32 = 44.;
+/// The button of an application, and what is between two.
+const SLOT: f32 = 40.;
+const GAP: f32 = 2.;
+/// At the right end: shows the desktop.
+const CORNER: f32 = 8.;
+/// Under this the clock gives the time alone.
+const DATED: f32 = 640.;
 
 pub struct Bar { display: DisplayId, held: Option<gpui_kit::Task<()>>, _follow: Subscription }
 
-#[derive(Clone, Debug, PartialEq)]
-enum Slot {
-    /// An application with no window, by its place in the list of applications.
-    App(usize),
-    Window(Task),
-}
+/// One application, with its windows. `key` is its identifier, or what its windows say when it is
+/// not among the known ones.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Slot { pub key: String, pub app: Option<usize>, pub tasks: Vec<Task> }
 
-/// Pinned applications in their order, each in the place of its windows, then the other windows
-/// side by side with those of the same program.
-fn slots(apps: &[Program], pins: &[String], tasks: &[Task]) -> Vec<Slot> {
-    let mut slots = Vec::new();
-    let mut left: Vec<_> = tasks.iter().collect();
-    for pin in pins {
-        let Some(at) = apps.iter().position(|app| app.id == *pin) else { continue };
-        let before = slots.len();
-        left.retain(|task| {
-            let own = apps[at].owns(&task.app);
-            if own { slots.push(Slot::Window((*task).clone())); }
-            !own
-        });
-        if slots.len() == before { slots.push(Slot::App(at)); }
-    }
-    while let Some(first) = left.first().map(|task| task.app.clone()) {
-        left.retain(|task| {
-            let same = task.app == first;
-            if same { slots.push(Slot::Window((*task).clone())); }
-            !same
-        });
+/// Pinned applications in their order, then the others with a window, the first opened first.
+pub fn slots(apps: &[Program], pins: &[String], tasks: &[Task]) -> Vec<Slot> {
+    let mut slots: Vec<Slot> = pins.iter().filter_map(|pin| {
+        let at = apps.iter().position(|app| app.id == *pin)?;
+        Some(Slot { key: pin.clone(), app: Some(at), tasks: Vec::new() })
+    }).collect();
+    for task in tasks {
+        let app = apps.iter().position(|app| app.owns(&task.app));
+        let key = app.map_or(&task.app, |at| &apps[at].id);
+        match slots.iter_mut().find(|slot| slot.key == *key) {
+            Some(slot) => slot.tasks.push(task.clone()),
+            None => slots.push(Slot { key: key.clone(), app, tasks: vec![task.clone()] }),
+        }
     }
     slots
 }
 
-/// How many fit, the last place given to a button for the others. The window in use is never
-/// among those left out.
-fn fit(slots: Vec<Slot>, places: usize) -> (Vec<Slot>, usize) {
-    if slots.len() <= places { return (slots, 0) }
+/// Those that have a place, and the others, behind the button that takes the last place. The
+/// application in use always has one.
+fn fit(mut slots: Vec<Slot>, places: usize) -> (Vec<Slot>, Vec<Slot>) {
+    if slots.len() <= places { return (slots, Vec::new()) }
     let shown = places.saturating_sub(1);
-    let hidden = slots.len() - shown;
-    let mut kept: Vec<_> = slots.iter().take(shown).cloned().collect();
-    if let Some(focused) = slots.iter().skip(shown).find(|slot| matches!(slot, Slot::Window(task) if task.focused))
-        && let Some(last) = kept.last_mut() { *last = focused.clone(); }
-    (kept, hidden)
+    if let Some(at) = slots.iter().position(|slot| slot.tasks.iter().any(|task| task.focused)).filter(|at| shown > 0 && *at >= shown) {
+        let used = slots.remove(at);
+        slots.insert(shown - 1, used);
+    }
+    let rest = slots.split_off(shown);
+    (slots, rest)
 }
 
 impl Bar {
@@ -111,44 +104,42 @@ impl Bar {
 
     fn part(id: impl Into<ElementId>, open: bool, p: &Palette) -> Stateful<Div> {
         let (hover, pressed) = (p.hover, p.selected);
-        div().id(id).role(Role::Button).flex().flex_none().items_center().h(px(38.)).rounded(px(size::RADIUS + 1.)).cursor_pointer()
+        div().id(id).role(Role::Button).flex().flex_none().items_center().h(px(32.)).rounded(px(size::RADIUS)).cursor_pointer()
             .map(|el| if open { el.bg(p.selected) } else { el.hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)) })
     }
 
-    fn slot(&self, slot: &Slot, wide: bool, desk: &Desk, p: &Palette, cx: &Context<Self>) -> AnyElement {
-        let line = |ink: Hsla, wide: f32| div().absolute().bottom(px(1.)).left_0().right_0().flex().justify_center()
-            .child(div().h(px(3.)).w(px(wide)).rounded_full().bg(ink));
-        match slot {
-            Slot::App(at) => {
-                let app = &desk.apps[*at];
-                let program = app.clone();
-                let id = app.id.clone();
-                self.named(Self::part(("pin", *at), false, p), app.name.clone(), cx).w(px(SLOT)).justify_center().child(picture(app, 27.))
-                    .on_click(cx.listener(move |this, _, _, cx| { this.held = None; float::hide_tip(cx); desk::launch(program.open(), cx) }))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, _, cx| this.press(Popup::App(id.clone(), event.position.x), cx)))
-                    .into_any_element()
-            }
-            Slot::Window(task) => {
-                let id = task.id;
-                let active = task.focused && !task.minimized;
-                let app = desk.app_of(&task.app);
-                let image = app.map_or_else(|| app_icon(&task.app, 24.).into_any_element(), |app| picture(app, 24.));
-                let open = matches!(desk.popup, Some((Popup::Window(menu, _), _)) if menu == id);
-                // The name again only when it is not all on the button.
-                let name = if wide && task.title.chars().count() <= 15 { String::new() } else { task.title.clone() };
-                self.named(Self::part(("window", id), open, p), name, cx).relative().min_w(px(SLOT)).gap(px(9.))
-                    .when(active, |el| el.bg(p.selected))
-                    .map(|el| if wide { el.w(px(WINDOW)).flex_shrink_1().pl(px(9.)).pr(px(10.)) } else { el.w(px(SLOT)).justify_center() })
-                    .child(div().flex_none().when(task.minimized, |el| el.opacity(0.55)).child(image))
-                    .when(wide, |el| el.child(div().flex_1().min_w_0().truncate().text_size(px(13.))
-                        .text_color(if task.minimized { p.muted } else { p.text }).child(task.title.clone())))
-                    .child(if active { line(p.text, 16.) } else { line(p.faint, if task.minimized { 5. } else { 10. }) })
-                    .on_click(cx.listener(move |this, _, _, cx| { this.held = None; float::hide_tip(cx); desk::windows(cx, move |session| session.activate(id)) }))
-                    .on_mouse_down(MouseButton::Middle, cx.listener(move |_, _, _, cx| desk::windows(cx, move |session| session.close(id))))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, _, cx| this.press(Popup::Window(id, event.position.x), cx)))
-                    .into_any_element()
-            }
-        }
+    fn slot(&self, slot: &Slot, desk: &Desk, p: &Palette, cx: &Context<Self>) -> AnyElement {
+        let program = slot.app.map(|at| desk.apps[at].clone());
+        let used = slot.tasks.iter().any(|task| task.focused && !task.minimized);
+        let away = !slot.tasks.is_empty() && slot.tasks.iter().all(|task| task.minimized);
+        let open = matches!(&desk.popup, Some((Popup::App(key, _), _)) if *key == slot.key);
+        let name = match (&program, slot.tasks.as_slice()) {
+            (_, [task]) => task.title.clone(),
+            (Some(app), _) => app.name.clone(),
+            (None, _) => slot.key.clone(),
+        };
+        let image = program.as_ref().map_or_else(|| app_icon(&slot.key, 24.).into_any_element(), |app| picture(app, 24.));
+        // In front, open, or not running.
+        let mark = if used { Some((16., p.text)) } else { (!slot.tasks.is_empty()).then_some((4., p.muted)) };
+        let one = match slot.tasks.as_slice() { [task] => Some(task.id), _ => None };
+        let (left, right, several) = (slot.key.clone(), slot.key.clone(), slot.tasks.len() > 1);
+        self.named(Self::part(SharedString::from(format!("app-{}", slot.key)), open, p), name, cx).relative().justify_center().w(px(SLOT)).h(px(36.))
+            .when(used && !open, |el| el.bg(p.hover))
+            .child(div().mt(px(-2.)).when(away, |el| el.opacity(0.55)).child(image))
+            .children(mark.map(|(wide, ink)| div().absolute().bottom_0().left(px((SLOT - wide) / 2.)).w(px(wide)).h(px(2.)).rounded(px(1.)).bg(ink)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if several { return this.press(Popup::App(left.clone(), event.position().x), cx) }
+                this.held = None;
+                float::hide_tip(cx);
+                match (one, &program) {
+                    (Some(id), _) => desk::windows(cx, move |session| session.activate(id)),
+                    (None, Some(app)) => desk::launch(app.open(), cx),
+                    _ => {}
+                }
+            }))
+            .when_some(one, |el, id| el.on_mouse_down(MouseButton::Middle, cx.listener(move |_, _, _, cx| desk::windows(cx, move |session| session.close(id)))))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, _, cx| this.press(Popup::App(right.clone(), event.position.x), cx)))
+            .into_any_element()
     }
 }
 
@@ -196,12 +187,6 @@ impl Render for Bar {
         let desk = shared.read(cx);
         let p = desk.palette();
         let width = f32::from(window.viewport_size().width);
-        let all = slots(&desk.apps, &desk.prefs.pins, &desk.tasks);
-        let room = (width - 110. - STATE).max(SLOT);
-        let (shown, hidden) = fit(all, (room / (SLOT + 4.)) as usize);
-        // Titles stay while each window has space for a word or two.
-        let named = shown.iter().filter(|slot| matches!(slot, Slot::Window(_))).count() as f32;
-        let wide = named > 0. && (room - (shown.len() as f32 - named) * (SLOT + 4.)) / named >= 96.;
         let open = |kind: &Popup| desk.popup.as_ref().is_some_and(|(popup, _)| popup == kind);
         let status = &desk.status;
         let words = [
@@ -209,66 +194,80 @@ impl Render for Bar {
             status.sound.map(|level| if level.muted { "Sound off".into() } else { format!("Volume {:.0}%", level.volume * 100.) }),
             status.battery.map(|battery| format!("Battery {}", battery.words())),
         ].into_iter().flatten().collect::<Vec<_>>().join("  ·  ");
-        let state = self.named(Self::part("state", open(&Popup::Quick), &p), words, cx).gap(px(10.)).px(px(11.))
-            .child(icon(network_glyph(&status.network.link), 17., p.text))
-            .when_some(status.sound, |el, level| el.child(icon(sound_glyph(level), 17., p.text)))
-            .when_some(status.battery, |el, battery| el.child(icon(battery.glyph(), 19., if battery.percent <= 10 && !battery.charging { p.danger } else { p.text })))
+        let icons = [
+            Some((network_glyph(&status.network.link), 16., p.text)),
+            status.sound.map(|level| (sound_glyph(level), 16., p.text)),
+            status.battery.map(|battery| (battery.glyph(), 18., if battery.percent <= 10 && !battery.charging { p.danger } else { p.text })),
             // Without a sound card or a battery one icon alone would not say what is behind it.
-            .when(status.sound.is_none() && status.battery.is_none(), |el| el.child(icon("sliders-horizontal", 16., p.text)))
+            (status.sound.is_none() && status.battery.is_none()).then_some(("sliders-horizontal", 16., p.text)),
+        ].into_iter().flatten().collect::<Vec<_>>();
+        let day = (width >= DATED).then(|| desk.now.format("%a %-d %b").to_string());
+        let time = desk.clock();
+        let unread = desk.unread > 0;
+        // What the two buttons at the right take: digits and capitals are the widest.
+        let letters = day.as_ref().map_or(0, |day| day.len() + 1) + time.len();
+        let state_wide = 20. + icons.iter().map(|(_, wide, _)| wide).sum::<f32>() + 12. * (icons.len() - 1) as f32;
+        let clock_wide = 20. + letters as f32 * 8. + if desk.prefs.quiet { 22. } else { 0. } + if unread { 14. } else { 0. };
+        let room = width - 8. - SLOT - state_wide - clock_wide - CORNER - 5. * GAP;
+        let (shown, hidden) = fit(slots(&desk.apps, &desk.prefs.pins, &desk.tasks), (room / (SLOT + GAP)).max(1.) as usize);
+        let state = self.named(Self::part("state", open(&Popup::Quick), &p), words, cx).gap(px(12.)).px(px(10.))
+            .children(icons.into_iter().map(|(name, wide, ink)| icon(name, wide, ink)))
             .on_click(cx.listener(|this, _, _, cx| this.press(Popup::Quick, cx)));
-        let time = div().flex().flex_col().items_end().child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).line_height(px(16.)).child(desk.clock()))
-            .child(div().text_size(px(11.)).line_height(px(14.)).text_color(p.muted).child(desk.now.format("%a %-d %b").to_string()));
-        let unread = desk.unread;
-        let clock = self.named(Self::part("clock", open(&Popup::Center), &p), "Notifications and calendar", cx).gap(px(10.)).px(px(11.)).child(time)
-            .child(if unread > 0 && !desk.prefs.quiet { count(unread, &p).into_any_element() }
-                else { icon(if desk.prefs.quiet { "bell-off" } else { "bell" }, 17., if unread > 0 { p.accent } else { p.muted }).into_any_element() })
+        let news = match desk.unread { 0 => String::new(), 1 => "  ·  1 new".into(), n => format!("  ·  {n} new") };
+        let clock = self.named(Self::part("clock", open(&Popup::Center), &p), format!("Notifications and calendar{news}"), cx).gap(px(8.)).px(px(10.))
+            .children(day).child(time)
+            .when(desk.prefs.quiet, |el| el.child(icon("bell-off", 14., p.muted)))
+            .when(unread, |el| el.child(div().flex_none().size(px(6.)).rounded_full().bg(p.accent)))
             .on_click(cx.listener(|this, _, _, cx| this.press(Popup::Center, cx)));
-        div().child(varco_ui::titlebar::pointer_watch()).size_full().flex().items_center().gap(px(4.)).pl(px(6.)).bg(p.side).text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(13.))
+        let more: Vec<_> = hidden.iter().map(|slot| slot.key.clone()).collect();
+        let others = matches!(desk.popup, Some((Popup::More(..), _)));
+        div().child(varco_ui::titlebar::pointer_watch()).size_full().flex().items_center().gap(px(GAP)).pl(px(8.)).bg(p.side).text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(size::TEXT))
             .map(|el| if desk.prefs.bottom { el.border_t_1() } else { el.border_b_1() }).border_color(p.line)
-            .child(self.named(Self::part("start", open(&Popup::Start), &p), "Apps, files and search", cx).gap(px(8.)).pl(px(9.)).pr(px(12.))
-                .child(icon("mark", 22., p.accent)).child(div().font_weight(FontWeight::MEDIUM).child("Start"))
-                .on_click(cx.listener(|this, _, _, cx| this.press(Popup::Start, cx))))
-            .child(div().flex_none().w(px(1.)).h(px(20.)).mx(px(3.)).bg(p.line))
-            .child(div().flex_1().min_w_0().flex().items_center().gap(px(4.))
-                .children(shown.iter().map(|slot| self.slot(slot, wide, desk, &p, cx)))
-                .when(hidden > 0, |el| el.child(self.named(Self::part("more", open(&Popup::Windows), &p), "All windows", cx).w(px(SLOT)).justify_center()
-                    .child(format!("+{hidden}")).on_click(cx.listener(|this, _, _, cx| this.press(Popup::Windows, cx))))))
-            .when(desk.temporary, |el| el.child(self.named(Self::part("temporary", false, &p), "Files here are lost when the session ends", cx).w(px(34.)).justify_center()
-                .child(icon("hard-drive", 16., p.warning)).on_click(cx.listener(|this, _, _, cx| { this.held = None; desk::launch(varco_shell::start::settings("about"), cx) }))))
+            .child(self.named(Self::part("start", open(&Popup::Start), &p), "Apps, files and search", cx).justify_center().w(px(SLOT)).h(px(36.))
+                .child(icon("mark", 18., p.text)).on_click(cx.listener(|this, _, _, cx| this.press(Popup::Start, cx))))
+            .child(div().flex_1().min_w_0().flex().items_center().gap(px(GAP))
+                .children(shown.iter().map(|slot| self.slot(slot, desk, &p, cx)))
+                .when(!hidden.is_empty(), |el| el.child(self.named(Self::part("more", others, &p), format!("{} more", hidden.len()), cx).w(px(SLOT)).h(px(36.)).justify_center()
+                    .child(icon(if desk.prefs.bottom { "chevron-up" } else { "chevron-down" }, 16., p.muted))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.press(Popup::More(more.clone(), event.position().x), cx))))))
             .child(state).child(clock)
             // Up to the corner of the screen, where the pointer lands without aiming.
-            .child(self.named(div().id("desktop").role(Role::Button), "Show the desktop", cx).flex_none().w(px(12.)).h_full().border_l_1().border_color(p.line)
-                .hover(move |s| s.bg(p.selected)).on_click(|_, _, cx| desk::windows(cx, |session| session.show_desktop())))
+            .child(self.named(div().id("desktop").role(Role::Button), "Show the desktop", cx).flex_none().w(px(CORNER)).h_full().border_l_1().border_color(transparent_black())
+                .hover(move |s| s.bg(p.hover).border_color(p.edge)).on_click(|_, _, cx| desk::windows(cx, |session| session.show_desktop())))
             .map(|el| { theme::apply(&p, cx); el })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Program, Slot, Task, fit, slots};
+    use super::{Program, Task, fit, slots};
 
     fn task(id: u64, app: &str, focused: bool) -> Task {
         Task { id, app: app.into(), title: format!("{app} {id}"), focused, minimized: false }
     }
 
-    fn app(id: &str) -> Program { Program { id: id.into(), name: id.into(), window: String::new(), picture: None, words: String::new(), ..Program::default() } }
+    fn app(id: &str) -> Program { Program { id: id.into(), name: id.into(), ..Program::default() } }
 
     #[test]
-    fn a_pin_gives_its_place_to_its_windows() {
+    fn an_application_has_one_place_for_all_its_windows() {
         let apps = [app("varco-files"), app("varco"), app("draw")];
         let pins = ["varco", "varco-files", "gone"].map(str::to_owned);
         let tasks = [task(1, "draw", false), task(2, "varco-files", true), task(3, "other", false), task(4, "draw", false), task(5, "varco-files", false)];
-        let seen = slots(&apps, &pins, &tasks);
-        let ids: Vec<_> = seen.iter().map(|slot| match slot { Slot::App(at) => format!("app {at}"), Slot::Window(task) => task.id.to_string() }).collect();
-        assert_eq!(ids, ["app 1", "2", "5", "1", "4", "3"]);
+        let seen: Vec<_> = slots(&apps, &pins, &tasks).into_iter().map(|slot| (slot.key, slot.app, slot.tasks.iter().map(|task| task.id).collect::<Vec<_>>())).collect();
+        let expected = [("varco", Some(1), vec![]), ("varco-files", Some(0), vec![2, 5]), ("draw", Some(2), vec![1, 4]), ("other", None, vec![3])];
+        assert_eq!(seen, expected.map(|(key, app, tasks)| (key.to_owned(), app, tasks)));
     }
 
     #[test]
-    fn the_window_in_use_is_always_in_sight() {
-        let slots: Vec<_> = (0..9).map(|id| Slot::Window(task(id, "a", id == 7))).collect();
-        assert_eq!(fit(slots.clone(), 9), (slots.clone(), 0));
-        let (shown, hidden) = fit(slots, 4);
-        assert_eq!((shown.len(), hidden), (3, 6));
-        assert!(matches!(&shown[2], Slot::Window(task) if task.focused));
+    fn the_application_in_use_always_has_a_place() {
+        let tasks: Vec<_> = (0..6).map(|id| task(id, &format!("app{id}"), id == 5)).collect();
+        let keys = |slots: &[super::Slot]| slots.iter().map(|slot| slot.key[3..].to_owned()).collect::<String>();
+        let all = slots(&[], &[], &tasks);
+        let (shown, hidden) = fit(all.clone(), 4);
+        assert_eq!((keys(&shown), keys(&hidden)), ("015".into(), "234".into()));
+        let (shown, hidden) = fit(all.clone(), 6);
+        assert_eq!((keys(&shown), hidden.len()), ("012345".into(), 0));
+        let (shown, hidden) = fit(all, 1);
+        assert_eq!((shown.len(), hidden.len()), (0, 6));
     }
 }

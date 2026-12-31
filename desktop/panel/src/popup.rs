@@ -6,12 +6,12 @@ use std::{path::PathBuf, process::Command, sync::{Mutex, PoisonError}};
 use gpui_kit::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use varco_shell::{apps, start::{self, Start}};
-use varco_ui::controls::{Pressed, icon, menu_row, panel, reachable, rule};
-use varco_ui::theme::{self, Palette, size};
-use varco_windows::Session;
+use varco_shell::{apps::{self, Program}, start::{self, Start}};
+use varco_ui::controls::{Pressed, icon, menu_row, panel, row as line, rule, veil};
+use varco_ui::{menu, theme::{self, Palette, size}};
+use varco_windows::{Session, Task};
 
-use crate::{bar, center::Center, desk::{self, desk}, quick::Quick};
+use crate::{bar, center::Center, desk::{self, Desk, desk}, quick::Quick};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Popup {
@@ -19,10 +19,11 @@ pub enum Popup {
     Quick,
     Center,
     Power,
-    /// Every window, when the panel has no room for them.
+    /// Every window.
     Windows,
-    /// The menu of a window's button at that place of the panel, and of a pinned application's.
-    Window(u64, Pixels),
+    /// The applications the panel has no room for, over that place of it.
+    More(Vec<String>, Pixels),
+    /// The windows of an application and what can be done with it.
     App(String, Pixels),
     Desktop(Point<Pixels>),
     File(PathBuf, Point<Pixels>),
@@ -30,7 +31,7 @@ pub enum Popup {
 
 enum Content { Start(Entity<Start>), Quick(Entity<Quick>), Center(Entity<Center>), Menu }
 
-struct Overlay { popup: Popup, content: Content, focus: FocusHandle, started: bool, pressed: Pressed, _follow: Subscription }
+struct Overlay { popup: Popup, content: Content, focus: FocusHandle, first: FocusHandle, started: bool, pressed: Pressed, _follow: Subscription }
 
 static SHOWN: Mutex<&str> = Mutex::new("");
 
@@ -86,9 +87,10 @@ pub fn toggle(popup: Popup, display: Option<DisplayId>, cx: &mut App) {
             _ => Content::Menu,
         };
         cx.new(|cx| {
-            let focus = cx.focus_handle();
-            if !matches!(content, Content::Start(_)) { focus.focus(window, cx); }
-            Overlay { popup: kind, content, focus, started: false, pressed: Pressed::default(), _follow: cx.observe(&shared, |_, _, cx| cx.notify()) }
+            let (focus, first) = (cx.focus_handle(), cx.focus_handle().tab_stop(true));
+            // The ways to leave wait for Enter on the first one.
+            if kind == Popup::Power { first.focus(window, cx) } else if !matches!(content, Content::Start(_)) { focus.focus(window, cx) }
+            Overlay { popup: kind, content, focus, first, started: false, pressed: Pressed::default(), _follow: cx.observe(&shared, |_, _, cx| cx.notify()) }
         })
     });
     match opened {
@@ -121,7 +123,23 @@ impl Popup {
 
 /// A row that closes the menu and then acts.
 fn row(id: &'static str, glyph: &'static str, name: &'static str, key: &str, p: &Palette, act: impl Fn(&mut App) + 'static) -> Stateful<Div> {
-    menu_row(id, Some(glyph), name, key, p).h(px(34.)).on_click(move |_, _, cx| { close(cx); act(cx); })
+    menu_row(id, Some(glyph), name, key, p).on_click(move |_, _, cx| { close(cx); act(cx); })
+}
+
+/// A window by its title: a click brings it in front, the cross or the middle button closes it.
+fn window_row(task: &Task, app: Option<&Program>, image: AnyElement, p: &Palette) -> Stateful<Div> {
+    // Its picture already says the application.
+    let title = app.and_then(|app| task.title.strip_suffix(&format!(" - {}", app.name))).unwrap_or(&task.title).to_owned();
+    let (id, here, hover) = (task.id, task.focused && !task.minimized, p.selected);
+    let shut = move |_: &MouseDownEvent, _: &mut Window, cx: &mut App| desk::windows(cx, move |session| session.close(id));
+    line(("window", id), false, p).role(Role::MenuItem).aria_label(title.clone()).group("window").h(px(size::CONTROL)).pr(px(4.)).child(image)
+        .child(div().flex_1().min_w_0().truncate().when(here, |el| el.font_weight(FontWeight::MEDIUM)).when(task.minimized, |el| el.text_color(p.muted)).child(title))
+        .child(div().id(("close", id)).role(Role::Button).aria_label("Close").flex().flex_none().items_center().justify_center().size(px(24.)).rounded(px(size::RADIUS)).opacity(0.)
+            .group_hover("window", |s| s.opacity(1.)).hover(move |s| s.bg(hover)).child(icon("x", 14., p.muted))
+            .on_click(move |_, _, cx| { cx.stop_propagation(); desk::windows(cx, move |session| session.close(id)); }))
+        .on_mouse_down(MouseButton::Middle, shut)
+        .on_key_down(move |event, _, cx| if event.keystroke.key == "delete" { cx.stop_propagation(); desk::windows(cx, move |session| session.close(id)); })
+        .on_click(move |_, _, cx| { close(cx); if !here { desk::windows(cx, move |session| session.activate(id)) } })
 }
 
 fn folder(cx: &mut App) {
@@ -137,43 +155,45 @@ impl Overlay {
     fn menu(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let shared = desk(cx);
         let desk = shared.read(cx);
-        let menu = panel(p).w(px(250.)).p(px(6.)).text_size(px(13.));
-        let title = |text: String| div().flex_none().truncate().px(px(10.)).py(px(7.)).text_size(px(size::SMALL)).font_weight(FontWeight::MEDIUM).text_color(p.muted).child(text);
-        let pin = |id: String| {
-            let kept = desk.prefs.pins.contains(&id);
-            row("pin", if kept { "pin-off" } else { "pin" }, if kept { "Remove from the panel" } else { "Keep in the panel" }, "", p,
-                move |cx| desk::change(cx, |prefs| { prefs.toggle_pin(&id); }))
-        };
+        let menu = panel(p).w(px(256.)).p(px(5.));
+        let title = |text: String| div().flex_none().truncate().px(px(10.)).py(px(6.)).text_size(px(size::SMALL)).text_color(p.muted).child(text);
+        let picture = |app: Option<&Program>, key: &str| app.map_or_else(|| varco_ui::controls::app_icon(key, 16.).into_any_element(), |app| bar::picture(app, 16.));
+        let list = |rows: Vec<Stateful<Div>>| div().id("windows").flex().flex_col().flex_shrink_1().min_h_0().overflow_y_scroll().children(rows);
         match &self.popup {
-            Popup::App(id, _) => {
-                let Some(app) = desk.apps.iter().find(|app| app.id == *id).cloned() else { return menu.child(title("No longer installed".into())) };
-                menu.child(title(app.name.clone())).child(row("open", "external-link", "Open", "", p, move |cx| desk::launch(app.open(), cx))).child(pin(id.clone()))
+            Popup::App(key, _) => {
+                let slots = bar::slots(&desk.apps, &desk.prefs.pins, &desk.tasks);
+                let app = desk.apps.iter().find(|app| app.id == *key).cloned();
+                let tasks = slots.into_iter().find(|slot| slot.key == *key).map(|slot| slot.tasks).unwrap_or_default();
+                let none = tasks.is_empty();
+                if none && app.is_none() { return menu.child(title("No longer installed".into())) }
+                let id = app.as_ref().map(|app| app.id.clone());
+                menu.max_h(px(460.)).when(!none, |menu| menu.child(list(tasks.iter().map(|task| window_row(task, app.as_ref(), picture(app.as_ref(), key), p)).collect())))
+                    .when(!none && app.is_some(), |menu| menu.child(rule(p)))
+                    .children(app.clone().map(|app| row("open", if none { "external-link" } else { "square-plus" }, if none { "Open" } else { "Open another" }, "", p, move |cx| desk::launch(app.open(), cx))))
+                    .children(id.map(|id| {
+                        let kept = desk.prefs.pins.contains(&id);
+                        row("pin", if kept { "pin-off" } else { "pin" }, if kept { "Remove from the panel" } else { "Keep in the panel" }, "", p,
+                            move |cx| desk::change(cx, |prefs| { prefs.toggle_pin(&id); }))
+                    }))
             }
-            Popup::Window(id, _) => {
-                let id = *id;
-                let Some(task) = desk.tasks.iter().find(|task| task.id == id) else { return menu.child(title("This window is closed".into())) };
-                let hidden = task.minimized;
-                let app = desk.app_of(&task.app).cloned();
-                let known = app.as_ref().map(|app| app.id.clone());
-                menu.child(title(task.title.clone()))
-                    .children(app.map(|app| row("new", "square-plus", "Open another", "", p, move |cx| desk::launch(app.open(), cx))))
-                    .children(known.map(pin)).child(rule(p))
-                    .child(if hidden { row("show", "maximize", "Show", "", p, move |cx| desk::windows(cx, move |session| session.activate(id))) }
-                        else { row("hide", "minus", "Minimize", "Super+↓", p, move |cx| desk::windows(cx, move |session| session.hide(id))) })
-                    .child(row("close", "x", "Close", "Alt+F4", p, move |cx| desk::windows(cx, move |session| session.close(id))))
+            Popup::More(keys, _) => {
+                let slots = bar::slots(&desk.apps, &desk.prefs.pins, &desk.tasks);
+                let rows = slots.iter().filter(|slot| keys.contains(&slot.key)).flat_map(|slot| {
+                    let app = slot.app.map(|at| &desk.apps[at]);
+                    if let (true, Some(app)) = (slot.tasks.is_empty(), app) {
+                        let opened = app.clone();
+                        return vec![line(SharedString::from(format!("open-{}", app.id)), false, p).role(Role::MenuItem).aria_label(app.name.clone()).h(px(size::CONTROL))
+                            .child(bar::picture(app, 16.)).child(div().flex_1().min_w_0().truncate().child(app.name.clone()))
+                            .on_click(move |_, _, cx| { close(cx); desk::launch(opened.open(), cx) })]
+                    }
+                    slot.tasks.iter().map(|task| window_row(task, app, picture(app, &slot.key), p)).collect()
+                }).collect();
+                menu.max_h(px(460.)).child(list(rows))
             }
-            Popup::Windows => {
-                let tasks = desk.tasks.clone();
-                menu.w(px(330.)).max_h(px(460.)).child(title(format!("{} windows", tasks.len())))
-                    .child(div().id("windows").flex_1().min_h_0().overflow_y_scroll().children(tasks.into_iter().map(|task| {
-                        let image = desk.app_of(&task.app).map_or_else(|| varco_ui::controls::app_icon(&task.app, 20.).into_any_element(), |app| bar::picture(app, 20.));
-                        let hover = p.hover;
-                        reachable(div().id(("window", task.id)).role(Role::MenuItem).aria_label(task.title.clone()), p).flex().items_center().gap(px(10.)).h(px(36.)).px(px(10.)).rounded(px(7.))
-                            .hover(move |s| s.bg(hover)).child(image)
-                            .child(div().flex_1().min_w_0().truncate().when(task.minimized, |el| el.text_color(p.muted)).child(task.title.clone()))
-                            .on_click(move |_, _, cx| { close(cx); if !task.focused || task.minimized { let id = task.id; desk::windows(cx, move |session| session.activate(id)) } })
-                    })))
-            }
+            Popup::Windows => match desk.tasks.as_slice() {
+                [] => menu.child(title("No window is open".into())),
+                tasks => menu.max_h(px(460.)).child(list(tasks.iter().map(|task| window_row(task, desk.app_of(&task.app), picture(desk.app_of(&task.app), &task.app), p)).collect())),
+            },
             Popup::File(path, _) => {
                 let (file, inside) = (path.clone(), path.clone());
                 menu.child(title(path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()))
@@ -185,7 +205,7 @@ impl Overlay {
                 menu.child(row("folder", "folder-plus", "New folder", "", p, folder))
                     .child(row("files", "folder", "Open Files", "Super+E", p, |cx| desk::launch(apps::start(Command::new("varco-files")), cx)))
                     .child(row("terminal", "terminal", "Open Terminal", "Super+Enter", p, |cx| desk::launch(apps::start(Command::new("varco-terminal")), cx)))
-                    .when(shot, |menu| menu.child(row("shot", "camera", "Take a screenshot", "Print", p, |cx| desk::windows(cx, Session::screenshot))))
+                    .when(shot, |menu| menu.child(row("shot", "camera", "Take a screenshot", "Print", p, desk::screenshot)))
                     .child(rule(p))
                     .child(row("wall", "wallpaper", "Change the background", "", p, |cx| desk::launch(start::settings("appearance"), cx)))
                     .child(row("settings", "settings", "Settings", "Super+I", p, |cx| desk::launch(start::settings(""), cx)))
@@ -193,27 +213,32 @@ impl Overlay {
         }
     }
 
+    /// The ways to leave: name, icon, key and what it asks.
+    fn ways(desk: &Desk) -> Vec<(&'static str, &'static str, &'static str, start::Ask)> {
+        let offer = desk.offer();
+        let mut ways = Vec::new();
+        if offer.lock { ways.push(("Lock", "lock", "L", start::Ask::Lock)); }
+        if offer.log_out { ways.push(("Log out", "log-out", "O", start::Ask::LogOut)); }
+        ways.extend(offer.power.iter().enumerate().map(|(i, (name, glyph))| (*name, *glyph, match *name { "Suspend" => "S", "Restart" => "R", _ => "D" }, start::Ask::Power(i))));
+        ways
+    }
+
     fn power(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let shared = desk(cx);
         let desk = shared.read(cx);
-        let open = desk.tasks.len();
-        let offer = desk.offer();
-        let hover = p.hover;
-        let choice = |id: &'static str, glyph: &'static str, name: &'static str, what: start::Ask| {
-            reachable(div().id(id).role(Role::Button).aria_label(name), p).flex().flex_col().items_center().justify_center().gap(px(10.)).w(px(96.)).h(px(92.)).rounded(px(size::FLOAT))
-                .hover(move |s| s.bg(hover)).child(icon(glyph, 26., p.text)).child(name)
-                .on_click(move |_, _, cx| desk::ask(what.clone(), cx))
-        };
-        panel(p).items_center().gap(px(14.)).p(px(24.)).rounded(px(size::FLOAT + 4.))
-            .child(div().text_size(px(size::TITLE)).font_weight(FontWeight::SEMIBOLD).child("Leave the desktop"))
-            .when(open > 0, |el| el.child(div().text_color(p.muted).child(match open {
-                1 => "One window is open. Save your work before ending the session.".to_owned(),
-                _ => format!("{open} windows are open. Save your work before ending the session."),
-            })))
-            .child(div().flex().gap(px(6.))
-                .when(offer.lock, |el| el.child(choice("lock", "lock", "Lock", start::Ask::Lock)))
-                .when(offer.log_out, |el| el.child(choice("log-out", "log-out", "Log out", start::Ask::LogOut)))
-                .children(offer.power.iter().enumerate().map(|(i, (name, glyph))| choice(name, glyph, name, start::Ask::Power(i)))))
+        let words = |n: usize| ["Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"].get(n - 2).map_or_else(|| n.to_string(), |word| (*word).to_owned());
+        panel(p).w(px(340.)).p(px(8.))
+            .child(div().px(px(12.)).pt(px(10.)).pb(px(2.)).text_size(px(size::TITLE)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child("Leave the desktop"))
+            .child(div().px(px(12.)).pb(px(10.)).line_height(px(18.)).text_color(p.muted).child(match desk.tasks.len() {
+                0 => "No window is open.".to_owned(),
+                1 => "One window is open: save your work first.".to_owned(),
+                n => format!("{} windows are open: save your work first.", words(n)),
+            }))
+            .children(Self::ways(desk).into_iter().enumerate().map(|(i, (name, glyph, letter, what))| {
+                let here = p.selected;
+                line(name, false, p).focus(move |s| s.bg(here)).when(i == 0, |el| el.track_focus(&self.first)).role(Role::Button).aria_label(name).h(px(36.)).px(px(12.)).gap(px(14.)).child(icon(glyph, 16., p.text)).child(div().flex_1().child(name)).child(varco_ui::controls::key(letter, p))
+                    .on_click(move |_, _, cx| desk::ask(what.clone(), cx))
+            }))
     }
 }
 
@@ -227,26 +252,35 @@ impl Render for Overlay {
         if !std::mem::replace(&mut self.started, true) && window.focused(cx).is_none() { self.focus.focus(window, cx); }
         let (wide, high) = (window.viewport_size().width, window.viewport_size().height);
         let gap = px(8.);
-        let float = |el: Div| el.absolute().occlude().overflow_hidden().rounded(px(size::FLOAT)).border_1().border_color(p.line).bg(p.page).shadow(varco_ui::controls::shadow(&p));
+        let float = || panel(&p).absolute().overflow_hidden();
         let edge = |el: Div| if bottom { el.bottom(gap) } else { el.top(gap) };
+        let (most, room) = (high - gap * 2., wide - gap * 2.);
+        // Over its button, inside the display.
+        let over = |x: Pixels| edge(div().absolute()).left((x - px(128.)).min(wide - px(256.) - gap).max(gap));
         let content = match &self.content {
-            Content::Start(view) => edge(float(div())).left(gap).w(px(start::WIDTH).min(wide - gap * 2.)).h(px(start::HEIGHT).min(high - gap * 2.)).child(view.clone()),
-            Content::Quick(view) => edge(float(div())).right(gap).w(px(360.)).max_h(high - gap * 2.).child(view.clone()),
-            Content::Center(view) => edge(float(div())).right(gap).w(px(392.)).h(px(680.).min(high - gap * 2.)).child(view.clone()),
+            Content::Start(view) => edge(float()).left(gap).w(px(start::WIDTH).min(room)).max_h(px(start::HEIGHT).min(most)).child(view.clone()),
+            Content::Quick(view) => edge(float()).right(gap).w(px(328.).min(room)).max_h(most).child(view.clone()),
+            Content::Center(view) => edge(float()).right(gap).w(px(340.).min(room)).max_h(most).child(view.clone()),
             Content::Menu => match &self.popup {
-                Popup::Power => div().absolute().inset_0().flex().items_center().justify_center().bg(black().opacity(0.38)).child(self.power(&p, cx)),
+                Popup::Power => veil().child(self.power(&p, cx)),
                 Popup::Desktop(at) | Popup::File(_, at) => {
                     // The background begins behind the panel, this beside it.
                     let at = if bottom { *at } else { point(at.x, at.y - px(bar::HEIGHT)) };
                     div().child(anchored().position(at).snap_to_window_with_margin(gap).child(self.menu(&p, cx)))
                 }
-                Popup::Window(_, x) | Popup::App(_, x) => edge(div().absolute()).left((*x - px(125.)).max(gap).min(wide - px(258.))).child(self.menu(&p, cx)),
+                Popup::App(_, x) | Popup::More(_, x) => over(*x).child(self.menu(&p, cx)),
                 _ => edge(div().absolute()).left(gap).child(self.menu(&p, cx)),
             },
         };
         div().id("overlay").child(varco_ui::titlebar::pointer_watch()).track_focus(&self.focus).relative().size_full().text_color(p.text).font_family(varco_ui::assets::FONT).text_size(px(size::TEXT))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if menu::is_open(window, cx) { return }
                 if !this.pressed.here(event) { return cx.stop_propagation() }
+                // The letters beside the ways to leave. Held down, a key asks for nothing.
+                if this.popup == Popup::Power && !event.is_held && !event.keystroke.modifiers.modified() {
+                    let way = Self::ways(desk(cx).read(cx)).into_iter().find(|(_, _, letter, _)| letter.eq_ignore_ascii_case(&event.keystroke.key));
+                    if let Some((.., what)) = way { cx.stop_propagation(); return desk::ask(what, cx) }
+                }
                 match event.keystroke.key.as_str() {
                     "escape" => { close(cx); }
                     "tab" if event.keystroke.modifiers.shift => window.focus_prev(cx),
@@ -259,5 +293,6 @@ impl Render for Overlay {
             .on_mouse_down(MouseButton::Left, |_, _, cx| { close(cx); })
             .on_mouse_down(MouseButton::Right, |_, _, cx| { close(cx); })
             .child(content)
+            .children(menu::layer(window, cx, &p))
     }
 }
