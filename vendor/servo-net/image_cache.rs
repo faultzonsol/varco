@@ -750,6 +750,10 @@ impl SvgRasterizationTaskStore {
         self.0.remove(&(pending_image_id, size));
     }
 
+    fn remove_all_for_id(&mut self, pending_image_id: PendingImageId) {
+        self.0.retain(|(id, _size)| *id != pending_image_id);
+    }
+
     /// local patch
     fn is_any_being_rasterized(&self, pending_image_ids: &[PendingImageId]) -> bool {
         self.0.iter().any(|(id, _size)| pending_image_ids.contains(id))
@@ -1483,14 +1487,15 @@ impl ImageCache for ImageCacheImpl {
                 .rasterized_vector_images
                 .iter()
                 .any(|((id, _), task)| *id == old_mapped_image_id && task.result.is_some());
-            if has_picture ||
-                store
-                    .svg_rasterization_task_store
-                    .is_any_being_rasterized(&[old_mapped_image_id])
-            {
+            // Beside the last picture there is, only the first of those that are not ready is
+            // waited for: a script may change the `<svg>` thousands of times before one is.
+            let tasks = &mut store.svg_rasterization_task_store;
+            let is_next = tasks.is_any_being_rasterized(&[old_mapped_image_id]) &&
+                !tasks.is_any_being_rasterized(&superseded);
+            if has_picture || is_next {
                 superseded.push(old_mapped_image_id);
             } else {
-                // Its turn to be drawn never came.
+                tasks.remove_all_for_id(old_mapped_image_id);
                 store
                     .rasterized_vector_images
                     .retain(|(id, _), _| *id != old_mapped_image_id);
