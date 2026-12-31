@@ -119,10 +119,28 @@ fn main() {
         if let Some(last) = windows.last_mut() {
             add_tabs(last, &urls, cx);
         }
-        for session in windows {
-            open_window(private, session, cx);
+        let first = windows.iter().any(|session| session.size.is_none());
+        let open = move |cx: &mut App| {
+            for session in windows {
+                open_window(private, session, cx);
+            }
+            cx.activate(true);
+        };
+        // Wayland names the displays a moment after the start, and how large the first window is depends on them.
+        if cfg!(target_os = "linux") && first && cx.displays().is_empty() {
+            cx.spawn(async move |cx| {
+                for _ in 0..20 {
+                    cx.background_executor().timer(std::time::Duration::from_millis(10)).await;
+                    if cx.update(|cx| !cx.displays().is_empty()) {
+                        break;
+                    }
+                }
+                cx.update(open);
+            })
+            .detach();
+        } else {
+            open(cx);
         }
-        cx.activate(true);
         listen(dir, lock, cx);
         update::start(cx);
         cx.background_executor().spawn(async { default::refresh() }).detach();
