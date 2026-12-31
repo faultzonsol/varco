@@ -1842,6 +1842,11 @@ impl TabDelegate {
 }
 
 impl servo::WebViewDelegate for TabDelegate {
+    #[cfg(feature = "webdriver")]
+    fn notify_closed(&self, webview: WebView) {
+        webdriver::closed(webview.id());
+    }
+
     fn notify_new_frame_ready(&self, webview: WebView) {
         if self.0.first_paint.replace(false) {
             diagnostic(Step::FirstPaint, self.0.id);
@@ -2298,6 +2303,11 @@ impl servo::WebViewDelegate for PopupDelegate {
             sandbox: script::popup_sandbox(webview.id()),
             background: self.background,
         }));
+        self.popups.borrow_mut().retain(|w| w.id() != webview.id());
+    }
+
+    /// The page closed it before it went anywhere.
+    fn notify_closed(&self, webview: WebView) {
         self.popups.borrow_mut().retain(|w| w.id() != webview.id());
     }
 }

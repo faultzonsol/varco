@@ -45,6 +45,8 @@ struct Waiting {
     senders: WebDriverSenders,
     /// Until the page has heard the event: dropping it is the answer.
     events: HashMap<InputEventId, Sender<()>>,
+    /// Tabs whose page closed itself. One left open would be waited for, and never answer.
+    closed: Vec<WebViewId>,
 }
 
 thread_local! {
@@ -53,6 +55,10 @@ thread_local! {
 
 pub(super) fn event_handled(event: InputEventId) {
     WAITING.with_borrow_mut(|waiting| waiting.events.remove(&event));
+}
+
+pub(super) fn closed(webview_id: WebViewId) {
+    WAITING.with_borrow_mut(|waiting| waiting.closed.push(webview_id));
 }
 
 /// A dialog holds the page: neither its script nor its load goes on.
@@ -129,6 +135,11 @@ impl Engine {
     pub(super) fn answer_webdriver(&mut self) {
         let Some(commands) = self.webdriver.clone() else { return };
         while let Ok(message) = commands.try_recv() {
+            for page in WAITING.with_borrow_mut(|waiting| std::mem::take(&mut waiting.closed)) {
+                if let Some(tab) = self.tab_of(page) {
+                    self.handle(Command::Close { tab });
+                }
+            }
             self.answer_one(message);
         }
     }
