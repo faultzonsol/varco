@@ -193,6 +193,13 @@ impl SVGSVGElement {
         })
     }
 
+    /// local patch: the same for a script. With nothing that moves no frame brings the time on:
+    /// what it began then would be halfway already.
+    pub(crate) fn time_of_now(&self) -> f64 {
+        self.owner_document().bring_time_on();
+        self.time()
+    }
+
     /// local patch: whether this one may still move, and so is in the document's list.
     pub(crate) fn has_moving_parts(&self) -> bool {
         self.moving.borrow().is_some()
@@ -982,7 +989,7 @@ impl SVGSVGElementMethods<crate::DomTypeHolder> for SVGSVGElement {
     /// <https://svgwg.org/specs/animations/#__svg__SVGSVGElement__pauseAnimations>
     fn PauseAnimations(&self) {
         let svg = self.outermost();
-        svg.paused_at.set(Some(svg.time()));
+        svg.paused_at.set(Some(svg.time_of_now()));
     }
 
     /// <https://svgwg.org/specs/animations/#__svg__SVGSVGElement__unpauseAnimations>
@@ -992,6 +999,7 @@ impl SVGSVGElementMethods<crate::DomTypeHolder> for SVGSVGElement {
             return;
         };
         let document = svg.owner_document();
+        document.bring_time_on();
         svg.started_at.set(document.current_animation_timeline_value() - time);
         document.visibility_of_animations_changed();
     }
@@ -1003,7 +1011,7 @@ impl SVGSVGElementMethods<crate::DomTypeHolder> for SVGSVGElement {
 
     /// <https://svgwg.org/specs/animations/#__svg__SVGSVGElement__getCurrentTime>
     fn GetCurrentTime(&self) -> Finite<f32> {
-        Finite::wrap(self.outermost().time() as f32)
+        Finite::wrap(self.outermost().time_of_now() as f32)
     }
 
     /// <https://svgwg.org/specs/animations/#__svg__SVGSVGElement__setCurrentTime>
@@ -1014,6 +1022,7 @@ impl SVGSVGElementMethods<crate::DomTypeHolder> for SVGSVGElement {
             svg.paused_at.set(Some(time));
         }
         let document = svg.owner_document();
+        document.bring_time_on();
         svg.started_at.set(document.current_animation_timeline_value() - time);
         svg.move_on(cx, true);
         document.visibility_of_animations_changed();

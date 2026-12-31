@@ -59,7 +59,7 @@ impl SVGAnimationElement {
         let Some(svg) = self.svg() else {
             return;
         };
-        times.borrow_mut().push(svg.time() + f64::from(*offset));
+        times.borrow_mut().push(svg.time_of_now() + f64::from(*offset));
         svg.has_other_moves(cx.no_gc());
     }
 
@@ -123,14 +123,17 @@ impl SVGAnimationElementMethods<crate::DomTypeHolder> for SVGAnimationElement {
     /// <https://svgwg.org/specs/animations/#__svg__SVGAnimationElement__getStartTime>
     fn GetStartTime(&self, cx: &mut JSContext) -> Fallible<Finite<f32>> {
         self.svg()
-            .and_then(|svg| svg.began(cx, self))
+            .and_then(|svg| {
+                svg.time_of_now();
+                svg.began(cx, self)
+            })
             .map(|time| Finite::wrap(time as f32))
             .ok_or(Error::InvalidState(None))
     }
 
     /// <https://svgwg.org/specs/animations/#__svg__SVGAnimationElement__getCurrentTime>
     fn GetCurrentTime(&self) -> Finite<f32> {
-        Finite::wrap(self.svg().map_or(0., |svg| svg.time()) as f32)
+        Finite::wrap(self.svg().map_or(0., |svg| svg.time_of_now()) as f32)
     }
 
     /// <https://svgwg.org/specs/animations/#__svg__SVGAnimationElement__getSimpleDuration>

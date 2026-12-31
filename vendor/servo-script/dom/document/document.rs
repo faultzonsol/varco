@@ -5574,7 +5574,15 @@ impl Document {
     /// local patch: while all that moves sleeps, no tick brings the time on. A task finds it as
     /// the last frame would have left it.
     pub(crate) fn keep_time_of_sleepers(&self) {
-        if !self.animation_manager.has_sleepers() ||
+        if self.animation_manager.has_sleepers() {
+            self.bring_time_on();
+        }
+    }
+
+    /// local patch: the time as a frame of now would leave it, for a script that asks for it
+    /// while nothing moves.
+    pub(crate) fn bring_time_on(&self) {
+        if self.layout_animations_test_enabled ||
             !self.is_fully_active() ||
             self.window().throttled()
         {
