@@ -10,6 +10,7 @@ use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
 use script_bindings::cell::DomRefCell;
 use script_bindings::domstring::TracedDOMString;
+use style::attr::AttrValue;
 
 use crate::dom::bindings::codegen::Bindings::HTMLOutputElementBinding::HTMLOutputElementMethods;
 use crate::dom::bindings::inheritance::Castable;
@@ -170,6 +171,17 @@ impl HTMLOutputElementMethods<crate::DomTypeHolder> for HTMLOutputElement {
 impl VirtualMethods for HTMLOutputElement {
     fn super_type(&self) -> Option<&dyn VirtualMethods> {
         Some(self.upcast::<HTMLElement>() as &dyn VirtualMethods)
+    }
+
+    /// local patch: what `HtmlFor` reads.
+    fn parse_plain_attribute(&self, name: &LocalName, value: DOMString) -> AttrValue {
+        match *name {
+            local_name!("for") => AttrValue::from_serialized_tokenlist(value.into()),
+            _ => self
+                .super_type()
+                .unwrap()
+                .parse_plain_attribute(name, value),
+        }
     }
 
     fn attribute_mutated(

@@ -12,11 +12,13 @@ use crate::computed_values::mix_blend_mode::T as MixBlendMode;
 use crate::computed_values::transform_style::T as TransformStyle;
 use crate::dom::TElement;
 use crate::matching::{StyleChange, StyleDifference};
+use crate::computed_value_flags::ComputedValueFlags;
 use crate::properties::{
     ComputedValues, all_inherited_style_structs_equal, restyle_damage_rebuild_box,
     restyle_damage_rebuild_stacking_context, restyle_damage_recalculate_overflow,
     restyle_damage_repaint, style_structs,
 };
+use crate::values::computed::Appearance;
 use crate::values::computed::Perspective;
 use crate::values::computed::basic_shape::ClipPath;
 use crate::values::generics::transform::{GenericRotate, GenericScale, GenericTranslate};
@@ -169,6 +171,14 @@ fn augmented_restyle_damage_rebuild_stacking_context(
         || old.guarantees_stacking_context() != new.guarantees_stacking_context()
 }
 
+/// local patch: a control whose border or background the page sets is drawn as a plain box (`is_native_control`
+/// in servo-layout), also when it sets what was there already.
+fn draws_control_anew(old: &ComputedValues, new: &ComputedValues) -> bool {
+    let by_page = ComputedValueFlags::HAS_AUTHOR_OR_USER_SPECIFIED_BORDER_BACKGROUND;
+    new.get_box().appearance != Appearance::None
+        && old.flags.contains(by_page) != new.flags.contains(by_page)
+}
+
 fn compute_damage(old: &ComputedValues, new: &ComputedValues) -> ServoRestyleDamage {
     // Damage flags higher up the if-else chain imply damage flags lower down the if-else chain,
     // so we can skip the diffing process for later flags if an earlier flag is true
@@ -178,7 +188,7 @@ fn compute_damage(old: &ComputedValues, new: &ComputedValues) -> ServoRestyleDam
         ServoRestyleDamage::RECALCULATE_OVERFLOW
     } else if augmented_restyle_damage_rebuild_stacking_context(old, new) {
         ServoRestyleDamage::REBUILD_STACKING_CONTEXT
-    } else if restyle_damage_repaint(old, new) {
+    } else if restyle_damage_repaint(old, new) || draws_control_anew(old, new) {
         ServoRestyleDamage::REPAINT
     } else {
         ServoRestyleDamage::empty()

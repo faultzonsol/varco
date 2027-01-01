@@ -260,7 +260,8 @@ impl VTTCue {
                     // > must have a class attribute set to the string obtained by concatenating all those classes,
                     // > each separated from the next by a single U+0020 SPACE character.
                     if !new_child.applicable_classes.is_empty() {
-                        new_child_element.set_attribute(
+                        // local patch: as the list that the styles read.
+                        new_child_element.set_tokenlist_attribute(
                             cx,
                             &local_name!("class"),
                             new_child.applicable_classes.join("\u{0020}").into(),

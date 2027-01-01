@@ -191,10 +191,8 @@ times: of more runs the file keeps the worst.
 
 | Tests | Why |
 | --- | --- |
-| 460 | A button or a field whose border or background the page changes in part keeps our round border: elsewhere it becomes a plain box (stylesheets/servo.css, display_list/mod.rs) |
 | 150 | In a vertical text, a box with `position: absolute` is in the wrong place |
 | 168 | Other vertical text |
-| 98 | A link inside an `<svg>` that a script clicks goes nowhere |
 | 64 | WebXR is not built in |
 | 27 | `CompressionStream` has no Brotli |
 | 13 | What a screen reader is told is off |
@@ -552,7 +550,8 @@ inside a drawing in `servo-layout/foreign_object.rs`. Servo draws an SVG as a pi
 it. Missing: animations in a file shown by `<img>` and those that begin with an event;
 `getPathSegmentAtLength()`; `<mask>` in the page used by an HTML element; and `getTotalLength()` gives an error on a
 `<rect>` without height and on a `<polyline>` of one point, where Firefox gives 0
-(`servo-script/dom/svg/svggeometryelement.rs`).
+(`servo-script/dom/svg/svggeometryelement.rs`). A click finds the `<svg>`, not the shape or the link in it: only a
+script can follow a link inside a drawing.
 
 **Know first.** The picture is made by `resvg`, which takes the whole drawing as text: it knows nothing of the page's
 fonts that are still to come, of the pointer, or of an attribute that changes, so each of those is made again from

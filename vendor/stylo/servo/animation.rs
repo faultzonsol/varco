@@ -1297,7 +1297,11 @@ impl ScriptAnimation {
     ) where
         E: TElement,
     {
-        let animating_properties = self.keyframes.properties_changed.clone();
+        // `padding-block-start` is the padding of one side, as in the keyframes of a style.
+        let mut animating_properties = PropertyDeclarationIdSet::default();
+        for property in self.keyframes.properties_changed.iter() {
+            animating_properties.insert(property.to_physical(new_style.writing_mode));
+        }
         let number_of_animating_properties = animating_properties.iter().count();
         let computed_steps = if self.keyframes.steps.is_empty() {
             Default::default()

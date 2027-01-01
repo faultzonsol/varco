@@ -23,6 +23,7 @@ use crate::dom::html::htmlareaelement::HTMLAreaElement;
 use crate::dom::html::htmlformelement::HTMLFormElement;
 use crate::dom::html::htmllinkelement::HTMLLinkElement;
 use crate::dom::node::NodeTraits;
+use crate::dom::svg::svgaelement::SVGAElement;
 use crate::dom::types::Element;
 use crate::dom::window::windowproxy::WindowOpenType;
 use crate::fetch::fetch::RequestWithGlobalScope;
@@ -352,6 +353,7 @@ pub(crate) fn get_element_target(
     assert!(
         subject.is::<HTMLAreaElement>() ||
             subject.is::<HTMLAnchorElement>() ||
+            subject.is::<SVGAElement>() ||
             subject.is::<HTMLFormElement>()
     );
 
@@ -479,7 +481,11 @@ pub(crate) fn follow_hyperlink(
     // control key (depending on the platform).
     let document = subject.owner_document();
     let target_attribute_value =
-        if subject.is::<HTMLAreaElement>() || subject.is::<HTMLAnchorElement>() {
+        // (local patch: and the one of a drawing.)
+        if subject.is::<HTMLAreaElement>() ||
+            subject.is::<HTMLAnchorElement>() ||
+            subject.is::<SVGAElement>()
+        {
             if document
                 .event_handler()
                 .alternate_action_keyboard_modifier_active()

@@ -3659,7 +3659,8 @@ pub(super) fn compute_margin_box_radius(
 /// (`appearance`) and whose border and background the page has left alone. As in other
 /// browsers, a page that sets either gets a plain box.
 fn is_native_control(style: &ComputedValues) -> bool {
-    style.get_box().appearance != Appearance::None &&
+    // (`menulist-button` asks for a box as the page's CSS has it, in Firefox too.)
+    !matches!(style.get_box().appearance, Appearance::None | Appearance::MenulistButton) &&
         !style
             .flags
             .contains(ComputedValueFlags::HAS_AUTHOR_OR_USER_SPECIFIED_BORDER_BACKGROUND) &&

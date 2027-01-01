@@ -1112,7 +1112,8 @@ def getJSToNativeConversionInfo(
 
         templateBody = fill(
             f"""
-            match typedarray::${{ty}}::from($${{val}}.get().to_object()){map_call} {{
+            // local patch: not in memory that other threads write, of which mozjs makes no slice.
+            match crate::buffer_source::unshared($${{val}}.get().to_object()).and_then(typedarray::${{ty}}::from){map_call} {{
                 Ok(val) => val,
                 Err(()) => {{
                     $*{{failureCode}}

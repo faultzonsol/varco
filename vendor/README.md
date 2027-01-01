@@ -123,7 +123,7 @@ knows which site the process is for.
 - A gradient with an old prefix (`-webkit-linear-gradient(top, …)`) starts where it says instead of ending there (display_list/gradient.rs). Where a layer starts, and a point in a box's own space (query.rs), for the mouse events.
 - Columns with `flex: 1` share the width that their own borders and paddings leave, as in Firefox and Chromium (flexbox/layout.rs). An `<svg>` hides what comes out of it (servo.css): round corners cut its drawing, and in a tight flex row it shrinks. One with a `viewBox` and a width in percent is 300px wide where its place is as wide as what it holds, not zero (formatting_contexts.rs).
 - A flex container's baseline is its first item's, or that item's bottom edge when it has no text, as an icon in a button (flexbox/layout.rs).
-- Buttons, fields, checkboxes and sliders are as big and in the colors of Firefox's, on a dark page too; one whose border and background the page leaves alone has a thin round border (stylesheets/servo.css, display_list/mod.rs).
+- Buttons, fields, checkboxes and sliders are as big and in the colors of Firefox's, on a dark page too; one whose border and background the page leaves alone has a thin round border (stylesheets/servo.css, display_list/mod.rs), which goes when the page sets one of them, also to what it was (servo/restyle_damage.rs in stylo).
 - The columns of a grid fill it when its `min-width: fit-content` is more than its `max-width` (taffy/). A link around a card is as big as the card for the scripts that ask, and `offsetWidth` counts all the lines (query.rs).
 - The margin under a card in a link stays where the page has a float too (flow/inline/mod.rs).
 - What only moves or fades (`transform`, `opacity`) does it in the display list that is already in WebRender, without another one (display_list/moves.rs).
@@ -303,6 +303,7 @@ knows which site the process is for.
 - CSSCounterStyleRule.
 - CSSScopeRule.
 - `document.all`, an object that counts as `undefined` (codegen.py, wrap.rs).
+- A view on a `SharedArrayBuffer` is a TypeError, and not the end of the page's thread (codegen.py, buffer_source.rs).
 - The rest of Animation, KeyframeEffect, `document.fonts`, Cache and CacheStorage.
 - MouseEvent's layerX and layerY; and without the four webdriver functions that upstream puts on every page's window, for a WebDriver server the engine does not have.
 - PerformanceResourceTiming's responseStatus and contentType.
@@ -316,6 +317,8 @@ knows which site the process is for.
 - `<a download>` (dom/html/links/relations.rs): a file, by servo-net's downloads, which the page's Content-Security-Policy doesn't hold back, as in every browser.
 - A window that a page opens and the page know of each other whatever process they are in: `closed`, `length` and `close()` of a window of another site, its name, one `opener` that is the `source` of its messages too, `opener = null` for the pages that come after, no opener for `noopener` ones (dissimilaroriginwindow.rs, windowproxy.rs, constellation.rs in servo-constellation). Cross-Origin-Opener-Policy cuts them: the header alone, without the reports and without the embedder policy of `same-origin-plus-COEP` (`opener_policy_cuts` in event_loop/script_thread.rs, `set_opener_policy` in constellation.rs), and not what a redirect on the way says. No window opens while a page is told that it goes (`TERMINATION_NESTING` in dom/document/document.rs). A frame in a window of another origin is not found by its name (`is_familiar_with` in windowproxy.rs).
 - The embedder is told whether a window has no opener, and that one opened with no address is ready; while it thinks about where a page goes, the last address counts (servo/webview_delegate.rs, dom/window/windowproxy.rs, constellation.rs in servo-constellation).
+- `htmlFor` of an `<output>` and the classes of a caption are lists, as their readers want (htmloutputelement.rs, dom/webvtt/vttcue.rs).
+- A link in an `<svg>` is followed when a script clicks it (`as_maybe_activatable` in dom/element/element.rs, dom/html/links/relations.rs).
 - A page that could not be loaded is told to the app too (dom/servoparser/mod.rs, automation.rs), with why, in a sentence for the person, and, if that was what is wrong, its certificate with the address that showed it, also after a redirect (http_loader.rs in servo-net, `SslValidation` in servo-net-traits); so is a file that the engine can't show. The page goes on only once the app has heard either (`tell_app_first` in servo-script-traits/apart.rs): the states of its load come by another way, and the app lost what came after the last of them.
 - A page of a site does not go to a file of this computer, nor open a window with one (navigation.rs, document_event_handler.rs).
 - A page opens a window only when the person has just clicked or pressed a key in it, but in a tab an agent drives (dom/window/windowproxy.rs).

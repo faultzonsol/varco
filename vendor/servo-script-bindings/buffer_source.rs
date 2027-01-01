@@ -9,7 +9,8 @@ use std::ptr;
 
 use js::context::{JSContext, NoGC};
 use js::jsapi::{
-    GetArrayBufferByteLength, Heap, IsArrayBufferObject, IsDetachedArrayBufferObject,
+    GetArrayBufferByteLength, Heap, IsArrayBufferObject, IsArrayBufferViewShared,
+    IsDetachedArrayBufferObject,
     JS_GetArrayBufferViewByteLength, JS_GetArrayBufferViewByteOffset, JS_GetArrayBufferViewType,
     JS_GetTypedArrayLength, JS_IsArrayBufferViewObject, JS_IsTypedArrayObject, JSObject, Type,
 };
@@ -38,6 +39,14 @@ use crate::error::{Error, Fallible};
 use crate::trace::RootedTraceableBox;
 
 pub(crate) type RootedTypedArray<T> = RootedTraceableBox<TypedArray<T, Box<Heap<*mut JSObject>>>>;
+
+/// local patch: A view that the engine can read or write: mozjs stops the thread for one on a
+/// `SharedArrayBuffer`. The standard refuses those too, but where it says `[AllowShared]`.
+pub(crate) fn unshared(object: *mut JSObject) -> Result<*mut JSObject, ()> {
+    // SAFETY: these only look at what kind of object it is. (The second ends the process for one that is no view.)
+    let shared = unsafe { JS_IsArrayBufferViewObject(object) && IsArrayBufferViewShared(object) };
+    if shared { Err(()) } else { Ok(object) }
+}
 
 /// Represents a `BufferSource` as defined in the WebIDL specification.
 ///
