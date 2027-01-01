@@ -3,10 +3,11 @@
 
     table.py report.json...                 the table, from the reports of `run`
     table.py --worse report.json...         the tests that pass less than known.txt says, and an error if there are any
-    table.py --known report.json...         writes known.txt anew, from runs of all the tests
+    table.py --known run run run...         writes known.txt anew, from the folders of three or more runs of all the tests
 
-A test passes when all of its checks do, as wpt.fyi counts. Of a test in more reports the best counts; for known.txt
-the worst, so that one which passes only at times is not taken for broken.
+A test passes when all of its checks do, as wpt.fyi counts. Of a test in more reports of one run the best counts: it
+had another try. For known.txt that of the worst run, whatever the test is about, so that one which passes only at
+times is not taken for mended.
 """
 
 import collections
@@ -22,7 +23,7 @@ REVISION = "b4f5c7411b8847accedc6d6601f376444633c2cf"
 SERVO = f"https://storage.googleapis.com/wptd/{REVISION}/servo-Servo_0.9.0-0528e6efb-linux-22.04-5b7bf33baf-summary_v2.json.gz"
 
 
-def read(reports, choose=max):
+def read(reports):
     """How many checks of each test passed, and of how many. The test itself is one of them."""
     results = {}
     for report in reports:
@@ -31,7 +32,7 @@ def read(reports, choose=max):
             result = (sum(checks), len(checks))
             old = results.get(test["test"], result)
             # One that stopped halfway has fewer checks.
-            results[test["test"]] = choose(old, result, key=lambda it: (it[0] == it[1], it[0]))
+            results[test["test"]] = max(old, result, key=lambda it: (it[0] == it[1], it[0]))
     return results
 
 
@@ -67,7 +68,11 @@ def main():
     if sys.argv[1] == "--revision":
         print(REVISION)
     elif sys.argv[1] == "--known":
-        short = {name: good for name, (good, count) in read(sys.argv[2:], min).items() if good < count}
+        runs = [read(Path(run).rglob("*.json")) for run in sys.argv[2:]]
+        if len(runs) < 3 or any(run.keys() != runs[0].keys() for run in runs):
+            sys.exit("known.txt takes three or more runs, each of all the tests: one alone calls mended what passes at times")
+        worst = {name: min((run[name] for run in runs), key=lambda it: (it[0] == it[1], it[0])) for name in runs[0]}
+        short = {name: good for name, (good, count) in worst.items() if good < count}
         KNOWN.write_text("".join(f"{name} {good}\n" for name, good in sorted(short.items())))
     elif sys.argv[1] == "--worse":
         before = known()

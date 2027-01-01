@@ -101,7 +101,7 @@
 /IndexedDB/open-request-queue.any.serviceworker.html 0
 /IndexedDB/open-request-queue.any.sharedworker.html 0
 /IndexedDB/open-request-queue.any.worker.html 0
-/IndexedDB/request-abort-ordering.any.html 1
+/IndexedDB/request-abort-ordering.any.html 0
 /IndexedDB/request-abort-ordering.any.serviceworker.html 1
 /IndexedDB/request-abort-ordering.any.sharedworker.html 1
 /IndexedDB/request-abort-ordering.any.worker.html 1
@@ -4300,6 +4300,7 @@
 /css/css-contain/content-visibility/content-visibility-050.html 1
 /css/css-contain/content-visibility/content-visibility-052.html 0
 /css/css-contain/content-visibility/content-visibility-057.html 0
+/css/css-contain/content-visibility/content-visibility-064.html 0
 /css/css-contain/content-visibility/content-visibility-068.html 1
 /css/css-contain/content-visibility/content-visibility-070.html 1
 /css/css-contain/content-visibility/content-visibility-071.html 1
@@ -5185,6 +5186,7 @@
 /css/css-fonts/inheritance.html 34
 /css/css-fonts/italic-oblique-fallback.html 0
 /css/css-fonts/matching/fixed-stretch-style-over-weight.html 0
+/css/css-fonts/matching/font-unicode-PUA.html 1
 /css/css-fonts/matching/font-unicode-presented-as-emoji-outline.html 0
 /css/css-fonts/matching/stretch-distance-over-weight-distance.html 0
 /css/css-fonts/matching/style-ranges-over-weight-direction.html 0
@@ -7798,7 +7800,7 @@
 /css/css-inline/animation/alignment-baseline-no-interpolation.html 1
 /css/css-inline/animation/baseline-shift-composition.html 25
 /css/css-inline/animation/initial-letter-no-interpolation.html 1
-/css/css-inline/atomic-inline-intrinsic-size-001.html 11
+/css/css-inline/atomic-inline-intrinsic-size-001.html 7
 /css/css-inline/baseline-shift/baseline-shift-bottom-svg.html 0
 /css/css-inline/baseline-shift/baseline-shift-center-svg.html 0
 /css/css-inline/baseline-shift/baseline-shift-length-percentage-svg.html 0
@@ -16585,6 +16587,7 @@
 /fetch/range/sw.https.window.html 5
 /fetch/redirect-navigate/preserve-fragment.html 1
 /fetch/redirects/subresource-fragments.html 1
+/fetch/security/dangling-markup/dangling-markup-mitigation-allowed-apis.https.html 6
 /fetch/security/dangling-markup/dangling-markup-mitigation-data-url.tentative.sub.html 9
 /fetch/security/dangling-markup/dangling-markup-mitigation.tentative.html 23
 /fetch/security/dangling-markup/dangling-markup-mitigation.tentative.https.html 0
@@ -19508,7 +19511,7 @@
 /html/semantics/embedded-content/the-iframe-element/iframe_sandbox_allow_top_navigation-3.html 1
 /html/semantics/embedded-content/the-iframe-element/iframe_sandbox_allow_top_navigation_by_user_activation_with_user_gesture.html 0
 /html/semantics/embedded-content/the-iframe-element/iframe_sandbox_allow_top_navigation_by_user_activation_without_user_gesture.html 0
-/html/semantics/embedded-content/the-iframe-element/iframe_sandbox_anchor_download_block_downloads.tentative.html 3
+/html/semantics/embedded-content/the-iframe-element/iframe_sandbox_anchor_download_block_downloads.tentative.html 0
 /html/semantics/embedded-content/the-iframe-element/iframe_sandbox_block_modals-4.html 0
 /html/semantics/embedded-content/the-iframe-element/iframe_sandbox_iframe_pdf_viewer.html 0
 /html/semantics/embedded-content/the-iframe-element/iframe_sandbox_navigate_descendants.html 1
@@ -20037,7 +20040,7 @@
 /html/semantics/links/downloading-resources/header-referrer.html 0
 /html/semantics/links/hyperlink-auditing/headers.optional.html 1
 /html/semantics/links/links-created-by-a-and-area-elements/htmlanchorelement_noopener.html 5
-/html/semantics/links/links-created-by-a-and-area-elements/rel-opener-prevents-browsing-context-group-change.tentative.html 1
+/html/semantics/links/links-created-by-a-and-area-elements/rel-opener-prevents-browsing-context-group-change.tentative.html 0
 /html/semantics/links/links-created-by-a-and-area-elements/target_blank_useractivation.html 3
 /html/semantics/menu/tentative/button-invoke-menulist.html 1
 /html/semantics/menu/tentative/checkable.html 3

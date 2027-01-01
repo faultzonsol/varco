@@ -90,4 +90,5 @@ crates/engine/wpt/table.py report.json
 ```
 
 [known.txt](wpt/known.txt) has each test that does not pass whole, with how many of its checks do. `table.py --worse`
-names those that pass less than that, and `--known`, with the reports of a run of all of them, writes it anew.
+names those that pass less than that. `--known` writes it anew, from the folders of all the whole runs there are of the
+engine as it is now, three at the least: of each test it keeps the worst run.
