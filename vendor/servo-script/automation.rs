@@ -50,6 +50,9 @@ pub fn hear_pages(notifications: impl Fn(u64, apart::NotificationRequest) + Send
         },
         ToApp::Notification(request) => notifications(process, request),
         ToApp::Player(new) => player::play(new),
+        ToApp::Heard(page) => {
+            let _ = page.send(());
+        },
     });
 }
 
@@ -157,7 +160,7 @@ pub(crate) fn take_wanted_download(webview: WebViewId, url: &str) -> bool {
 }
 
 pub(crate) fn set_failure(webview: WebViewId, failure: Failure) {
-    apart::tell_app(ToApp::Failed(webview, failure));
+    apart::tell_app_first(ToApp::Failed(webview, failure));
 }
 
 pub(crate) fn set_arrived(webview: WebViewId, origin: String, well: bool) {
@@ -165,7 +168,7 @@ pub(crate) fn set_arrived(webview: WebViewId, origin: String, well: bool) {
 }
 
 pub(crate) fn set_unshown(webview: WebViewId, file: Unshown) {
-    apart::tell_app(ToApp::Unshown(webview, file));
+    apart::tell_app_first(ToApp::Unshown(webview, file));
 }
 
 std::thread_local! {

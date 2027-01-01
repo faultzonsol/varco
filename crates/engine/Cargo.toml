@@ -122,3 +122,7 @@ required-features = ["webdriver"]
 [[test]]
 name = "local_page"
 required-features = ["servo"]
+
+[[test]]
+name = "told"
+required-features = ["servo"]

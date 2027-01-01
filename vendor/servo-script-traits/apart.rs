@@ -88,6 +88,8 @@ pub enum ToApp {
     Notification(NotificationRequest),
     /// It has a sound or a video to play.
     Player(NewPlayer),
+    /// It waits until the app has heard what it said before this.
+    Heard(GenericSender<()>),
 }
 
 /// A page that could not be loaded, for the app to say so by its own means.
@@ -354,6 +356,7 @@ pub fn is_its_own(process: &PageProcess, said: &ToApp) -> bool {
     let (webview, address) = match said {
         // It is only sound and pictures, for who has its other end.
         ToApp::Player(_) => return true,
+        ToApp::Heard(_) => return true,
         ToApp::Arrived(webview, origin, _) => (webview, Some(origin)),
         ToApp::Unshown(webview, Unshown { url, .. }) => (webview, Some(url)),
         // A certificate that the person lets pass is let pass for the address.
@@ -437,6 +440,18 @@ pub fn tell_app(said: ToApp) {
     } else if let Some(hear) = APP.get() {
         hear(0, said);
     }
+}
+
+/// A page tells the app, and goes on once the app has heard it. What it says next by another way, as
+/// the states of its load, comes after: two ways keep no order between them.
+pub fn tell_app_first(said: ToApp) {
+    let Some((to, heard)) = generic_channel::channel() else {
+        return tell_app(said);
+    };
+    tell_app(said);
+    tell_app(ToApp::Heard(to));
+    // No answer: there is no app any more.
+    let _ = heard.recv();
 }
 
 /// The popup sandboxing flag set of the webviews that a sandboxed page opened, in the app's
