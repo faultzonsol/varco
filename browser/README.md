@@ -146,7 +146,7 @@ browser can create `~/.local/share/applications/varco.desktop` on Linux or entri
 
 Look for `Varco/` in the browser's user agent. The current [engine](../crates/engine/src/engine.rs)
 appends the Varco version to Servo's user agent. For example, a Linux build can report
-`Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Servo/0.9.0 Firefox/153.0 Varco/0.6.1`.
+`Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Servo/0.9.0 Firefox/153.0 Varco/0.6.2`.
 
 The browser exposes no remote debugging or WebDriver port. A second launch passes its request to the
 running browser through the [local profile](src/single.rs). Other applications embedding Varco Engine
