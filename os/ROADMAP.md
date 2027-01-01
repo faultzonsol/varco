@@ -12,7 +12,7 @@ The [browser and engine](../ROADMAP.md) continue to ship independently.
 ## What runs now
 
 The [niri session](compositor/README.md) runs a Rust Wayland compositor and the following
-Rust applications. The [Sway session](sway.conf) uses the same applications with software rendering.
+Rust applications. It needs no graphics card: without one the processor draws.
 
 The VM starts on a desktop with a panel along the bottom. Click an app's icon in the panel to open
 it, or **Start**, the arch at the end of the panel, for all of them. Drag a title bar to move the window, drag a border
@@ -52,8 +52,7 @@ virtual disk. Login, installation, updates, recovery and hardware qualification 
 ## Boot the development disk
 
 Use an x86-64 Linux builder with the [native build dependencies](../README.md#build).
-For niri, install the [compositor build dependencies](compositor/README.md#build) and use a
-host with a working GPU render node, VirGL and QEMU OpenGL support. On Debian 13 install the
+Install the [compositor build dependencies](compositor/README.md#build) too. On Debian 13 install the
 following VM tools as well.
 
 ```sh
@@ -66,17 +65,16 @@ As an ordinary user, run these commands at the repository root. The builder incl
 Use a release build to keep the boot image small.
 
 ```sh
-cargo build --locked --release -p varco-shell -p varco-panel -p varco-lock -p varco-files -p varco-terminal -p varco-settings -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad
+cargo build --locked --release -p varco-shell -p varco-panel -p varco-lock -p varco-files -p varco-terminal -p varco-settings -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad -p varco-chat
 os/prepare
-os/compositor/build
-os/build-live --with-niri --with-browser varco_*_amd64.deb
+os/compositor/build --release
+os/build-live --with-browser varco_*_amd64.deb
 os/run-live
 ```
 
-On a host without VirGL, omit `os/compositor/build` and remove `--with-niri`. This selects
-Sway. `--with-browser` takes the browser's Debian package: that of a [release](https://github.com/faultzonsol/varco/releases)
+`--with-browser` takes the browser's Debian package: that of a [release](https://github.com/faultzonsol/varco/releases)
 or of [your own build](../CONTRIBUTING.md#publishing-a-version), with its FFmpeg, its licenses and the Debian packages it
-names. Remove the option to build a desktop without a browser. The two options are independent. The Rust compositor comes from a pinned GitHub revision and builds in its
+names. Remove the option to build a desktop without a browser. The Rust compositor comes from a pinned GitHub revision and builds in its
 own Cargo workspace under `target/rust-compositor`.
 
 [build-live](build-live) resolves the session and [boot packages](live.list) together using
@@ -99,17 +97,17 @@ The desktop starts without waiting for connectivity. The guest terminal includes
 
 Open Varco Browser and press **Ctrl+L**, type `example.com` and press **Enter**.
 This is the same browser people install, so [what it sends](../browser/README.md#what-it-sends-and-to-whom) and its
-[limits](../SECURITY.md#what-protects-you-and-what-does-not-yet) are the same. The guest has no graphics card on Sway:
-pages are drawn by the processor.
+[limits](../SECURITY.md#what-protects-you-and-what-does-not-yet) are the same. The guest has no graphics card:
+the desktop and the pages are drawn by the processor.
 
-The system stays compressed on the disk and is read as it is used; only what changes is in memory. The Sway disk with
-Varco 0.5.0 is 709 MiB, and this is what is left when the browser has `https://example.com/` open, on 31 December 2026:
+The system stays compressed on the disk and is read as it is used; only what changes is in memory. The disk with
+Varco 0.6.1 is 681 MiB, and this is what is left when it has `https://example.com/` open, on 1 January 2027:
 
 | Memory of the machine (`--memory`) | Left for the person |
 | --- | --- |
-| 4 GiB, what `os/run-live` gives | 3.0 GiB |
-| 2 GiB | 1.2 GiB |
-| 1 GiB | 0.2 GiB: it opens the page, and little more |
+| 4 GiB, what `os/run-live` gives | 2.9 GiB |
+| 2 GiB | 1.1 GiB |
+| 1 GiB | 0.1 GiB: it opens the page, and little more |
 
 Run `os/run-live --test-network` for a headless test that contacts `https://example.com/`.
 It verifies the DHCP route, DNS and HTTPS as user 1000. With the browser installed it also
@@ -122,11 +120,10 @@ The `--test` and `--test-home` modes always boot offline.
 Run `os/run-live --test` for a headless boot. The test opens the optional browser, uses the
 terminal to create a folder and a file, searches for Files, then opens Settings.
 A [guest probe](live/check-session) checks mapped windows as user 1000, the file in the
-guest home, that a sleep would wait for the lock screen and, under niri, the panel layer and the Show desktop cycle. Inspect `workspace.png`, `launcher.png`, `browser.png` (when
-included), `search.png`, `desktop.png`, `settings.png`, `minimized.png`, `restored.png` and `serial.log` in `target/varco-vm`.
-Each test replaces these files and stops QEMU after capturing the desktop. For VirGL,
-a [host-side Rust helper](capture) reads QEMU's display over a Unix socket in the test's
-private temporary directory. Only the display tests create this socket. No TCP listener is used.
+guest home, that a sleep would wait for the lock screen, the panel layer and the Show desktop cycle. The password is typed right after
+Super+L and the search right after Super+Space, over a terminal that writes down what it gets: it must get nothing. Inspect `workspace.png`, `launcher.png`, `browser.png` (when
+included), `lock.png`, `search.png`, `desktop.png`, `settings.png`, `minimized.png`, `restored.png` and `serial.log` in `target/varco-vm`.
+Each test replaces these files and stops QEMU after capturing the desktop.
 The [two-boot test](#keep-the-guest-home-between-boots) also checks graceful shutdown.
 
 The adjacent `manifest.json` records the source revision, recipe and lockfile hashes, package
@@ -228,38 +225,31 @@ From the repository root, with Sway, grim, gnome-keyring, secret-tool, dbus-run-
 driver and what [the compositor needs](compositor/README.md#build) installed, run the same checks as [desktop CI](../.github/workflows/desktop.yml).
 
 ```sh
-cargo test --locked -p varco-documents -p varco-mail-core -p varco-metrics -p varco-player -p varco-system -p varco-lock -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad
-cargo build --locked -p varco-shell -p varco-panel -p varco-lock -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad
+cargo test --locked -p varco-documents -p varco-mail-core -p varco-metrics -p varco-player -p varco-system -p varco-lock -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad -p varco-chat
+cargo build --locked -p varco-shell -p varco-panel -p varco-lock -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad -p varco-chat
 python3 -B -m unittest discover -s os
 os/prepare target/debug/varco-shell
-dbus-run-session -- os/test-session
 os/compositor/build
 dbus-run-session -- os/test-niri
 ```
 
-[os/prepare](prepare) stages the Rust desktop apps, the package tool, licenses, session entry and Sway configuration in
+[os/prepare](prepare) stages the Rust desktop apps, the package tool, licenses, session entry and compositor configuration in
 `target/varco-live/config/includes.chroot` and the [package list](varco.list.chroot) under
 `config/package-lists`. With no argument it expects a native release build. It writes only to the
 build tree. Run it on the target architecture. The package list covers the session and its tools.
-To include the optional [Varco Chat preview](../desktop/chat/README.md), also build
-`cargo build --locked --release -p varco-chat` and stage with
-`os/prepare target/release/varco-shell --with-chat`. Each run creates a fresh staging tree.
+Each run creates a fresh staging tree.
 The live VM signs in automatically and stores the home directory without encryption.
 Keep personal accounts off this development image.
 
 The [VM builder](#boot-the-development-disk) adds the kernel, system tools and boot configuration.
-
-[os/test-session](test-session) checks the session entry and Sway configuration. It waits for
-Start, Files, Terminal, Settings, Mail, Notepad, Viewer and Monitor to map on a headless output and sends a D-Bus
-notification to Varco Panel. Use `os/run-live --test` for the separate guest boot test.
 
 [os/test-niri](test-niri) uses the session as a person does, on the compositor it is installed with. niri draws in the
 window of a headless Sway, and gets the keys and the clicks from it. The check opens Start and the applications, walks the
 windows, also from the list of an app in the panel, and the files of the desktop, takes screenshots, changes the keyboard layout, locks the screen, has it lock before a sleep
 that a stand-in for logind announces, and waits for it to lock by itself after
 `varco-lock` was replaced, as an update does. At the end it opens the ways to leave with Ctrl+Alt+Delete and logs out.
-It leaves a picture of each step in `target/niri-pictures`; on GitHub they are in the `session-on-niri` file of the run. What niri
-does with a graphics card and real displays is not seen there.
+It also validates the desktop entries. It leaves a picture of each step in `target/niri-pictures`; on GitHub they are in the `session-on-niri` file of the run. What niri
+does with a graphics card and real displays is not seen there. Use `os/run-live --test` for the separate guest boot test.
 
 ### What the secret storage protects
 
@@ -335,9 +325,8 @@ after a successful update. Verify state compatibility and user files. Pass the
 
 ### 3. Rust compositor, desktop and native applications
 
-Qualify the Smithay-based niri session on physical DRM/KMS hardware. Keep Sway for reference and
-development until the replacement passes the same workloads. Record its focus, latency, idle CPU,
-memory and frame-time baseline before switching the default.
+Qualify the Smithay-based niri session on physical DRM/KMS hardware. Record its focus, latency, idle CPU,
+memory and frame-time there.
 
 Extend file operations, notification handling and multiple-display support.
 Verify desktop-entry visibility, locale and activation with Flatpak. Use PipeWire/WirePlumber, NetworkManager,

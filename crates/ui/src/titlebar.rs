@@ -106,7 +106,7 @@ pub fn content_bounds(window: &Window) -> Bounds<Pixels> {
 }
 
 fn toggle_maximized(window: &mut Window) {
-    if !wm::maximize() { window.zoom_window(); }
+    window.zoom_window();
 }
 
 /// What can be done with the window itself. Outside the Varco session the desktop has its own.

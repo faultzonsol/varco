@@ -17,6 +17,8 @@ sys.dont_write_bytecode = True
 from vm_home import data_directory, exclusive, home_disk, verify_home
 
 OUTPUT = Path(__file__).resolve().parents[1] / "target/varco-vm"
+# live/check-session gives the guest its hash.
+PASSWORD = "a quiet harbour"
 
 
 def network_options(args):
@@ -25,7 +27,7 @@ def network_options(args):
     return ["-nic", "user,model=virtio-net-pci,ipv4=on,ipv6=off"]
 
 
-def check(vm, log, browser, display_socket, *, network=False, packages=False):
+def check(vm, log, browser, *, network=False, packages=False):
     def send(command):
         vm.stdin.write(command + "\n")
         vm.stdin.flush()
@@ -37,7 +39,7 @@ def check(vm, log, browser, display_socket, *, network=False, packages=False):
             if marker in text:
                 print(marker, flush=True)
                 return
-            if "Varco OS: timed out waiting for " in text or "Varco OS: network test failed" in text or "Varco OS: package test failed" in text:
+            if "Varco OS: timed out waiting for " in text or any(f"Varco OS: {test} test failed" in text for test in ("network", "package", "keyboard")):
                 break
             time.sleep(0.2)
         sys.exit(f"Did not see {marker}. Check {log}")
@@ -52,18 +54,13 @@ def check(vm, log, browser, display_socket, *, network=False, packages=False):
 
     def capture(name):
         time.sleep(1)
-        if display_socket:
-            capture_tool = OUTPUT.parent / "vm-tools/debug/varco-vm-capture"
-            subprocess.run([capture_tool, display_socket, f"{name}.png"], cwd=OUTPUT, check=True, timeout=12)
-        else:
-            send(f"screendump {name}.png -f png")
-            time.sleep(0.5)
+        send(f"screendump {name}.png -f png")
+        time.sleep(0.5)
         if not (OUTPUT / f"{name}.png").is_file():
             sys.exit(f"QEMU did not capture {name}.png")
 
     wait_for_marker("Varco OS: desktop ready")
-    if display_socket:
-        wait_for("varco-panel")
+    wait_for("varco-panel")
     if "EFI stub: Loaded initrd" not in log.read_text(errors="replace"):
         sys.exit(f"Missing EFI boot evidence in {log}")
     if packages:
@@ -81,8 +78,6 @@ def check(vm, log, browser, display_socket, *, network=False, packages=False):
         capture("workspace")
     send("sendkey meta_l-spc")
     wait_for("varco-start")
-    # Its window comes before it takes the keys.
-    time.sleep(2)
     if network:
         wait_for_marker("Varco OS: verified https://example.com/ as uid 1000")
         if browser:
@@ -109,27 +104,33 @@ def check(vm, log, browser, display_socket, *, network=False, packages=False):
     type_keys([*"touch", "spc", *"notes", "dot", *"txt", "ret"])
     type_keys([*"ls", "ret"])
     type_keys([*"uname", "spc", "minus", "r", "ret"])
+    # From here the window in front keeps every letter it gets, and the guest looks at the end that it got none.
+    type_keys([*"stty", "spc", "minus", *"icanon", "ret", *"cat", "spc", "shift-dot", "spc", *"typed", "ret"])
     time.sleep(0.5)
+    send("sendkey meta_l-l")
+    type_keys("spc" if key == " " else key for key in PASSWORD)
+    capture("lock")
+    send("sendkey ret")
+    wait_for_marker("Varco OS: the password typed at once opened the lock screen")
     send("sendkey meta_l-spc")
-    time.sleep(2)
     type_keys("files")
     capture("search")
     send("sendkey ret")
     wait_for("varco-files")
     capture("desktop")
+    wait_for_marker("Varco OS: the window in front got none of the keys")
     if "Varco OS: terminal created a file in the guest home" not in log.read_text(errors="replace"):
         sys.exit("The guest shell did not create its test file")
     send("sendkey meta_l-comma")
     wait_for("varco-settings")
     capture("settings")
     wait_for_marker("Varco OS: a sleep waits for the lock screen")
-    if display_socket:
-        send("sendkey meta_l-d")
-        wait_for_marker("Varco OS: windows on Minimized")
-        capture("minimized")
-        send("sendkey meta_l-d")
-        wait_for_marker("Varco OS: windows on Desktop")
-        capture("restored")
+    send("sendkey meta_l-d")
+    wait_for_marker("Varco OS: windows on Minimized")
+    capture("minimized")
+    send("sendkey meta_l-d")
+    wait_for_marker("Varco OS: windows on Desktop")
+    capture("restored")
 
 
 def boot_home(cmd, directory, mode, *, headless=False):
@@ -191,24 +192,19 @@ def boot(args, image):
         sys.exit("Rebuild with os/build-live to test guest networking")
     if args.test_packages and "os/live/apt.conf" not in manifest["recipe"]["files_sha256"]:
         sys.exit("Rebuild with os/build-live to test package tools")
-    niri = "usr/bin/niri" in manifest["staged_files_sha256"]
     with tempfile.TemporaryDirectory(dir=OUTPUT) as work:
         variables = Path(work) / "vars.fd"
         shutil.copyfile(args.ovmf / "OVMF_VARS_4M.fd", variables)
-        display = "none" if niri else ("std" if args.test_home or args.persistent else "virtio")
         cmd = ["qemu-system-x86_64", "-name", "Varco OS", "-machine", "q35", "-m", str(args.memory), "-smp", "4",
                *network_options(args),
-               "-vga", display, "-device", "qemu-xhci", "-device", "usb-tablet", "-no-reboot",
+               "-vga", "virtio", "-device", "qemu-xhci", "-device", "usb-tablet", "-no-reboot",
                "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={args.ovmf.resolve()}/OVMF_CODE_4M.fd",
                "-drive", f"if=pflash,unit=1,format=raw,file={variables}",
                "-drive", "if=none,id=os,format=raw,file=varco.img,snapshot=on",
                "-device", "virtio-blk-pci,drive=os,bootindex=1", "-boot", "strict=on"]
         cmd += ["-accel", "kvm", "-cpu", "host"] if os.access("/dev/kvm", os.R_OK | os.W_OK) else ["-accel", "tcg", "-cpu", "max"]
         headless = args.test or args.test_home or args.test_network or args.test_packages
-        if niri:
-            # niri uses KMS and needs a real render node via virgl.
-            cmd += ["-device", "virtio-vga-gl", "-display", "egl-headless" if headless else "gtk,gl=on"]
-        elif headless:
+        if headless:
             cmd += ["-display", "none"]
         if args.persistent:
             directory = data_directory()
@@ -228,25 +224,20 @@ def boot(args, image):
         cmd += ["-serial", "file:serial.log"]
         if not headless:
             sys.exit(subprocess.call(cmd, cwd=OUTPUT))
-        captures = ("network.png",) if args.test_network else ("workspace.png", "launcher.png", "browser.png", "search.png", "desktop.png", "settings.png", "minimized.png", "restored.png")
+        captures = ("network.png",) if args.test_network else ("workspace.png", "launcher.png", "browser.png", "lock.png", "search.png", "desktop.png", "settings.png", "minimized.png", "restored.png")
         if args.test_packages:
             captures = ("packages.png",)
         for name in captures:
             (OUTPUT / name).unlink(missing_ok=True)
         log = OUTPUT / "serial.log"
         log.write_text("")
-        display_socket = None
-        if niri:
-            # Expose frames only in the private test directory, never over TCP.
-            display_socket = Path(work).relative_to(OUTPUT) / "display.sock"
-            cmd += ["-vnc", f"unix:{display_socket}"]
         mode = "VarcoNetwork" if args.test_network else "VarcoTest"
         if args.test_packages:
             mode = "VarcoPackages"
         cmd += ["-monitor", "stdio", "-smbios", f"type=1,product={mode}"]
         with subprocess.Popen(cmd, cwd=OUTPUT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True) as vm:
             try:
-                check(vm, log, "usr/bin/varco" in manifest["staged_files_sha256"], display_socket, network=args.test_network, packages=args.test_packages)
+                check(vm, log, "usr/bin/varco" in manifest["staged_files_sha256"], network=args.test_network, packages=args.test_packages)
             finally:
                 vm.terminate()
 

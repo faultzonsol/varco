@@ -14,7 +14,7 @@ pub fn places() -> bool {
 /// How round the compositor makes the corners of a window.
 pub(crate) fn corner() -> f32 {
     #[cfg(target_os = "linux")]
-    if matches!(Session::current(), Some(Session::Niri)) {
+    if Session::current().is_some() {
         return crate::theme::size::FLOAT;
     }
     0.0
@@ -45,15 +45,6 @@ pub fn minimize() -> bool {
     #[cfg(target_os = "linux")]
     if let Some(session) = Session::current() {
         return session.minimize_own().is_ok();
-    }
-    false
-}
-
-pub fn maximize() -> bool {
-    // niri handles the standard xdg_toplevel maximize and restore requests.
-    #[cfg(target_os = "linux")]
-    if let Some(session @ Session::Sway) = Session::current() {
-        return session.fullscreen_own().is_ok();
     }
     false
 }

@@ -286,7 +286,7 @@ fn follow_windows(cx: &mut App) {
     }).detach();
 }
 
-/// niri has no event for a display that changes, so the two compositors are asked.
+/// niri has no event for a display that changes, so it is asked.
 fn follow_displays(cx: &mut App) {
     let Some(session) = Session::current() else { return };
     let (send, seen) = async_channel::unbounded();
@@ -579,7 +579,7 @@ impl Desk {
     /// What Start may offer here.
     pub fn offer(&self) -> start::Session {
         start::Session {
-            pins: Some(self.prefs.pins.clone()), lock: apps::executable("varco-lock"), log_out: self.session.is_some(), screenshot: matches!(self.session, Some(Session::Niri)),
+            pins: Some(self.prefs.pins.clone()), lock: apps::executable("varco-lock"), log_out: self.session.is_some(), screenshot: self.session.is_some(),
             power: self.power.iter().map(|action| (action.label(), action.glyph())).collect(),
         }
     }

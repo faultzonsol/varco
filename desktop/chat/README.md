@@ -61,6 +61,5 @@ the computer is lost, end its session in Telegram under Settings → Devices.
 ## Checks
 
 `cargo test --locked -p varco-chat` checks what is read from Telegram, the sign-in fields, the session's round trip and
-the move from an earlier session file, all offline. Live sign-in and delivery need an account. The optional
-[desktop image](../../os/ROADMAP.md) includes the launcher entry when staged with
-`os/prepare target/release/varco-shell --with-chat`.
+the move from an earlier session file, all offline. Live sign-in and delivery need an account. The
+[desktop image](../../os/ROADMAP.md) includes it.

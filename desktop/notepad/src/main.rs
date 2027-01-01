@@ -854,7 +854,7 @@ impl Pad {
 /// Shows the window of the quick notes that is already there, or puts it away. True if there was one.
 fn toggled(toggle: bool) -> bool {
     let Some(session) = varco_windows::Session::current() else { return false };
-    let Ok((tasks, _)) = session.desktop() else { return false };
+    let Ok(tasks) = session.tasks() else { return false };
     let Some(task) = tasks.iter().find(|task| task.app == "varco-notepad" && task.title == QUICK) else { return false };
     let _ = if task.focused && toggle { session.minimize_focused() } else { session.activate(task.id) };
     true

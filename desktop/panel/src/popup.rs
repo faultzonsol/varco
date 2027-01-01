@@ -9,7 +9,7 @@ use gpui_kit::*;
 use varco_shell::{apps::{self, Program}, start::{self, Start}};
 use varco_ui::controls::{Pressed, icon, menu_row, panel, row as line, rule, veil};
 use varco_ui::{menu, theme::{self, Palette, size}};
-use varco_windows::{Session, Task};
+use varco_windows::Task;
 
 use crate::{bar, center::Center, desk::{self, Desk, desk}, quick::Quick};
 
@@ -202,7 +202,7 @@ impl Overlay {
                     .child(row("where", "folder-open", "Show in Files", "", p, move |cx| if let Some(dir) = inside.parent() { desk::launch(apps::open_path(dir), cx) }))
             }
             _ => {
-                let shot = matches!(desk.session, Some(Session::Niri));
+                let shot = desk.session.is_some();
                 menu.child(row("folder", "folder-plus", "New folder", "", p, folder))
                     .child(row("files", "folder", "Open Files", "Super+E", p, |cx| desk::launch(apps::start(Command::new("varco-files")), cx)))
                     .child(row("terminal", "terminal", "Open Terminal", "Super+Enter", p, |cx| desk::launch(apps::start(Command::new("varco-terminal")), cx)))

@@ -14363,13 +14363,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "varco-vm-capture"
-version = "0.1.0"
-dependencies = [
- "png 0.18.1",
-]
-
-[[package]]
 name = "varco-windows"
 version = "0.6.1"
 dependencies = [

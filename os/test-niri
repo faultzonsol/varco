@@ -352,6 +352,9 @@ def session(hands):
         ask("gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications", "--object-path", "/org/freedesktop/Notifications",
             "--method", "org.freedesktop.Notifications.Notify", "Varco Mail", "0", "", f"Message {number}", "The boat leaves at nine, and the weather is good.", "[]", "{}", "20000")
     picture("toasts")
+    if "Varco Panel" not in ask("gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications", "--object-path", "/org/freedesktop/Notifications",
+                                "--method", "org.freedesktop.Notifications.GetServerInformation"):
+        raise SystemExit("The notifications are not those of the panel")
 
     # The rest of the panel, and the keyboard back in the window each time.
     for keys, name in (("Super+A", "quick"), ("Super+V", "notifications"), ("Super+Shift+E", "power")):
@@ -456,6 +459,12 @@ def session(hands):
     mail = until("Mail in front", lambda: focused("varco-mail"))
     hands.press("Alt+F4")
     until("Mail closed", lambda: all(window["id"] != mail["id"] for window in niri("windows")))
+    for app in ("varco-shell", "varco-viewer", "varco-chat"):
+        ask("niri", "msg", "action", "spawn", "--", app)
+        until(f"{app}, focused", lambda: focused(app), 60)
+        picture(app)
+        hands.press("Alt+F4")
+        until(f"{app} closed", lambda: all(window["app_id"] != app for window in niri("windows")))
     print("Applications open, snap, maximize, minimize and close from the keyboard")
 
     # Screenshots.
@@ -640,6 +649,7 @@ try:
     os.environ["NIRI_SOCKET"] = until("niri", lambda: next(iter(glob.glob(f"{runtime}/niri.*.sock")), None))
     # Its own display, for what this check starts: `niri.wayland-2.1234.sock`.
     os.environ["WAYLAND_DISPLAY"] = os.path.basename(os.environ["NIRI_SOCKET"]).split(".")[1]
+    subprocess.run(["desktop-file-validate", *STAGE.glob("usr/share/applications/*.desktop"), *STAGE.glob("usr/share/wayland-sessions/*.desktop")], check=True)
     secrets()
     session(Hands(display))
     print(f"The pictures are in {PICTURES}")

@@ -8,35 +8,27 @@ case "$mode" in
     *) exit 0 ;;
 esac
 test "$(id -u)" = 1000
-if [ -x /usr/bin/niri ]; then
-    # niri disconnects standard output of the applications it spawns. systemd
-    # starts this probe in the same service, with its own serial log stream.
-    count=0
-    until [ -S "${NIRI_SOCKET:-}" ] && niri msg --json outputs | grep -Eq '"current_mode" *: *[0-9]+'; do
-        set -- "$XDG_RUNTIME_DIR"/niri.*.sock
-        export NIRI_SOCKET=$1
-        count=$((count + 1))
-        if [ "$count" -ge 100 ]; then
-            echo "Varco OS: timed out waiting for niri"
-            exit 1
-        fi
-        sleep 0.3
-    done
-    windows() { niri msg --json windows; }
-else
-    swaymsg -rt get_outputs | grep -Eq '"active" *: *true'
-    # Until the panel answers, Start would open in a window of its own.
-    count=0
-    until varco-panel --shown > /dev/null 2>&1; do
-        count=$((count + 1))
-        if [ "$count" -ge 100 ]; then
-            echo "Varco OS: timed out waiting for varco-panel"
-            exit 1
-        fi
-        sleep 0.3
-    done
-    windows() { swaymsg -rt get_tree; }
+if [ "$mode" = VarcoTest ]; then
+    # What Settings writes for the password that run-live types.
+    mkdir -p "$HOME/.config/varco"
+    cat > "$HOME/.config/varco/lock.json" <<'EOF'
+{"salt":[118,97,114,99,111,45,116,101,115,116,45,115,97,108,116,33],"hash":[147,159,251,48,132,50,93,242,230,209,16,104,184,100,60,112,235,139,150,244,191,213,104,124,33,22,119,173,234,108,135,205]}
+EOF
 fi
+# niri disconnects standard output of the applications it spawns. systemd
+# starts this probe in the same service, with its own serial log stream.
+count=0
+until [ -S "${NIRI_SOCKET:-}" ] && niri msg --json outputs | grep -Eq '"current_mode" *: *[0-9]+'; do
+    set -- "$XDG_RUNTIME_DIR"/niri.*.sock
+    export NIRI_SOCKET=$1
+    count=$((count + 1))
+    if [ "$count" -ge 100 ]; then
+        echo "Varco OS: timed out waiting for niri"
+        exit 1
+    fi
+    sleep 0.3
+done
+windows() { niri msg --json windows; }
 wait_for_app() {
     count=0
     until windows | grep -Eiq "\"app_id\" *: *\"$1\""; do
@@ -49,18 +41,11 @@ wait_for_app() {
     done
     echo "Varco OS: $1 mapped on Wayland as uid $(id -u)"
 }
-if [ -n "${NIRI_SOCKET:-}" ]; then
-    count=0
-    until niri msg --json layers | grep -Eq '"namespace" *: *"varco-panel"'; do
-        count=$((count + 1))
-        if [ "$count" -ge 100 ]; then
-            echo "Varco OS: timed out waiting for varco-panel"
-            exit 1
-        fi
-        sleep 0.3
-    done
-    echo "Varco OS: varco-panel mapped on Wayland as uid $(id -u)"
-fi
+# Start and the panel are surfaces over the desktop, not windows.
+layers() { niri msg --json layers | sed 's/"namespace"/"app_id"/g'; }
+windows() { layers; }
+wait_for_app varco-panel
+windows() { niri msg --json windows; }
 echo "Varco OS: desktop ready"
 if [ "$mode" = VarcoPackages ]; then
     wait_for_app varco-terminal
@@ -73,17 +58,9 @@ if [ "$mode" = VarcoPackages ]; then
     exit 0
 fi
 if [ "$mode" = VarcoTest ] || [ "$mode" = VarcoNetwork ]; then
-    # Start is a surface of the panel over the desktop, not a window.
-    if [ -n "${NIRI_SOCKET:-}" ]; then
-        windows() { niri msg --json layers | sed 's/"namespace"/"app_id"/g'; }
-        wait_for_app varco-start
-        windows() { niri msg --json windows; }
-    else
-        # Sway lists no layer surfaces: the panel says what it has drawn.
-        windows() { printf '"app_id":"varco-%s"' "$(varco-panel --shown)"; }
-        wait_for_app varco-start
-        windows() { swaymsg -rt get_tree; }
-    fi
+    windows() { layers; }
+    wait_for_app varco-start
+    windows() { niri msg --json windows; }
 fi
 if [ "$mode" = VarcoNetwork ]; then
     fail() {
@@ -136,19 +113,35 @@ if [ "$mode" != VarcoTest ]; then
         test "$previous" != "$(cat /proc/sys/kernel/random/boot_id)"
     fi
     echo "Varco OS: $mode $previous"
-    if [ -n "${NIRI_SOCKET:-}" ]; then
-        # niri may close IPC before replying. The host checks for a clean poweroff.
-        niri msg action quit --skip-confirmation 2>/dev/null || true
-    else
-        swaymsg exit
-    fi
+    # niri may close IPC before replying. The host checks for a clean poweroff.
+    niri msg action quit --skip-confirmation 2>/dev/null || true
     exit 0
 fi
 if [ -x /usr/bin/varco ]; then
     wait_for_app varco
 fi
 wait_for_app varco-terminal
+# The lock that waits for the idle time and for a sleep is there all along. The screen is one more.
+until_locks() {
+    count=0
+    until [ "$(grep -lx varco-lock /proc/[0-9]*/comm 2>/dev/null | wc -l)" "$1" 1 ]; do
+        count=$((count + 1))
+        if [ "$count" -ge 300 ]; then
+            echo "Varco OS: timed out waiting for the lock screen to $2"
+            exit 1
+        fi
+        sleep 0.1
+    done
+}
+until_locks -gt come
+until_locks -le open
+echo "Varco OS: the password typed at once opened the lock screen"
 wait_for_app varco-files
+if [ ! -e "$HOME/typed" ] || [ -s "$HOME/typed" ]; then
+    echo "Varco OS: keyboard test failed, the window in front got: $(cat "$HOME/typed" 2>&1)"
+    exit 1
+fi
+echo "Varco OS: the window in front got none of the keys"
 test -f "$HOME/notes.txt"
 echo "Varco OS: terminal created a file in the guest home"
 wait_for_app varco-settings
@@ -164,21 +157,19 @@ until busctl --system call org.freedesktop.login1 /org/freedesktop/login1 org.fr
 done
 echo "Varco OS: a sleep waits for the lock screen"
 
-if [ -n "${NIRI_SOCKET:-}" ]; then
-    # Ensure Show desktop actually moves live windows away and brings them back.
-    for name in Minimized Desktop; do
-        other=Desktop
-        if [ "$name" = Desktop ]; then other=Minimized; fi
-        count=0
-        until niri msg --json workspaces | grep -Eq "\"name\" *: *\"$name\"[^}]*\"active_window_id\" *: *[0-9]+" &&
-              niri msg --json workspaces | grep -Eq "\"name\" *: *\"$other\"[^}]*\"active_window_id\" *: *null"; do
-            count=$((count + 1))
-            if [ "$count" -ge 60 ]; then
-                echo "Varco OS: timed out waiting for $name"
-                exit 1
-            fi
-            sleep 0.3
-        done
-        echo "Varco OS: windows on $name"
+# Ensure Show desktop actually moves live windows away and brings them back.
+for name in Minimized Desktop; do
+    other=Desktop
+    if [ "$name" = Desktop ]; then other=Minimized; fi
+    count=0
+    until niri msg --json workspaces | grep -Eq "\"name\" *: *\"$name\"[^}]*\"active_window_id\" *: *[0-9]+" &&
+          niri msg --json workspaces | grep -Eq "\"name\" *: *\"$other\"[^}]*\"active_window_id\" *: *null"; do
+        count=$((count + 1))
+        if [ "$count" -ge 60 ]; then
+            echo "Varco OS: timed out waiting for $name"
+            exit 1
+        fi
+        sleep 0.3
     done
-fi
+    echo "Varco OS: windows on $name"
+done

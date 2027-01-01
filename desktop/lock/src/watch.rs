@@ -65,7 +65,7 @@ fn cover(program: &Path) {
 
 /// Keeps keys and clicks from the windows while the lock screen starts.
 fn hold(hold: bool) {
-    if let Some(session @ Session::Niri) = Session::current() && let Err(error) = session.hold_for_lock(hold) { eprintln!("Keys and clicks still reach the windows: {error}"); }
+    if let Some(session) = Session::current() && let Err(error) = session.hold_for_lock(hold) { eprintln!("Keys and clicks still reach the windows: {error}"); }
 }
 
 fn failed(why: &str) {

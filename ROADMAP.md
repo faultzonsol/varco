@@ -35,7 +35,7 @@ Varco's product components are written in Rust. A working session alone does not
 | Engine | [Servo 0.9.0 with our patches](#the-engine-is-servo-with-our-patches), behind messages of our own that an app can use too. | [Mend what passes in Servo and not here](#what-passes-in-servo-and-not-here), then [what is drawn differently](#what-servo-draws-differently-by-weight). |
 | Shared UI | [Varco UI](crates/ui) supplies GPUI controls, palettes, typography and icons to the browser and desktop apps. | Test shared controls in the browser and launcher, including appearance changes. Keep private window styling in the browser. |
 | Desktop | [The launcher](desktop/shell) searches installed applications and opens their XDG desktop entries through GIO. The [Rust taskbar](desktop/panel) manages floating windows, shortcuts, settings, notifications and logout. | Check Flatpak activation and build the Rust desktop against the [session requirements](os/RELEASE.md#desktop-and-applications), including focus, locking and recovery. |
-| Varco OS | The [development disk](os/ROADMAP.md#boot-the-development-disk) boots in QEMU via UEFI with an optional persistent home and a [niri session](os/compositor) for VirGL hosts. | Add login, a deployment layout and recovery, then test on candidate hardware through the [ordered milestones](os/ROADMAP.md#delivery-order). |
+| Varco OS | The [development disk](os/ROADMAP.md#boot-the-development-disk) boots in QEMU via UEFI with an optional persistent home and a [niri session](os/compositor). | Add login, a deployment layout and recovery, then test on candidate hardware through the [ordered milestones](os/ROADMAP.md#delivery-order). |
 
 ## The engine is Servo, with our patches
 

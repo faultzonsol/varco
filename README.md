@@ -26,10 +26,10 @@ on a separate virtual disk. Installation on physical hardware, atomic updates, r
 
 | Component | Current state | Start here |
 | --- | --- | --- |
-| [**Varco OS**](os) | An x86-64 UEFI disk boots Debian 13 into a Wayland session. Use [niri](os/compositor) with VirGL or Sway with software rendering. | [Boot in QEMU](os/ROADMAP.md#boot-the-development-disk) |
+| [**Varco OS**](os) | An x86-64 UEFI disk boots Debian 13 into a Wayland session. Its compositor is [niri](os/compositor) with our patch, and it needs no graphics card. | [Boot in QEMU](os/ROADMAP.md#boot-the-development-disk) |
 | [**Varco Desktop**](desktop/shell) | Use the Start menu, taskbar and overlapping windows for [Files](desktop/files), [Terminal](desktop/terminal) and [Settings](desktop/settings). The panel has quick settings, notifications with a history, a calendar and the session controls; the screen can lock with a password. | [Desktop and shortcuts](os/ROADMAP.md#what-runs-now) |
 | [**Desktop apps**](desktop/README.md) | Write quick notes, edit documents, view PDFs and media, see what uses the computer, or keep up with email over IMAP and SMTP. | [Shared components and setup](desktop/README.md) |
-| [**Varco Chat**](desktop/chat) | A native client for Telegram: write, send files, search and reply. It is not on the disk image and needs an API ID of your own. | [Setup, limits and where the session is kept](desktop/chat/README.md) |
+| [**Varco Chat**](desktop/chat) | A native client for Telegram: write, send files, search and reply. It needs an API ID of your own. | [Setup, limits and where the session is kept](desktop/chat/README.md) |
 | [**Varco Browser**](browser) | A standalone browser with tabs, private windows and downloads. Built-in extensions include AdBlock and Volume Booster. | [Install and use the browser](browser/README.md) |
 | [**Varco Engine**](crates/engine) | [Servo](https://servo.org) with [local patches](vendor/README.md), as a crate that any Rust app can put a page in. | [Embed a page in Rust](crates/engine/README.md) |
 | **Varco UI** | Every window shares controls, sizes, light and dark palettes, icons and fonts. | [Guide to the look](crates/ui/README.md) |
@@ -64,7 +64,7 @@ sudo apt install build-essential pkg-config libfontconfig1-dev libfreetype-dev \
 ### Native desktop and OS
 
 Follow the [disk build instructions](os/ROADMAP.md#boot-the-development-disk) to include
-the Rust compositor and Varco Browser with `os/build-live --with-niri --with-browser DEB`.
+the Rust compositor and Varco Browser with `os/build-live --with-browser DEB`.
 Then run `os/run-live` to boot Varco OS. Use `os/run-live --persistent` to save files in the guest home between boots.
 Both modes use IPv4 NAT. Pass `--offline` to disable networking or run `os/run-live --test-network`
 to check DHCP, DNS and HTTPS against `example.com`.

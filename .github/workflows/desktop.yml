@@ -36,7 +36,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libfontconfig1-dev \
             libfreetype-dev libx11-dev libxcb1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libwayland-dev mesa-vulkan-drivers libgl1-mesa-dri sway swaybg dbus-daemon desktop-file-utils \
+            libwayland-dev mesa-vulkan-drivers libgl1-mesa-dri sway dbus-daemon desktop-file-utils \
             libglib2.0-bin e2fsprogs cmake libclang-dev libasound2-dev ffmpeg grim gnome-keyring libsecret-tools python3-dbusmock \
             wl-clipboard \
             libudev-dev libgbm-dev libdrm-dev libegl-dev libgles-dev libinput-dev libseat-dev \
@@ -56,8 +56,7 @@ jobs:
           VARCO_SMALL_DISK="$PWD/small" cargo test --locked -p varco-documents --test files -- --ignored
           sudo umount small && rmdir small
       - run: cargo build --locked -p varco-shell -p varco-panel -p varco-lock -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-chat -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad -p varco-documents -p varco-mail-core -p varco-chat-core -p varco-metrics -p varco-player
-      - run: os/prepare target/debug/varco-shell --with-chat
-      - run: dbus-run-session -- os/test-session
+      - run: os/prepare target/debug/varco-shell
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: niri
         with:

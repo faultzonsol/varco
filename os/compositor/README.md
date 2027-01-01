@@ -34,15 +34,13 @@ and license with the build records.
 
 ## Run and inspect the session
 
-After staging the Rust apps with `os/prepare`, run `os/build-live --with-niri`
+After staging the Rust apps with `os/prepare`, run `os/build-live`
 to include the executable, configuration and packages from `niri.list`.
 Use `os/run-live --test` for the headless VM check.
 
-The guest needs a working EGL renderer. For QEMU, use a VirGL-capable
-virtio GPU and a GL display backend, such as `-vga none -device virtio-vga-gl
--display egl-headless` for tests. This requires host render-node access and
-QEMU OpenGL support. Leave `LIBGL_ALWAYS_SOFTWARE` unset in the guest.
-This niri version skips software EGL devices in its DRM backend.
+The guest needs no graphics card. niri skips a graphics device whose EGL only draws in software; the patch lets it use the
+computer's main one all the same, as in a virtual machine. Mesa's llvmpipe then draws on the processor, and applications hand over
+their windows in shared memory. The log says `no graphics card: the processor draws`.
 
 Launch `niri -c /etc/varco/config.kdl` on the guest seat. The config starts
 the Varco panel on an empty desktop. The systemd service runs the VM session check. Inside that session, the
@@ -74,7 +72,7 @@ What is typed right after Super+Space, or another shortcut that opens something 
 The lock is stricter, with `spawn-sh-locking` for its shortcut and the request `HoldForLock` for the menu, the idle time and the
 sleep. From the moment it is asked for no window has the keyboard or gets a click: what is typed waits for the lock screen and goes
 to its password. When the lock screen fails, or is not there after ten seconds, a notification that stays says that the screen is
-not locked. What was typed is dropped, and the keyboard and the mouse work again once nobody has typed for two seconds. The Sway session has none of this.
+not locked. What was typed is dropped, and the keyboard and the mouse work again once nobody has typed for two seconds.
 Alt+Tab cycles through visible windows; while it is open, A, W and O choose all of them, the desktop's or the display's. Show desktop hides all visible windows,
 then brings back all minimized windows when used on an empty desktop.
 

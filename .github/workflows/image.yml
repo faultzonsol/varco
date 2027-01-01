@@ -11,6 +11,7 @@ on:
       - os/run-live
       - os/prepare
       - os/live/**
+      - os/compositor/**
       - os/*.list*
       - os/*.py
       - .github/workflows/image.yml
@@ -59,10 +60,31 @@ jobs:
             *) gh run download "$FROM" -R "$GITHUB_REPOSITORY" -n varco-linux -D browser ;;
           esac
           ls -l browser
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: niri
+        with:
+          path: |
+            target/rust-compositor/bin
+            target/rust-compositor/niri/LICENSE
+          key: niri-debian-13-${{ hashFiles('os/compositor/build', 'os/compositor/varco.patch', 'rust-toolchain.toml') }}
+      # With the libraries of the disk: those of this machine have other versions.
+      - name: the compositor
+        if: steps.niri.outputs.cache-hit != 'true'
+        run: |
+          needs=$(sed -n '/^```text$/,/^```$/p' os/compositor/README.md | grep -v '```' | tr '\n' ' ')
+          printf 'FROM debian:trixie\nRUN apt-get update -qq && apt-get install -y -qq --no-install-recommends %s\n' "$needs" | docker build -t compositor -
+          docker run --rm -u "$(id -u):$(id -g)" -v "$HOME:$HOME" -e HOME -e PATH="$HOME/.cargo/bin:/usr/bin:/bin" -w "$PWD" compositor os/compositor/build --release
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.niri.outputs.cache-hit != 'true'
+        with:
+          path: |
+            target/rust-compositor/bin
+            target/rust-compositor/niri/LICENSE
+          key: ${{ steps.niri.outputs.cache-primary-key }}
       - name: the disk
         run: |
-          cargo build --locked --release -p varco-shell -p varco-panel -p varco-lock -p varco-files -p varco-terminal -p varco-settings -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad
-          os/prepare
+          cargo build --locked --release -p varco-shell -p varco-panel -p varco-lock -p varco-files -p varco-terminal -p varco-settings -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad -p varco-chat
+          os/prepare target/release/varco-shell
           os/build-live --with-browser browser/*_amd64.deb --keyring keys/usr/share/keyrings/debian-archive-keyring.gpg
           echo "::notice::the disk is $(du -m target/varco-vm/varco.img | cut -f1) MB, the browser in it $(dpkg-deb -f browser/*_amd64.deb Installed-Size) KB"
       - name: the desktop, without a network

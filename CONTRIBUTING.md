@@ -112,7 +112,7 @@ of us work this way, and write on a computer that has never built the engine.
 
 | Workflow | What it does | When |
 | --- | --- | --- |
-| [`desktop`](.github/workflows/desktop.yml) | Checks the native dependency tree, tests UI and shell, and opens the staged launcher in headless Sway. | Desktop, OS, shared UI and build input changes. |
+| [`desktop`](.github/workflows/desktop.yml) | Checks the native dependency tree, tests UI and shell, and uses the staged desktop on niri, in a headless display. | Desktop, OS, shared UI and build input changes. |
 | [`check`](.github/workflows/check.yml) | Builds the engine and runs all of its tests, page tests included, on Linux and Windows; then the example and the browser. | On pull requests outside desktop-only work, and on engine-related changes to `main`. By hand on a branch. |
 | [`window`](.github/workflows/window.yml) | The window and the view without the engine, on Linux and Windows. Short. | By itself on pull requests, and on `main` when they changed. |
 | [`web-platform-tests`](.github/workflows/web-platform-tests.yml) | The [web platform tests](crates/engine/wpt) on our engine, and the table by area beside Servo's. Red when a test passes less than [known.txt](crates/engine/wpt/known.txt) says. | On changes to the engine, the areas our patches touch most. All of them by hand, and for a version. |
