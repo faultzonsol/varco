@@ -681,7 +681,7 @@
 /clear-site-data/executionContexts.sub.html 1
 /clear-site-data/navigation.https.html 1
 /clear-site-data/no-cors-fetch-iframe.https.sub.html 1
-/clear-site-data/resource.html 2
+/clear-site-data/resource.html 0
 /clear-site-data/set-cookie-after-clear-all.https.html 1
 /clear-site-data/set-cookie-after-clear-cookies.https.html 1
 /clear-site-data/set-cookie-before-clear-all.https.html 1
@@ -17102,6 +17102,8 @@
 /html/browsers/browsing-the-web/navigating-across-documents/multiple-globals/context-for-window-open.html 1
 /html/browsers/browsing-the-web/navigating-across-documents/navigate-iframe-to-same-url-with-document-domain.html 0
 /html/browsers/browsing-the-web/navigating-across-documents/navigate_too_many_calls.optional.html 1
+/html/browsers/browsing-the-web/navigating-across-documents/navigation-unload-cross-origin.sub.window.html 1
+/html/browsers/browsing-the-web/navigating-across-documents/navigation-unload-same-origin-fragment.html 1
 /html/browsers/browsing-the-web/navigating-across-documents/navigation-unload-same-origin.window.html 1
 /html/browsers/browsing-the-web/navigating-across-documents/redirect-to-about.window.html 1
 /html/browsers/browsing-the-web/navigating-across-documents/redirect-to-data.html 3
@@ -17110,7 +17112,7 @@
 /html/browsers/browsing-the-web/navigating-across-documents/refresh/same-document-refresh.html 1
 /html/browsers/browsing-the-web/navigating-across-documents/refresh/subresource.any.html 3
 /html/browsers/browsing-the-web/navigating-across-documents/refresh/subresource.any.worker.html 2
-/html/browsers/browsing-the-web/navigating-across-documents/reload-vs-form-submission-timing.tentative.html 2
+/html/browsers/browsing-the-web/navigating-across-documents/reload-vs-form-submission-timing.tentative.html 0
 /html/browsers/browsing-the-web/navigating-across-documents/replace-before-load/a-click.html 1
 /html/browsers/browsing-the-web/navigating-across-documents/replace-before-load/a-fragment-click-during-load.html 0
 /html/browsers/browsing-the-web/navigating-across-documents/replace-before-load/a-user-click-during-load.html 0
@@ -17358,7 +17360,7 @@
 /html/browsers/windows/browsing-context.html 3
 /html/browsers/windows/clear-window-name-csp-sandbox.https.html 2
 /html/browsers/windows/clear-window-name.https.html 8
-/html/browsers/windows/consume-user-activation/window-open-multi-global.html 1
+/html/browsers/windows/consume-user-activation/window-open-multi-global.html 0
 /html/browsers/windows/dangling-markup-window-name.html 0
 /html/browsers/windows/embedded-opener-remove-frame.html 0
 /html/browsers/windows/embedded-opener.html 1
@@ -27892,7 +27894,7 @@
 /trusted-types/trusted-types-from-literal.tentative.html 25
 /trusted-types/trusted-types-navigation.html?01-05 1
 /trusted-types/trusted-types-navigation.html?06-10 0
-/trusted-types/trusted-types-navigation.html?11-15 1
+/trusted-types/trusted-types-navigation.html?11-15 0
 /trusted-types/trusted-types-navigation.html?16-20 0
 /trusted-types/trusted-types-navigation.html?21-25 0
 /trusted-types/trusted-types-navigation.html?26-30 0
@@ -29649,7 +29651,7 @@
 /webdriver/tests/classic/element_click/click.py 8
 /webdriver/tests/classic/element_click/iframe.py 2
 /webdriver/tests/classic/element_click/interactability.py 14
-/webdriver/tests/classic/element_click/navigate.py 8
+/webdriver/tests/classic/element_click/navigate.py 0
 /webdriver/tests/classic/element_click/scroll_into_view.py 1
 /webdriver/tests/classic/element_click/select.py 7
 /webdriver/tests/classic/element_click/shadow_dom.py 1
