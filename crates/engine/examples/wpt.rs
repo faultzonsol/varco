@@ -51,10 +51,13 @@ fn main() {
     for incoming in &rx {
         match incoming {
             Incoming::Frame(frame) => browser.send(Command::FrameShown { tab: frame.tab }),
-            Incoming::Event(Event::OpenTab { url, sandbox, .. }) => {
+            Incoming::Event(Event::OpenTab { url, sandbox, window, .. }) => {
                 opened += 1;
                 if sandbox != 0 {
                     browser.send(Command::Sandboxed { tab: opened, flags: sandbox });
+                }
+                if window != 0 {
+                    browser.send(Command::Window { tab: opened, window });
                 }
                 open(opened, url);
             }

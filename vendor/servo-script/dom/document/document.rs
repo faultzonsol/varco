@@ -458,6 +458,11 @@ pub(crate) struct NavigationTiming {
     pub(crate) top_level_dom_complete: Cell<Option<CrossProcessInstant>>,
 }
 
+thread_local!(
+    /// local patch: <https://html.spec.whatwg.org/multipage/#termination-nesting-level>
+    static TERMINATION_NESTING: Cell<u32> = const { Cell::new(0) }
+);
+
 /// <https://dom.spec.whatwg.org/#document>
 #[dom_struct]
 pub(crate) struct Document {
@@ -2505,13 +2510,21 @@ impl Document {
             }));
     }
 
+    /// local patch: Whether a page of this thread is told that it goes, when none opens a window.
+    /// <https://html.spec.whatwg.org/multipage/#termination-nesting-level>
+    pub(crate) fn is_one_unloading() -> bool {
+        TERMINATION_NESTING.get() > 0
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#checking-if-unloading-is-canceled>
     pub(crate) fn check_if_unloading_is_cancelled(
         &self,
         cx: &mut JSContext,
         recursive_flag: bool,
     ) -> bool {
-        // TODO: Step 1, increase the event loop's termination nesting level by 1.
+        // Step 1, increase the event loop's termination nesting level by 1.
+        // local patch
+        TERMINATION_NESTING.set(TERMINATION_NESTING.get() + 1);
         // Step 2
         self.incr_ignore_opens_during_unload_counter();
         // Step 3-5.
@@ -2527,7 +2540,8 @@ impl Document {
         let event_target = self.window.upcast::<EventTarget>();
         let has_listeners = event_target.has_listeners_for(&atom!("beforeunload"));
         self.window.dispatch_event_with_target_override(cx, event);
-        // TODO: Step 6, decrease the event loop's termination nesting level by 1.
+        // Step 6, decrease the event loop's termination nesting level by 1.
+        TERMINATION_NESTING.set(TERMINATION_NESTING.get() - 1);
         // Step 7
         if has_listeners {
             self.salvageable.set(false);
@@ -2574,7 +2588,9 @@ impl Document {
             return;
         }
 
-        // TODO: Step 1, increase the event loop's termination nesting level by 1.
+        // Step 1, increase the event loop's termination nesting level by 1.
+        // local patch
+        TERMINATION_NESTING.set(TERMINATION_NESTING.get() + 1);
         // Step 2
         self.incr_ignore_opens_during_unload_counter();
         // Step 3-6 If oldDocument's page showing is true:
@@ -2616,7 +2632,8 @@ impl Document {
                 self.salvageable.set(false);
             }
         }
-        // TODO: Step 8, decrease the event loop's termination nesting level by 1.
+        // Step 8, decrease the event loop's termination nesting level by 1.
+        TERMINATION_NESTING.set(TERMINATION_NESTING.get() - 1);
 
         // Step 13
         if !recursive_flag {

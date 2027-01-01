@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use dom_struct::dom_struct;
+use embedder_traits::{EmbedderMsg, LoadStatus};
 use html5ever::local_name;
 use indexmap::map::IndexMap;
 use itertools::Either;
@@ -365,6 +366,7 @@ impl WindowProxy {
             load_data: load_data.clone(),
             opener_webview_id: window.webview_id(),
             opener_pipeline_id: self.currently_active.get().unwrap(),
+            noopener,
             response_sender,
         };
         let constellation_msg = ScriptToConstellationMessage::CreateAuxiliaryWebView(load_info);
@@ -385,7 +387,7 @@ impl WindowProxy {
             parent_info: None,
             new_pipeline_id: response.new_pipeline_id,
             browsing_context_id: new_browsing_context_id,
-            opener: Some(self.browsing_context_id),
+            opener: (!noopener).then_some(self.browsing_context_id),
             load_data,
             viewport_details: window.viewport_details(),
             user_content_manager_id: response.user_content_manager_id,
@@ -404,6 +406,11 @@ impl WindowProxy {
             .and_then(|doc| doc.browsing_context())?;
         if !name.eq_ignore_ascii_case("_blank") {
             new_window_proxy.set_name(&name);
+            // local patch: for the page that comes, which may be in another process.
+            window.send_to_constellation(ScriptToConstellationMessage::Named(
+                new_browsing_context_id,
+                name.to_string(),
+            ));
         }
         // Step 2. If opener is null, then set document to the second return value
         // of creating a new top-level browsing context and document.
@@ -444,6 +451,13 @@ impl WindowProxy {
         self.disowned.set(true);
     }
 
+    /// local patch: The window `id` is not the one that opened it any more.
+    pub(crate) fn disown_if_opened_by(&self, id: BrowsingContextId) {
+        if self.opener == Some(id) {
+            self.disown();
+        }
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#dom-window-close>
     /// Step 3.1, set BCs `is_closing` to true.
     pub(crate) fn close(&self) {
@@ -478,7 +492,7 @@ impl WindowProxy {
                         let global_to_clone_from = GlobalScope::from_current_realm(cx);
                         let creator =
                             CreatorBrowsingContextInfo::from(parent_browsing_context, None);
-                        WindowProxy::new_dissimilar_origin(
+                        let proxy = WindowProxy::new_dissimilar_origin(
                             cx,
                             &global_to_clone_from,
                             opener_id,
@@ -486,7 +500,10 @@ impl WindowProxy {
                             None,
                             None,
                             creator,
-                        )
+                        );
+                        // local patch: the same one each time, and the `source` of its messages.
+                        self.script_window_proxies.insert(opener_id, &proxy);
+                        proxy
                     },
                     None => return retval.set(NullValue()),
                 }
@@ -512,6 +529,11 @@ impl WindowProxy {
         // See issue: #39716 for the original problem,
         // and https://github.com/whatwg/html/issues/11797 for a discussion at the level of the spec.
         if self.discarded.get() {
+            return Ok(None);
+        }
+        // Step 1. If the event loop's termination nesting level is nonzero, then return null.
+        // local patch
+        if Document::is_one_unloading() {
             return Ok(None);
         }
         // Step 2. Let sourceDocument be the entry global object's associated Document.
@@ -627,6 +649,12 @@ impl WindowProxy {
                     false,
                     load_data,
                 );
+            } else {
+                // local patch: nothing is to come, and the embedder can show it.
+                target_window.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
+                    target_window.webview_id(),
+                    LoadStatus::Complete,
+                ));
             }
         } else {
             // Step 16. Otherwise:
@@ -766,7 +794,21 @@ impl WindowProxy {
         // Substep 4. If currentDocument's opener policy's value is "same-origin" or "same-origin-plus-COEP",
         // and currentDocument's origin is not same origin with currentDocument's
         // relevant settings object's top-level origin:
-        // TODO
+        // local patch: only the constellation knows the page at the top. Steps 4.1 to 4.3.
+        let mut noopener = noopener;
+        let mut name = name.clone();
+        if !current_document.window().is_top_level() &&
+            let Some((sender, receiver)) = generic_channel::channel()
+        {
+            let origin = current_document.origin().immutable().clone();
+            current_document.window().send_to_constellation(
+                ScriptToConstellationMessage::OpensWithoutOpener(origin, sender),
+            );
+            if receiver.recv().unwrap_or_default() {
+                noopener = true;
+                name = DOMString::from_static("_blank");
+            }
+        }
 
         // Substep 6. If name is not an ASCII case-insensitive match for "_blank", then set targetName to name.
         let target_name = if !name.eq_ignore_ascii_case("_blank") {
@@ -865,7 +907,7 @@ impl WindowProxy {
             // Step 4.2. For each navigable of the inclusive descendant navigables of
             // documentToSearch:
             if let Some(result) =
-                subtree_to_search.find_navigable_by_target_name_in_descendants(name)
+                subtree_to_search.find_navigable_by_target_name_in_descendants(name, None)
             {
                 return Some(result);
             }
@@ -902,8 +944,6 @@ impl WindowProxy {
             // Step 7.3.1 If currentNavigable's active browsing context is not familiar
             // with navigable's active browsing context, then continue.
             //
-            // TODO: Servo does not implement the concept of "familiar with".
-            // See: <https://html.spec.whatwg.org/multipage/#familiar-with>
             // TODO: Properly support navigables in other script threads and with
             // dissimilar origins, which requires that they be accessible here and
             // WindowProxy::get_name() returns something useful.
@@ -912,7 +952,9 @@ impl WindowProxy {
             // navigable given sourceSnapshotParams, then optionally continue.
             // Step 7.3.3 If navigable's target name is name, then return navigable.
             // These steps are handled by `find_navigable_by_target_name_in_descendants`.
-            if let Some(result) = window_proxy.find_navigable_by_target_name_in_descendants(name) {
+            if let Some(result) =
+                window_proxy.find_navigable_by_target_name_in_descendants(name, Some(self))
+            {
                 return Some(result);
             }
         }
@@ -925,6 +967,7 @@ impl WindowProxy {
     fn find_navigable_by_target_name_in_descendants(
         &self,
         name: &DOMString,
+        seeker: Option<&WindowProxy>,
     ) -> Option<DomRoot<WindowProxy>> {
         // Never traverse or return a `WindowProxy` with a discarded browsing context.
         if self.is_browsing_context_discarded() {
@@ -936,7 +979,7 @@ impl WindowProxy {
         // TODO: This is unimplemented.
 
         // Step 4.2.2. If navigable's target name is name, then return navigable.
-        if self.get_name() == *name {
+        if self.get_name() == *name && seeker.is_none_or(|seeker| seeker.is_familiar_with(self)) {
             return Some(DomRoot::from_ref(self));
         }
 
@@ -948,9 +991,31 @@ impl WindowProxy {
                 .and_then(|browsing_context_id| {
                     self.script_window_proxies
                         .find_window_proxy(browsing_context_id)?
-                        .find_navigable_by_target_name_in_descendants(name)
+                        .find_navigable_by_target_name_in_descendants(name, seeker)
                 })
         })
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#familiar-with>
+    /// local patch: a frame in the window of another origin is not for this page to fill.
+    fn is_familiar_with(&self, other: &WindowProxy) -> bool {
+        let is_same_origin = |proxy: &WindowProxy| {
+            self.document()
+                .zip(proxy.document())
+                .is_some_and(|(own, its)| own.origin().same_origin(&*its.origin()))
+        };
+        let opener = || {
+            let id = other.opener?;
+            self.script_window_proxies.find_window_proxy(id)
+        };
+        // (The opener of a window is older than the window: this comes to an end.)
+        is_same_origin(other) ||
+            self.top() == other ||
+            opener().is_some_and(|opener| self == &*opener || self.is_familiar_with(&opener)) ||
+            std::iter::successors(other.parent().map(DomRoot::from_ref), |proxy| {
+                proxy.parent().map(DomRoot::from_ref)
+            })
+            .any(|ancestor| is_same_origin(&ancestor))
     }
 
     pub(crate) fn is_auxiliary(&self) -> bool {

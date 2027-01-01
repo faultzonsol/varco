@@ -15,7 +15,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use script_traits::{ConstellationInputEvent, ScriptThreadMessage, WebViewState, apart};
 use servo_base::Epoch;
 use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
-use servo_constellation_traits::{ScreenshotReadinessResponse, SessionHistoryTraversalRequest};
+use servo_constellation_traits::{
+    OpenerPolicy, ScreenshotReadinessResponse, SessionHistoryTraversalRequest,
+};
+use servo_url::ImmutableOrigin;
 
 use crate::browsingcontext::{BrowsingContext, FullyActiveBrowsingContextsIterator};
 use crate::constellation::BrowsingContextGroup;
@@ -53,6 +56,12 @@ pub(crate) struct ConstellationWebView {
     /// `WebView` has a single [`BrowsingContextGroup`], but that group may be shared amongst
     /// multiple `WebView`s in the case of `window.open()`.
     browsing_context_group: Rc<RefCell<BrowsingContextGroup>>,
+
+    /// local patch: The opener policy of the page at the top, and the page's origin.
+    pub opener_policy: (OpenerPolicy, Option<ImmutableOrigin>),
+
+    /// local patch: What the window is called.
+    pub name: Option<String>,
 
     /// The currently focused browsing context in this webview for key events.
     /// The focused pipeline is the current entry of the focused browsing
@@ -132,6 +141,8 @@ impl ConstellationWebView {
             pending_changes: Default::default(),
             stopped_first_load: None,
             browsing_context_group,
+            opener_policy: Default::default(),
+            name: None,
             focused_browsing_context_id,
             hovered_browsing_context_id: None,
             session_history: JointSessionHistory::new(),
@@ -149,6 +160,11 @@ impl ConstellationWebView {
 
     pub(crate) fn browsing_context_group(&self) -> Rc<RefCell<BrowsingContextGroup>> {
         self.browsing_context_group.clone()
+    }
+
+    /// local patch: The page is cut from the windows it had to do with.
+    pub(crate) fn leave_browsing_context_group(&mut self) {
+        self.browsing_context_group = Default::default();
     }
 
     /// Set the [`Theme`] on this [`ConstellationWebView`] returning true if the theme changed.

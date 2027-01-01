@@ -264,10 +264,12 @@ impl WebView {
 
     pub(crate) fn request_create_new(
         &self,
+        noopener: bool,
         response_sender: GenericSender<Option<NewWebViewDetails>>,
     ) {
         let request = CreateNewWebViewRequest {
             servo: self.servo(),
+            noopener,
             responder: AutomaticResponder::new(response_sender, None),
         };
         self.delegate().request_create_new(self.clone(), request);

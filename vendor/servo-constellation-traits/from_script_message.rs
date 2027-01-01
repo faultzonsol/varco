@@ -244,6 +244,17 @@ impl LoadData {
     }
 }
 
+/// local patch: <https://html.spec.whatwg.org/multipage/#cross-origin-opener-policy-value>
+#[derive(Clone, Copy, Debug, Default, Deserialize, MallocSizeOf, PartialEq, Serialize)]
+pub enum OpenerPolicy {
+    #[default]
+    UnsafeNone,
+    SameOriginAllowPopups,
+    NoopenerAllowPopups,
+    /// (And "same-origin-plus-COEP", which asks for the same of who opens whom.)
+    SameOrigin,
+}
+
 /// <https://html.spec.whatwg.org/multipage/#navigation-supporting-concepts:navigationhistorybehavior>
 #[derive(Debug, Default, Deserialize, PartialEq, Serialize)]
 pub enum NavigationHistoryBehavior {
@@ -563,6 +574,8 @@ pub struct AuxiliaryWebViewCreationRequest {
     pub opener_webview_id: WebViewId,
     /// The pipeline opener browsing context.
     pub opener_pipeline_id: PipelineId,
+    /// local patch: The new window does not know who opened it, whatever process its pages are in.
+    pub noopener: bool,
     /// Sender for the constellation’s response to our request.
     pub response_sender: GenericSender<Option<AuxiliaryWebViewCreationResponse>>,
 }
@@ -830,6 +843,21 @@ pub enum ScriptToConstellationMessage {
         PipelineId,
         GenericSender<Option<(BrowsingContextId, Option<PipelineId>)>>,
     ),
+    /// local patch: A document of this origin and opener policy comes to the top of the webview. Whether
+    /// the policy cuts it from the windows that the page before it had to do with.
+    /// <https://html.spec.whatwg.org/multipage/#cross-origin-opener-policies>
+    SetOpenerPolicy(ImmutableOrigin, OpenerPolicy, GenericSender<bool>),
+    /// local patch: Whether the page at the top of the webview has a policy that leaves the windows a frame of
+    /// this origin opens without an opener.
+    OpensWithoutOpener(ImmutableOrigin, GenericSender<bool>),
+    /// local patch: The page let go of its opener (`opener = null`), and so do those that come after it.
+    Disown,
+    /// local patch: What a window at the top is called: its next page may be in another process.
+    Named(BrowsingContextId, String),
+    /// local patch: Whether the window of another process is closed, for the page that asks.
+    IsWindowClosed(BrowsingContextId, GenericSender<bool>),
+    /// local patch: Close the window of another process, if the page that asks may.
+    CloseWindow(BrowsingContextId),
     /// Get the count of child browsing contexts for a given browsing context.
     GetChildBrowsingContextCount(BrowsingContextId, GenericSender<usize>),
     /// Get the nth child browsing context ID for a given browsing context, when sorted in

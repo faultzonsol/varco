@@ -105,6 +105,12 @@ impl DissimilarOriginWindow {
     pub(crate) fn pipeline_id(&self) -> PipelineId {
         self.pipeline_id
     }
+
+    /// local patch: The page whose script runs. This global stands for the other window, and the
+    /// constellation does not know it.
+    fn asking(&self) -> DomRoot<GlobalScope> {
+        GlobalScope::incumbent().unwrap_or_else(|| DomRoot::from_ref(&self.globalscope))
+    }
 }
 
 impl DissimilarOriginWindowMethods<crate::DomTypeHolder> for DissimilarOriginWindow {
@@ -157,7 +163,7 @@ impl DissimilarOriginWindowMethods<crate::DomTypeHolder> for DissimilarOriginWin
         // Fall back to using messaging to get the count from another event loop.
         let parent_browsing_context_id = self.window_proxy.browsing_context_id();
         let (result_sender, result_receiver) = generic_channel::channel().unwrap();
-        let _ = self.globalscope.script_to_constellation_chan().send(
+        let _ = self.asking().script_to_constellation_chan().send(
             ScriptToConstellationMessage::GetChildBrowsingContextCount(
                 parent_browsing_context_id,
                 result_sender,
@@ -168,13 +174,29 @@ impl DissimilarOriginWindowMethods<crate::DomTypeHolder> for DissimilarOriginWin
 
     /// <https://html.spec.whatwg.org/multipage/#dom-window-close>
     fn Close(&self) {
-        // TODO: Implement x-origin close
+        // local patch: the constellation knows the window, and whether this page may. (The page is
+        // not asked whether it wants to stay.)
+        let _ = self.asking().script_to_constellation_chan().send(
+            ScriptToConstellationMessage::CloseWindow(self.window_proxy.browsing_context_id()),
+        );
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-window-closed>
     fn Closed(&self) -> bool {
-        // TODO: Implement x-origin close
-        false
+        // local patch: a page that waits for a window to close asks this again and again.
+        if self.window_proxy.is_browsing_context_discarded() {
+            return true;
+        }
+        let Some((sender, receiver)) = generic_channel::channel() else {
+            return false;
+        };
+        let _ = self.asking().script_to_constellation_chan().send(
+            ScriptToConstellationMessage::IsWindowClosed(
+                self.window_proxy.browsing_context_id(),
+                sender,
+            ),
+        );
+        receiver.recv().unwrap_or(true)
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-window-postmessage>

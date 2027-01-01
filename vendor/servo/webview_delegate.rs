@@ -914,6 +914,8 @@ impl PromptDialog {
 /// Refer to the documentation of [`WebViewDelegate::request_create_new`] for more information.
 pub struct CreateNewWebViewRequest {
     pub(crate) servo: Servo,
+    /// local patch: The page that asks keeps no hold of the window, nor the window of it.
+    pub noopener: bool,
     pub(crate) responder: AutomaticResponder<Option<NewWebViewDetails>>,
 }
 

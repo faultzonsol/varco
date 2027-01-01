@@ -188,7 +188,7 @@ impl PageView {
         };
         let open = |url: &str| -> Act {
             let url = url.to_owned();
-            Rc::new(move |_, cx| cx.emit(PageEvent::OpenTab { url: url.clone(), sandbox: 0, background: true }))
+            Rc::new(move |_, cx| cx.emit(PageEvent::OpenTab { url: url.clone(), sandbox: 0, window: 0, background: true }))
         };
         let apart = |url: &str, private: bool| -> Act {
             let url = url.to_owned();

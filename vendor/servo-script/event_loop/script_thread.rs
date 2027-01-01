@@ -103,7 +103,8 @@ use servo_constellation_traits::{
     HistoryTraversalSource, SessionHistoryTraversalRequest, TraversalDirection,
 };
 use servo_constellation_traits::{
-    LoadData, LoadOrigin, NavigationHistoryBehavior, PaintMetricEvent, RemoteFocusOperation,
+    LoadData, LoadOrigin, NavigationHistoryBehavior, OpenerPolicy, PaintMetricEvent,
+    RemoteFocusOperation,
     ScreenshotReadinessResponse, ScriptToConstellationChan, ScriptToConstellationMessage,
     ScrollStateUpdate, ServiceWorkerState, StructuredSerializedData, TargetSnapshotParams,
     WindowSizeType,
@@ -3621,6 +3622,37 @@ impl ScriptThread {
             .expect("Failed to get top-level id from constellation.")
     }
 
+    /// local patch: Whether the policy of a page that comes to the top of its window cuts it from those that
+    /// the page before had to do with.
+    /// <https://html.spec.whatwg.org/multipage/#obtain-coop>
+    fn opener_policy_cuts(
+        &self,
+        constellation: &ScriptToConstellationChan,
+        metadata: &Metadata,
+        origin: &MutableOrigin,
+    ) -> bool {
+        let headers = metadata.headers.as_ref();
+        let mut values = headers
+            .into_iter()
+            .flat_map(|headers| headers.get_all("cross-origin-opener-policy"))
+            .filter(|_| metadata.final_url.is_potentially_trustworthy());
+        let policy = match (values.next().and_then(|value| value.to_str().ok()), values.next()) {
+            (Some(value), None) => match value.split(';').next().unwrap_or_default().trim() {
+                "same-origin" | "same-origin-plus-COEP" => OpenerPolicy::SameOrigin,
+                "same-origin-allow-popups" => OpenerPolicy::SameOriginAllowPopups,
+                "noopener-allow-popups" => OpenerPolicy::NoopenerAllowPopups,
+                _ => OpenerPolicy::UnsafeNone,
+            },
+            _ => OpenerPolicy::UnsafeNone,
+        };
+        let Some((sender, receiver)) = generic_channel::channel() else {
+            return false;
+        };
+        let origin = origin.immutable().clone();
+        let _ = constellation.send(ScriptToConstellationMessage::SetOpenerPolicy(origin, policy, sender));
+        receiver.recv().unwrap_or_default()
+    }
+
     /// The entry point to document loading. Defines bindings, sets up the window and document
     /// objects, parses HTML and CSS, and kicks off initial layout.
     fn load(
@@ -3640,6 +3672,27 @@ impl ScriptThread {
         let final_url = metadata.final_url.clone();
         let _ = script_to_constellation_chan
             .send(ScriptToConstellationMessage::SetFinalUrl(final_url.clone()));
+
+        // local patch: the opener policy, before anything can find the windows it cuts the page from.
+        // <https://html.spec.whatwg.org/multipage/#obtain-browsing-context-navigation>
+        let mut opener = incomplete.opener;
+        let mut name = incomplete.frame_name.clone();
+        if incomplete.parent_info.is_none() &&
+            !incomplete.load_data.is_initial_about_blank &&
+            self.opener_policy_cuts(&script_to_constellation_chan, metadata, &origin)
+        {
+            opener = None;
+            name = None;
+            let id = incomplete.browsing_context_id;
+            // Who holds the window of the page before finds it closed, and the windows it opened lose it.
+            if let Some(before) = self.window_proxies.find_window_proxy(id) {
+                before.discard_browsing_context();
+                self.window_proxies.remove(id);
+            }
+            for window in self.window_proxies.top_level_window_proxies() {
+                window.disown_if_opened_by(id);
+            }
+        }
 
         debug!(
             "ScriptThread: loading {} on pipeline {:?}",
@@ -3920,9 +3973,9 @@ impl ScriptThread {
             webview_id,
             parent_info,
             iframe,
-            incomplete.opener,
+            opener,
         );
-        if let Some(name) = incomplete.frame_name {
+        if let Some(name) = name {
             window_proxy.set_name(&DOMString::from(name));
         }
         if window_proxy.parent().is_some() {

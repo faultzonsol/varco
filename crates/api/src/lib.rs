@@ -175,6 +175,14 @@ pub enum Command {
     Automated {
         tab: TabId,
     },
+    /// The tab is the window that a page opened ([`Event::OpenTab`]'s `window`), and not a new one: the two
+    /// pages know of each other. Before [`Command::Open`], of which the address is then the window's own
+    /// affair. A number that is no window's any more does nothing. A window that no tab says it takes
+    /// goes away within seconds.
+    Window {
+        tab: TabId,
+        window: u64,
+    },
     /// The tab shows a window that a sandboxed page opened, and keeps its
     /// sandbox: `flags` are [`Event::OpenTab`]'s. Before
     /// [`Command::Open`].
@@ -330,6 +338,7 @@ impl Command {
             | Command::Inspect { tab, .. }
             | Command::Automated { tab }
             | Command::Sandboxed { tab, .. }
+            | Command::Window { tab, .. }
             | Command::Stop { tab }
             | Command::Go { tab, .. }
             | Command::Zoom { tab, .. }
@@ -465,11 +474,15 @@ pub enum Event {
     },
     /// The page asked for a new window (`target=_blank`, `window.open`):
     /// the app opens `url` in a new tab, in the same `sandbox` when it isn't
-    /// 0 ([`Command::Sandboxed`]).
+    /// 0 ([`Command::Sandboxed`]). The page waits to load until then.
     OpenTab {
         tab: TabId,
         url: String,
         sandbox: u32,
+        /// The page keeps hold of the window (`window.opener`, messages, closing it): the new tab takes
+        /// it with [`Command::Window`]. 0 when the two have nothing to do with each other: what a form sends
+        /// goes with the first tab opened at `url`.
+        window: u64,
         /// Behind the one on screen (a middle click).
         background: bool,
     },

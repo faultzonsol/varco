@@ -35,7 +35,8 @@ pub enum ConstellationToEmbedderMsg {
         Result<JSValue, JavaScriptEvaluationError>,
     ),
     /// Whether or not to allow script to open a new tab/browser
-    AllowOpeningWebView(WebViewId, GenericSender<Option<NewWebViewDetails>>),
+    /// (local patch: whether it has no opener.)
+    AllowOpeningWebView(WebViewId, bool, GenericSender<Option<NewWebViewDetails>>),
     /// Whether or not to allow a pipeline to load a url.
     AllowNavigationRequest(WebViewId, PipelineId, ServoUrl),
     /// The history state has changed.

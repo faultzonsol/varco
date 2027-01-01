@@ -164,7 +164,7 @@ use servo_config::{opts, pref};
 use servo_constellation_traits::{
     AuxiliaryWebViewCreationRequest, AuxiliaryWebViewCreationResponse, ConstellationInterest,
     EmbedderToConstellationMessage, HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData,
-    IFrameSizeMsg, LoadData, LoadOrigin, LogEntry, MessagePortMsg, NavigationHistoryBehavior, PaintMetricEvent,
+    IFrameSizeMsg, LoadData, LoadOrigin, LogEntry, MessagePortMsg, NavigationHistoryBehavior, OpenerPolicy, PaintMetricEvent,
     PortMessageTask, PortTransferInfo, RemoteFocusOperation, SWManagerSenders,
     ScreenshotReadinessResponse, ScriptToConstellationMessage, ScrollStateUpdate,
     ServiceWorkerAlgorithm, ServiceWorkerManagerFactory, ServiceWorkerManagerMsg, ServiceWorkerMsg,
@@ -877,6 +877,78 @@ where
             .map(ConstellationWebView::browsing_context_group)
     }
 
+    /// local patch: The webview of a browsing context that the pages of `webview_id` may know of: it is
+    /// still there, and no opener policy came between the two.
+    fn window_for(
+        &self,
+        webview_id: WebViewId,
+        browsing_context_id: BrowsingContextId,
+    ) -> Option<WebViewId> {
+        let other = self.browsing_contexts.get(&browsing_context_id)?.webview_id;
+        let own = self.browsing_context_group_for_webview_id(&webview_id)?;
+        let group = self.browsing_context_group_for_webview_id(&other)?;
+        Rc::ptr_eq(&own, &group).then_some(other)
+    }
+
+    /// local patch: No page of this window knows any more who opened it, nor one that is to come.
+    fn disown(&mut self, browsing_context_id: BrowsingContextId) {
+        for pipeline in self.pipelines.values_mut() {
+            if pipeline.browsing_context_id == browsing_context_id {
+                pipeline.opener = None;
+            }
+        }
+    }
+
+    /// local patch: Whether the page that comes to the top of the webview is cut from the windows that
+    /// the one before had to do with.
+    /// <https://html.spec.whatwg.org/multipage/#check-browsing-context-group-switch-coop-value>
+    fn set_opener_policy(
+        &mut self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        origin: ImmutableOrigin,
+        policy: OpenerPolicy,
+    ) -> bool {
+        use OpenerPolicy::*;
+        // (The first page of a window replaces the `about:blank` it was opened with.)
+        let is_first = self
+            .browsing_contexts
+            .get(&BrowsingContextId::from(webview_id))
+            .and_then(|context| self.pipelines.get(&context.pipeline_id))
+            .is_some_and(|pipeline| pipeline.load_data.is_initial_about_blank);
+        let Some(webview) = self.webviews.get_mut(&webview_id) else {
+            return false;
+        };
+        let (before, its_origin) =
+            std::mem::replace(&mut webview.opener_policy, (policy, Some(origin.clone())));
+        let goes_on = match (before, policy) {
+            (_, NoopenerAllowPopups) => false,
+            (UnsafeNone, UnsafeNone) => true,
+            (SameOriginAllowPopups | NoopenerAllowPopups, UnsafeNone) if is_first => true,
+            (before, policy) => before == policy && its_origin == Some(origin),
+        };
+        let group = webview.browsing_context_group();
+        let knows_others = self.webviews.iter().any(|(id, other)| {
+            *id != webview_id && Rc::ptr_eq(&other.browsing_context_group(), &group)
+        });
+        if goes_on || !knows_others {
+            return false;
+        }
+        if let Some(webview) = self.webviews.get_mut(&webview_id) {
+            webview.leave_browsing_context_group();
+            webview.name = None;
+        }
+        // Its own frames find the process it is in.
+        if let Some((event_loop, host)) = self.pipelines.get(&pipeline_id).and_then(|pipeline| {
+            let host = registered_domain_name(&pipeline.url)?;
+            Some((pipeline.event_loop.clone(), host))
+        }) {
+            self.set_event_loop(&event_loop, host, &webview_id);
+        }
+        self.disown(BrowsingContextId::from(webview_id));
+        true
+    }
+
     fn get_event_loop(
         &self,
         host: &Host,
@@ -1005,7 +1077,7 @@ where
         mut load_data: LoadData,
         is_private: bool,
         mut target_snapshot_params: TargetSnapshotParams,
-        name: Option<String>,
+        mut name: Option<String>,
     ) {
         if self.shutting_down {
             return;
@@ -1028,6 +1100,10 @@ where
             load_data
                 .creation_sandboxing_flag_set
                 .insert(webview_state.popup_sandbox);
+            // And one that a page opened its name.
+            if opener.is_some() {
+                name = self.webviews.get(&webview_id).and_then(|webview| webview.name.clone());
+            }
         }
 
         let event_loop = match self.get_or_create_event_loop_for_new_pipeline(
@@ -1993,13 +2069,52 @@ where
                     );
                 }
             },
+            ScriptToConstellationMessage::SetOpenerPolicy(origin, policy, response_sender) => {
+                let cut = self.set_opener_policy(webview_id, source_pipeline_id, origin, policy);
+                let _ = response_sender.send(cut);
+            },
+            ScriptToConstellationMessage::OpensWithoutOpener(origin, response_sender) => {
+                let policy = self.webviews.get(&webview_id).map(|webview| &webview.opener_policy);
+                let cut = policy.is_some_and(|(policy, top)| {
+                    *policy == OpenerPolicy::SameOrigin && top.as_ref() != Some(&origin)
+                });
+                let _ = response_sender.send(cut);
+            },
+            ScriptToConstellationMessage::Disown => {
+                self.disown(BrowsingContextId::from(webview_id));
+            },
+            ScriptToConstellationMessage::Named(browsing_context_id, name) => {
+                if let Some(window) = self.window_for(webview_id, browsing_context_id) &&
+                    BrowsingContextId::from(window) == browsing_context_id &&
+                    let Some(window) = self.webviews.get_mut(&window)
+                {
+                    window.name = Some(name);
+                }
+            },
+            ScriptToConstellationMessage::IsWindowClosed(browsing_context_id, response_sender) => {
+                let _ = response_sender
+                    .send(self.window_for(webview_id, browsing_context_id).is_none());
+            },
+            ScriptToConstellationMessage::CloseWindow(browsing_context_id) => {
+                // Only a window that a page opened, and only for a page that has to do with it.
+                if let Some(window) = self.window_for(webview_id, browsing_context_id) &&
+                    BrowsingContextId::from(window) == browsing_context_id &&
+                    self.pipelines.values().any(|pipeline| {
+                        pipeline.browsing_context_id == browsing_context_id &&
+                            pipeline.opener.is_some()
+                    })
+                {
+                    self.handle_close_top_level_browsing_context(window);
+                }
+            },
             ScriptToConstellationMessage::GetChildBrowsingContextCount(
                 browsing_context_id,
                 response_sender,
             ) => {
+                // local patch: of a window this one has to do with.
                 let count = self
-                    .browsing_contexts
-                    .get(&browsing_context_id)
+                    .window_for(webview_id, browsing_context_id)
+                    .and_then(|_| self.browsing_contexts.get(&browsing_context_id))
                     .and_then(|browsing_context| self.pipelines.get(&browsing_context.pipeline_id))
                     .map(|pipeline| pipeline.children.len())
                     .unwrap_or_default();
@@ -3896,6 +4011,7 @@ where
             load_data,
             opener_webview_id,
             opener_pipeline_id,
+            noopener,
             response_sender,
         } = load_info;
 
@@ -3915,6 +4031,7 @@ where
         self.constellation_to_embedder_proxy
             .send(ConstellationToEmbedderMsg::AllowOpeningWebView(
                 opener_webview_id,
+                noopener,
                 webview_id_sender,
             ));
         let NewWebViewDetails {
@@ -3963,7 +4080,7 @@ where
             new_pipeline_id,
             new_browsing_context_id,
             new_webview_id,
-            Some(opener_browsing_context_id),
+            (!noopener).then_some(opener_browsing_context_id),
             script_sender,
             self.paint_proxy.clone(),
             // New auxiliary WebViews start out as visible. The embedder can still
@@ -3996,6 +4113,11 @@ where
             .get(&opener_webview_id)
             .map_or(Theme::Light, |webview| webview.theme());
         new_webview.set_theme(opener_theme);
+        // local patch: its `about:blank` has the opener policy of the page that opened it, or that holds
+        // the frame that did. (A frame of another origin than a `same-origin` page opens without an opener.)
+        if let Some(opener) = self.webviews.get(&opener_webview_id) && !noopener {
+            new_webview.opener_policy = opener.opener_policy.clone();
+        }
 
         // Per <https://html.spec.whatwg.org/multipage/#initialize-the-navigable>
         // we want to set the session history entry directly instead of adding
@@ -4319,11 +4441,16 @@ where
         target_snapshot_params: TargetSnapshotParams,
     ) {
         match self.pending_approval_navigations.entry(source_id) {
-            Entry::Occupied(_) => {
-                return warn!(
-                    "{}: Tried to schedule a navigation while one is already pending",
-                    source_id
-                );
+            // local patch: the last one counts, as in the standard. It was let go of, and a window
+            // went to the first address it was given while the embedder thought about it.
+            Entry::Occupied(mut entry) => {
+                let pending = entry.get_mut();
+                if pending.history_behaviour != NavigationHistoryBehavior::Replace {
+                    pending.history_behaviour = history_handling;
+                }
+                pending.load_data = load_data;
+                pending.target_snapshot_params = target_snapshot_params;
+                return;
             },
             Entry::Vacant(entry) => {
                 let _ = entry.insert(PendingApprovalNavigation {
@@ -5361,6 +5488,14 @@ where
             },
             Some(browsing_context) => browsing_context.pipeline_id,
         };
+        // local patch: an opener policy came between the two.
+        if self
+            .pipelines
+            .get(&source_pipeline)
+            .is_some_and(|source| self.window_for(source.webview_id, browsing_context_id).is_none())
+        {
+            return;
+        }
         let source_webview = match self.pipelines.get(&source_pipeline) {
             Some(pipeline) => pipeline.webview_id,
             None => return warn!("{}: PostMessage from closed pipeline", source_pipeline),

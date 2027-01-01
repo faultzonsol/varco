@@ -194,7 +194,6 @@ times: of more runs the file keeps the worst.
 | 460 | A button or a field whose border or background the page changes in part keeps our round border: elsewhere it becomes a plain box (stylesheets/servo.css, display_list/mod.rs) |
 | 150 | In a vertical text, a box with `position: absolute` is in the wrong place |
 | 168 | Other vertical text |
-| 215 | A window that a page opens becomes a tab that does not know who opened it: `window.opener` and the messages between the two are lost, and signing in through a small window needs them |
 | 98 | A link inside an `<svg>` that a script clicks goes nowhere |
 | 64 | WebXR is not built in |
 | 27 | `CompressionStream` has no Brotli |

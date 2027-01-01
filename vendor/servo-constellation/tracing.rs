@@ -170,6 +170,12 @@ mod from_script {
                 Self::GetDocumentOriginDetails(..) => {
                     target!("GetDocumentOriginDetails")
                 },
+                Self::SetOpenerPolicy(..) => target!("SetOpenerPolicy"),
+                Self::OpensWithoutOpener(..) => target!("OpensWithoutOpener"),
+                Self::Disown => target!("Disown"),
+                Self::Named(..) => target!("Named"),
+                Self::IsWindowClosed(..) => target!("IsWindowClosed"),
+                Self::CloseWindow(..) => target!("CloseWindow"),
                 Self::GetChildBrowsingContextCount(..) => target!("GetChildBrowsingContextCount"),
                 Self::GetChildBrowsingContextId(..) => target!("GetChildBrowsingContextId"),
                 Self::LoadFinished { .. } => target!("LoadFinished"),

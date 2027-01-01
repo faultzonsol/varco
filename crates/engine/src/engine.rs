@@ -282,8 +282,8 @@ impl App {
             // Dropping the tabs, then Servo, shuts the engine down cleanly
             // (storage flushed) before the loop ends.
             if let App::Running(engine) = std::mem::replace(self, App::Stopped) {
-                // A pop-up that never went anywhere holds itself, and Servo with it.
-                drop(engine.popups.take());
+                // A window that no tab took holds itself, and Servo with it.
+                drop(engine.windows.take());
                 drop(engine);
             }
             return false;
@@ -311,7 +311,7 @@ impl App {
             return None;
         };
         engine.pump();
-        let next = engine.free_hidden().into_iter().chain(engine.held()).min();
+        let next = engine.free_hidden().into_iter().chain(engine.held()).chain(engine.drop_windows()).min();
         #[cfg(target_os = "linux")]
         let next = next.into_iter().chain(engine.still_at()).min();
         next
@@ -331,7 +331,7 @@ pub(crate) struct Engine {
     downloads: HashMap<AskId, TabId>,
     /// The private tabs open: with the last one goes what they stored.
     private: HashSet<TabId>,
-    popups: Rc<RefCell<Vec<WebView>>>,
+    windows: Windows,
     contents: Rc<servo::UserContentManager>,
     user_style: Option<Rc<servo::user_contents::UserStyleSheet>>,
     servo: Servo,
@@ -371,9 +371,41 @@ fn next_ask() -> AskId {
     LAST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
+/// The windows that pages opened and that no tab has yet, by their number ([`Event::OpenTab`]).
+type Windows = Rc<RefCell<HashMap<u64, Tab>>>;
+
+/// How long a window waits for a tab that says it takes it ([`Command::Window`]).
+const WINDOW_WAITS: Duration = Duration::from_secs(10);
+
+/// A window that no tab has: it stays on `about:blank`, and what it goes to is asked of nobody before the app
+/// has a tab for it.
+struct Waits {
+    number: u64,
+    /// The page that opened it, and whether it was to go behind that one.
+    opener: Rc<TabState>,
+    background: bool,
+    /// The two know of each other. Without, the app opens a new tab at the address, and that tab has it.
+    linked: bool,
+    /// The address that the app was told.
+    told: Option<String>,
+    until: Instant,
+    /// The tab that is to have it once it opens.
+    tab: Option<TabId>,
+    goes: Vec<servo::NavigationRequest>,
+    closed: bool,
+}
+
+impl Drop for Waits {
+    fn drop(&mut self) {
+        // Let go without an answer, a request goes on.
+        self.goes.drain(..).for_each(servo::NavigationRequest::deny);
+    }
+}
+
 /// What a tab's delegate and the engine share.
 struct TabState {
-    id: TabId,
+    /// 0 while it `waits`.
+    id: Cell<TabId>,
     out: Out,
     asks: RefCell<HashMap<AskId, Ask>>,
     /// The pages of the tab's history before the one shown, and after it.
@@ -412,7 +444,10 @@ struct TabState {
     field: Cell<Option<EmbedderControlId>>,
     composing: RefCell<Option<String>>,
     gl: Rc<WindowRenderingContext>,
-    popups: Rc<RefCell<Vec<WebView>>>,
+    windows: Windows,
+    contents: Rc<servo::UserContentManager>,
+    /// It is a window that a page opened, and no tab has it yet.
+    waits: RefCell<Option<Waits>>,
     /// The monitor's size, and the tab's own (device pixels): what
     /// `screen.width` and `outerWidth` answer.
     screen: Cell<Option<(i32, i32)>>,
@@ -434,6 +469,48 @@ enum Held {
 }
 
 impl TabState {
+    fn new(
+        out: Out,
+        gl: Rc<WindowRenderingContext>,
+        windows: Windows,
+        contents: Rc<servo::UserContentManager>,
+        private: bool,
+        screen: Option<(i32, i32)>,
+        size: (i32, i32),
+    ) -> Self {
+        TabState {
+            id: Cell::new(0),
+            out,
+            asks: RefCell::default(),
+            around: Cell::new((0, 0)),
+            command_key: Cell::new(false),
+            behind: Cell::new(false),
+            private,
+            certificate: RefCell::new(None),
+            crashed: Cell::new(false),
+            dirty: Cell::new(false),
+            hidden: Cell::new(false),
+            hidden_since: Cell::new(None),
+            in_flight: Cell::new(false),
+            no_player: Cell::new(false),
+            first_paint: Cell::new(true),
+            first_readback: Cell::new(true),
+            select: RefCell::new(None),
+            color: RefCell::new(None),
+            files: RefCell::new(None),
+            field: Cell::new(None),
+            composing: RefCell::new(None),
+            gl,
+            windows,
+            contents,
+            waits: RefCell::new(None),
+            screen: Cell::new(screen),
+            size: Cell::new(size),
+            window: Cell::new(None),
+            held: Cell::new(None),
+        }
+    }
+
     /// Nothing of it is drawn now: its last frame is not on screen yet, or nobody looks at it.
     fn rests(&self) -> bool {
         self.in_flight.get() || self.hidden.get()
@@ -564,7 +641,7 @@ impl Engine {
             sandboxed: HashMap::new(),
             downloads: HashMap::new(),
             private: HashSet::new(),
-            popups: Rc::default(),
+            windows: Rc::default(),
             contents: Rc::new(servo::UserContentManager::new(&servo)),
             user_style: None,
             servo,
@@ -609,7 +686,9 @@ impl Engine {
                 if private {
                     self.private.insert(tab);
                 }
-                self.open(tab, &url, width, height, scale)
+                if !self.take_window(tab, &url, width, height, scale) {
+                    self.open(tab, &url, width, height, scale)
+                }
             }
             Command::Resize {
                 tab,
@@ -672,6 +751,23 @@ impl Engine {
             Command::Sandboxed { tab, flags } => {
                 self.sandboxed.insert(tab, flags);
             }
+            Command::Window { tab, window } => {
+                let windows = self.windows.borrow();
+                let Some(taken) = windows.get(&window).filter(|_| !self.tabs.contains_key(&tab)) else {
+                    return;
+                };
+                if let Some(waits) = &mut *taken.state.waits.borrow_mut()
+                    && waits.linked
+                    && waits.told.is_some()
+                    && waits.tab.is_none()
+                {
+                    waits.tab = Some(tab);
+                    // What its session stored stays for as long as this tab.
+                    if taken.state.private {
+                        self.private.insert(tab);
+                    }
+                }
+            }
             Command::NotifyAsked { id, .. } => script::notification_question_done(id),
             Command::NotifyNews { id, news, .. } => script::notification_news(
                 id,
@@ -692,6 +788,13 @@ impl Engine {
                 diagnostic(Step::TabClosing, tab);
                 self.automated.remove(&tab);
                 self.sandboxed.remove(&tab);
+                // With the windows it opened that nobody takes, and the one it was to have.
+                self.windows.borrow_mut().retain(|_, window| {
+                    window.state.waits.borrow().as_ref().is_none_or(|waits| match waits.tab {
+                        Some(taken) => taken != tab,
+                        None => waits.opener.id.get() != tab,
+                    })
+                });
                 if let Some(t) = self.tabs.remove(&tab) {
                     script::forget(t.webview.id());
                     sound::forget(t.webview.id());
@@ -1068,7 +1171,7 @@ impl Engine {
                         && url.is_some_and(|url| url.host_str() == Some(&host))
                     {
                         (self.out)(Incoming::Event(Event::Security {
-                            tab: other.state.id,
+                            tab: other.state.id.get(),
                             secure: false,
                         }));
                     }
@@ -1193,7 +1296,7 @@ impl Engine {
     fn no_player(&self, webview: WebViewId) {
         let tab = self.tabs.values().find(|t| t.webview.id() == webview).map(|t| &t.state);
         if let Some(tab) = tab.filter(|tab| !tab.no_player.replace(true)) {
-            (self.out)(Incoming::Event(Event::NoPlayer { tab: tab.id }));
+            (self.out)(Incoming::Event(Event::NoPlayer { tab: tab.id.get() }));
         }
     }
 
@@ -1278,35 +1381,16 @@ impl Engine {
         diagnostic(Step::TabOpening, tab);
         let size = dpi::PhysicalSize::new(width.max(1), height.max(1));
         let ctx = Rc::new(self.gl.offscreen_context(size));
-        let state = Rc::new(TabState {
-            id: tab,
-            out: self.out.clone(),
-            asks: RefCell::default(),
-            around: Cell::new((0, 0)),
-            command_key: Cell::new(false),
-            behind: Cell::new(false),
-            private: self.private.contains(&tab),
-            certificate: RefCell::new(None),
-            crashed: Cell::new(false),
-            dirty: Cell::new(false),
-            hidden: Cell::new(false),
-            hidden_since: Cell::new(None),
-            in_flight: Cell::new(false),
-            no_player: Cell::new(false),
-            first_paint: Cell::new(true),
-            first_readback: Cell::new(true),
-            select: RefCell::new(None),
-            color: RefCell::new(None),
-            files: RefCell::new(None),
-            field: Cell::new(None),
-            composing: RefCell::new(None),
-            gl: self.gl.clone(),
-            popups: self.popups.clone(),
-            screen: Cell::new(self.screen.size()),
-            size: Cell::new((size.width as i32, size.height as i32)),
-            window: Cell::new(None),
-            held: Cell::new(None),
-        });
+        let state = Rc::new(TabState::new(
+            self.out.clone(),
+            self.gl.clone(),
+            self.windows.clone(),
+            self.contents.clone(),
+            self.private.contains(&tab),
+            self.screen.size(),
+            (size.width as i32, size.height as i32),
+        ));
+        state.id.set(tab);
         let mut builder = WebViewBuilder::new(&self.servo, ctx.clone())
             .user_content_manager(self.contents.clone())
             .hidpi_scale_factor(Scale::new(scale.max(0.5)))
@@ -1337,6 +1421,73 @@ impl Engine {
             },
         );
         diagnostic(Step::TabOpened, tab);
+    }
+
+    /// The tab opens as the window that it was to have ([`Command::Window`]), or as one without an opener that
+    /// goes to this address: what a form sends and where the person came from are in its own request.
+    fn take_window(&mut self, tab: TabId, url: &str, width: u32, height: u32, scale: f32) -> bool {
+        let private = self.private.contains(&tab);
+        // (Its own first, then the one that waits longest.)
+        let order = |(number, window): (&u64, &Tab)| {
+            let waits = window.state.waits.borrow();
+            let waits = waits.as_ref()?;
+            let is_its = match waits.tab {
+                Some(taken) => taken == tab,
+                None => !waits.linked && window.state.private == private && waits.told.as_deref() == Some(url),
+            };
+            is_its.then_some((waits.tab.is_none(), *number))
+        };
+        let number = self.windows.borrow().iter().filter_map(order).min().map(|(_, number)| number);
+        let Some(window) = number.and_then(|number| self.windows.borrow_mut().remove(&number)) else {
+            return false;
+        };
+        let Some(mut waits) = window.state.waits.take() else {
+            return false;
+        };
+        window.state.id.set(tab);
+        // Nobody saw what it asked so far.
+        window.state.asks.take();
+        let webview = window.webview.clone();
+        if self.automated.contains(&tab) {
+            script::set_automated(webview.id(), true);
+        }
+        webview.show();
+        self.tabs.insert(tab, window);
+        self.handle(Command::Resize { tab, width, height, scale });
+        let delegate = TabDelegate(self.tabs[&tab].state.clone());
+        use servo::WebViewDelegate;
+        if let Some(url) = webview.url() {
+            delegate.notify_url_changed(webview.clone(), url);
+        }
+        if let Some(title) = webview.page_title() {
+            delegate.notify_page_title_changed(webview.clone(), Some(title));
+        }
+        // (A page that is still to come says it all by itself.)
+        if webview.load_status() == LoadStatus::Complete {
+            delegate.notify_load_status_changed(webview, LoadStatus::Complete);
+        }
+        if waits.closed {
+            delegate.send(Event::Closed { tab });
+        }
+        waits.goes.drain(..).for_each(servo::NavigationRequest::allow);
+        true
+    }
+
+    /// The windows that no tab said it takes go away. When the next one will.
+    fn drop_windows(&self) -> Option<Instant> {
+        let now = Instant::now();
+        let mut next = None;
+        self.windows.borrow_mut().retain(|_, window| {
+            let waits = window.state.waits.borrow();
+            let Some(until) = waits.as_ref().filter(|waits| waits.tab.is_none()).map(|waits| waits.until) else {
+                return true;
+            };
+            if until > now {
+                next = Some(next.map_or(until, |next: Instant| next.min(until)));
+            }
+            until > now
+        });
+        next
     }
 
     /// When the page is to hear that the mouse is still held. What the person did while this thread
@@ -1412,7 +1563,7 @@ impl Engine {
                 continue;
             }
             if state.first_readback.replace(false) {
-                diagnostic(Step::FirstFrameReadback, state.id);
+                diagnostic(Step::FirstFrameReadback, state.id.get());
             }
             tab.webview.paint();
             let size = tab.ctx.size();
@@ -1434,7 +1585,7 @@ impl Engine {
             }
             state.in_flight.set(true);
             (self.out)(Incoming::Frame(Frame {
-                tab: state.id,
+                tab: state.id.get(),
                 width: size.width,
                 height: size.height,
                 tiles,
@@ -1459,7 +1610,7 @@ impl Engine {
         match moving.way(changed, (size.width, size.height)) {
             Way::Tiles => {}
             Way::Ask => {
-                (self.out)(Incoming::Event(Event::Moves { tab: tab.state.id, width: size.width, height: size.height }));
+                (self.out)(Incoming::Event(Event::Moves { tab: tab.state.id.get(), width: size.width, height: size.height }));
             }
             Way::Pictures => {
                 tab.ctx.prepare_for_rendering();
@@ -1826,7 +1977,27 @@ impl TabDelegate {
     }
 
     fn send(&self, event: Event) {
-        (self.0.out)(Incoming::Event(event));
+        // (Of a window that no tab has, the tab hears when it takes it.)
+        if self.0.waits.borrow().is_none() {
+            (self.0.out)(Incoming::Event(event));
+        }
+    }
+
+    /// The app hears of a window that goes to `url`, once.
+    fn tell_window(&self, webview: &WebView, url: &str) {
+        let mut waits = self.0.waits.borrow_mut();
+        let Some(waits) = waits.as_mut().filter(|waits| waits.told.is_none()) else {
+            return;
+        };
+        waits.told = Some(url.to_owned());
+        diagnostic(Step::PopupNavigated, waits.opener.id.get());
+        TabDelegate(waits.opener.clone()).send(Event::OpenTab {
+            tab: waits.opener.id.get(),
+            url: url.to_owned(),
+            sandbox: script::popup_sandbox(webview.id()),
+            background: waits.background,
+            window: if waits.linked { waits.number } else { 0 },
+        });
     }
 
     /// Whether what the tab shows at `url` came over a connection with a good certificate.
@@ -1845,12 +2016,16 @@ impl servo::WebViewDelegate for TabDelegate {
     fn notify_closed(&self, _webview: WebView) {
         #[cfg(feature = "webdriver")]
         webdriver::closed(_webview.id());
-        self.send(Event::Closed { tab: self.0.id });
+        if let Some(waits) = &mut *self.0.waits.borrow_mut() {
+            waits.closed = true;
+            return;
+        }
+        self.send(Event::Closed { tab: self.0.id.get() });
     }
 
     fn notify_new_frame_ready(&self, webview: WebView) {
         if self.0.first_paint.replace(false) {
-            diagnostic(Step::FirstPaint, self.0.id);
+            diagnostic(Step::FirstPaint, self.0.id.get());
         }
         // Painted when the app is ready for it (`pump`): a page that moves
         // faster than the app draws costs nothing more.
@@ -1870,27 +2045,44 @@ impl servo::WebViewDelegate for TabDelegate {
         }
     }
 
+    fn request_navigation(&self, webview: WebView, request: servo::NavigationRequest) {
+        if self.0.waits.borrow().is_none() {
+            return request.allow();
+        }
+        self.tell_window(&webview, request.url.as_str());
+        if let Some(waits) = &mut *self.0.waits.borrow_mut() {
+            waits.goes.push(request);
+        }
+    }
+
     fn notify_url_changed(&self, webview: WebView, url: url::Url) {
-        diagnostic(Step::UrlChanged, self.0.id);
+        diagnostic(Step::UrlChanged, self.0.id.get());
         let secure = self.is_secure(webview.id(), &url);
         self.send(Event::Url {
-            tab: self.0.id,
+            tab: self.0.id.get(),
             url: url.to_string(),
         });
         self.send(Event::Security {
-            tab: self.0.id,
+            tab: self.0.id.get(),
             secure,
         });
     }
 
     fn notify_page_title_changed(&self, _webview: WebView, title: Option<String>) {
         self.send(Event::Title {
-            tab: self.0.id,
+            tab: self.0.id.get(),
             title,
         });
     }
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
+        if self.0.waits.borrow().is_some() {
+            // `window.open()` with no address: it is ready at once.
+            if status == LoadStatus::Complete {
+                self.tell_window(&webview, "about:blank");
+            }
+            return;
+        }
         if status == LoadStatus::Started {
             self.0.certificate.take();
             self.0.no_player.set(false);
@@ -1902,7 +2094,7 @@ impl servo::WebViewDelegate for TabDelegate {
                 webview.go_back(1);
             }
             self.send(Event::File {
-                tab: self.0.id,
+                tab: self.0.id.get(),
                 url: file.url,
                 mime: file.mime,
                 back,
@@ -1910,13 +2102,13 @@ impl servo::WebViewDelegate for TabDelegate {
             if back {
                 // Nothing more is told of the file's own load.
                 self.send(Event::Load {
-                    tab: self.0.id,
+                    tab: self.0.id.get(),
                     state: LoadState::Complete,
                 });
                 return;
             }
         } else if let Some(failure) = script::take_failure(webview.id()) {
-            let (tab, url, reason) = (self.0.id, failure.url, failure.reason);
+            let (tab, url, reason) = (self.0.id.get(), failure.url, failure.reason);
             self.send(Event::Security { tab, secure: false });
             self.send(if let Some(certificate) = failure.certificate {
                 let host = parse_url(&url)
@@ -1939,7 +2131,7 @@ impl servo::WebViewDelegate for TabDelegate {
         } else {
             if let Some(url) = webview.url() {
                 self.send(Event::Security {
-                    tab: self.0.id,
+                    tab: self.0.id.get(),
                     secure: self.is_secure(webview.id(), &url),
                 });
             }
@@ -1955,9 +2147,9 @@ impl servo::WebViewDelegate for TabDelegate {
             LoadStatus::Complete => (LoadState::Complete, Step::LoadComplete),
             LoadStatus::Stopped => (LoadState::Complete, Step::LoadStopped),
         };
-        diagnostic(step, self.0.id);
+        diagnostic(step, self.0.id.get());
         self.send(Event::Load {
-            tab: self.0.id,
+            tab: self.0.id.get(),
             state,
         });
     }
@@ -1967,7 +2159,7 @@ impl servo::WebViewDelegate for TabDelegate {
             .around
             .set((current, entries.len().saturating_sub(current + 1)));
         self.send(Event::History {
-            tab: self.0.id,
+            tab: self.0.id.get(),
             back: current > 0,
             forward: current + 1 < entries.len(),
         });
@@ -1975,7 +2167,7 @@ impl servo::WebViewDelegate for TabDelegate {
 
     fn notify_cursor_changed(&self, _webview: WebView, cursor: Cursor) {
         self.send(Event::Cursor {
-            tab: self.0.id,
+            tab: self.0.id.get(),
             cursor: css_cursor(cursor).to_owned(),
         });
     }
@@ -2016,7 +2208,7 @@ impl servo::WebViewDelegate for TabDelegate {
             }
         }
         self.send(Event::Icon {
-            tab: self.0.id,
+            tab: self.0.id.get(),
             width,
             height,
             rgba,
@@ -2025,20 +2217,20 @@ impl servo::WebViewDelegate for TabDelegate {
 
     fn notify_status_text_changed(&self, _webview: WebView, status: Option<String>) {
         self.send(Event::Hover {
-            tab: self.0.id,
+            tab: self.0.id.get(),
             url: status,
         });
     }
 
     fn notify_fullscreen_state_changed(&self, _webview: WebView, on: bool) {
-        self.send(Event::Fullscreen { tab: self.0.id, on });
+        self.send(Event::Fullscreen { tab: self.0.id.get(), on });
     }
 
     /// The page has something not saved (`beforeunload`): whether to leave it.
     fn request_unload(&self, webview: WebView, asked: AllowOrDenyRequest) {
         let id = self.ask(Ask::Leave(asked));
         self.send(Event::Dialog {
-            tab: self.0.id,
+            tab: self.0.id.get(),
             id,
             kind: DialogKind::Leave,
             message: String::new(),
@@ -2057,7 +2249,7 @@ impl servo::WebViewDelegate for TabDelegate {
         };
         let id = self.ask(Ask::Permission(asked));
         self.send(Event::Permission {
-            tab: self.0.id,
+            tab: self.0.id.get(),
             id,
             origin: origin(&webview),
             kind,
@@ -2068,7 +2260,7 @@ impl servo::WebViewDelegate for TabDelegate {
         let (host, proxy) = (host_and_port(asked.url()), asked.for_proxy());
         let id = self.ask(Ask::SignIn(asked));
         self.send(Event::SignIn {
-            tab: self.0.id,
+            tab: self.0.id.get(),
             id,
             host,
             realm: String::new(),
@@ -2077,11 +2269,11 @@ impl servo::WebViewDelegate for TabDelegate {
     }
 
     fn notify_crashed(&self, _webview: WebView, reason: String, _backtrace: Option<String>) {
-        diagnostic(Step::PageCrashed, self.0.id);
-        tracing::warn!(target: "browser", tab = self.0.id, "page crashed: {reason}");
+        diagnostic(Step::PageCrashed, self.0.id.get());
+        tracing::warn!(target: "browser", tab = self.0.id.get(), "page crashed: {reason}");
         self.0.crashed.set(true);
         self.send(Event::Crashed {
-            tab: self.0.id,
+            tab: self.0.id.get(),
             reason: "This page stopped working.".into(),
         });
     }
@@ -2089,19 +2281,51 @@ impl servo::WebViewDelegate for TabDelegate {
     /// `target=_blank` / `window.open`: load it in a hidden webview just
     /// long enough to learn where it goes, then hand that URL to the app as
     /// a new tab.
-    fn request_create_new(&self, _parent: WebView, request: CreateNewWebViewRequest) {
-        diagnostic(Step::PopupRequested, self.0.id);
-        let ctx = Rc::new(self.0.gl.offscreen_context(dpi::PhysicalSize::new(1, 1)));
-        let popup = request
-            .builder(ctx)
-            .delegate(Rc::new(PopupDelegate {
-                tab: self.0.id,
-                background: self.0.behind.get(),
-                out: self.0.out.clone(),
-                popups: self.0.popups.clone(),
-            }))
+    fn request_create_new(&self, parent: WebView, request: CreateNewWebViewRequest) {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        diagnostic(Step::PopupRequested, self.0.id.get());
+        let opener = &self.0;
+        let size = opener.size.get();
+        let state = Rc::new(TabState::new(
+            opener.out.clone(),
+            opener.gl.clone(),
+            opener.windows.clone(),
+            opener.contents.clone(),
+            opener.private,
+            opener.screen.get(),
+            size,
+        ));
+        state.window.set(opener.window.get());
+        let number = LAST.fetch_add(1, Ordering::Relaxed) + 1;
+        state.waits.replace(Some(Waits {
+            number,
+            opener: opener.clone(),
+            background: opener.behind.get(),
+            linked: !request.noopener,
+            told: None,
+            until: Instant::now() + WINDOW_WAITS,
+            tab: None,
+            goes: Vec::new(),
+            closed: false,
+        }));
+        let ctx = Rc::new(opener.gl.offscreen_context(dpi::PhysicalSize::new(size.0 as u32, size.1 as u32)));
+        let webview = request
+            .builder(ctx.clone())
+            .user_content_manager(opener.contents.clone())
+            .hidpi_scale_factor(parent.hidpi_scale_factor())
+            .private(opener.private)
+            .delegate(Rc::new(TabDelegate(state.clone())))
             .build();
-        self.0.popups.borrow_mut().push(popup);
+        opener.windows.borrow_mut().insert(
+            number,
+            Tab {
+                webview,
+                ctx,
+                state,
+                #[cfg(target_os = "linux")]
+                moving: RefCell::default(),
+            },
+        );
     }
 
     fn show_embedder_control(&self, webview: WebView, control: EmbedderControl) {
@@ -2119,7 +2343,7 @@ impl servo::WebViewDelegate for TabDelegate {
             #[cfg(feature = "webdriver")]
             webdriver::dialog_opened(webview.id());
             self.send(Event::Dialog {
-                tab: self.0.id,
+                tab: self.0.id.get(),
                 id,
                 kind,
                 message,
@@ -2131,7 +2355,7 @@ impl servo::WebViewDelegate for TabDelegate {
         if let EmbedderControl::ContextMenu(menu) = control {
             let at = menu.position();
             let about = menu.element_info();
-            let (tab, x, y) = (self.0.id, at.min.x, at.min.y);
+            let (tab, x, y) = (self.0.id.get(), at.min.x, at.min.y);
             let link = about.link_url.as_ref().map(ToString::to_string);
             let image = about.image_url.as_ref().map(ToString::to_string);
             let editable = about
@@ -2168,7 +2392,7 @@ impl servo::WebViewDelegate for TabDelegate {
         {
             let at = asked.position();
             self.send(Event::Date {
-                tab: self.0.id,
+                tab: self.0.id.get(),
                 time: matches!(asked.input_method_type(), InputMethodType::Time),
                 value: value.into(),
                 min: min.into(),
@@ -2182,7 +2406,7 @@ impl servo::WebViewDelegate for TabDelegate {
         }
         if let EmbedderControl::FilePicker(files) = control {
             self.send(Event::Files {
-                tab: self.0.id,
+                tab: self.0.id.get(),
                 multiple: files.allow_select_multiple(),
                 directory: files.select_directory(),
             });
@@ -2196,7 +2420,7 @@ impl servo::WebViewDelegate for TabDelegate {
                 .map_or([0; 3], |c| [c.red, c.green, c.blue]);
             *self.0.color.borrow_mut() = Some(picker);
             self.send(Event::Color {
-                tab: self.0.id,
+                tab: self.0.id.get(),
                 value,
                 x: at.min.x,
                 y: at.min.y,
@@ -2210,7 +2434,7 @@ impl servo::WebViewDelegate for TabDelegate {
             self.0.field.set(Some(field.id()));
             self.0.composing.take();
             self.send(Event::Editing {
-                tab: self.0.id,
+                tab: self.0.id.get(),
                 field: Some((at.min.x, at.min.y, at.width(), at.height())),
             });
         }
@@ -2238,7 +2462,7 @@ impl servo::WebViewDelegate for TabDelegate {
             let at = select.position();
             let selected = select.selected_options().first().copied();
             self.send(Event::Select {
-                tab: self.0.id,
+                tab: self.0.id.get(),
                 options,
                 selected,
                 x: at.min.x,
@@ -2259,7 +2483,7 @@ impl servo::WebViewDelegate for TabDelegate {
             self.0.field.set(None);
             self.0.composing.take();
             self.send(Event::Editing {
-                tab: self.0.id,
+                tab: self.0.id.get(),
                 field: None,
             });
         }
@@ -2280,36 +2504,7 @@ impl servo::WebViewDelegate for TabDelegate {
         message: String,
     ) {
         let short: String = message.chars().take(400).collect();
-        tracing::debug!(target: "browser", tab = self.0.id, "console {level:?}: {short}");
-    }
-}
-
-/// A popup's stand-in: forwards the first real URL and closes.
-struct PopupDelegate {
-    tab: TabId,
-    background: bool,
-    out: Out,
-    popups: Rc<RefCell<Vec<WebView>>>,
-}
-
-impl servo::WebViewDelegate for PopupDelegate {
-    fn notify_url_changed(&self, webview: WebView, url: url::Url) {
-        if url.as_str() == "about:blank" {
-            return;
-        }
-        diagnostic(Step::PopupNavigated, self.tab);
-        (self.out)(Incoming::Event(Event::OpenTab {
-            tab: self.tab,
-            url: url.to_string(),
-            sandbox: script::popup_sandbox(webview.id()),
-            background: self.background,
-        }));
-        self.popups.borrow_mut().retain(|w| w.id() != webview.id());
-    }
-
-    /// The page closed it before it went anywhere.
-    fn notify_closed(&self, webview: WebView) {
-        self.popups.borrow_mut().retain(|w| w.id() != webview.id());
+        tracing::debug!(target: "browser", tab = self.0.id.get(), "console {level:?}: {short}");
     }
 }
 

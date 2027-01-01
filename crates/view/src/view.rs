@@ -34,7 +34,7 @@ pub enum PageEvent {
     /// The engine committed a URL, including redirects and history traversal.
     Navigated(String),
     /// The page opens another: in a tab, behind this one if `background`.
-    OpenTab { url: String, sandbox: u32, background: bool },
+    OpenTab { url: String, sandbox: u32, window: u64, background: bool },
     /// The page closed its window: the tab goes, as when the person closes it.
     Closed,
     /// The person wants this address in a window of its own, a private one if `private`.
@@ -286,6 +286,14 @@ impl PageView {
     pub fn sandboxed(mut self, sandbox: u32) -> Self {
         self.sandbox = sandbox;
         self
+    }
+
+    /// The page is the window that another one opened ([`PageEvent::OpenTab`]'s `window`), and the two know of
+    /// each other. At once, before the page is drawn: the window does not wait for long.
+    pub fn take_window(&self, window: u64, cx: &mut App) {
+        if window != 0 {
+            self.send(Command::Window { tab: self.tab, window }, cx);
+        }
     }
 
     /// Its cookies and storage stay in memory, apart from those of the other pages.
@@ -805,7 +813,7 @@ impl PageView {
                 self.dead = false;
             }
             Event::Closed { .. } => cx.emit(PageEvent::Closed),
-            Event::OpenTab { url, sandbox, background, .. } => cx.emit(PageEvent::OpenTab { url, sandbox, background }),
+            Event::OpenTab { url, sandbox, window, background, .. } => cx.emit(PageEvent::OpenTab { url, sandbox, window, background }),
             Event::File { url, mime, back, .. } => {
                 self.stay();
                 self.moving = back;

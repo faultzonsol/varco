@@ -1653,6 +1653,8 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
         if value.is_null() {
             if let Some(proxy) = self.window_proxy.get() {
                 proxy.disown();
+                // local patch: nor does the next page know of it, which may be in another process.
+                self.send_to_constellation(ScriptToConstellationMessage::Disown);
             }
             return Ok(());
         }
@@ -2472,6 +2474,13 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
     fn SetName(&self, name: DOMString) {
         if let Some(proxy) = self.undiscarded_window_proxy() {
             proxy.set_name(&name);
+            // local patch: for the next page, which may be in another process.
+            if self.is_top_level() {
+                self.send_to_constellation(ScriptToConstellationMessage::Named(
+                    proxy.browsing_context_id(),
+                    name.to_string(),
+                ));
+            }
         }
     }
 

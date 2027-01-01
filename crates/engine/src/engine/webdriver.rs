@@ -92,7 +92,7 @@ impl Engine {
     /// A tab's page, or a window's that does not know yet where it goes.
     fn page(&self, id: WebViewId) -> Option<WebView> {
         let tab = self.tabs.values().map(|tab| &tab.webview).find(|webview| webview.id() == id).cloned();
-        tab.or_else(|| self.popups.borrow().iter().find(|webview| webview.id() == id).cloned())
+        tab.or_else(|| self.windows.borrow().values().map(|window| &window.webview).find(|webview| webview.id() == id).cloned())
     }
 
     /// The last dialog that a page opened, and is still open.
@@ -192,7 +192,7 @@ impl Engine {
                 if let Some(tab) = self.tab_of(page) {
                     self.handle(Command::Close { tab });
                 }
-                self.popups.borrow_mut().retain(|webview| webview.id() != page);
+                self.windows.borrow_mut().retain(|_, window| window.webview.id() != page);
                 let _ = answer.send(());
             }
             SelectWebViewForInteraction(page) => {
@@ -206,7 +206,7 @@ impl Engine {
             }
             GetAllWebViews(answer) => {
                 let mut pages: Vec<_> = self.tabs.values().map(|tab| tab.webview.id()).collect();
-                pages.extend(self.popups.borrow().iter().map(WebView::id));
+                pages.extend(self.windows.borrow().values().map(|window| window.webview.id()));
                 let _ = answer.send(pages);
             }
             GetWindowRect(page, answer) => {

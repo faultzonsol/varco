@@ -865,8 +865,11 @@ impl Shell {
             PageEvent::Navigated(url) => self.volume_on_navigation(at, &url, cx),
             // The person's files are for their own pages, and the browser's for the person.
             PageEvent::OpenTab { url, .. } if Own::of(&url).is_some() || (url.starts_with("file:") && !page.read(cx).url().starts_with("file:")) => {}
-            PageEvent::OpenTab { url, sandbox, background } => {
+            PageEvent::OpenTab { url, sandbox, window: opened, background } => {
                 let at = self.open_tab(&url, sandbox, background, window, cx);
+                if let Some(page) = self.tabs[at].page() {
+                    page.update(cx, |page, cx| page.take_window(opened, cx));
+                }
                 self.tabs[at].opened = true;
             }
             PageEvent::Closed => self.close(self.tabs[at].id, window, cx),

@@ -2060,6 +2060,200 @@ impl Engine {
         }
     }
 
+    /// The window that a page opens and the page know of each other, on one site and on two: signing in with
+    /// another account goes this way. Each is loaded once. Not where a page asks for no link.
+    fn windows(&self, tab: TabId, dir: &std::path::Path) {
+        let inside = dir.join("windows");
+        std::fs::create_dir_all(&inside).unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let site = |name: &'static str| {
+            let (inside, asked) = (inside.clone(), asked.clone());
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = format!("http://{}", listener.local_addr().unwrap());
+            std::thread::spawn(move || {
+                for mut stream in listener.incoming().flatten() {
+                    let mut request = [0; 4096];
+                    let mut read = stream.read(&mut request).unwrap_or(0);
+                    // What a form sends may come after the headers.
+                    if request.starts_with(b"POST") && request[..read].ends_with(b"\r\n\r\n") {
+                        read += stream.read(&mut request[read..]).unwrap_or(0);
+                    }
+                    let request = String::from_utf8_lossy(&request[..read]);
+                    let path = request.split([' ', '?']).nth(1).unwrap_or_default();
+                    let sent = request.starts_with("POST").then(|| request.rsplit('\n').next()).flatten().unwrap_or_default();
+                    asked.lock().unwrap().push(format!("{name}{path}{sent}"));
+                    let policy = match path {
+                        "/apart.html" => "Cross-Origin-Opener-Policy: same-origin\r\n",
+                        "/lets.html" => "Cross-Origin-Opener-Policy: same-origin-allow-popups\r\n",
+                        _ => "",
+                    };
+                    let page = std::fs::read_to_string(inside.join(path.trim_start_matches('/'))).unwrap_or_default();
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{policy}Content-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                        page.len()
+                    );
+                }
+            });
+            address
+        };
+        let here = site("a");
+        // (Two sites: an address and a name.)
+        let there = site("b").replace("127.0.0.1", "localhost");
+        let page = |name: &str, body: &str| std::fs::write(inside.join(name), format!("<!doctype html>{body}")).unwrap();
+        let hears = "<script>window.said = []; onmessage = e => said.push(e.data + ' ' + (e.source === window.other))</script>";
+        for name in ["app.html", "apart.html", "lets.html"] {
+            page(name, &format!("{hears}<body style='background: tan; height: 100vh' onclick='other = (0, eval)(todo)'>"));
+        }
+        page("account.html", &format!("{hears}<script>onmessage = e => {{ opener.postMessage('token for ' + e.data, '*'); close() }}; \
+             if (opener) opener.postMessage('ready', '*')</script>"));
+        page("plain.html", "<title>plain</title>");
+        page("saved.html", "<title>saved</title>");
+        let click = |todo: &str| {
+            self.eval(tab, &format!("window.todo = {todo:?}; ''"));
+            self.drag(tab, (300.0, 200.0), (300.0, 200.0));
+            self.until(&format!("a window from {todo}"), |event| match event {
+                Event::OpenTab { url, window, .. } => Some((url.clone(), *window)),
+                _ => None,
+            })
+        };
+        let go = |page: String| {
+            self.browser.send(Command::Navigate { tab, url: page.clone() });
+            self.becomes(tab, "location.href + document.readyState", &format!("{page}complete"));
+            std::thread::sleep(Duration::from_millis(300));
+        };
+        let take = |new: TabId, url: &str, window: u64| {
+            self.browser.send(Command::Window { tab: new, window });
+            self.browser.send(Command::Open { tab: new, url: url.into(), width: 800, height: 600, scale: 1.0, private: false });
+        };
+        self.open(tab, &format!("{here}/plain.html"));
+        let mut new = tab;
+
+        // Signing in: the app's page opens the account's, they speak, and that one closes itself.
+        for site in [&here, &there] {
+            for open in [format!("open('{site}/account.html')"), format!("w = open('about:blank', 'signin', 'popup'); w.location = '{site}/account.html'; w")] {
+                go(format!("{here}/app.html"));
+                asked.lock().unwrap().clear();
+                let (url, window) = click(&open);
+                assert!(window != 0, "{open}");
+                new += 1;
+                take(new, &url, window);
+                self.becomes(tab, "said.join()", "ready true");
+                assert_eq!(self.eval(tab, "String(other.closed)"), "false");
+                // (After the answer: what comes before it is not looked at.)
+                self.eval(tab, "setTimeout(() => other.postMessage('ann', '*'), 300); ''");
+                let gone = self.until("the window that closed", |event| match event {
+                    Event::Closed { tab } => Some(*tab),
+                    _ => None,
+                });
+                assert_eq!(gone, new);
+                self.becomes(tab, "said.join() + ' ' + other.closed", "ready true,token for ann true true");
+                self.browser.send(Command::Close { tab: new });
+                let loads = asked.lock().unwrap().iter().filter(|path| path.ends_with("/account.html")).count();
+                assert_eq!(loads, 1, "{open}");
+            }
+
+            // The page that opened it closes it.
+            go(format!("{here}/app.html"));
+            let (url, window) = click(&format!("open('{site}/plain.html', 'shown')"));
+            new += 1;
+            take(new, &url, window);
+            self.becomes(new, "location.pathname + !!opener + name", "/plain.htmltrueshown");
+            self.eval(tab, "setTimeout(() => other.close(), 300); ''");
+            self.until("the window that was closed", |event| matches!(event, Event::Closed { tab } if *tab == new).then_some(()));
+            self.becomes(tab, "String(other.closed)", "true");
+            self.browser.send(Command::Close { tab: new });
+
+            // Nobody is told who opened it.
+            go(format!("{here}/app.html"));
+            let (url, window) = click(&format!("w = open('about:blank'); w.opener = null; w.location = '{site}/plain.html'; w"));
+            new += 1;
+            take(new, &url, window);
+            self.becomes(new, "location.pathname + opener", "/plain.htmlnull");
+            self.browser.send(Command::Close { tab: new });
+            for open in [
+                format!("open('{site}/plain.html', '_blank', 'noopener')"),
+                format!("a = document.createElement('a'); a.target = '_blank'; a.href = '{site}/plain.html'; a.click()"),
+            ] {
+                go(format!("{here}/app.html"));
+                assert_eq!(click(&open), (format!("{site}/plain.html"), 0), "{open}");
+            }
+            // What a form sends comes, once.
+            go(format!("{here}/app.html"));
+            asked.lock().unwrap().clear();
+            let (url, window) = click(&format!(
+                "f = document.createElement('form'); f.method = 'post'; f.target = '_blank'; f.action = '{site}/saved.html'; \
+                 f.innerHTML = '<input name=q value=ann>'; document.body.append(f); f.submit()"
+            ));
+            assert_eq!(window, 0);
+            new += 1;
+            take(new, &url, window);
+            self.becomes(new, "location.pathname + opener", "/saved.htmlnull");
+            self.browser.send(Command::Close { tab: new });
+            let sent: Vec<_> = asked.lock().unwrap().iter().filter(|path| path.contains("/saved.html")).cloned().collect();
+            assert!(matches!(&sent[..], [one] if one.ends_with("/saved.htmlq=ann")), "{sent:?}");
+
+            // An opener policy comes between the two, whoever has it, but for a page that lets what it opens be.
+            for (from, to, linked) in [("apart.html", "plain.html", false), ("app.html", "apart.html", false), ("lets.html", "plain.html", true)] {
+                go(format!("{here}/{from}"));
+                let (url, window) = click(&format!("open('{site}/{to}')"));
+                new += 1;
+                take(new, &url, window);
+                self.becomes(new, "String(location.pathname + !!opener)", &format!("/{to}{linked}"));
+                self.becomes(tab, "String(other.closed)", &(!linked).to_string());
+                self.browser.send(Command::Close { tab: new });
+            }
+        }
+        // Two pages of one site with the same policy stay together.
+        go(format!("{here}/apart.html"));
+        let (url, window) = click("open('/apart.html?2')");
+        new += 1;
+        take(new, &url, window);
+        self.becomes(new, "String(location.search + !!opener)", "?2true");
+
+        // A number that is taken, or that is nobody's, does nothing: a new tab, at the address.
+        for window in [window, window + 1000] {
+            new += 1;
+            take(new, &format!("{here}/plain.html"), window);
+            self.becomes(new, "location.pathname + opener", "/plain.htmlnull");
+            self.browser.send(Command::Close { tab: new });
+        }
+
+        // A window that no tab takes goes away, and never went to its address.
+        go(format!("{here}/app.html"));
+        asked.lock().unwrap().clear();
+        click(&format!("open('{there}/plain.html')"));
+        assert_eq!(self.eval(tab, "String(other.closed)"), "false");
+        std::thread::sleep(Duration::from_secs(11));
+        self.becomes(tab, "String(other.closed)", "true");
+        assert!(!asked.lock().unwrap().iter().any(|path| path.starts_with('b')));
+
+        // One that a page writes, and one of a private page, whose session it has.
+        let (url, window) = click("w = open(''); w.document.write('<title>written</title>'); w.document.close(); w");
+        assert_eq!(url, "about:blank");
+        new += 1;
+        take(new, &url, window);
+        self.becomes(new, "document.title", "written");
+        self.browser.send(Command::Close { tab });
+        self.browser.send(Command::Close { tab: new });
+        self.browser.send(Command::Open { tab, url: format!("{here}/app.html"), width: 800, height: 600, scale: 1.0, private: true });
+        go(format!("{here}/app.html"));
+        self.eval(tab, "localStorage.mine = 'private'; document.cookie = 'mine=private'; ''");
+        let (url, window) = click("open('/plain.html')");
+        new += 1;
+        take(new, &url, window);
+        // (Another private page of this address may have left cookies of its own.)
+        let mine = "'' + localStorage.mine + document.cookie.includes('mine=private')";
+        self.becomes(new, &format!("location.pathname + ({mine})"), "/plain.htmlprivatetrue");
+        self.browser.send(Command::Close { tab });
+        assert_eq!(self.eval(new, mine), "privatetrue");
+        self.browser.send(Command::Close { tab: new });
+        new += 1;
+        self.open(new, &format!("{here}/plain.html"));
+        assert_eq!(self.eval(new, mine), "undefinedfalse");
+        self.browser.send(Command::Close { tab: new });
+    }
+
     /// What a page of a site may not do: read a file of this computer or go to one, open a window that nobody
     /// clicked for, have the app open a file by its title, play a list of other files.
     fn kept_out(&self, tab: TabId, dir: &std::path::Path) {
@@ -2658,6 +2852,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     part("downloads", &|| engine.downloads(30, dir.path()));
     part("private_tabs", &|| engine.private_tabs(20, dir.path()));
     part("app_with_a_worker", &|| engine.app_with_a_worker(90));
+    part("windows", &|| engine.windows(200, dir.path()));
     part("closes_itself", &|| engine.closes_itself(110, dir.path()));
     part("sandboxes", &|| engine.sandboxes(8, dir.path()));
     part("composes", &|| engine.composes(10, dir.path()));
