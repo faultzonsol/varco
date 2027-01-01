@@ -103,8 +103,7 @@ use servo_constellation_traits::{
     HistoryTraversalSource, SessionHistoryTraversalRequest, TraversalDirection,
 };
 use servo_constellation_traits::{
-    LoadData, LoadOrigin, NavigationHistoryBehavior, OpenerPolicy, PaintMetricEvent,
-    RemoteFocusOperation,
+    LoadData, LoadOrigin, NavigationHistoryBehavior, PaintMetricEvent, RemoteFocusOperation,
     ScreenshotReadinessResponse, ScriptToConstellationChan, ScriptToConstellationMessage,
     ScrollStateUpdate, ServiceWorkerState, StructuredSerializedData, TargetSnapshotParams,
     WindowSizeType,
@@ -173,7 +172,7 @@ use crate::messaging::{
     ScriptThreadReceivers, ScriptThreadSenders,
 };
 use crate::mime::{APPLICATION, CHARSET, MimeExt, TEXT, XML};
-use crate::navigation::{InProgressLoad, NavigationListener};
+use crate::navigation::{InProgressLoad, NavigationListener, opener_policy};
 use crate::realms::enter_auto_realm;
 use crate::runtime::job_queue::{MicrotaskRunnable, job_queue_microtask_checkpoint};
 use crate::runtime::script_runtime::{
@@ -3622,37 +3621,6 @@ impl ScriptThread {
             .expect("Failed to get top-level id from constellation.")
     }
 
-    /// local patch: Whether the policy of a page that comes to the top of its window cuts it from those that
-    /// the page before had to do with.
-    /// <https://html.spec.whatwg.org/multipage/#obtain-coop>
-    fn opener_policy_cuts(
-        &self,
-        constellation: &ScriptToConstellationChan,
-        metadata: &Metadata,
-        origin: &MutableOrigin,
-    ) -> bool {
-        let headers = metadata.headers.as_ref();
-        let mut values = headers
-            .into_iter()
-            .flat_map(|headers| headers.get_all("cross-origin-opener-policy"))
-            .filter(|_| metadata.final_url.is_potentially_trustworthy());
-        let policy = match (values.next().and_then(|value| value.to_str().ok()), values.next()) {
-            (Some(value), None) => match value.split(';').next().unwrap_or_default().trim() {
-                "same-origin" | "same-origin-plus-COEP" => OpenerPolicy::SameOrigin,
-                "same-origin-allow-popups" => OpenerPolicy::SameOriginAllowPopups,
-                "noopener-allow-popups" => OpenerPolicy::NoopenerAllowPopups,
-                _ => OpenerPolicy::UnsafeNone,
-            },
-            _ => OpenerPolicy::UnsafeNone,
-        };
-        let Some((sender, receiver)) = generic_channel::channel() else {
-            return false;
-        };
-        let origin = origin.immutable().clone();
-        let _ = constellation.send(ScriptToConstellationMessage::SetOpenerPolicy(origin, policy, sender));
-        receiver.recv().unwrap_or_default()
-    }
-
     /// The entry point to document loading. Defines bindings, sets up the window and document
     /// objects, parses HTML and CSS, and kicks off initial layout.
     fn load(
@@ -3677,10 +3645,20 @@ impl ScriptThread {
         // <https://html.spec.whatwg.org/multipage/#obtain-browsing-context-navigation>
         let mut opener = incomplete.opener;
         let mut name = incomplete.frame_name.clone();
+        let mut policies = incomplete.opener_policies.clone();
+        let mut is_cut = false;
         if incomplete.parent_info.is_none() &&
             !incomplete.load_data.is_initial_about_blank &&
-            self.opener_policy_cuts(&script_to_constellation_chan, metadata, &origin)
+            // (What a `javascript:` address makes has the policy of the page it was in.)
+            incomplete.load_data.js_eval_result.is_none() &&
+            let Some((sender, receiver)) = generic_channel::channel()
         {
+            policies.push((origin.immutable().clone(), opener_policy(metadata)));
+            let _ = script_to_constellation_chan
+                .send(ScriptToConstellationMessage::SetOpenerPolicy(policies, sender));
+            is_cut = receiver.recv().unwrap_or_default();
+        }
+        if is_cut {
             opener = None;
             name = None;
             let id = incomplete.browsing_context_id;
@@ -4586,6 +4564,11 @@ impl ScriptThread {
         else {
             return;
         };
+
+        // local patch
+        incomplete_load
+            .opener_policies
+            .push((metadata.final_url.origin(), opener_policy(metadata)));
 
         // Update the `url_list` of the incomplete load to track all redirects. This will be reflected
         // in the new `RequestBuilder` as well.

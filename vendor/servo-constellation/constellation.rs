@@ -906,8 +906,7 @@ where
         &mut self,
         webview_id: WebViewId,
         pipeline_id: PipelineId,
-        origin: ImmutableOrigin,
-        policy: OpenerPolicy,
+        policies: Vec<(ImmutableOrigin, OpenerPolicy)>,
     ) -> bool {
         use OpenerPolicy::*;
         // (The first page of a window replaces the `about:blank` it was opened with.)
@@ -919,14 +918,17 @@ where
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
             return false;
         };
-        let (before, its_origin) =
-            std::mem::replace(&mut webview.opener_policy, (policy, Some(origin.clone())));
-        let goes_on = match (before, policy) {
-            (_, NoopenerAllowPopups) => false,
-            (UnsafeNone, UnsafeNone) => true,
-            (SameOriginAllowPopups | NoopenerAllowPopups, UnsafeNone) if is_first => true,
-            (before, policy) => before == policy && its_origin == Some(origin),
-        };
+        let mut goes_on = true;
+        for (origin, policy) in policies {
+            let (before, its_origin) =
+                std::mem::replace(&mut webview.opener_policy, (policy, Some(origin.clone())));
+            goes_on &= match (before, policy) {
+                (_, NoopenerAllowPopups) => false,
+                (UnsafeNone, UnsafeNone) => true,
+                (SameOriginAllowPopups | NoopenerAllowPopups, UnsafeNone) if is_first => true,
+                (before, policy) => before == policy && its_origin == Some(origin),
+            };
+        }
         let group = webview.browsing_context_group();
         let knows_others = self.webviews.iter().any(|(id, other)| {
             *id != webview_id && Rc::ptr_eq(&other.browsing_context_group(), &group)
@@ -2069,14 +2071,15 @@ where
                     );
                 }
             },
-            ScriptToConstellationMessage::SetOpenerPolicy(origin, policy, response_sender) => {
-                let cut = self.set_opener_policy(webview_id, source_pipeline_id, origin, policy);
+            ScriptToConstellationMessage::SetOpenerPolicy(policies, response_sender) => {
+                let cut = self.set_opener_policy(webview_id, source_pipeline_id, policies);
                 let _ = response_sender.send(cut);
             },
             ScriptToConstellationMessage::OpensWithoutOpener(origin, response_sender) => {
                 let policy = self.webviews.get(&webview_id).map(|webview| &webview.opener_policy);
                 let cut = policy.is_some_and(|(policy, top)| {
-                    *policy == OpenerPolicy::SameOrigin && top.as_ref() != Some(&origin)
+                    matches!(policy, OpenerPolicy::SameOrigin | OpenerPolicy::SameOriginPlusCoep) &&
+                        top.as_ref() != Some(&origin)
                 });
                 let _ = response_sender.send(cut);
             },
@@ -4014,6 +4017,10 @@ where
             noopener,
             response_sender,
         } = load_info;
+        let creator_origin = match &load_data.load_origin {
+            LoadOrigin::Script(origin) => Some(origin.immutable().clone()),
+            _ => None,
+        };
 
         let Some(browsing_context_group) =
             self.browsing_context_group_for_webview_id(&opener_webview_id)
@@ -4098,6 +4105,12 @@ where
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
         self.pipelines.insert(new_pipeline_id, pipeline);
 
+        // local patch: one without an opener has nothing to do with the windows of the page.
+        let browsing_context_group = if noopener {
+            Default::default()
+        } else {
+            browsing_context_group
+        };
         let mut new_webview = ConstellationWebView::new(
             new_webview_id,
             browsing_context_group,
@@ -4113,9 +4126,12 @@ where
             .get(&opener_webview_id)
             .map_or(Theme::Light, |webview| webview.theme());
         new_webview.set_theme(opener_theme);
-        // local patch: its `about:blank` has the opener policy of the page that opened it, or that holds
-        // the frame that did. (A frame of another origin than a `same-origin` page opens without an opener.)
-        if let Some(opener) = self.webviews.get(&opener_webview_id) && !noopener {
+        // local patch: its `about:blank` has the opener policy of the page at the top of the one that opened
+        // it, when they are of one origin.
+        if let Some(opener) = self.webviews.get(&opener_webview_id) &&
+            !noopener &&
+            opener.opener_policy.1 == creator_origin
+        {
             new_webview.opener_policy = opener.opener_policy.clone();
         }
 

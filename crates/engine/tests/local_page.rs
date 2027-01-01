@@ -2228,6 +2228,19 @@ impl Engine {
         self.becomes(tab, "String(other.closed)", "true");
         assert!(!asked.lock().unwrap().iter().any(|path| path.starts_with('b')));
 
+        // And one whose page goes before a tab takes it: the tab that comes for it is a new one.
+        go(format!("{here}/app.html"));
+        asked.lock().unwrap().clear();
+        let (url, window) = click(&format!("open('{there}/plain.html')"));
+        self.browser.send(Command::Close { tab });
+        new += 1;
+        take(new, &url, window);
+        self.becomes(new, "location.pathname + opener", "/plain.htmlnull");
+        assert_eq!(asked.lock().unwrap().iter().filter(|path| path.ends_with("/plain.html")).count(), 1);
+        self.browser.send(Command::Close { tab: new });
+        self.open(tab, &format!("{here}/plain.html"));
+        go(format!("{here}/app.html"));
+
         // One that a page writes, and one of a private page, whose session it has.
         let (url, window) = click("w = open(''); w.document.write('<title>written</title>'); w.document.close(); w");
         assert_eq!(url, "about:blank");

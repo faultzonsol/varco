@@ -953,7 +953,9 @@ impl WindowProxy {
             // Step 7.3.3 If navigable's target name is name, then return navigable.
             // These steps are handled by `find_navigable_by_target_name_in_descendants`.
             if let Some(result) =
-                window_proxy.find_navigable_by_target_name_in_descendants(name, Some(self))
+                window_proxy.find_navigable_by_target_name_in_descendants(name, Some(self)) &&
+                // local patch: one this page has to do with (step 6).
+                !self.is_elsewhere(&result)
             {
                 return Some(result);
             }
@@ -994,6 +996,19 @@ impl WindowProxy {
                         .find_navigable_by_target_name_in_descendants(name, seeker)
                 })
         })
+    }
+
+    /// local patch: Whether an opener policy, or `noopener`, keeps the window from this page.
+    fn is_elsewhere(&self, other: &WindowProxy) -> bool {
+        let Some((document, (sender, receiver))) = self.document().zip(generic_channel::channel())
+        else {
+            return true;
+        };
+        document.window().send_to_constellation(ScriptToConstellationMessage::IsWindowClosed(
+            other.browsing_context_id(),
+            sender,
+        ));
+        receiver.recv().unwrap_or(true)
     }
 
     /// <https://html.spec.whatwg.org/multipage/#familiar-with>

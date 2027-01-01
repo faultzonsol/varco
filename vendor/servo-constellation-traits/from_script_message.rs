@@ -251,8 +251,8 @@ pub enum OpenerPolicy {
     UnsafeNone,
     SameOriginAllowPopups,
     NoopenerAllowPopups,
-    /// (And "same-origin-plus-COEP", which asks for the same of who opens whom.)
     SameOrigin,
+    SameOriginPlusCoep,
 }
 
 /// <https://html.spec.whatwg.org/multipage/#navigation-supporting-concepts:navigationhistorybehavior>
@@ -843,10 +843,10 @@ pub enum ScriptToConstellationMessage {
         PipelineId,
         GenericSender<Option<(BrowsingContextId, Option<PipelineId>)>>,
     ),
-    /// local patch: A document of this origin and opener policy comes to the top of the webview. Whether
-    /// the policy cuts it from the windows that the page before it had to do with.
+    /// local patch: A document comes to the top of the webview: the origin and opener policy of each redirect
+    /// on its way, and its own. Whether they cut it from the windows that the page before it had to do with.
     /// <https://html.spec.whatwg.org/multipage/#cross-origin-opener-policies>
-    SetOpenerPolicy(ImmutableOrigin, OpenerPolicy, GenericSender<bool>),
+    SetOpenerPolicy(Vec<(ImmutableOrigin, OpenerPolicy)>, GenericSender<bool>),
     /// local patch: Whether the page at the top of the webview has a policy that leaves the windows a frame of
     /// this origin opens without an opener.
     OpensWithoutOpener(ImmutableOrigin, GenericSender<bool>),

@@ -32,7 +32,7 @@ use script_traits::{DocumentActivity, NewPipelineInfo, WebViewState};
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
 use servo_constellation_traits::{
-    LoadData, LoadOrigin, NavigationHistoryBehavior, ScriptToConstellationMessage,
+    LoadData, LoadOrigin, NavigationHistoryBehavior, OpenerPolicy, ScriptToConstellationMessage,
     TargetSnapshotParams,
 };
 use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
@@ -194,6 +194,33 @@ pub(crate) struct InProgressLoad {
     /// local patch
     #[no_trace]
     pub(crate) site_of_page: Option<Site>,
+    /// The origin and the opener policy of each redirect on the way.
+    ///
+    /// local patch
+    #[no_trace]
+    pub(crate) opener_policies: Vec<(ImmutableOrigin, OpenerPolicy)>,
+}
+
+/// local patch: The policy of a response for the page at the top of a window.
+/// <https://html.spec.whatwg.org/multipage/#obtain-coop>
+pub(crate) fn opener_policy(metadata: &Metadata) -> OpenerPolicy {
+    let value = |name: &str| {
+        let mut values = metadata.headers.as_ref()?.get_all(name).iter();
+        let value = values.next().filter(|_| values.next().is_none())?.to_str().ok()?;
+        Some(value.split(';').next().unwrap_or_default().trim())
+    };
+    if !metadata.final_url.is_potentially_trustworthy() {
+        return OpenerPolicy::UnsafeNone;
+    }
+    match value("cross-origin-opener-policy") {
+        Some("same-origin") => match value("cross-origin-embedder-policy") {
+            Some("require-corp" | "credentialless") => OpenerPolicy::SameOriginPlusCoep,
+            _ => OpenerPolicy::SameOrigin,
+        },
+        Some("same-origin-allow-popups") => OpenerPolicy::SameOriginAllowPopups,
+        Some("noopener-allow-popups") => OpenerPolicy::NoopenerAllowPopups,
+        _ => OpenerPolicy::UnsafeNone,
+    }
 }
 
 impl InProgressLoad {
@@ -222,6 +249,7 @@ impl InProgressLoad {
             target_snapshot_params: new_pipeline_info.target_snapshot_params,
             frame_name: new_pipeline_info.frame_name,
             site_of_page: None,
+            opener_policies: Vec::new(),
         }
     }
 
