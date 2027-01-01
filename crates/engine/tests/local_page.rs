@@ -2109,6 +2109,8 @@ impl Engine {
              if (opener) opener.postMessage('ready', '*')</script>"));
         page("plain.html", "<title>plain</title>");
         page("saved.html", "<title>saved</title>");
+        page("open.html", "<script src='plain.js'></script>");
+        std::fs::write(inside.join("plain.js"), "window.came = 1").unwrap();
         let click = |todo: &str| {
             self.eval(tab, &format!("window.todo = {todo:?}; ''"));
             self.drag(tab, (300.0, 200.0), (300.0, 200.0));
@@ -2204,6 +2206,14 @@ impl Engine {
                 self.browser.send(Command::Close { tab: new });
             }
         }
+        // A page of a site without encryption has its scripts, also when a page with it (this machine counts as
+        // one) opened it.
+        go(format!("{here}/app.html"));
+        let (url, window) = click(&format!("open('{}/open.html')", there.replace("localhost", "one.test")));
+        new += 1;
+        take(new, &url, window);
+        self.becomes(new, "String(isSecureContext) + window.came", "false1");
+        self.browser.send(Command::Close { tab: new });
         // Two pages of one site with the same policy stay together.
         go(format!("{here}/apart.html"));
         let (url, window) = click("open('/apart.html?2')");

@@ -226,9 +226,14 @@ pub(crate) fn opener_policy(metadata: &Metadata) -> OpenerPolicy {
 impl InProgressLoad {
     /// Create a new InProgressLoad object.
     pub(crate) fn new(
-        new_pipeline_info: NewPipelineInfo,
+        mut new_pipeline_info: NewPipelineInfo,
         webview_state: Rc<WebViewState>,
     ) -> InProgressLoad {
+        // local patch: the page at the top of a window has nobody above it, whoever opened the window or
+        // sent it there: a secure page that did is no reason to keep its scripts and pictures from it.
+        if new_pipeline_info.parent_info.is_none() {
+            new_pipeline_info.load_data.has_trustworthy_ancestor_origin = false;
+        }
         let url = new_pipeline_info.load_data.url.clone();
 
         InProgressLoad {
