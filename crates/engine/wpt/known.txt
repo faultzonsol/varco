@@ -10383,6 +10383,7 @@
 /css/css-scroll-anchoring/zero-scroll-offset-001.html 1
 /css/css-scroll-anchoring/zero-scroll-offset-002.html 1
 /css/css-scroll-snap/capturing-snap-positions.html 1
+/css/css-scroll-snap/input/keyboard-snap-interruption.html 1
 /css/css-scroll-snap/input/keyboard.html 4
 /css/css-scroll-snap/input/scroll-padding-paged.html 1
 /css/css-scroll-snap/input/snap-area-overflow-boundary-viewport-covering.html 1
@@ -17197,12 +17198,12 @@
 /fetch/metadata/generated/window-history.https.sub.html 0
 /fetch/metadata/generated/window-history.sub.html 0
 /fetch/metadata/generated/window-location.https.sub.html 0
-/fetch/metadata/generated/window-location.sub.html 7
+/fetch/metadata/generated/window-location.sub.html 5
 /fetch/metadata/generated/worker-dedicated-importscripts.https.sub.html 19
 /fetch/metadata/object.https.sub.html 0
 /fetch/metadata/paint-worklet.https.html 1
 /fetch/metadata/redirect/multiple-redirect-https-downgrade-upgrade.sub.html 6
-/fetch/metadata/redirect/redirect-http-upgrade.sub.html 6
+/fetch/metadata/redirect/redirect-http-upgrade.sub.html 1
 /fetch/metadata/redirect/redirect-https-downgrade.sub.html 6
 /fetch/metadata/window-open.https.sub.html 32
 /fetch/nosniff/parsing-nosniff.window.html 14
@@ -17754,7 +17755,7 @@
 /html/browsers/browsing-the-web/navigating-across-documents/initial-empty-document/window-open-nourl.html 0
 /html/browsers/browsing-the-web/navigating-across-documents/javascript-url-load-as-html.xhtml 0
 /html/browsers/browsing-the-web/navigating-across-documents/javascript-url-nested-history.html 0
-/html/browsers/browsing-the-web/navigating-across-documents/javascript-url-no-beforeunload.window.html 3
+/html/browsers/browsing-the-web/navigating-across-documents/javascript-url-no-beforeunload.window.html 2
 /html/browsers/browsing-the-web/navigating-across-documents/javascript-url-object-embed-history.html 0
 /html/browsers/browsing-the-web/navigating-across-documents/javascript-url-reentrant-navigation.html 1
 /html/browsers/browsing-the-web/navigating-across-documents/javascript-url-referrer.window.html 0
@@ -24943,6 +24944,7 @@
 /scroll-to-text-fragment/text-directive-mime-type-parameter.html 0
 /secure-contexts/basic-popup-and-iframe-tests.html 14
 /secure-contexts/basic-popup-and-iframe-tests.https.html 13
+/secure-contexts/csp-sandbox.https.html 1
 /secure-contexts/nested-data-url-iframe.html 6
 /secure-contexts/shared-worker-insecure-first.tentative.https.html 0
 /secure-contexts/shared-worker-secure-first.tentative.https.html 2
@@ -25086,7 +25088,7 @@
 /service-workers/service-worker/clients-matchall-exact-controller.https.html 1
 /service-workers/service-worker/clients-matchall-frozen.https.html 0
 /service-workers/service-worker/clients-matchall-include-uncontrolled.https.html 0
-/service-workers/service-worker/clients-matchall-order.https.html 2
+/service-workers/service-worker/clients-matchall-order.https.html 1
 /service-workers/service-worker/clients-matchall.https.html 1
 /service-workers/service-worker/clients-openwindow-invalid-url.https.window.html 2
 /service-workers/service-worker/controlled-dedicatedworker-postMessage.https.html 2

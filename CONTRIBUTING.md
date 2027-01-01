@@ -304,8 +304,10 @@ For who can push tags. A version is never changed after it is public: a fault is
 3. `packaging/notes/<version>.md`: what a person notices, the table of the downloads with the new names, the problems
    that are still true. It becomes the text of the release. Its links go to the tag, not to `main`.
 4. Update the [browser guide](browser/README.md) and [security notes](SECURITY.md) if measurements or limitations changed.
-5. `web-platform-tests` by hand on that commit: all of them, two hours. What passed before and does not now is mended, or
-   named in the notes, with `known.txt` [written anew](crates/engine/README.md#test).
+5. `web-platform-tests` by hand on that commit: all of them, two hours. One or two of the tests it then names are often
+   pages with windows that pass only at times: run its last job again, which takes minutes and gets another machine. What
+   is still named passed before and does not now: it is mended, or named in the notes, with `known.txt`
+   [written anew](crates/engine/README.md#test).
 6. `browser` by hand on that commit, then `try` with the number of its run. Look at the pictures. Then use the packages
    yourself: the `.deb` on a clean Debian, the `.zip` on a Windows; some real sites, a video with its sound, a private
    window, a restart with tabs open, `varco --version`. `image` with the same number opens a page on Varco OS.

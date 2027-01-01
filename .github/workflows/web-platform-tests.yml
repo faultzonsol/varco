@@ -138,7 +138,7 @@ jobs:
       - name: what passed and does not any more
         run: |
           crates/engine/wpt/table.py --worse reports/*/*.json > worse || {
-            head -n 100 worse >> "$GITHUB_STEP_SUMMARY"
+            head -n 100 worse | tee -a "$GITHUB_STEP_SUMMARY"
             echo "::error::$(wc -l < worse) tests pass less than crates/engine/wpt/known.txt says: they are in the summary of the run, and why is in the logs of its parts"
             exit 1
           }
