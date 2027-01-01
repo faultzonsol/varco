@@ -53,7 +53,7 @@ The pieces in the phases below, in this order. The numbers are in [the next sect
 
 | | Today | Pieces |
 | --- | --- | --- |
-| Compatibility | 74.5% of web platform test files pass whole, 72.2% in Servo's own build | [What passes in Servo and not here](#what-passes-in-servo-and-not-here), then [what is drawn differently](#what-servo-draws-differently-by-weight) |
+| Compatibility | 75.2% of web platform test files pass whole, 72.2% in Servo's own build | [What passes in Servo and not here](#what-passes-in-servo-and-not-here), then [what is drawn differently](#what-servo-draws-differently-by-weight) |
 | Isolation between sites | A page that takes over its process can act as another site | [A process for each site](#a-process-for-each-site-and-nothing-for-the-others) |
 | Speed | Speedometer 5.7 against Firefox's 14.3, MotionMark 780 against 1270 | [Scripts and layout](#scripts-and-layout), [drawing](#drawing), [the window](#the-window-answers-at-once) |
 | Signing and updates | Neither | [Signed packages](#signed-packages), [updates that install themselves](#updates-that-install-themselves) |
@@ -71,7 +71,7 @@ from Chrome, Firefox and Safari today, so those three are the measure.
 | Pages closed off from the computer | yes | yes | yes | on Linux and Windows | a page that takes over its process can read no file and start no program, on every system |
 | One site closed off from another | [yes](https://www.chromium.org/Home/chromium-security/site-isolation/) | yes | | no | it cannot read another site's cookies either |
 | Signed, and updates itself | yes | yes | yes | no | a fix reaches everybody who left updates on, with no warning on the way |
-| [Web platform tests](https://wpt.fyi), files wholly passed ¹ | 89.9% | 84.8% | 82.9% | 74.5% | 83%, the lowest of the three |
+| [Web platform tests](https://wpt.fyi), files wholly passed ¹ | 89.9% | 84.8% | 82.9% | 75.2% | 83%, the lowest of the three |
 | [Interop 2026](https://wpt.fyi/interop-2026) ² | 98.9 | 100 | 99.6 | not in it | 95 |
 | Speedometer 3.1, same computer ³ | | 14.3 | | 5.7 | 90% of Firefox |
 | MotionMark 1.3.1, same computer ³ | | 1270 | | 780 | 90% of Firefox |
@@ -83,7 +83,7 @@ from Chrome, Firefox and Safari today, so those three are the measure.
 
 ¹ From wpt.fyi: Chrome 159.0.8154.112, Firefox 162.0.1, Safari 27.3 and Servo 0.9.0 (0528e6efb), each one's stable run
 (Servo: its last), all tests. By single checks they are 97.2%, 95.4%, 94.8% and 90.9%. That Servo is Servo's own build:
-72.2%. Varco's is [our own run](#web-platform-tests-run-on-varco) of 31 December 2026, of the same tests as Servo's.
+72.2%. Varco's is [our own run](#web-platform-tests-run-on-varco) of 1 January 2027, of the same tests as Servo's.
 ² The stable versions, from the project's published scores.
 ³ Our own measure: [below](#speed). An empty place is one we have not measured, or have no source for.
 
@@ -99,24 +99,24 @@ Files wholly passed, in percent, from the same five runs as above. The areas are
 
 | Area | Chrome | Firefox | Safari | Servo | Varco |
 | --- | --- | --- | --- | --- | --- |
-| `css` | 86.9 | 79.6 | 78.7 | 58.1 | 62.3 |
-| `html` | 86.4 | 76.3 | 72.6 | 64.4 | 66.4 |
-| `dom` | 92.7 | 83.9 | 71.7 | 71.0 | 74.2 |
-| `svg` | 83.4 | 85.5 | 69.2 | 25.4 | 36.5 |
-| `fetch` | 82.0 | 76.7 | 67.4 | 58.2 | 68.7 |
+| `css` | 86.9 | 79.6 | 78.7 | 58.1 | 63.5 |
+| `html` | 86.4 | 76.3 | 72.6 | 64.4 | 67.9 |
+| `dom` | 92.7 | 83.9 | 71.7 | 71.0 | 74.3 |
+| `svg` | 83.4 | 85.5 | 69.2 | 25.4 | 36.6 |
+| `fetch` | 82.0 | 76.7 | 67.4 | 58.2 | 70.3 |
 | `shadow-dom` | 73.2 | 64.1 | 62.2 | 54.2 | 55.8 |
-| `workers` | 89.2 | 92.6 | 92.9 | 88.4 | 90.9 |
-| `service-workers` | 81.0 | 73.1 | 77.2 | 1.2 | 47.7 |
-| `IndexedDB` | 99.4 | 98.3 | 99.0 | 52.1 | 83.5 |
+| `workers` | 89.2 | 92.6 | 92.9 | 88.4 | 93.2 |
+| `service-workers` | 81.0 | 73.1 | 77.2 | 1.2 | 48.5 |
+| `IndexedDB` | 99.4 | 98.3 | 99.0 | 52.1 | 83.6 |
 | `web-locks` | 93.4 | 92.3 | 79.1 | 5.5 | 74.7 |
-| `websockets` | 70.3 | 66.4 | 65.4 | 52.2 | 53.2 |
-| `web-animations` | 81.3 | 81.1 | 84.1 | 14.5 | 43.9 |
+| `websockets` | 70.3 | 66.4 | 65.4 | 52.2 | 53.5 |
+| `web-animations` | 81.3 | 81.1 | 84.1 | 14.5 | 44.4 |
 | `navigation-api` | 94.5 | 93.7 | 88.5 | 0.9 | 0.9 |
 | `pointerevents` | 86.4 | 66.5 | 59.1 | 40.5 | 42.8 |
 | `clipboard-apis` | 88.7 | 64.5 | 50.0 | 19.4 | 33.9 |
 | `webgl` | 84.4 | 90.3 | 84.4 | 90.6 | 84.4 |
 | `webaudio` | 91.4 | 64.9 | 76.5 | 49.3 | 47.4 |
-| `media-source` | 68.7 | 63.6 | 74.7 | 1.0 | 34.3 |
+| `media-source` | 68.7 | 63.6 | 74.7 | 1.0 | 35.4 |
 | `webrtc` | 69.9 | 88.2 | 71.3 | 0.4 | 0.4 |
 | `webcodecs` | 83.3 | 64.5 | 35.0 | 1.3 | 1.3 |
 | `webauthn` | 94.6 | 62.5 | 25.0 | 1.8 | 1.8 |
@@ -187,7 +187,7 @@ times: of more runs the file keeps the worst.
 
 **What you get.** Pages that count on what the other browsers do, where a change of ours took it away.
 
-**Now.** About 5,100 tests pass here and not in Servo, 2,150 there and not here. The groups one can name:
+**Now.** About 5,200 tests pass here and not in Servo, 1,350 there and not here. The groups one can name:
 
 | Tests | Why |
 | --- | --- |
