@@ -173,6 +173,7 @@ knows which site the process is for.
 - Boxes, lines and images begin and end on the pixels of the screen, not on whole CSS pixels, also at 125% or 150% (painter.rs): a thin line was not drawn in some places and too thick in others.
 - A hidden page gives back its graphics memory, 100 to 300 MB, when the app asks: `free_hidden_memory()` (painter.rs, paint.rs; webview.rs in servo).
 - On Linux a video's picture that is on the graphics card is drawn from there (video_images.rs, painter.rs).
+- A screenshot is also taken when the page's answer that it is ready comes before the word that nothing in it changed (painter.rs, `update_epoch`): one in about 400 never came, and a web platform test waited ten seconds for it.
 
 ## servo-paint-api 0.9.0
 

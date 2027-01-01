@@ -1159,6 +1159,9 @@ impl Painter {
         webview_renderer
             .ensure_pipeline_details(pipeline_id)
             .display_list_epoch = Some(Epoch(epoch.0));
+        // local patch: the page says that it is ready by another way, and may be heard there first.
+        self.screenshot_taker
+            .prepare_screenshot_requests_for_render(self);
     }
 
     #[servo_tracing::instrument(skip_all)]
