@@ -47,6 +47,7 @@ use crate::dom::eventtarget::EventTarget;
 use crate::dom::fontface::FontFace;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::promise::{Promise, RootedPromise, TracedPromise, wait_for_all_promise};
+use crate::dom::svg::svgsvgelement::SVGSVGElement;
 use crate::dom::window::Window;
 use crate::dom::workerglobalscope::WorkerGlobalScope;
 use crate::realms::enter_auto_realm;
@@ -164,6 +165,18 @@ impl FontFaceSet {
     pub(crate) fn update_css_font_faces(&self, cx: &mut JSContext) -> bool {
         let mut any_finished = false;
         let rules = self.global().font_context().take_font_face_rules_progress();
+        // The text that waited for them is laid out again, before the page hears that they are
+        // here: it may measure it at once.
+        // TODO: This should only dirty nodes that are waiting for a web font to finish loading!
+        if rules
+            .iter()
+            .any(|(_, progress)| *progress == FontFaceRuleProgress::Loaded) &&
+            let Some(window) = self.global().downcast::<Window>()
+        {
+            let document = window.Document();
+            document.dirty_all_nodes(cx.no_gc());
+            SVGSVGElement::web_font_loaded(&document, cx.no_gc());
+        }
         for (rule, progress) in rules {
             any_finished |= progress != FontFaceRuleProgress::Loading;
             let font_face = self

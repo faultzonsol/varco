@@ -2107,6 +2107,23 @@ impl Engine {
         self.browser.send(Command::Close { tab });
     }
 
+    /// A page that hears that its font is here measures its text with it, also before the page's thread
+    /// is told.
+    fn font_that_comes_late(&self, tab: TabId, dir: &std::path::Path) {
+        std::fs::write(dir.join("mono.ttf"), include_bytes!("../../ui/assets/fonts/JetBrainsMono-Regular.ttf")).unwrap();
+        // The thread is busy from the first layout with the font, which asks for it, until it came.
+        let page = "<!doctype html><style>@font-face { font-family: Late; src: url(mono.ttf) }</style>\
+            <p><span id=text>iiii</span></p><div id=other>x</div><script>onload = () => { \
+            const wide = () => Math.round(text.getBoundingClientRect().width); \
+            text.style.font = '40px Late, serif'; window.first = wide(); \
+            const [face] = document.fonts; face.load().then(() => window.had = first + ' ' + wide()); const end = Date.now() + 3000; \
+            while (face.status != 'loaded' && Date.now() < end) { other.append('x'); other.offsetWidth } }</script>";
+        std::fs::write(dir.join("late.html"), page).unwrap();
+        self.open(tab, &format!("{}/late.html", serve(dir.to_owned())));
+        self.becomes(tab, "String(window.had).split(' ').pop() + (window.first != 96)", "96true");
+        self.browser.send(Command::Close { tab });
+    }
+
     /// A page that closes itself tells the app, which takes its tab away; one that was gone to from another
     /// page stays, whoever wrote it.
     fn closes_itself(&self, tab: TabId, dir: &std::path::Path) {
@@ -2948,6 +2965,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     part("app_with_a_worker", &|| engine.app_with_a_worker(90));
     part("windows", &|| engine.windows(200, dir.path()));
     part("links_in_drawings", &|| engine.links_in_drawings(120, dir.path()));
+    part("font_that_comes_late", &|| engine.font_that_comes_late(122, dir.path()));
     part("closes_itself", &|| engine.closes_itself(110, dir.path()));
     part("sandboxes", &|| engine.sandboxes(8, dir.path()));
     part("composes", &|| engine.composes(10, dir.path()));
