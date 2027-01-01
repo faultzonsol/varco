@@ -6,6 +6,7 @@
 /FileAPI/reading-data-section/FileReader-multiple-reads.any.html 8
 /FileAPI/reading-data-section/FileReader-multiple-reads.any.worker.html 8
 /FileAPI/url/sandboxed-iframe.html 37
+/FileAPI/url/url-charset.window.html 1
 /FileAPI/url/url-in-tags-revoke.window.html 2
 /FileAPI/url/url-lifetime.html 1
 /FileAPI/url/url-reload.window.html 2
@@ -503,7 +504,7 @@
 /battery-status/idlharness.https.window.html 13
 /battery-status/multiple-promises-after-resolve.https.html 1
 /battery-status/multiple-promises.https.html 1
-/battery-status/no-leak-on-detached-use.https.html 1
+/battery-status/no-leak-on-detached-use.https.html 0
 /battery-status/page-visibility.https.html 1
 /battery-status/promise-with-eventlisteners.https.html 1
 /battery-status/restricted-level-precision.https.html 1
@@ -713,6 +714,7 @@
 /client-hints/clear-site-data/clear-site-data-cookies.https.html 1
 /client-hints/clear-site-data/clear-site-data-storage.https.html 1
 /client-hints/clear-site-data/set-client-hints-after-clear-storage.https.html 1
+/client-hints/clear-site-data/set-critical-client-hints-after-clear-cookies.https.html 0
 /client-hints/clear-site-data/set-critical-client-hints-after-clear-storage.https.html 1
 /client-hints/critical-ch/critical-ch.navigation-timing.no-restart.https.html 1
 /client-hints/critical-ch/critical-ch.navigation-timing.restart.https.html 1
@@ -748,15 +750,16 @@
 /client-hints/sandbox/iframe-popups-escape-sandbox.https.html 1
 /client-hints/sandbox/iframe-same-origin.https.html 1
 /client-hints/sandbox/iframe.https.html 1
-/client-hints/sec-ch-ua.https.html 1
+/client-hints/sec-ch-ua.https.html 0
 /client-hints/sec-ch-width-auto-sizes-img.https.html 1
 /client-hints/sec-ch-width-auto-sizes-picture.https.html 1
 /client-hints/sec-ch-width.https.html 1
 /client-hints/service-workers/intercept-request.https.html 1
-/client-hints/service-workers/navigation-preload-critical.https.window.html 1
-/client-hints/service-workers/navigation-preload.https.html 1
-/client-hints/service-workers/passthrough-request-critical.https.window.html 1
-/client-hints/service-workers/passthrough-request.https.html 1
+/client-hints/service-workers/navigation-preload-critical.https.window.html 0
+/client-hints/service-workers/navigation-preload.https.html 0
+/client-hints/service-workers/new-request.https.html 0
+/client-hints/service-workers/passthrough-request-critical.https.window.html 0
+/client-hints/service-workers/passthrough-request.https.html 0
 /client-hints/viewport-size/viewport-size-iframe.https.html 1
 /client-hints/viewport-size/viewport-size-subresource.https.html 1
 /client-hints/viewport-size/viewport-size-window-different-dimensions.https.html 1
@@ -1343,6 +1346,8 @@
 /content-security-policy/unsafe-eval/tentative/eval-allowed-by-hash.sub.html 0
 /content-security-policy/unsafe-eval/tentative/eval-blocked-report-contains-hash.html 2
 /content-security-policy/unsafe-eval/tentative/eval-hashes-override-unsafe-eval.sub.html 1
+/content-security-policy/unsafe-hashes/javascript_src_denied_missing_unsafe_hashes-window_location.html 0
+/content-security-policy/unsafe-hashes/javascript_src_denied_wrong_hash-window_location.html 0
 /content-security-policy/url-hashes/tentative/base.https.window.html?header 4
 /content-security-policy/url-hashes/tentative/base.https.window.html?metatag 4
 /content-security-policy/url-hashes/tentative/early-hints.h2.window.html 3
@@ -1539,11 +1544,13 @@
 /css/CSS2/box-display/root-box-003.xht 0
 /css/CSS2/box-display/root-canvas-001.xht 0
 /css/CSS2/cascade/cascade-009b.xht 0
+/css/CSS2/cascade/cascade-012.xht 0
 /css/CSS2/cascade/inherit-computed-001.html 0
 /css/CSS2/cascade/specificity-005.xht 0
 /css/CSS2/cascade/specificity-006.xht 0
 /css/CSS2/cascade/specificity-008.xht 0
 /css/CSS2/css1/c25-pseudo-elmnt-000.xht 0
+/css/CSS2/css1/c5507-padn-r-002.xht 0
 /css/CSS2/css21-errata/s-11-1-1b-002.html 0
 /css/CSS2/css21-errata/s-11-1-1b-003.html 0
 /css/CSS2/css21-errata/s-11-1-1b-004.html 0
@@ -1564,6 +1571,7 @@
 /css/CSS2/floats-clear/negative-clearance-after-adjoining-float.html 0
 /css/CSS2/floats-clear/no-clearance-due-to-large-margin-after-left-right.html 0
 /css/CSS2/floats/float-avoider-next-to-float-with-empty-margin-box.html 0
+/css/CSS2/floats/float-nowrap-1.html 0
 /css/CSS2/floats/float-wider-than-containing-block-next-to-float-taking-no-room.html 0
 /css/CSS2/floats/floats-in-inline-content-intrinsic-size-001.html 16
 /css/CSS2/floats/floats-wrap-bfc-006.xht 0
@@ -1611,6 +1619,8 @@
 /css/CSS2/margin-padding-clear/margin-bottom-applies-to-014.xht 0
 /css/CSS2/margin-padding-clear/margin-bottom-applies-to-015.xht 0
 /css/CSS2/margin-padding-clear/margin-collapse-038.xht 0
+/css/CSS2/margin-padding-clear/margin-left-004.xht 0
+/css/CSS2/margin-padding-clear/padding-left-017.xht 0
 /css/CSS2/normal-flow/block-in-inline-hittest-002.html 2
 /css/CSS2/normal-flow/block-in-inline-hittest-margin.html 1
 /css/CSS2/normal-flow/block-in-inline-hittest-relpos-zindex.html 6
@@ -1676,6 +1686,7 @@
 /css/CSS2/text/letter-spacing-080.xht 0
 /css/CSS2/text/text-decoration-va-length-001.xht 0
 /css/CSS2/text/text-decoration-va-length-002.xht 0
+/css/CSS2/text/text-indent-004.xht 0
 /css/CSS2/text/text-transform-bicameral-005.xht 0
 /css/CSS2/text/text-transform-bicameral-006.xht 0
 /css/CSS2/text/text-transform-bicameral-007.xht 0
@@ -10355,6 +10366,7 @@
 /css/css-scroll-snap/snap-after-style-change-respects-scroll-behavior.html 0
 /css/css-scroll-snap/snap-area-capturing-add-scroll-container.html 2
 /css/css-scroll-snap/snap-events/scrollsnapchange/scrollsnapchange-after-layout-change.tentative.html 1
+/css/css-scroll-snap/snap-events/scrollsnapchange/scrollsnapchange-on-interrupted-scroll.tentative.html 1
 /css/css-scroll-snap/snap-events/scrollsnapchange/scrollsnapchange-on-programmatic-root-scroll.tentative.html 1
 /css/css-scroll-snap/snap-events/scrollsnapchange/scrollsnapchange-on-programmatic-scroll.tentative.html 1
 /css/css-scroll-snap/snap-events/scrollsnapchange/scrollsnapchange-on-user-root-scroll.tentative.html 2
@@ -16078,9 +16090,30 @@
 /element-timing/text-not-observed-when-changed.html 1
 /element-timing/text-with-display-style.html 1
 /element-timing/toJSON.html 1
-/encoding-detection/ja-ISO-2022-JP-late.tentative.html 1
+/encoding-detection/ca-windows-1252-late.tentative.html 0
+/encoding-detection/el-ISO-8859-7-late.tentative.html 0
+/encoding-detection/el-windows-1253-late.tentative.html 0
+/encoding-detection/fa-windows-1256-late.tentative.html 0
+/encoding-detection/fi-windows-1252-late.tentative.html 0
+/encoding-detection/he-ISO-8859-8-late.tentative.html 0
+/encoding-detection/he-windows-1255-late.tentative.html 0
+/encoding-detection/is-windows-1252-late.tentative.html 0
+/encoding-detection/ja-EUC-JP-late.tentative.html 0
+/encoding-detection/ja-ISO-2022-JP-late.tentative.html 0
 /encoding-detection/ja-ISO-2022-JP.tentative.html 1
+/encoding-detection/ja-Shift_JIS-late.tentative.html 0
+/encoding-detection/ja-half-width-late.tentative.html 0
+/encoding-detection/ko-EUC-KR-late.tentative.html 0
+/encoding-detection/lt-windows-1257-late.tentative.html 0
+/encoding-detection/lv-windows-1257-late.tentative.html 0
+/encoding-detection/pt-windows-1252-late.tentative.html 0
+/encoding-detection/ru-IBM866-late.tentative.html 0
+/encoding-detection/ru-ISO-8859-5-late.tentative.html 0
+/encoding-detection/uk-KOI8-U-late.tentative.html 0
+/encoding-detection/uk-windows-1251-late.tentative.html 0
 /encoding-detection/utf-8.html 1
+/encoding-detection/vi-windows-1258-late.tentative.html 0
+/encoding-detection/yi-windows-1255-late.tentative.html 0
 /encoding/encodeInto.any.html 70
 /encoding/encodeInto.any.serviceworker.html 70
 /encoding/encodeInto.any.sharedworker.html 70
@@ -16373,6 +16406,7 @@
 /fetch/api/headers/headers-normalize.any.worker.html 1
 /fetch/api/policies/referrer-origin-when-cross-origin-service-worker.https.html 2
 /fetch/api/redirect/redirect-keepalive.any.html 9
+/fetch/api/redirect/redirect-keepalive.https.any.html 0
 /fetch/api/redirect/redirect-location-escape.tentative.any.html 2
 /fetch/api/redirect/redirect-location-escape.tentative.any.serviceworker.html 2
 /fetch/api/redirect/redirect-location-escape.tentative.any.sharedworker.html 2
@@ -16794,7 +16828,7 @@
 /fs/idlharness.https.any.serviceworker.html 6
 /fs/idlharness.https.any.sharedworker.html 6
 /fs/idlharness.https.any.worker.html 5
-/fs/opaque-origin.https.window.html 1
+/fs/opaque-origin.https.window.html 0
 /fs/opfs-shared-worker-coep.https.window.html 1
 /fs/root-name.https.any.html 1
 /fs/root-name.https.any.serviceworker.html 1
@@ -17077,6 +17111,7 @@
 /html/browsers/browsing-the-web/history-traversal/window-name-after-cross-origin-main-frame-navigation.sub.html 1
 /html/browsers/browsing-the-web/navigating-across-documents/003.html 0
 /html/browsers/browsing-the-web/navigating-across-documents/004.html 0
+/html/browsers/browsing-the-web/navigating-across-documents/005.html 1
 /html/browsers/browsing-the-web/navigating-across-documents/006.html 1
 /html/browsers/browsing-the-web/navigating-across-documents/007.html 1
 /html/browsers/browsing-the-web/navigating-across-documents/008.html 1
@@ -17104,6 +17139,7 @@
 /html/browsers/browsing-the-web/navigating-across-documents/javascript-url-src-removes-container.html 2
 /html/browsers/browsing-the-web/navigating-across-documents/multiple-globals/context-for-window-open.html 1
 /html/browsers/browsing-the-web/navigating-across-documents/navigate-iframe-to-same-url-with-document-domain.html 0
+/html/browsers/browsing-the-web/navigating-across-documents/navigate-to-unparseable-url.html 0
 /html/browsers/browsing-the-web/navigating-across-documents/navigate_too_many_calls.optional.html 1
 /html/browsers/browsing-the-web/navigating-across-documents/navigation-unload-cross-origin.sub.window.html 1
 /html/browsers/browsing-the-web/navigating-across-documents/navigation-unload-same-origin-fragment.html 1
@@ -17320,7 +17356,7 @@
 /html/browsers/sandboxing/sandbox-inherited-from-required-csp.html 2
 /html/browsers/sandboxing/sandbox-window-open-srcdoc.html 0
 /html/browsers/sandboxing/window-open-blank-from-different-initiator.html 0
-/html/browsers/the-window-object/BarProp.window.html 1
+/html/browsers/the-window-object/BarProp.window.html 0
 /html/browsers/the-window-object/accessing-other-browsing-contexts/indexed-browsing-contexts-02.html 1
 /html/browsers/the-window-object/accessing-other-browsing-contexts/indexed-browsing-contexts-03.html 1
 /html/browsers/the-window-object/close-method.window.html 0
@@ -17330,6 +17366,8 @@
 /html/browsers/the-window-object/named-access-on-the-window-object/id-non-html-elements.html 26
 /html/browsers/the-window-object/named-access-on-the-window-object/navigated-named-objects.window.html 10
 /html/browsers/the-window-object/open-close/close_noopener_beforeunload.html 2
+/html/browsers/the-window-object/open-close/close_pagehide.html 0
+/html/browsers/the-window-object/open-close/close_unload.html 0
 /html/browsers/the-window-object/open-close/declarative-windowfeatures.tentative.html 0
 /html/browsers/the-window-object/open-close/open-features-is-popup-condition.html?combination 6
 /html/browsers/the-window-object/open-close/open-features-is-popup-condition.html?position 1
@@ -17353,11 +17391,11 @@
 /html/browsers/the-window-object/security-window/window-security.https.html 123
 /html/browsers/the-window-object/self-et-al.window.html 4
 /html/browsers/the-window-object/window-open-noopener.html?indexed 9
-/html/browsers/the-window-object/window-open-popup-behavior.html 2
+/html/browsers/the-window-object/window-open-popup-behavior.html 0
 /html/browsers/the-window-object/window-open-windowfeatures-values.html 61
 /html/browsers/the-window-object/window-properties.https.html 181
 /html/browsers/the-window-object/window-reuse-in-nested-browsing-contexts.tentative.html 2
-/html/browsers/the-window-object/window-reuse.tentative.html 2
+/html/browsers/the-window-object/window-reuse.tentative.html 0
 /html/browsers/the-windowproxy-exotic-object/document-tree-child-browsing-context-name-property-set.sub.html 1
 /html/browsers/windows/auxiliary-browsing-contexts/named-lookup-noopener.html 1
 /html/browsers/windows/browsing-context.html 3
@@ -18458,6 +18496,7 @@
 /html/cross-origin-embedder-policy/reflection-unsafe-none.tentative.https.any.sharedworker-module.html 1
 /html/cross-origin-embedder-policy/reflection-unsafe-none.tentative.https.any.sharedworker.html 1
 /html/cross-origin-embedder-policy/reflection-unsafe-none.tentative.https.any.worker.html 1
+/html/cross-origin-embedder-policy/report-only-require-corp.https.html 3
 /html/cross-origin-embedder-policy/reporting-cached-and-service-worker-responses.https.html 0
 /html/cross-origin-embedder-policy/reporting-navigation.https.html 14
 /html/cross-origin-embedder-policy/reporting-report-to-must-be-string.https.window.html 1
@@ -18510,7 +18549,7 @@
 /html/cross-origin-opener-policy/reporting/access-reporting/access-to-coop-page-from-openee_coop-ro_cross-origin.https.html 1
 /html/cross-origin-opener-policy/reporting/access-reporting/access-to-coop-page-from-opener_coop-ro.https.html 1
 /html/cross-origin-opener-policy/reporting/access-reporting/access-to-coop-page-from-opener_coop-ro_cross-origin.https.html 1
-/html/cross-origin-opener-policy/reporting/access-reporting/access-to-coop-page-from-other_coop-ro.https.html 1
+/html/cross-origin-opener-policy/reporting/access-reporting/access-to-coop-page-from-other_coop-ro.https.html 0
 /html/cross-origin-opener-policy/reporting/access-reporting/access-to-coop-page-from-other_coop-ro_cross-origin.https.html 1
 /html/cross-origin-opener-policy/reporting/access-reporting/property-blur.https.html 0
 /html/cross-origin-opener-policy/reporting/access-reporting/property-close.https.html 0
@@ -18955,7 +18994,7 @@
 /html/infrastructure/urls/resolving-urls/query-encoding/windows-1252.html?include=xml 1
 /html/infrastructure/urls/terminology-0/nontraditional-about-srcdoc.html 3
 /html/interaction/focus/chrome-object-tab-focus-bug.html 1
-/html/interaction/focus/document-level-focus-apis/document-has-system-focus.html 1
+/html/interaction/focus/document-level-focus-apis/document-has-system-focus.html 0
 /html/interaction/focus/document-level-focus-apis/document-level-apis.html 4
 /html/interaction/focus/focus-selection.html 1
 /html/interaction/focus/focusgroup/tentative/ax-role-inference-children.html 1
@@ -19087,9 +19126,9 @@
 /html/interaction/focus/the-autofocus-attribute/autofocus-dialog.html 2
 /html/interaction/focus/the-autofocus-attribute/autofocus-in-not-fully-active-document.html 1
 /html/interaction/focus/the-autofocus-attribute/autofocus-on-stable-document.html 1
-/html/interaction/focus/the-autofocus-attribute/document-with-fragment-empty.html 1
-/html/interaction/focus/the-autofocus-attribute/document-with-fragment-nonexistent.html 1
-/html/interaction/focus/the-autofocus-attribute/document-with-fragment-removed-target.html 1
+/html/interaction/focus/the-autofocus-attribute/document-with-fragment-empty.html 0
+/html/interaction/focus/the-autofocus-attribute/document-with-fragment-nonexistent.html 0
+/html/interaction/focus/the-autofocus-attribute/document-with-fragment-removed-target.html 0
 /html/interaction/focus/the-autofocus-attribute/document-with-fragment-top.html 1
 /html/interaction/focus/the-autofocus-attribute/first-reconnected.html 1
 /html/interaction/focus/the-autofocus-attribute/first-when-later-but-before.html 1
@@ -19559,6 +19598,7 @@
 /html/semantics/embedded-content/the-img-element/image-loading-lazy-srcset.html 1
 /html/semantics/embedded-content/the-img-element/image-loading-lazy-to-eager.html 1
 /html/semantics/embedded-content/the-img-element/image-loading-lazy.html 1
+/html/semantics/embedded-content/the-img-element/img-complete-invalid-url.html 0
 /html/semantics/embedded-content/the-img-element/list-of-available-images-copied-between-controlled-documents.https.optional.html 1
 /html/semantics/embedded-content/the-img-element/list-of-available-images-does-not-coalesce-in-flight-requests.sub.tentative.html 1
 /html/semantics/embedded-content/the-img-element/move-element-and-scroll.html 1
@@ -19656,8 +19696,12 @@
 /html/semantics/forms/form-submission-0/form-submission-algorithm.html 13
 /html/semantics/forms/form-submission-0/form-submit-iframe-then-location-navigate.html 1
 /html/semantics/forms/form-submission-0/implicit-submission.optional.html 15
+/html/semantics/forms/form-submission-0/jsurl-form-submit.tentative.html 1
 /html/semantics/forms/form-submission-0/jsurl-navigation-then-form-submit.html 1
 /html/semantics/forms/form-submission-0/submission-checks.window.html 1
+/html/semantics/forms/form-submission-target/rel-button-target.html 7
+/html/semantics/forms/form-submission-target/rel-form-target.html 5
+/html/semantics/forms/form-submission-target/rel-input-target.html 5
 /html/semantics/forms/input-change-event-properties.html 11
 /html/semantics/forms/setCustomValidity-normalize-newlines.html 1
 /html/semantics/forms/textfieldselection/selection-readonly-keyboard.tentative.html 4
@@ -20041,6 +20085,7 @@
 /html/semantics/links/hyperlink-auditing/headers.optional.html 1
 /html/semantics/links/links-created-by-a-and-area-elements/htmlanchorelement_noopener.html 5
 /html/semantics/links/links-created-by-a-and-area-elements/rel-opener-prevents-browsing-context-group-change.tentative.html 0
+/html/semantics/links/links-created-by-a-and-area-elements/target_blank_implicit_noopener.html 13
 /html/semantics/links/links-created-by-a-and-area-elements/target_blank_useractivation.html 3
 /html/semantics/menu/tentative/button-invoke-menulist.html 1
 /html/semantics/menu/tentative/checkable.html 3
@@ -20585,7 +20630,7 @@
 /html/webappapis/scripting/event-loops/update-the-rendering-resize-autofocus.html 0
 /html/webappapis/scripting/events/compile-event-handler-lexical-scopes-form-owner.html 4
 /html/webappapis/scripting/events/compile-event-handler-lexical-scopes.html 1
-/html/webappapis/scripting/events/compile-event-handler-settings-objects.html 2
+/html/webappapis/scripting/events/compile-event-handler-settings-objects.html 1
 /html/webappapis/scripting/events/event-handler-all-global-events.html 368
 /html/webappapis/scripting/events/event-handler-attributes-body-window.html 140
 /html/webappapis/scripting/events/event-handler-attributes-frameset-window.html 119
@@ -20597,6 +20642,7 @@
 /html/webappapis/scripting/processing-model-2/integration-with-the-javascript-agent-formalism/atomics-wait-async.https.any.worker.html 1
 /html/webappapis/scripting/processing-model-2/integration-with-the-javascript-agent-formalism/requires-success.any.sharedworker.html 1
 /html/webappapis/scripting/processing-model-2/integration-with-the-javascript-agent-formalism/requires-success.any.worker.html 1
+/html/webappapis/scripting/processing-model-2/integration-with-the-javascript-job-queue/promise-job-entry-different-function-realm.html 1
 /html/webappapis/system-state-and-capabilities/the-navigator-object/historical.https.window.html 5
 /html/webappapis/system-state-and-capabilities/the-navigator-object/navigator-window-controls-overlay.tentative.html 1
 /html/webappapis/system-state-and-capabilities/the-navigator-object/navigator.any.html 12
@@ -20612,9 +20658,10 @@
 /html/webappapis/timers/clear-due-timeout.any.html 1
 /html/webappapis/timers/clear-due-timeout.any.worker.html 1
 /html/webappapis/timers/timer-nesting-not-inherited-in-microtask.html 2
-/html/webappapis/user-prompts/print-during-beforeunload.html 1
+/html/webappapis/user-prompts/print-during-beforeunload.html 0
 /html/webappapis/user-prompts/print-during-unload.html 1
 /html/webappapis/user-prompts/print-in-detached-frame.html 1
+/https-upgrades/tentative/fallback.sub.html 0
 /https-upgrades/tentative/http-redirecting-to-http-redirecting-to-http.https.sub.html 0
 /https-upgrades/tentative/http-redirecting-to-http.https.sub.html 0
 /https-upgrades/tentative/http-redirecting-to-https.https.sub.html 0
@@ -20736,7 +20783,7 @@
 /infrastructure/testdriver/bidi/user_agent_client_hints/set_client_hints_override.https.html 1
 /infrastructure/testdriver/click_iframe.html 1
 /infrastructure/testdriver/click_nested.html 1
-/infrastructure/testdriver/click_window.html 1
+/infrastructure/testdriver/click_window.html 0
 /infrastructure/testdriver/delete_all_cookies.html 1
 /infrastructure/testdriver/file_upload.sub.html 1
 /infrastructure/testdriver/generate_test_report.html 0
@@ -21346,7 +21393,7 @@
 /mathml/presentation-markup/mrow/semantics-003.html 0
 /mathml/presentation-markup/mrow/spacing-002.html 1
 /mathml/presentation-markup/mrow/spacing.html 1
-/mathml/presentation-markup/mrow/stretch-along-block-axis-001.html 2
+/mathml/presentation-markup/mrow/stretch-along-block-axis-001.html 1
 /mathml/presentation-markup/operators/character-level-mirroring.html 1
 /mathml/presentation-markup/operators/display-operator-min-height-default-font.html 1
 /mathml/presentation-markup/operators/display-operator-min-height-no-workaround.html 1
@@ -22000,6 +22047,8 @@
 /mimesniff/mime-types/charset-parameter.window.html 37
 /mimesniff/mime-types/parsing.any.html 941
 /mimesniff/mime-types/parsing.any.worker.html 941
+/mimesniff/sniffing/html-comment.tentative.window.html 0
+/mimesniff/sniffing/html.window.html 1
 /mixed-content/csp.https.window.html 3
 /mixed-content/gen/iframe-data-inherit.http-rp/opt-in/audio-tag.https.html 7
 /mixed-content/gen/iframe-data-inherit.http-rp/opt-in/img-tag.https.html 7
@@ -22273,8 +22322,8 @@
 /navigation-api/navigate-event/navigate-history-go-0.html 1
 /navigation-api/navigate-event/navigate-history-pushState.html 1
 /navigation-api/navigate-event/navigate-history-replaceState.html 1
-/navigation-api/navigate-event/navigate-history-traversal-during-onnavigate-should-reject.html 1
-/navigation-api/navigate-event/navigate-history-traversal-during-onnavigate.html 1
+/navigation-api/navigate-event/navigate-history-traversal-during-onnavigate-should-reject.html 0
+/navigation-api/navigate-event/navigate-history-traversal-during-onnavigate.html 0
 /navigation-api/navigate-event/navigate-iframe-location.html 1
 /navigation-api/navigate-event/navigate-location.html 1
 /navigation-api/navigate-event/navigate-meta-refresh.html 1
@@ -22783,6 +22832,8 @@
 /page-visibility/minimize.html 1
 /page-visibility/onvisibilitychange.html 0
 /page-visibility/test_default_view.html 6
+/page-visibility/unload-bubbles.html 0
+/page-visibility/unload.html 0
 /page-visibility/visibility-state-entry.tentative.html 0
 /paint-timing/fcp-only/fcp-invisible-3d-rotate-descendant.html 1
 /paint-timing/fcp-only/fcp-invisible-3d-rotate.html 1
@@ -23156,7 +23207,7 @@
 /pointerevents/pointerevent_pointer_boundary_events_after_removing_last_over_element.html 1
 /pointerevents/pointerevent_pointercancel_touch.html 1
 /pointerevents/pointerevent_pointercapture_in_frame.html?mouse 0
-/pointerevents/pointerevent_pointercapture_in_frame.html?pen 4
+/pointerevents/pointerevent_pointercapture_in_frame.html?pen 2
 /pointerevents/pointerevent_pointercapture_in_frame.html?touch 2
 /pointerevents/pointerevent_pointerleave_after_pointercancel_touch.html 1
 /pointerevents/pointerevent_pointermove_isprimary_same_as_pointerdown.html?touch 1
@@ -23627,7 +23678,7 @@
 /screen-capture/capture-controller-event-target.https.window.html 0
 /screen-capture/delegate-request.https.sub.html 3
 /screen-capture/getallscreensmedia-exposure.tentative.https.window.html 1
-/screen-capture/getdisplaymedia-after-discard.https.html 1
+/screen-capture/getdisplaymedia-after-discard.https.html 0
 /screen-capture/getdisplaymedia-capture-controller.https.window.html 1
 /screen-capture/getdisplaymedia-framerate.https.html 1
 /screen-capture/getdisplaymedia-getconstraints.https.html 1
@@ -23985,7 +24036,8 @@
 /scroll-to-text-fragment/scroll-to-text-fragment.html 2
 /scroll-to-text-fragment/sequential-focus.html 1
 /scroll-to-text-fragment/text-directive-mime-type-parameter.html 1
-/secure-contexts/basic-popup-and-iframe-tests.html 18
+/secure-contexts/basic-popup-and-iframe-tests.html 14
+/secure-contexts/basic-popup-and-iframe-tests.https.html 13
 /secure-contexts/csp-sandbox.https.html 1
 /secure-contexts/nested-data-url-iframe.html 6
 /secure-contexts/shared-worker-insecure-first.tentative.https.html 0
@@ -24118,6 +24170,7 @@
 /service-workers/service-worker/activation.https.html 4
 /service-workers/service-worker/add-routes.https.html 1
 /service-workers/service-worker/claim-shared-worker-fetch.https.html 1
+/service-workers/service-worker/claim-worker-fetch.https.html 6
 /service-workers/service-worker/client-navigate.https.html 5
 /service-workers/service-worker/client-url-creation-url.https.html 0
 /service-workers/service-worker/client-url-of-blob-url-worker.https.html 1
@@ -24217,6 +24270,7 @@
 /service-workers/service-worker/sandboxed-iframe-navigator-serviceworker.https.html 4
 /service-workers/service-worker/secure-context.https.html 1
 /service-workers/service-worker/skip-waiting-installed.https.html 1
+/service-workers/service-worker/skip-waiting-using-registration.https.html 0
 /service-workers/service-worker/soft-update-fetch-metadata.https.html 1
 /service-workers/service-worker/srcdoc-iframe.https.html 3
 /service-workers/service-worker/static-router-cross-origin-navigation.https.html 1
@@ -24225,7 +24279,7 @@
 /service-workers/service-worker/static-router-main-resource.https.html 1
 /service-workers/service-worker/static-router-multiple-caches.https.html 1
 /service-workers/service-worker/static-router-multiple-router-registrations.https.html 0
-/service-workers/service-worker/static-router-mutiple-conditions.https.html 1
+/service-workers/service-worker/static-router-mutiple-conditions.https.html 0
 /service-workers/service-worker/static-router-no-fetch-handler.https.html 1
 /service-workers/service-worker/static-router-race-network-and-fetch-handler.https.html 1
 /service-workers/service-worker/static-router-request-destination.https.html 0
@@ -24250,7 +24304,7 @@
 /service-workers/service-worker/update-recovery.https.html 0
 /service-workers/service-worker/update-registration-with-type.https.html 2
 /service-workers/service-worker/windowclient-ancestorOrigins.sub.https.html 1
-/service-workers/service-worker/windowclient-navigate.https.html 19
+/service-workers/service-worker/windowclient-navigate.https.html 17
 /service-workers/service-worker/worker-in-sandboxed-iframe-by-csp-fetch-event.https.html 2
 /service-workers/service-worker/worker-interception-redirect.https.html 23
 /service-workers/service-worker/worker-interception.https.html 7
@@ -28190,8 +28244,8 @@
 /wasm/jsapi/function/type.tentative.any.html 1
 /wasm/jsapi/function/type.tentative.any.js 0
 /wasm/jsapi/function/type.tentative.any.worker.html 1
-/wasm/jsapi/functions/entry-different-function-realm.html 1
-/wasm/jsapi/functions/entry.html 2
+/wasm/jsapi/functions/entry-different-function-realm.html 0
+/wasm/jsapi/functions/entry.html 0
 /wasm/jsapi/gc/casts.tentative.any.js 0
 /wasm/jsapi/gc/exported-object.tentative.any.html 19
 /wasm/jsapi/gc/exported-object.tentative.any.js 0
@@ -29920,7 +29974,7 @@
 /webmcp/tool-source/tool-source-abort-after-source-removed.tentative.https.html 0
 /webmcp/tool-source/tool-source-abort-other-in-change.tentative.https.html 0
 /webmcp/tool-source/tool-source-abort.tentative.https.html 0
-/webmcp/tool-source/tool-source-constructor.tentative.https.html 1
+/webmcp/tool-source/tool-source-constructor.tentative.https.html 0
 /webmcp/tool-source/tool-source-cross-origin-filter.tentative.https.html 0
 /webmcp/tool-source/tool-source-initial-about-blank.tentative.https.html 1
 /webmcp/tool-source/tool-source-navigation-continues.tentative.https.html 0
@@ -29939,7 +29993,7 @@
 /webmcp/tool-source/tool-source-sibling-observers.tentative.https.html 1
 /webmcp/tool-source/tool-source-source-initial-about-blank-replaced.tentative.https.html 1
 /webmcp/tool-source/tool-source-source-removed.tentative.https.html 0
-/webmcp/tool-source/tool-source-source.tentative.https.html 1
+/webmcp/tool-source/tool-source-source.tentative.https.html 0
 /webmcp/tool-source/tool-source-tools-sorted.tentative.https.html 0
 /webmcp/tool-source/tool-source-tools.tentative.https.html 0
 /webmessaging/broadcastchannel/cross-partition.https.tentative.html 1
@@ -29957,7 +30011,7 @@
 /webmessaging/message-channels/transfer-source-port-during-serialization.any.worker.html 1
 /webmessaging/message-channels/user-activation.tentative.any.html 1
 /webmessaging/message-channels/user-activation.tentative.any.worker.html 1
-/webmessaging/postMessage_CryptoKey_insecure.sub.html 1
+/webmessaging/postMessage_CryptoKey_insecure.sub.html 0
 /webmessaging/worker_postMessage_user_activation.tentative.html 1
 /webmidi/idlharness.https.window.html 13
 /webnn/conformance_tests/abs.https.any.html?cpu 1
@@ -31424,6 +31478,8 @@
 /webstorage/sessionStorage-basic-partitioned.sub.html 0
 /webstorage/set.window.html 17
 /webstorage/storage_enumerate.window.html 5
+/webstorage/storage_local_window_open.window.html 0
+/webstorage/storage_session_window_open.window.html 0
 /webstorage/storage_setitem.window.html 1095
 /webtransport/anticipated-concurrent-incoming-streams.https.any.html 1
 /webtransport/anticipated-concurrent-incoming-streams.https.any.serviceworker.html 1
