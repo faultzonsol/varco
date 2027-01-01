@@ -35,6 +35,8 @@ pub enum PageEvent {
     Navigated(String),
     /// The page opens another: in a tab, behind this one if `background`.
     OpenTab { url: String, sandbox: u32, background: bool },
+    /// The page closed its window: the tab goes, as when the person closes it.
+    Closed,
     /// The person wants this address in a window of its own, a private one if `private`.
     OpenWindow { url: String, private: bool },
     /// Search the web for this (the menu of a selection).
@@ -802,6 +804,7 @@ impl PageView {
                 self.composing = None;
                 self.dead = false;
             }
+            Event::Closed { .. } => cx.emit(PageEvent::Closed),
             Event::OpenTab { url, sandbox, background, .. } => cx.emit(PageEvent::OpenTab { url, sandbox, background }),
             Event::File { url, mime, back, .. } => {
                 self.stay();

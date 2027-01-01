@@ -1842,9 +1842,10 @@ impl TabDelegate {
 }
 
 impl servo::WebViewDelegate for TabDelegate {
-    #[cfg(feature = "webdriver")]
-    fn notify_closed(&self, webview: WebView) {
-        webdriver::closed(webview.id());
+    fn notify_closed(&self, _webview: WebView) {
+        #[cfg(feature = "webdriver")]
+        webdriver::closed(_webview.id());
+        self.send(Event::Closed { tab: self.0.id });
     }
 
     fn notify_new_frame_ready(&self, webview: WebView) {

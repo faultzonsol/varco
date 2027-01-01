@@ -869,6 +869,7 @@ impl Shell {
                 let at = self.open_tab(&url, sandbox, background, window, cx);
                 self.tabs[at].opened = true;
             }
+            PageEvent::Closed => self.close(self.tabs[at].id, window, cx),
             PageEvent::OpenWindow { url, .. } if Own::of(&url).is_some() || (url.starts_with("file:") && !page.read(cx).url().starts_with("file:")) => {}
             PageEvent::OpenWindow { url, private } => self.open_apart(&url, private || self.private, cx),
             PageEvent::Search(words) => {

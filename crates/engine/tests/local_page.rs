@@ -2036,6 +2036,30 @@ impl Engine {
         self.browser.send(Command::Close { tab });
     }
 
+    /// A page that closes itself tells the app, which takes its tab away; one that was gone to from another
+    /// page stays, whoever wrote it.
+    fn closes_itself(&self, tab: TabId, dir: &std::path::Path) {
+        for name in ["first.html", "second.html"] {
+            std::fs::write(dir.join(name), "<!doctype html><title>x</title>").unwrap();
+        }
+        self.open(tab, &address(&dir.join("first.html")));
+        self.eval(tab, "location = 'second.html'; ''");
+        self.becomes(tab, "location.pathname.split('/').pop() + document.readyState + history.length", "second.htmlcomplete2");
+        self.eval(tab, "close(); ''");
+        assert_eq!(self.eval(tab, "String(closed)"), "false");
+
+        self.open(tab + 1, &address(&dir.join("first.html")));
+        self.browser.send(Command::Eval { tab: tab + 1, id: 0, script: "close(); ''".into() });
+        let gone = self.until("a closed page", |event| match event {
+            Event::Closed { tab } => Some(*tab),
+            _ => None,
+        });
+        assert_eq!(gone, tab + 1);
+        for tab in [tab, tab + 1] {
+            self.browser.send(Command::Close { tab });
+        }
+    }
+
     /// What a page of a site may not do: read a file of this computer or go to one, open a window that nobody
     /// clicked for, have the app open a file by its title, play a list of other files.
     fn kept_out(&self, tab: TabId, dir: &std::path::Path) {
@@ -2634,6 +2658,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     part("downloads", &|| engine.downloads(30, dir.path()));
     part("private_tabs", &|| engine.private_tabs(20, dir.path()));
     part("app_with_a_worker", &|| engine.app_with_a_worker(90));
+    part("closes_itself", &|| engine.closes_itself(110, dir.path()));
     part("sandboxes", &|| engine.sandboxes(8, dir.path()));
     part("composes", &|| engine.composes(10, dir.path()));
     part("notifies", &|| engine.notifies(14, dir.path()));

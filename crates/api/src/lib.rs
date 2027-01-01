@@ -453,6 +453,11 @@ pub enum Event {
         tab: TabId,
         cursor: String,
     },
+    /// The page closed its own window (`window.close()`), or another page that may did it: the app
+    /// takes the tab away, as when the person closes it ([`Command::Close`]).
+    Closed {
+        tab: TabId,
+    },
     /// The page's content process went down; the tab shows `reason`.
     Crashed {
         tab: TabId,
