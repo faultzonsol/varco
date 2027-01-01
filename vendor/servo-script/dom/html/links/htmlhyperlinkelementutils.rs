@@ -559,13 +559,8 @@ impl<T: HyperlinkElement + DerivedFrom<Element> + Castable + NodeTraits> Hyperli
     /// Get the full URL of the `href` attribute of this hyperlink element, returning
     /// `None` if the URL could not be parsed against the `Document`'s base URL.
     fn full_href_url_for_user_interface(&self) -> Option<ServoUrl> {
-        let href = self
-            .upcast::<Element>()
-            .get_attribute_string_ref(&local_name!("href"))?;
-        self.owner_document()
-            .base_url()
-            .join(href.value().as_ref())
-            .ok()
+        let href = self.upcast::<Element>().link_href()?;
+        self.owner_document().base_url().join(&href).ok()
     }
 }
 
@@ -577,7 +572,7 @@ impl<T: HyperlinkElement + DerivedFrom<Element> + Castable> Activatable for T {
     /// <https://html.spec.whatwg.org/multipage/#links-created-by-a-and-area-elements%3Aactivation-behaviour>
     fn is_instance_activatable(&self) -> bool {
         // Step 1. If element has no href attribute, then return.
-        self.as_element().has_attribute(&local_name!("href"))
+        self.as_element().link_href().is_some()
             // This is not specified, but is what browsers do. They disable any anchor
             // interaction if it is marked as contenteditable
             && !self.as_element().has_attribute(&local_name!("contenteditable"))

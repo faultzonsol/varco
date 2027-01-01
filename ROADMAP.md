@@ -550,8 +550,8 @@ inside a drawing in `servo-layout/foreign_object.rs`. Servo draws an SVG as a pi
 it. Missing: animations in a file shown by `<img>` and those that begin with an event;
 `getPathSegmentAtLength()`; `<mask>` in the page used by an HTML element; and `getTotalLength()` gives an error on a
 `<rect>` without height and on a `<polyline>` of one point, where Firefox gives 0
-(`servo-script/dom/svg/svggeometryelement.rs`). A click finds the `<svg>`, not the shape or the link in it: only a
-script can follow a link inside a drawing.
+(`servo-script/dom/svg/svggeometryelement.rs`). The mouse finds the shape under it only in a drawing that has links
+(`servo-script/dom/svg/hit_test.rs`): in the others, and for `elementFromPoint()`, there is the `<svg>` alone.
 
 **Know first.** The picture is made by `resvg`, which takes the whole drawing as text: it knows nothing of the page's
 fonts that are still to come, of the pointer, or of an attribute that changes, so each of those is made again from

@@ -2062,6 +2062,51 @@ impl Engine {
         self.browser.send(Command::Close { tab });
     }
 
+    /// What is under the mouse in a drawing: its links open, with a hand over them, and nothing beside them
+    /// does. The targets are Firefox's.
+    fn links_in_drawings(&self, tab: TabId, dir: &std::path::Path) {
+        let page = r##"<!doctype html><style>body { margin: 0 } svg { display: block; width: 400px; height: 200px; border: 10px solid; padding: 5px }</style>
+            <svg viewBox="0 0 100 50"><defs><symbol id="icon" viewBox="0 0 10 10"><path id="inner" d="M0 0H10V10H0z"/></symbol></defs>
+            <a id="plain" href="#plain"><rect id="box" width="20" height="20"/></a>
+            <a id="old" xlink:href="#old"><g transform="translate(30 0)"><circle id="round" cx="10" cy="10" r="10"/></g></a>
+            <a id="used" href="#used"><use id="use" href="#icon" x="60" width="10" height="10"/></a>
+            <a id="line" href="#line"><path id="stroke" d="M60 30H95" fill="none" stroke="red" stroke-width="4"/></a>
+            <a id="hidden" href="#hidden"><rect id="clear" x="80" width="15" height="15" fill="transparent"/></a>
+            <a id="busy" href="#busy" cursor="help"><rect id="asks" x="80" y="17" width="15" height="8"/></a>
+            <text id="text" y="45" font-size="10">see <a id="word" href="#word">there</a></text>
+            <rect id="over" width="100" height="50" fill="transparent" pointer-events="none"/></svg>
+            <script>onmousedown = onmouseup = onclick = e => heard += e.type + ' ' + (e.target.id || e.target.nodeName) + ' '</script>"##;
+        std::fs::write(dir.join("links.html"), page).unwrap();
+        self.open(tab, &address(&dir.join("links.html")));
+        self.drawn(tab);
+        for (x, y, wanted, cursor) in [
+            (10., 10., "box #plain", "pointer"),
+            (31., 1., "svg ", "default"),
+            (40., 10., "round #old", "pointer"),
+            (70., 35., "svg ", "default"),
+            (65., 5., "use #used", "pointer"),
+            (85., 20., "asks #busy", "help"),
+            (70., 31., "stroke #line", "pointer"),
+            (5., 42., "text ", "default"),
+            (85., 5., "clear #hidden", "pointer"),
+            (50., 25., "svg ", "default"),
+            (30., 42., "word #word", "pointer"),
+        ] {
+            self.eval(tab, "location.hash = ''; window.heard = ''");
+            let (x, y) = (15. + 4. * x, 15. + 4. * y);
+            self.browser.send(Command::Mouse { tab, action: MouseAction::Move, button: MouseButton::Left, x, y, at: None });
+            // (Each differs from the one before, so each is said.)
+            self.until(&format!("the cursor {cursor} over «{wanted}»"), |event| match event {
+                Event::Cursor { cursor: over, .. } if over == cursor => Some(()),
+                _ => None,
+            });
+            self.drag(tab, (x, y), (x, y));
+            let (target, hash) = wanted.split_once(' ').unwrap();
+            self.becomes(tab, "heard + location.hash", &format!("mousedown {target} mouseup {target} click {target} {hash}"));
+        }
+        self.browser.send(Command::Close { tab });
+    }
+
     /// A page that closes itself tells the app, which takes its tab away; one that was gone to from another
     /// page stays, whoever wrote it.
     fn closes_itself(&self, tab: TabId, dir: &std::path::Path) {
@@ -2902,6 +2947,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     part("private_tabs", &|| engine.private_tabs(20, dir.path()));
     part("app_with_a_worker", &|| engine.app_with_a_worker(90));
     part("windows", &|| engine.windows(200, dir.path()));
+    part("links_in_drawings", &|| engine.links_in_drawings(120, dir.path()));
     part("closes_itself", &|| engine.closes_itself(110, dir.path()));
     part("sandboxes", &|| engine.sandboxes(8, dir.path()));
     part("composes", &|| engine.composes(10, dir.path()));

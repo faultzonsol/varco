@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 pub(crate) mod external_documents;
+mod hit_test;
 pub(crate) mod svgaelement;
 pub(crate) mod svganimationelement;
 pub(crate) mod svgcircleelement;

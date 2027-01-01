@@ -26,8 +26,8 @@ use cssparser::SourceLocation;
 use dom_struct::dom_struct;
 use embedder_traits::user_contents::UserScript;
 use embedder_traits::{
-    AlertResponse, ConfirmResponse, EmbedderMsg, LoadStatus, PromptResponse, ScriptToEmbedderChan,
-    SimpleDialogRequest, Theme, UntrustedNodeAddress, ViewportDetails,
+    AlertResponse, ConfirmResponse, Cursor, EmbedderMsg, LoadStatus, PromptResponse,
+    ScriptToEmbedderChan, SimpleDialogRequest, Theme, UntrustedNodeAddress, ViewportDetails,
 };
 use euclid::{Point2D, Rect, Scale, Size2D, Vector2D};
 use fonts::{CspViolationHandler, FontContext, NetworkTimingHandler, WebFontSetDifference};
@@ -112,6 +112,7 @@ use webrender_api::ExternalScrollId;
 use webrender_api::units::{DeviceIntSize, DevicePixel, LayoutPixel, LayoutPoint, LayoutVector2D};
 
 use crate::dom::StatelessWorkletThreadPool;
+use crate::dom::activation::Activatable;
 use crate::dom::bindings::callback::RootedCallback;
 use crate::dom::bindings::codegen::Bindings::AnimationFrameProviderBinding::FrameRequestCallback;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::{
@@ -172,6 +173,7 @@ use crate::dom::html::htmlcollection::{CollectionFilter, HTMLCollection};
 use crate::dom::html::htmliframeelement::HTMLIFrameElement;
 use crate::dom::idbfactory::IDBFactory;
 use crate::dom::inputevent::HitTestResult;
+use crate::dom::iterators::ShadowIncluding;
 use crate::dom::location::Location;
 use crate::dom::medialist::MediaList;
 use crate::dom::mediaquerylist::{MediaQueryList, MediaQueryListMatchState};
@@ -195,7 +197,7 @@ use crate::dom::storage::Storage;
 #[cfg(feature = "bluetooth")]
 use crate::dom::testrunner::TestRunner;
 use crate::dom::trustedtypes::trustedtypepolicyfactory::TrustedTypePolicyFactory;
-use crate::dom::types::{FontFace, ImageBitmap, SVGSVGElement, UIEvent};
+use crate::dom::types::{FontFace, ImageBitmap, SVGAElement, SVGSVGElement, UIEvent};
 use crate::dom::visualviewport::{VisualViewport, VisualViewportChanges};
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::identityhub::IdentityHub;
@@ -3746,12 +3748,29 @@ impl Window {
             let address = UntrustedNodeAddress(node.0 as *const c_void);
             unsafe { from_untrusted_node_address(address) }
         };
+        let mut node = from_opaque_node(item.node);
+        let mut cursor = item.cursor;
+        // local patch: the element of a drawing, which layout knows as one box.
+        let drawn = DomRoot::downcast::<SVGSVGElement>(node.clone())
+            .and_then(|svg| svg.element_at(cx, item.point_in_target.to_untyped()));
+        if let Some(drawn) = drawn {
+            let is_link = drawn
+                .upcast::<Node>()
+                .inclusive_ancestors(ShadowIncluding::No)
+                .filter_map(DomRoot::downcast::<SVGAElement>)
+                .any(|link| link.is_instance_activatable());
+            let auto = if is_link { Cursor::Pointer } else { cursor };
+            cursor = drawn.style_without_reflow().map_or(auto, |style| {
+                layout_api::cursor_of(style.get_inherited_ui().cursor.keyword, auto)
+            });
+            node = DomRoot::upcast(drawn);
+        }
         Some(HitTestResult {
-            node: from_opaque_node(item.node),
+            node,
             dom_position_for_selection: result.dom_position_for_selection.map(|(node, offset)| {
                 RootedSelectionBoundary::new_with_utf32_offset(from_opaque_node(node), offset)
             }),
-            cursor: item.cursor,
+            cursor,
             point_in_node: item.point_in_target,
             point_in_frame,
             point_relative_to_initial_containing_block,

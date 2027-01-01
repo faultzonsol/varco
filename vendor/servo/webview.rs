@@ -191,7 +191,9 @@ impl WebView {
             favicon: None,
             focused: true,
             animating: false,
-            cursor: Cursor::Pointer,
+            // local patch: an arrow, as the app begins with. Upstream a hand: the first link under
+            // the mouse never had its own, as nothing had changed.
+            cursor: Cursor::Default,
             back_forward_list: Default::default(),
             back_forward_list_index: 0,
             user_content_manager: builder.user_content_manager.clone(),

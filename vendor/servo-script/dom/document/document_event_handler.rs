@@ -87,8 +87,8 @@ use crate::dom::node::{self, Node, NodeTraits};
 use crate::dom::pointerevent::{PointerEvent, PointerId};
 use crate::dom::types::{
     CompositionEvent, Element, Event, EventTarget, GlobalScope, HTMLAnchorElement, HTMLAreaElement,
-    HTMLElement, HTMLImageElement, HTMLLabelElement, MouseEvent, Touch, TouchEvent, TouchList,
-    WheelEvent, Window,
+    HTMLElement, HTMLImageElement, HTMLLabelElement, MouseEvent, SVGAElement, Touch, TouchEvent,
+    TouchList, WheelEvent, Window,
 };
 use crate::dom::window::scrolling_box::{
     ScrollAxisState, ScrollRequirement, ScrollingBoxAxis, ScrollingBoxSource,
@@ -98,6 +98,15 @@ use crate::drag::drag_gesture::{DragGesture, DragHandler};
 use crate::drag::resize_drag::{ResizeDragHandler, cursor_at};
 use crate::navigation::{may_open, navigate};
 use crate::realms::enter_auto_realm;
+
+/// local patch: where this link goes, in the page or in a drawing; `None` when it is none.
+fn link_address(node: &Node) -> Option<Option<ServoUrl>> {
+    if let Some(anchor) = node.downcast::<HTMLAnchorElement>() {
+        return Some(anchor.full_href_url_for_user_interface());
+    }
+    let link = node.downcast::<SVGAElement>()?;
+    Some(link.full_href_url_for_user_interface())
+}
 
 /// A data structure used for tracking the state of a particular mouse button's clicks.
 /// This is used to determine when to fire click events and for click counting. Click
@@ -1184,11 +1193,9 @@ impl DocumentEventHandler {
             let Some(anchor) = target
                 .upcast::<Node>()
                 .inclusive_ancestors(ShadowIncluding::Yes)
-                .find_map(DomRoot::downcast::<HTMLAnchorElement>)
+                .find_map(|node| link_address(&node))
         {
-            let status = anchor
-                .full_href_url_for_user_interface()
-                .map(|url| url.to_string());
+            let status = anchor.map(|url| url.to_string());
             self.window
                 .send_to_embedder(EmbedderMsg::Status(self.window.webview_id(), status));
             return;
@@ -1202,7 +1209,7 @@ impl DocumentEventHandler {
             previous_hover_target
                 .upcast::<Node>()
                 .inclusive_ancestors(ShadowIncluding::Yes)
-                .any(|node| node.is::<HTMLAnchorElement>())
+                .any(|node| link_address(&node).is_some())
         }) {
             self.window
                 .send_to_embedder(EmbedderMsg::Status(self.window.webview_id(), None));
@@ -3638,8 +3645,8 @@ impl DocumentEventHandler {
         let Some(url) = node
             .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::Yes)
             .find_map(|node| {
-                if let Some(anchor) = node.downcast::<HTMLAnchorElement>() {
-                    return anchor.full_href_url_for_user_interface();
+                if let Some(address) = link_address(&node) {
+                    return address;
                 }
                 if let Some(area) = node.downcast::<HTMLAreaElement>() {
                     return area.full_href_url_for_user_interface();

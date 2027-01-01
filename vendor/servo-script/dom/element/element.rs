@@ -2649,6 +2649,17 @@ impl Element {
         })
     }
 
+    /// local patch: where a link goes: its `href`, or in a drawing what older ones write.
+    /// <https://svgwg.org/svg2-draft/linking.html#XLinkRefAttrs>
+    pub(crate) fn link_href(&self) -> Option<String> {
+        let href = local_name!("href");
+        self.get_attribute_string_value(&href).or_else(|| {
+            self.is::<SVGAElement>()
+                .then(|| self.get_attribute_string_value_with_namespace(&ns!(xlink), &href))
+                .flatten()
+        })
+    }
+
     pub(crate) fn has_attribute(&self, local_name: &LocalName) -> bool {
         debug_assert_eq!(
             *local_name,

@@ -13,7 +13,7 @@ use dom_struct::dom_struct;
 use html5ever::{LocalName, Prefix, local_name, ns};
 use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
-use layout_api::SVGElementData;
+use layout_api::{BoxAreaType, SVGElementData};
 use script_bindings::num::Finite;
 use net_traits::image_cache::ImageCacheResult;
 use net_traits::request::RequestId;
@@ -46,6 +46,7 @@ use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{DomRoot, LayoutDom, MutNullableDom};
 use crate::dom::bindings::str::DOMString;
+use crate::dom::characterdata::CharacterData;
 use crate::dom::console::Console;
 use crate::dom::document::Document;
 use crate::dom::documentfragment::DocumentFragment;
@@ -61,6 +62,8 @@ use crate::dom::node::{
     BindContext, ChildrenMutation, CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext,
 };
 use crate::dom::svg::external_documents::external_svg;
+use crate::dom::svg::hit_test;
+use crate::dom::svg::svgaelement::SVGAElement;
 use crate::dom::svg::svganimationelement::SVGAnimationElement;
 use crate::dom::svg::svgdata::{
     SVGAngle, SVGLength, SVGNumber, SVGTransform, svg_attributes,
@@ -68,7 +71,38 @@ use crate::dom::svg::svgdata::{
 use crate::dom::svg::svgelements::SVGForeignObjectElement;
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
 use crate::dom::svg::svgrectelement::SVGRectElement;
+use crate::dom::svg::svgtextcontentelement::SVGTextContentElement;
 use crate::dom::svg::svgtextelement::SVGTextElement;
+use crate::dom::text::Text;
+
+/// local patch: what the id begins with that an element without one has in a copy; its place
+/// in the `<svg>` follows.
+const GIVEN_ID: &str = "engine-measure-";
+
+/// local patch: of a `<text>`, the element that has the character with so many before it, blanks
+/// aside. usvg keeps no `<a>` or `<tspan>` in a text.
+fn element_with_character(text: DomRoot<Element>, mut before: usize) -> DomRoot<Element> {
+    for node in text.upcast::<Node>().traverse_preorder(ShadowIncluding::No) {
+        let Some(characters) = node.downcast::<CharacterData>() else {
+            continue;
+        };
+        let Some(parent) = node.GetParentNode().and_then(DomRoot::downcast::<Element>) else {
+            continue;
+        };
+        // (A `<title>` in it is not drawn.)
+        if !node.is::<Text>() ||
+            !(parent.is::<SVGTextContentElement>() || parent.is::<SVGAElement>())
+        {
+            continue;
+        }
+        let has = characters.data().chars().filter(|c| !c.is_whitespace()).count();
+        if before < has {
+            return parent;
+        }
+        before -= has;
+    }
+    text
+}
 
 #[dom_struct]
 pub(crate) struct SVGSVGElement {
@@ -89,6 +123,11 @@ pub(crate) struct SVGSVGElement {
     #[no_trace]
     #[ignore_malloc_size_of = "usvg tree"]
     measured: std::cell::RefCell<Option<(u64, std::rc::Rc<resvg::usvg::Tree>)>>,
+    /// local patch: the copy that says what is at a point of it
+    /// ([`Self::element_at`]) and its size; no copy, when nothing in it is a link.
+    #[no_trace]
+    #[ignore_malloc_size_of = "usvg tree"]
+    pointed: std::cell::RefCell<Option<((f32, f32), Option<std::rc::Rc<resvg::usvg::Tree>>)>>,
     /// local patch: the files its copy takes elements from
     /// ([`external_svg`]), so that it is made again when one arrives.
     #[no_trace]
@@ -127,6 +166,7 @@ impl SVGSVGElement {
             cached_serialized_data_url: Default::default(),
             uses_page_styles: Default::default(),
             measured: Default::default(),
+            pointed: Default::default(),
             files: Default::default(),
             copied_styles: Default::default(),
             drawn_clip_paths: Default::default(),
@@ -400,6 +440,94 @@ impl SVGSVGElement {
         cx: &mut JSContext,
         target: &Node,
     ) -> Option<(std::rc::Rc<resvg::usvg::Tree>, String)> {
+        self.tree_with_ids(cx, target, None)
+    }
+
+    /// local patch: the element of the drawing at this point of its border box, where the
+    /// drawing has links: layout knows the `<svg>` alone. `None` between its shapes.
+    pub(crate) fn element_at(
+        &self,
+        cx: &mut JSContext,
+        point: euclid::default::Point2D<f32>,
+    ) -> Option<DomRoot<Element>> {
+        use style::computed_values::pointer_events::T as PointerEvents;
+
+        use crate::dom::bindings::codegen::Bindings::ElementBinding::ElementMethods;
+
+        let root = self.upcast::<Node>();
+        let window = self.owner_window();
+        let border = window.box_area_query(cx, root, BoxAreaType::Border, true)?;
+        let content = window.box_area_query(cx, root, BoxAreaType::Content, true)?;
+        let size = (content.size.width.to_f32_px(), content.size.height.to_f32_px());
+        let point = (
+            point.x - (content.origin.x - border.origin.x).to_f32_px(),
+            point.y - (content.origin.y - border.origin.y).to_f32_px(),
+        );
+        let known = self.pointed.borrow().clone();
+        let tree = match known {
+            Some((known, tree)) if known == size => tree,
+            _ => {
+                let has_links = root
+                    .traverse_preorder(ShadowIncluding::No)
+                    .any(|node| node.is::<SVGAElement>());
+                let tree = has_links
+                    .then(|| self.tree_with_ids(cx, root, Some(size)))
+                    .flatten()
+                    .map(|(tree, _)| tree);
+                *self.pointed.borrow_mut() = Some((size, tree.clone()));
+                tree
+            },
+        }?;
+
+        // Each id is looked for in the element of the one before: what a `<use>` draws is not
+        // in it, and the `<use>` is what is hit.
+        let element_of = |ids: &[&str]| {
+            let mut found = DomRoot::from_ref(root);
+            for id in ids {
+                let position = id
+                    .strip_prefix(GIVEN_ID)
+                    .and_then(|position| position.parse::<usize>().ok());
+                let mut nodes = root.traverse_preorder(ShadowIncluding::No);
+                let next = match position {
+                    Some(position) => nodes.nth(position),
+                    None => nodes.find(|node| {
+                        found.is_ancestor_of(node) &&
+                            node.downcast::<Element>().is_some_and(|element| element.Id().to_string() == **id)
+                    }),
+                };
+                match next {
+                    Some(next) if found.is_ancestor_of(&next) => found = next,
+                    _ => break,
+                }
+            }
+            DomRoot::downcast::<Element>(found)
+        };
+        let mut hit = None;
+        hit_test::look(tree.root(), point, &mut Vec::new(), &mut |ids, text| {
+            let Some(mut element) = element_of(ids) else {
+                return false;
+            };
+            if let Some((text, point)) = text {
+                let before = hit_test::characters_before(text, point);
+                element = element_with_character(element, before);
+            }
+            let is_for_pointer = element.style_without_reflow().is_none_or(|style| {
+                style.get_inherited_ui().pointer_events != PointerEvents::None
+            });
+            if is_for_pointer {
+                hit = Some(element);
+            }
+            is_for_pointer
+        });
+        hit.filter(|element| element.upcast::<Node>() != root)
+    }
+
+    fn tree_with_ids(
+        &self,
+        cx: &mut JSContext,
+        target: &Node,
+        size: Option<(f32, f32)>,
+    ) -> Option<(std::rc::Rc<resvg::usvg::Tree>, String)> {
         use std::hash::{Hash, Hasher};
 
         use net_traits::image_cache::FontResolver as _;
@@ -436,11 +564,21 @@ impl SVGSVGElement {
             };
             let mut id = element.Id().to_string();
             if id.is_empty() {
-                id = format!("engine-measure-{position}");
+                id = format!("{GIVEN_ID}{position}");
                 element.SetId(cx, DOMString::from(id.clone()));
             }
             if position == index && position != 0 {
                 target_id = id;
+            }
+        }
+        if let Some((width, height)) = size &&
+            let Some(copy) = cloned_node.downcast::<Element>()
+        {
+            // Layout moves the box.
+            copy.remove_attribute(cx, &ns!(), &local_name!("transform"));
+            for (name, size) in [(local_name!("width"), width), (local_name!("height"), height)] {
+                let value = copy.parse_attribute(&ns!(), &name, DOMString::from(size.to_string()));
+                copy.set_attribute(cx, &name, value);
             }
         }
         let xml_source = self.xml_with_references(cx, &cloned_node)?;
@@ -473,7 +611,9 @@ impl SVGSVGElement {
             ..usvg::Options::default()
         };
         let tree = std::rc::Rc::new(usvg::Tree::from_str(&xml_source, &options).ok()?);
-        *self.measured.borrow_mut() = Some((key, tree.clone()));
+        if size.is_none() {
+            *self.measured.borrow_mut() = Some((key, tree.clone()));
+        }
         Some((tree, target_id))
     }
 
@@ -894,6 +1034,7 @@ impl SVGSVGElement {
         }
 
         *self.cached_serialized_data_url.borrow_mut() = None;
+        *self.pointed.borrow_mut() = None;
         self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
     }
 

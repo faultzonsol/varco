@@ -525,7 +525,9 @@ impl Tab {
         } else {
             Modifiers::CONTROL
         };
-        for state in [KeyState::Down, KeyState::Up] {
+        // Let go last of all: what the last key was pressed with, the next click is too, and with Ctrl
+        // a link opens in another tab.
+        for (state, modifiers) in [(KeyState::Down, modifiers), (KeyState::Up, Modifiers::empty())] {
             self.webview.notify_input_event(InputEvent::Keyboard(
                 KeyboardEvent::new_without_event(
                     state,

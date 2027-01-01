@@ -186,7 +186,8 @@ impl VirtualMethods for SVGElement {
         ) || matches!(
             // local patch
             &**attr.local_name(),
-            "stop-color" | "stop-opacity" | "clip-rule" | "text-anchor" | "paint-order" | "transform"
+            "stop-color" | "stop-opacity" | "clip-rule" | "text-anchor" | "paint-order" | "transform" |
+                "pointer-events" | "cursor"
         ) || self
             .super_type()
             .unwrap()
@@ -483,6 +484,18 @@ impl<'dom> LayoutDom<'dom, SVGElement> {
             &parser_context,
             "paint-order",
             longhands::paint_order::parse_declared,
+            push,
+        );
+        self.parse_svg_attribute(
+            &parser_context,
+            "pointer-events",
+            longhands::pointer_events::parse_declared,
+            push,
+        );
+        self.parse_svg_attribute(
+            &parser_context,
+            "cursor",
+            longhands::cursor::parse_declared,
             push,
         );
 

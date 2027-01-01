@@ -409,7 +409,7 @@ pub(crate) fn download_hyperlink(
     let document = subject.owner_document();
     let window = document.window();
     let global = window.as_global_scope();
-    let Some(mut href) = subject.get_attribute_string_value(&local_name!("href")) else {
+    let Some(mut href) = subject.link_href() else {
         return false;
     };
     href.push_str(hyperlink_suffix.unwrap_or_default());
@@ -539,9 +539,7 @@ pub(crate) fn follow_hyperlink(
         // Step 9: Let urlString be the result of applying the URL serializer to urlRecord.
         // TODO: Implement this.
 
-        let mut href = subject
-            .get_attribute_string_value(&local_name!("href"))
-            .unwrap();
+        let mut href = subject.link_href().unwrap();
 
         // Step 10: If hyperlinkSuffix is non-null, then append it to urlString.
         if let Some(suffix) = hyperlink_suffix {

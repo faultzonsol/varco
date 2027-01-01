@@ -8,7 +8,7 @@ use app_units::Au;
 use embedder_traits::Cursor;
 use euclid::{Box2D, Point2D, Vector2D};
 use kurbo::{Ellipse, Shape};
-use layout_api::{HitTestFlags, HitTestResult, HitTestResultItem};
+use layout_api::{HitTestFlags, HitTestResult, HitTestResultItem, cursor_of};
 use rustc_hash::FxHashMap;
 use servo_base::id::ScrollTreeNodeId;
 use servo_base::text::{Utf32CodeUnits, Utf32CodeUnitsOrNodeOffset};
@@ -19,7 +19,6 @@ use style::computed_values::pointer_events::T as PointerEvents;
 use style::computed_values::visibility::T as Visibility;
 use style::dom::OpaqueNode;
 use style::properties::ComputedValues;
-use style::values::computed::ui::CursorKind;
 use style::values::computed::{Inert, Interactivity};
 use style_traits::CSSPixel;
 use webrender_api::BorderRadius;
@@ -316,7 +315,7 @@ impl Fragment {
                 hit_test.items.push(HitTestResultItem {
                     node: tag.node,
                     point_in_target,
-                    cursor: cursor(style.get_inherited_ui().cursor.keyword, auto_cursor),
+                    cursor: cursor_of(style.get_inherited_ui().cursor.keyword, auto_cursor),
                 });
 
                 // Selection boundaries cannot intersect generated content, which is what
@@ -406,47 +405,6 @@ fn rounded_rect_contains_point(
         check_corner(rect.top_right(), &border_radius.top_right, true, false) &&
         check_corner(rect.bottom_right(), &border_radius.bottom_right, true, true) &&
         check_corner(rect.bottom_left(), &border_radius.bottom_left, false, true)
-}
-
-fn cursor(kind: CursorKind, auto_cursor: Cursor) -> Cursor {
-    match kind {
-        CursorKind::Auto => auto_cursor,
-        CursorKind::None => Cursor::None,
-        CursorKind::Default => Cursor::Default,
-        CursorKind::Pointer => Cursor::Pointer,
-        CursorKind::ContextMenu => Cursor::ContextMenu,
-        CursorKind::Help => Cursor::Help,
-        CursorKind::Progress => Cursor::Progress,
-        CursorKind::Wait => Cursor::Wait,
-        CursorKind::Cell => Cursor::Cell,
-        CursorKind::Crosshair => Cursor::Crosshair,
-        CursorKind::Text => Cursor::Text,
-        CursorKind::VerticalText => Cursor::VerticalText,
-        CursorKind::Alias => Cursor::Alias,
-        CursorKind::Copy => Cursor::Copy,
-        CursorKind::Move => Cursor::Move,
-        CursorKind::NoDrop => Cursor::NoDrop,
-        CursorKind::NotAllowed => Cursor::NotAllowed,
-        CursorKind::Grab => Cursor::Grab,
-        CursorKind::Grabbing => Cursor::Grabbing,
-        CursorKind::EResize => Cursor::EResize,
-        CursorKind::NResize => Cursor::NResize,
-        CursorKind::NeResize => Cursor::NeResize,
-        CursorKind::NwResize => Cursor::NwResize,
-        CursorKind::SResize => Cursor::SResize,
-        CursorKind::SeResize => Cursor::SeResize,
-        CursorKind::SwResize => Cursor::SwResize,
-        CursorKind::WResize => Cursor::WResize,
-        CursorKind::EwResize => Cursor::EwResize,
-        CursorKind::NsResize => Cursor::NsResize,
-        CursorKind::NeswResize => Cursor::NeswResize,
-        CursorKind::NwseResize => Cursor::NwseResize,
-        CursorKind::ColResize => Cursor::ColResize,
-        CursorKind::RowResize => Cursor::RowResize,
-        CursorKind::AllScroll => Cursor::AllScroll,
-        CursorKind::ZoomIn => Cursor::ZoomIn,
-        CursorKind::ZoomOut => Cursor::ZoomOut,
-    }
 }
 
 pub(crate) struct ClosestFragment {
