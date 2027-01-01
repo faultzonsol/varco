@@ -370,10 +370,16 @@ pub(crate) fn convert_request_to_csp_request(request: &Request) -> Option<csp::R
         Origin::Origin(origin) => origin,
     };
 
+    // local patch: the library reads `'self'` from here, and nothing else.
+    let self_origin = match request.policy_container.policy_container() {
+        Some(policy_container) => policy_container.csp_self_origin_or(origin),
+        None => origin.clone(),
+    };
+
     let csp_request = csp::Request {
         url: request.url().into_url(),
         current_url: request.current_url().into_url(),
-        origin: origin.clone().into_url_origin(),
+        origin: self_origin.into_url_origin(),
         redirect_count: request.redirect_count,
         destination: request.destination,
         initiator: match request.initiator {

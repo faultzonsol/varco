@@ -630,8 +630,7 @@ impl WindowProxy {
             // This happened in the constellation as part of creating the auxiliary browsing context.
             if !url_record.matches_about_blank() {
                 // Propagate CSP list and about-base-url from opener to new document
-                let csp_list = source_document.get_csp_list().clone();
-                target_document.set_csp_list(csp_list);
+                target_document.set_csp_list_of(&source_document);
 
                 // Step 15.5 Otherwise, navigate targetNavigable to urlRecord using sourceDocument,
                 // with referrerPolicy set to referrerPolicy and exceptionsEnabled set to true.

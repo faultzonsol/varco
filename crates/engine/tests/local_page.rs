@@ -279,11 +279,13 @@ fn serve(dir: std::path::PathBuf) -> String {
                 Some("pdf") => "application/pdf",
                 Some("js" | "ahead") => "text/javascript",
                 Some("css") => "text/css",
+                Some("svg") => "image/svg+xml",
                 _ => "text/html",
             };
             // "/cookies" gives five; "/sent" says which came with it to any site that asks, "/told"
             // to the page that holds it; "/timed" says how long the server took; "/boxed" is a sandboxed page that goes there. A file
-            // named ".boxed.html" is a sandboxed page too. "/away/name", asked at another
+            // named ".boxed.html" is a sandboxed page too, and one named ".own.html" takes things from its
+            // own site alone. "/away/name", asked at another
             // name of this machine, sends back here.
             let sent = request.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("cookie: ").map(str::to_owned));
             let sent = sent.unwrap_or_default();
@@ -327,6 +329,11 @@ fn serve(dir: std::path::PathBuf) -> String {
                 name if name.starts_with("to/") => ("302 Found", Vec::new(), format!("Location: {}\r\n", &name["to/".len()..])),
                 name if name.starts_with("away/") => {
                     ("302 Found", Vec::new(), format!("Location: {here}/{}\r\n", &name["away/".len()..]))
+                }
+                name if name.ends_with(".own.html") || name.ends_with(".own.boxed.html") => {
+                    let sandbox = if name.ends_with(".boxed.html") { "; sandbox allow-scripts" } else { "" };
+                    let policy = "default-src 'self'; script-src 'unsafe-inline'; frame-src *";
+                    (status, body, format!("Content-Security-Policy: {policy}{sandbox}\r\n"))
                 }
                 name if name.ends_with(".boxed.html") => {
                     (status, body, "Content-Security-Policy: sandbox allow-scripts allow-popups\r\n".into())
@@ -1536,6 +1543,16 @@ impl Engine {
             page(name, &format!("{told}<iframe {sandbox} src='{here}/step.html?1'></iframe>"));
         }
         page("outer.html", &format!("{told}<iframe src='{there}/goes.boxed.html'></iframe>"));
+        // What a page that takes things from its own site alone has of its site, and of the other.
+        let things = format!(
+            "<link rel='stylesheet' href='{there}/one.css'><p>text</p><script>const had = {{}}; \
+             const had_all = () => `${{getComputedStyle(document.querySelector('p')).marginTop}} ${{had.near}} ${{had.far}}`; \
+             for (const [name, site] of [['near', '{there}'], ['far', '{here}']]) {{ const picture = new Image(); \
+             picture.onload = () => had[name] = 'had'; picture.onerror = () => had[name] = 'kept out'; picture.src = site + '/dot.svg' }}</script>"
+        );
+        std::fs::write(dir.join("dot.svg"), "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>").unwrap();
+        page("site.own.html", &things);
+        page("site.own.boxed.html", &things);
 
         let wrong = RefCell::new(Vec::new());
         let is = |tab: TabId, script: &str, at: &str, wanted: &str, what: &str| {
@@ -1557,6 +1574,12 @@ impl Engine {
         is(tab, "who()", "/plain.html", OWN, "the page a sandboxed one goes to");
         go(tab, "still.boxed.html");
         is(tab, "who()", "/still.boxed.html", BOXED, "a page with a sandbox of its own");
+        const ITS_SITE: &str = "1px had kept out";
+        for (at, origin) in [("site.own.html", OWN), ("site.own.boxed.html", BOXED)] {
+            go(tab, at);
+            is(tab, "who()", at, origin, "a page with things of its own site alone");
+            is(tab, "had_all()", at, ITS_SITE, &format!("the things of {at}"));
+        }
         go(tab, "again.html");
         is(tab, "who()", "/again.html", OWN, "an address written after a sandboxed page");
         go(tab, "outer.html");
@@ -1605,6 +1628,9 @@ impl Engine {
             self.browser.send(Command::Reload { tab: window });
             std::thread::sleep(Duration::from_millis(300));
             is(window, "who()", "/again.html", wanted, &format!("the window opened by {opener}, loaded again"));
+            go(window, "site.own.html");
+            is(window, "who()", "/site.own.html", wanted, &format!("the window opened by {opener}, at a page with things of its site alone"));
+            is(window, "had_all()", "/site.own.html", ITS_SITE, &format!("the things of that page, in the window opened by {opener}"));
             for tab in [tab, window] {
                 self.browser.send(Command::Close { tab });
             }

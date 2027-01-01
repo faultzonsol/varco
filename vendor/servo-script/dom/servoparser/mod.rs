@@ -1076,6 +1076,7 @@ impl ParserContext {
         PolicyContainer {
             // Step 3. Set result's CSP list to the result of parsing a response's Content Security Policies given response.
             csp_list: parse_csp_list_from_metadata(&metadata.headers),
+            csp_self_origin: Some(metadata.final_url.origin()),
             // TODO Step 4. If environment is non-null, then set result's embedder policy to the
             // result of obtaining an embedder policy given response and environment.
             // Otherwise, set it to "unsafe-none".
@@ -1526,7 +1527,7 @@ impl ParserContext {
             cx,
             window,
             self.url.clone().into_url(),
-            &origin.immutable().clone().into_url_origin(),
+            &policy_container.csp_self_origin_or(origin.immutable()).into_url_origin(),
         )
         // navigationParams's reserved environment is non-null and the result of
         // checking a navigation response's adherence to its embedder policy given navigationParams's response,

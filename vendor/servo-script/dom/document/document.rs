@@ -2212,8 +2212,11 @@ impl Document {
         self.update_upgrade_insecure_navigations_set();
     }
 
-    pub(crate) fn set_csp_list(&self, csp_list: Option<CspList>) {
-        StdArc::make_mut(&mut *self.policy_container.borrow_mut()).set_csp_list(csp_list);
+    /// The list of `from`, with what `'self'` means there.
+    pub(crate) fn set_csp_list_of(&self, from: &Document) {
+        let from = from.policy_container().clone();
+        StdArc::make_mut(&mut *self.policy_container.borrow_mut())
+            .set_csp_list(from.csp_list.clone(), from.csp_self_origin.clone());
         self.update_upgrade_insecure_navigations_set();
     }
 
@@ -2250,7 +2253,7 @@ impl Document {
         // > A policy is enforced or monitored for a global object by inserting it into the global object’s CSP list.
         let mut csp_list = self.get_csp_list().clone().unwrap_or(CspList(vec![]));
         csp_list.push(policy);
-        StdArc::make_mut(&mut *self.policy_container.borrow_mut()).set_csp_list(Some(csp_list));
+        StdArc::make_mut(&mut *self.policy_container.borrow_mut()).csp_list = Some(csp_list);
     }
 
     pub(crate) fn get_csp_list(&self) -> Ref<'_, Option<CspList>> {

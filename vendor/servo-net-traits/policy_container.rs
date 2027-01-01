@@ -7,6 +7,7 @@ use std::sync::Arc;
 use content_security_policy::CspList;
 use malloc_size_of_derive::MallocSizeOf;
 use serde::{Deserialize, Serialize};
+use servo_url::ImmutableOrigin;
 
 use crate::ReferrerPolicy;
 
@@ -41,6 +42,10 @@ impl RequestPolicyContainer {
 pub struct PolicyContainer {
     /// <https://html.spec.whatwg.org/multipage/#policy-container-csp-list>
     pub csp_list: Option<CspList>,
+    /// local patch: what `'self'` means in the list: the origin of the address the list came
+    /// with, also when the page itself has none (a sandbox).
+    /// <https://www.w3.org/TR/CSP3/#csp-list-self-origin>
+    pub csp_self_origin: Option<ImmutableOrigin>,
     /// <https://html.spec.whatwg.org/multipage/#policy-container-embedder-policy>
     pub embedder_policy: EmbedderPolicy,
     /// <https://html.spec.whatwg.org/multipage/#policy-container-referrer-policy>
@@ -48,8 +53,19 @@ pub struct PolicyContainer {
 }
 
 impl PolicyContainer {
-    pub fn set_csp_list(&mut self, csp_list: Option<CspList>) {
+    pub fn set_csp_list(
+        &mut self,
+        csp_list: Option<CspList>,
+        csp_self_origin: Option<ImmutableOrigin>,
+    ) {
         self.csp_list = csp_list;
+        self.csp_self_origin = csp_self_origin;
+    }
+
+    /// local patch: see `csp_self_origin`; `or` is the origin of who asks, for a list that
+    /// came with no address.
+    pub fn csp_self_origin_or(&self, or: &ImmutableOrigin) -> ImmutableOrigin {
+        self.csp_self_origin.as_ref().unwrap_or(or).clone()
     }
 
     pub fn set_referrer_policy(&mut self, referrer_policy: ReferrerPolicy) {

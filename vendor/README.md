@@ -277,7 +277,7 @@ knows which site the process is for.
 - A rule that a script adds to one of two equal `<style>`s is not lost (dom/html/htmlstyleelement.rs).
 - A page is told how long its input events took ("event" and "first-input", eventCounts, interactionCount: dom/performance/performanceeventtiming.rs), the times of its own load, also in performance.timing, and of the scripts of its workers (fetch/network_listener.rs); a canvas says whether a point is on a line, and a Path2D there follows the transformation (dom/canvas/2d/canvas_state.rs); the screen is a target of events (dom/window/screen.rs).
 - Web Locks, `navigator.locks`: shared by the pages and workers of an origin, the private ones apart (dom/weblock/).
-- A page's own sandbox (CSP) ends with it, and the window a sandboxed page opened keeps its sandbox whoever sends it elsewhere (automation.rs, navigation.rs, dom/servoparser/mod.rs).
+- A page's own sandbox (CSP) ends with it, and the window a sandboxed page opened keeps its sandbox whoever sends it elsewhere (automation.rs, navigation.rs, dom/servoparser/mod.rs). What `'self'` means in a Content-Security-Policy is the address the policy came with, also where the page is nobody's (`csp_self_origin` in policy_container.rs of servo-net-traits).
 - A frame just added has its size (dom/window/window.rs); a sound parameter's defaultValue (dom/audio/audioparam.rs); the length of an SVG shape and the rotation of its letters (dom/svg/); Server-Timing, the cache, what blocks drawing and the paint times in the timeline (dom/performance/).
 - IndexedDB's indexes answer, and a cursor on one follows its keys (dom/indexeddb/).
 - A SharedWorker ends when the last page that has it goes away, and private pages have their own (dom/workers/sharedworker.rs).

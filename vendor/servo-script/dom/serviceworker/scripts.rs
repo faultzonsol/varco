@@ -75,7 +75,8 @@ impl Scripts {
             .collect();
         let mut container = PolicyContainer::default();
         container.set_referrer_policy(headers.typed_get::<ReferrerPolicyHeader>().into());
-        container.set_csp_list(parse_csp_list_from_metadata(&Some(Serde(headers))));
+        // (`'self'` is the worker's own origin, which is always its script's.)
+        container.set_csp_list(parse_csp_list_from_metadata(&Some(Serde(headers))), None);
         container
     }
 }

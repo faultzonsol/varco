@@ -50,7 +50,7 @@ use servo_base::id::{PipelineId, PipelineNamespace, WorkerId};
 #[cfg(feature = "webgl")]
 use servo_canvas_traits::webgl::WebGLChan;
 use servo_constellation_traits::WorkerGlobalScopeInit;
-use servo_url::{MutableOrigin, ServoUrl};
+use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
 use style::Atom;
 use timers::TimerScheduler;
 use uuid::Uuid;
@@ -615,8 +615,13 @@ impl WorkerGlobalScope {
         *self.policy_container.borrow_mut() = Arc::new(policy_container);
     }
 
-    pub(crate) fn set_csp_list(&self, csp_list: Option<CspList>) {
-        Arc::make_mut(&mut *self.policy_container.borrow_mut()).set_csp_list(csp_list);
+    pub(crate) fn set_csp_list(
+        &self,
+        csp_list: Option<CspList>,
+        csp_self_origin: Option<ImmutableOrigin>,
+    ) {
+        Arc::make_mut(&mut *self.policy_container.borrow_mut())
+            .set_csp_list(csp_list, csp_self_origin);
     }
 
     pub(crate) fn set_referrer_policy(&self, referrer_policy: ReferrerPolicy) {
@@ -697,12 +702,18 @@ impl WorkerGlobalScope {
             //
             // Step 1. If response's URL's scheme is "blob", then return a clone of response's URL's
             // blob URL entry's environment's policy container.
-            self.set_csp_list(parent_policy_container.csp_list.clone());
+            self.set_csp_list(
+                parent_policy_container.csp_list.clone(),
+                parent_policy_container.csp_self_origin.clone(),
+            );
             self.set_referrer_policy(parent_policy_container.get_referrer_policy());
             return;
         }
         // Step 3. Set result's CSP list to the result of parsing a response's Content Security Policies given response.
-        self.set_csp_list(parse_csp_list_from_metadata(&metadata.headers));
+        self.set_csp_list(
+            parse_csp_list_from_metadata(&metadata.headers),
+            Some(metadata.final_url.origin()),
+        );
         // Step 5. Set result's referrer policy to the result of parsing the `Referrer-Policy`
         // header given response. [REFERRERPOLICY]
         let referrer_policy = metadata

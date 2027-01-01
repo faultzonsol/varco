@@ -91,7 +91,10 @@ impl HTMLBaseElement {
                     cx,
                     document.window().upcast::<GlobalScope>(),
                     &url_record.clone().into_url(),
-                    &document.origin().immutable().clone().into_url_origin(),
+                    &document
+                        .policy_container()
+                        .csp_self_origin_or(document.origin().immutable())
+                        .into_url_origin(),
                 ))
         {
             // then set element's frozen base URL to document's fallback base URL and return.
