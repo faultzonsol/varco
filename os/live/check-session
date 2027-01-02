@@ -53,6 +53,7 @@ if [ "$mode" = VarcoTest ] || [ "$mode" = VarcoNetwork ]; then
 fi
 windows() { niri msg --json windows; }
 echo "Varco OS: desktop ready"
+echo "Varco OS: desktop after $(cut -d. -f1 /proc/uptime) s, memory in MiB: $(awk '/^(MemTotal|MemAvailable|Shmem):/ {printf "%s %d ", $1, $2 / 1024}' /proc/meminfo)"
 if [ "$mode" = VarcoPackages ]; then
     wait_for_app varco-terminal
     if timeout 135 /usr/lib/varco/check-packages; then
@@ -84,6 +85,7 @@ if [ "$mode" = VarcoNetwork ]; then
         sleep 0.5
     done
     echo "Varco OS: DHCP default route via 10.0.2.2"
+    nmcli -t -f STATE general | grep -q '^connected' || fail NetworkManager
     getent ahostsv4 example.com >/dev/null || fail DNS
     echo "Varco OS: resolved example.com"
     page=$(curl -4fsS --connect-timeout 8 --max-time 25 --max-filesize 2097152 https://example.com/) || fail HTTPS
@@ -101,7 +103,7 @@ if [ "$mode" = VarcoNetwork ]; then
             sleep 0.5
         done
         echo "Varco OS: Example Domain loaded in Varco"
-        echo "Varco OS: memory in MiB: $(awk '/^(MemTotal|MemAvailable|Shmem):/ {printf "%s %d ", $1, $2 / 1024}' /proc/meminfo)"
+        echo "Varco OS: browser open, memory in MiB: $(awk '/^(MemTotal|MemAvailable|Shmem):/ {printf "%s %d ", $1, $2 / 1024}' /proc/meminfo)"
     fi
     exit 0
 fi

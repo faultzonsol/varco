@@ -90,8 +90,7 @@ requests software emulation. Pass `--ovmf DIRECTORY` if `OVMF_CODE_4M.fd` and `O
 are outside `/usr/share/OVMF`. Each boot uses a fresh variable store and a temporary disk overlay.
 
 Ordinary interactive boots, including `--persistent`, use QEMU user networking with IPv4 NAT and
-no forwarded ports. The guest uses systemd-networkd for DHCP, the virtual DNS server at
-`10.0.2.3` and the Debian CA bundle for TLS. Use `--offline` to remove the virtual adapter.
+no forwarded ports. The guest uses NetworkManager for DHCP and DNS, and the Debian CA bundle for TLS. Use `--offline` to remove the virtual adapter.
 The desktop starts without waiting for connectivity. The guest terminal includes `ip`,
 `getent` and `curl` for checking routes, name resolution and HTTPS.
 

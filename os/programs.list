@@ -1,0 +1,10 @@
+flatpak
+xdg-desktop-portal
+xdg-desktop-portal-gtk
+xwayland
+xdg-utils
+xdg-user-dirs
+shared-mime-info
+desktop-file-utils
+hicolor-icon-theme
+libnotify-bin

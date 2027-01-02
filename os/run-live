@@ -240,7 +240,7 @@ def boot(args, image):
             sys.exit("Disk does not match manifest.json")
     if (args.persistent or args.test_home) and "os/live/varco-home.service" not in manifest["recipe"]["files_sha256"]:
         sys.exit("Rebuild with os/build-live to enable the optional home disk")
-    if args.test_network and "os/live/10-varco.network" not in manifest["recipe"]["files_sha256"]:
+    if args.test_network and "os/system/usr/lib/systemd/system/varco-devices.target" not in manifest["recipe"]["files_sha256"]:
         sys.exit("Rebuild with os/build-live to test guest networking")
     if args.test_packages and "os/live/apt.conf" not in manifest["recipe"]["files_sha256"]:
         sys.exit("Rebuild with os/build-live to test package tools")

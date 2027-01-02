@@ -59,15 +59,7 @@ def download(package):
     raise ValueError(f"No verified download for {url}")
 
 
-def configure_network(root):
-    # QEMU user networking provides DNS without a resolver daemon in the guest.
-    network = root / "etc/systemd/network"
-    network.mkdir(parents=True, exist_ok=True)
-    shutil.copy(HERE / "live/10-varco.network", network)
-    resolver = root / "etc/resolv.conf"
-    resolver.unlink(missing_ok=True)
-    resolver.write_text("nameserver 10.0.2.3\n")
-
+def add_certificates(root):
     # Debian's postinst normally builds this file. Only trust certificates
     # shipped by the verified ca-certificates package, never the host store.
     certificates = sorted((root / "usr/share/ca-certificates/mozilla").glob("*.crt"))
@@ -86,6 +78,11 @@ def assemble(root, manifest):
         for deb in pool.map(download, manifest["packages"].values()):
             run("dpkg-deb", "--extract", deb, root)
     write_inventory(root, manifest, CACHE)
+    # There is no reader of manuals, and the desktop speaks English. The licenses stay.
+    for name in ("man", "info", "locale", "gtk-doc", "lintian", "bug"):
+        shutil.rmtree(root / "usr/share" / name, ignore_errors=True)
+    for path in (root / "usr/share/doc").glob("*/changelog*"):
+        path.unlink()
     # This root uses the package payloads directly. No package scripts run
     # on the builder. Supply the required alternatives and the live account.
     for name, target in [("init", "usr/lib/systemd/systemd"),
@@ -109,23 +106,42 @@ def assemble(root, manifest):
     (root / "etc/machine-id").touch()
     (root / "etc/os-release").unlink(missing_ok=True)
     (root / "etc/os-release").write_text('NAME="Varco OS"\nPRETTY_NAME="Varco OS (development)"\nID=varco\nID_LIKE=debian\n')
+    shutil.copytree(HERE / "system", root, symlinks=True, dirs_exist_ok=True)
     shutil.copytree(STAGE, root, dirs_exist_ok=True)
-    configure_network(root)
+    add_certificates(root)
+    # Debian gives these to root in the packages' scripts.
+    for name in ("usr/lib/polkit-1/polkit-agent-helper-1", "usr/bin/fusermount3"):
+        (root / name).chmod(0o4755)
     shutil.copy(HERE / "live/debian.sources", root / "etc/apt/sources.list.d")
     shutil.copy(HERE / "live/apt.conf", root / "etc/varco")
     (root / "etc/npmrc").write_text("prefix=${HOME}/.local\n")
     shutil.copy(HERE / "live/varco-live.service", root / "etc/systemd/system")
     shutil.copy(HERE / "live/varco-home.service", root / "etc/systemd/system")
-    shutil.copy(HERE / "live/varco-caches.service", root / "etc/systemd/system")
     shutil.copy(HERE / "live/check-session", root / "usr/lib/varco")
     shutil.copy(HERE / "live/check-isolation", root / "usr/lib/varco")
     shutil.copy(HERE / "live/app-groups", root / "usr/lib/varco")
     shutil.copy(HERE / "live/check-packages", root / "usr/lib/varco")
     shutil.copy(HERE / "live/open-keyring", root / "usr/lib/varco")
-    kernel, = (root / "boot").glob("vmlinuz-*")
-    version = kernel.name.removeprefix("vmlinuz-")
-    run("depmod", "-b", root, version)
+    kernel, = (root / "usr/lib/modules").glob("*/vmlinuz")
+    run("depmod", "-b", root, kernel.parent.name)
     return kernel
+
+
+def build_caches(root):
+    # What Debian's triggers make when a package is installed, with the image's own tools.
+    script = """
+        ldconfig
+        glib-compile-schemas /usr/share/glib-2.0/schemas
+        gio-querymodules /usr/lib/x86_64-linux-gnu/gio/modules
+        /usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders --update-cache
+        update-mime-database /usr/share/mime
+        update-desktop-database /usr/share/applications
+        for theme in /usr/share/icons/*/index.theme; do gtk-update-icon-cache -qf "${theme%/*}"; done
+        mkdir -p /usr/lib/fontconfig/cache
+        fc-cache -s
+    """
+    run("unshare", "--map-root-user", "--mount", "sh", "-c",
+        'mount --rbind /dev "$0/dev" && exec chroot "$0" /bin/sh -ec "$1"', root, script)
 
 
 def add_niri(root):
@@ -181,7 +197,7 @@ def make_disk(work, root, kernel):
     (esp / "EFI/BOOT").mkdir(parents=True)
     (esp / "loader/entries").mkdir(parents=True)
     shutil.copyfile(root / "usr/lib/systemd/boot/efi/systemd-bootx64.efi", esp / "EFI/BOOT/BOOTX64.EFI")
-    make_initrd(work, root, kernel.name.removeprefix("vmlinuz-")).rename(esp / "initrd.zst")
+    make_initrd(work, root, kernel.parent.name).rename(esp / "initrd.zst")
     kernel.rename(esp / "vmlinuz")
     (esp / "loader/loader.conf").write_text("default varco.conf\ntimeout 0\neditor no\n")
     # KMS presents the desktop directly. A second fbcon damage worker can
@@ -227,7 +243,7 @@ def main():
         sys.exit("Build the Rust compositor with os/compositor/build first")
     OUTPUT.mkdir(parents=True, exist_ok=True)
     CACHE.mkdir(exist_ok=True)
-    lists = ("varco.list.chroot", "live.list", "compositor/niri.list")
+    lists = ("varco.list.chroot", "live.list", "hardware.list", "programs.list", "compositor/niri.list")
     names = requested_packages("\n".join((HERE / name).read_text() for name in lists))
     names += browser_needs(args.with_browser) if args.with_browser else []
     with tempfile.TemporaryDirectory() as state:
@@ -243,7 +259,7 @@ def main():
             "cargo_lock_sha256": digest(HERE.parent / "Cargo.lock"),
             "files_sha256": {p.relative_to(HERE.parent).as_posix(): digest(p) for p in [
                 HERE / "build-live", HERE / "package_inventory.py", HERE / "vm_home.py", HERE / "resolve_packages.py", HERE / "varco.list.chroot",
-                HERE / "live.list", *sorted((HERE / "compositor").glob("*")), *sorted((HERE / "live").glob("*"))] if p.is_file()},
+                *sorted(HERE.glob("*.list")), *sorted((HERE / "system").rglob("*")), *sorted((HERE / "compositor").glob("*")), *sorted((HERE / "live").glob("*"))] if p.is_file()},
         }
         manifest["staged_files_sha256"] = {
             p.relative_to(STAGE).as_posix(): digest(root / p.relative_to(STAGE))
@@ -254,6 +270,7 @@ def main():
         if args.with_browser:
             for path in add_browser(root, args.with_browser):
                 manifest["staged_files_sha256"][path.relative_to(root).as_posix()] = digest(path)
+        build_caches(root)
         image = make_disk(work, root, kernel)
         manifest["disk_sha256"] = digest(image)
         (work / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")

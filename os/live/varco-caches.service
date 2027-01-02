@@ -1,7 +1,0 @@
-[Unit]
-Description=Build desktop caches in the live filesystem
-
-[Service]
-Type=oneshot
-ExecStart=/usr/bin/glib-compile-schemas /usr/share/glib-2.0/schemas
-RemainAfterExit=yes

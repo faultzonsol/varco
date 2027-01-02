@@ -10,6 +10,7 @@ on:
       - os/build-live
       - os/run-live
       - os/prepare
+      - os/system/**
       - os/live/**
       - os/compositor/**
       - os/*.list*
@@ -51,6 +52,8 @@ jobs:
           echo "9ea7778e443144ca490668737a8ab22dd3e748bb99e805e22ec055abeb3c7fac  keys.deb" | sha256sum -c
           dpkg-deb --extract keys.deb keys
           sudo chmod 666 /dev/kvm
+          # The image's own tools build its caches inside it, without root.
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: the browser's package
@@ -92,7 +95,7 @@ jobs:
       - name: a page in the browser
         run: |
           os/run-live --test-network
-          echo "::notice::$(grep -a -o 'memory in MiB: .*' target/varco-vm/serial.log)"
+          grep -a -o -E '(desktop after|browser open).*' target/varco-vm/serial.log | sed 's/^/::notice::/'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

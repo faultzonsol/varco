@@ -9,7 +9,7 @@ import unittest
 
 HERE = Path(__file__).parent
 runner = runpy.run_path(str(HERE / "run-live"))
-configure_network = runpy.run_path(str(HERE / "build-live"))["configure_network"]
+add_certificates = runpy.run_path(str(HERE / "build-live"))["add_certificates"]
 
 
 class Network(unittest.TestCase):
@@ -39,17 +39,13 @@ class Network(unittest.TestCase):
             (mozilla / "z.crt").write_bytes(b"second\n")
             (mozilla / "a.crt").write_bytes(b"first")
             (mozilla.parent / "other.crt").write_bytes(b"unexpected")
-            configure_network(root)
+            add_certificates(root)
             self.assertEqual((root / "etc/ssl/certs/ca-certificates.crt").read_bytes(), b"first\nsecond\n")
-            self.assertEqual((root / "etc/resolv.conf").read_text(), "nameserver 10.0.2.3\n")
-            config = (root / "etc/systemd/network/10-varco.network").read_text()
-            self.assertIn("Driver=virtio_net", config)
-            self.assertIn("DHCP=ipv4", config)
 
     def test_missing_ca_roots_stop_the_build(self):
         with tempfile.TemporaryDirectory() as work, self.assertRaisesRegex(ValueError, "Mozilla"):
             root = Path(work)
-            configure_network(root)
+            add_certificates(root)
 
 
 if __name__ == "__main__":

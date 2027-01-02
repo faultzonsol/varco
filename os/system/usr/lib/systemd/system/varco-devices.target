@@ -1,0 +1,3 @@
+[Unit]
+Description=Network, Bluetooth, printers and the clock
+Wants=NetworkManager.service bluetooth.service cups.socket cups.path avahi-daemon.service systemd-timesyncd.service

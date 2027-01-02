@@ -14,13 +14,20 @@ import tempfile
 from urllib.parse import unquote
 
 HERE = Path(__file__).resolve().parent
-SNAPSHOT = "20261201T000000Z"
+SNAPSHOT = "20270102T000000Z"
 # The signed InRelease files identify the exact indexes, even when a snapshot time
 # falls between two archive imports.
 ARCHIVES = {
     "trixie": ("debian", "bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870"),
-    "trixie-security": ("debian-security", "6e64f457d89bf598366eff9370c6bbfdcd83ff3a94aafe03fe9fc1b6301fd3e7"),
+    "trixie-security": ("debian-security", "fb70de162862060365f47d21249d77f61c7417b8e1fd528a681e16ee2683062f"),
+    "trixie-backports": ("debian", "4708315f2579dc8dec8042c3984b00bca3cc6f94c3f9233a3003027a32b37e9a"),
 }
+# What a computer bought lately needs newer than the release: the kernel, its firmware and the graphics drivers.
+# APT takes nothing else from the backports unless these ask for it.
+NEWER = """Package: src:linux src:linux-signed-amd64 src:linux-base src:firmware-nonfree src:mesa src:libdrm
+Pin: release n=trixie-backports
+Pin-Priority: 990
+"""
 
 
 def mirror(archive):
@@ -71,9 +78,10 @@ APT::Architectures {{ "amd64"; }};
 Acquire::Languages "none";
 ''')
     (root / "etc/apt/sources.list").write_text("".join(
-        f"deb [signed-by={root}/debian.gpg check-valid-until=no] {mirror(archive)} {suite} main\n"
+        f"deb [signed-by={root}/debian.gpg check-valid-until=no] {mirror(archive)} {suite} main non-free-firmware\n"
         for suite, (archive, _) in ARCHIVES.items()))
-    env = dict(os.environ, APT_CONFIG=str(config), LC_ALL="C")
+    (root / "etc/apt/preferences.d/newer").write_text(NEWER)
+    env = dict(os.environ, APT_CONFIG=str(config), LC_ALL="4708315f2579dc8dec8042c3984b00bca3cc6f94c3f9233a3003027a32b37e9a")
     subprocess.run(["apt-get", "--error-on=any", "update"], env=env, stdout=sys.stderr, check=True)
     for suite, (_, digest) in ARCHIVES.items():
         release, = (root / "var/lib/apt/lists").glob(f"*_dists_{suite}_InRelease")
