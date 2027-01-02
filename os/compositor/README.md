@@ -16,16 +16,18 @@ make the binary incompatible with the image, particularly with libinput.
 build-essential git ca-certificates pkg-config clang
 libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libegl-dev libgles-dev
 libwayland-dev libinput-dev libseat-dev libpango1.0-dev libcairo2-dev
-libpixman-1-dev libdisplay-info-dev
+libpixman-1-dev libdisplay-info-dev libpipewire-0.3-dev
+libxcb1-dev libxcb-cursor-dev
 ```
 
 From the Varco root, run `os/compositor/build` for a stripped development
 binary or `os/compositor/build --release` for an optimized one. The first
 build needs network access to GitHub and crates.io. The script checks out
 [the pinned commit](https://github.com/niri-wm/niri/commit/8ed0da44d974c32c6877d2f4630c314da0717ecb),
-applies [varco.patch](varco.patch) and builds with niri's own Cargo.lock. It disables
-the optional D-Bus, systemd and screencast features. The image starts the
-session and supplies its environment.
+applies [varco.patch](varco.patch) and builds with niri's own Cargo.lock. It leaves out
+the optional systemd feature: the image starts the session and supplies its environment.
+Programs made for X11 run through [xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite),
+built from its own pinned commit. niri starts it when the first of them opens.
 
 The checkout, Cargo build directory and validated executable live under
 `target/rust-compositor/`. The upstream license is GPL-3.0-or-later,

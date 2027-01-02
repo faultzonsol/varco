@@ -69,6 +69,7 @@ jobs:
           path: |
             target/rust-compositor/bin
             target/rust-compositor/niri/LICENSE
+            target/rust-compositor/satellite/LICENSE
           key: niri-debian-13-${{ hashFiles('os/compositor/build', 'os/compositor/varco.patch', 'rust-toolchain.toml') }}
       # With the libraries of the disk: those of this machine have other versions.
       - name: the compositor
@@ -83,6 +84,7 @@ jobs:
           path: |
             target/rust-compositor/bin
             target/rust-compositor/niri/LICENSE
+            target/rust-compositor/satellite/LICENSE
           key: ${{ steps.niri.outputs.cache-primary-key }}
       - name: the disk
         run: |

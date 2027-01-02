@@ -8,3 +8,5 @@ libegl-mesa0
 libgles2
 libpangocairo-1.0-0
 libwayland-server0
+libpipewire-0.3-0t64
+libxcb-cursor0

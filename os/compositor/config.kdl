@@ -7,7 +7,8 @@ spawn-at-startup "wireplumber"
 workspace "Desktop"
 workspace "Minimized"
 
-xwayland-satellite { off; }
+// Screen sharing goes through the same interfaces that GNOME has.
+debug { dbus-interfaces-in-non-session-instances; }
 cursor { xcursor-theme "Adwaita"; }
 hotkey-overlay { skip-at-startup; hide-not-bound; }
 screenshot-path "~/Pictures/Screenshots/%Y-%m-%d %H-%M-%S.png"
