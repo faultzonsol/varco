@@ -119,15 +119,21 @@ impl VirtualMethods for SVGElement {
         self.super_type()
             .unwrap()
             .attribute_mutated(cx, attr, mutation);
-        // local patch: how something moves is changed.
-        if self.is::<SVGAnimationElement>() &&
+        // local patch: the picture is made again. Upstream did so only for a `fill` and the like,
+        // which are CSS too.
+        let name = attr.local_name();
+        let is_drawn = !matches!(name, &local_name!("class") | &local_name!("style")) &&
+            !["data-", "aria-", "on"]
+                .iter()
+                .any(|start| name.starts_with(start));
+        if is_drawn &&
             let Some(svg) = self
                 .upcast::<Node>()
                 .ancestors()
                 .filter_map(DomRoot::downcast::<SVGSVGElement>)
                 .last()
         {
-            svg.has_other_moves(cx.no_gc());
+            svg.has_other_parts(cx.no_gc());
         }
         // local patch: the HTML in a `<foreignObject>` is not in the picture, which stays the
         // same when it moves: its box is made again.

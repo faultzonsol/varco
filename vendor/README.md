@@ -90,7 +90,7 @@ knows which site the process is for.
 - Painting CSS `mask-image` (display_list/mask.rs and the "local patch" notes in display_list/mod.rs and style_ext.rs): icons drawn as background-color + mask came out as solid squares. Without the UA rule `svg > * { display: none }` (stylesheets/servo.css), which left everything under an <svg>'s children unstyled.
 - Where a table cell whose contents a script changes keeps its `vertical-align` (formatting_contexts.rs).
 - Text is painted half an em beyond the font's declared ascent and descent, so letters taller than that are not cut (display_list/mod.rs), and `text-overflow: ellipsis` ends a line too long with "…" (flow/inline/mod.rs, display_list, positioning_fragment.rs; stylo has the property on).
-- Where the CSS changes how an inline SVG is painted, its copy is made again (traversal.rs, and dom/svg/svgsvgelement.rs in servo-script).
+- Where the CSS changes how an inline SVG is painted, or a script an attribute of something in it, its copy is made again (traversal.rs, and dom/svg/svgsvgelement.rs and svgelement.rs in servo-script): upstream did so only for the attributes that are CSS too, so the ends of a line, the points of a polygon and the `transform` of a group stayed as they were.
 - The background of an inline box broken over lines is laid out in the whole of it, not again on every line (display_list/background.rs, `InlineSlice`): the icon after a link was painted over its words.
 - Against the standards: `-webkit-line-clamp` (flow/inline/mod.rs, `line_ellipsis`). A last line that fits, with nothing after it, has no "…" (positioning_fragment.rs, `is_needed`).
 - `text-wrap: balance` (flow/inline/mod.rs, `balanced_inline_size`).

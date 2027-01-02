@@ -1139,21 +1139,32 @@ impl Engine {
     }
 
     /// A drawing too large to be drawn where it is asked for is seen all the time that it moves, and moving:
-    /// whether it moves by itself or a script starts it in a page where nothing else does.
+    /// whether it moves by itself, a script starts it in a page where nothing else does, or a script moves a
+    /// part of it for each frame.
     fn moving_drawings(&self, tab: TabId, dir: &std::path::Path) {
         for (width, height) in [(600, 120), (300, 300)] {
-            for by_script in [false, true] {
-                let what = format!("a drawing of {width}x{height}, begun by a script: {by_script}");
-                let begin = if by_script { "indefinite" } else { "0s" };
+            for how in ["by itself", "begun by a script", "moved by a script"] {
+                let what = format!("a drawing of {width}x{height}, {how}");
+                let moving = match how {
+                    "moved by a script" => format!(
+                        "<g id=g transform='translate(-{width} 0)'><rect y=40 height=40 width={width} fill=#0000ff /></g></svg>\
+                         <script>const step = now => {{ const at = Math.abs(now / 1000 % 2 - 1); \
+                         g.setAttribute('transform', `translate(${{-{width} * at}} 0)`); requestAnimationFrame(step) }}; \
+                         requestAnimationFrame(step)</script>"
+                    ),
+                    _ => format!(
+                        "<rect y=40 height=40 width=0 fill=#0000ff><animate id=a attributeName=width values='0;{width};0' \
+                         dur=2s begin={} repeatCount=indefinite /></rect></svg>",
+                        if how == "by itself" { "0s" } else { "indefinite" }
+                    ),
+                };
                 let file = dir.join("moving.html");
                 std::fs::write(&file, format!(
                     "<!doctype html><style>*{{margin:0}}svg{{display:block}}</style><svg width={width} height={height}>\
-                     <rect width={width} height=20 fill=#008000 /><rect y=40 height=40 width=0 fill=#0000ff>\
-                     <animate id=a attributeName=width values='0;{width};0' dur=2s begin={begin} repeatCount=indefinite />\
-                     </rect></svg>"
+                     <rect width={width} height=20 fill=#008000 />{moving}"
                 )).unwrap();
                 self.open(tab, &address(&file));
-                if by_script {
+                if how == "begun by a script" {
                     self.shows(tab, &json!([[10, 10, "008000"], [100, 60, "ffffff"]])).expect(&what);
                     // The page has been still for a while.
                     std::thread::sleep(Duration::from_millis(500));

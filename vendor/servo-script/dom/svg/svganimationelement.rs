@@ -60,7 +60,7 @@ impl SVGAnimationElement {
             return;
         };
         times.borrow_mut().push(svg.time_of_now() + f64::from(*offset));
-        svg.has_other_moves(cx.no_gc());
+        svg.has_other_parts(cx.no_gc());
     }
 
     /// The copy of an `<svg>` has the times that are no attribute of these.

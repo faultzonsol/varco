@@ -302,8 +302,8 @@ impl SVGSVGElement {
         self.moving.borrow().as_ref()?.began(order)
     }
 
-    /// local patch: what moves in it was changed.
-    pub(crate) fn has_other_moves(&self, no_gc: &NoGC) {
+    /// local patch: an attribute of something in it was changed.
+    pub(crate) fn has_other_parts(&self, no_gc: &NoGC) {
         self.invalidate_cached_serialized_subtree_and_rasterization_result(no_gc);
     }
 
