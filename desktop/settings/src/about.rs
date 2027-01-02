@@ -4,7 +4,13 @@ use std::{fs, process::Command};
 use varco_system::power;
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct About { pub rows: Vec<(&'static str, String)>, pub temporary: Option<bool> }
+pub struct About {
+    /// The number of this version of Varco OS, where that is the system.
+    pub version: Option<String>,
+    pub notes: Option<String>,
+    pub rows: Vec<(&'static str, String)>,
+    pub temporary: Option<bool>,
+}
 
 /// `NAME="value"` of os-release.
 fn named(text: &str, name: &str) -> Option<String> {
@@ -34,8 +40,10 @@ impl About {
         let df = Command::new("df").arg("-kP").arg(&home).output().map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default();
         let memory = after(&read("/proc/meminfo"), "MemTotal").and_then(|value| value.split(' ').next()?.parse().ok()).map(size);
         let processor = read("/proc/cpuinfo");
+        let system = read("/etc/os-release");
+        let version = named(&system, "VERSION_ID").filter(|_| named(&system, "IMAGE_ID").as_deref() == Some("varco"));
         let rows = [
-            ("System", named(&read("/etc/os-release"), "PRETTY_NAME")),
+            ("System", named(&system, "PRETTY_NAME").filter(|_| version.is_none())),
             ("Kernel", Some(read("/proc/sys/kernel/osrelease").trim().to_owned())),
             ("Computer", Some(read("/etc/hostname").trim().to_owned())),
             ("Processor", after(&processor, "model name").map(|name| format!("{name}, {} threads", processor.matches("\nprocessor").count() + 1))),
@@ -45,6 +53,8 @@ impl About {
         ];
         let live = home == std::path::Path::new("/home/varco");
         Self {
+            notes: Some(read("/usr/share/doc/varco-os/notes.md")).filter(|notes| version.is_some() && !notes.is_empty()),
+            version,
             rows: rows.into_iter().filter_map(|(name, value)| Some((name, value.filter(|value| !value.is_empty())?))).collect(),
             temporary: live.then(|| !read("/proc/self/mountinfo").lines().any(|line| line.split_ascii_whitespace().nth(4) == Some("/home/varco"))),
         }

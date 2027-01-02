@@ -13,6 +13,7 @@ what there is to do is in [ROADMAP.md](ROADMAP.md).
 - [Moving to a newer Servo](#moving-to-a-newer-servo)
 - [Looking for what is wrong](#looking-for-what-is-wrong)
 - [Publishing a version](#publishing-a-version)
+- [Publishing a version of Varco OS](#publishing-a-version-of-varco-os)
 
 ## A page looks wrong or does not work
 
@@ -317,3 +318,14 @@ For who can push tags. A version is never changed after it is public: a fault is
 8. Download the draft's files, `sha256sum -c SHA256SUMS`, start them. Then
    `gh release edit v<version> --draft=false --latest`. From then on, those who said yes are told that there is a new
    version.
+
+## Publishing a version of Varco OS
+
+The system has its own number, in `os/VERSION`, and its own notes, in `os/notes/<version>.md`. They do not follow the browser's.
+
+1. `desktop` and `image` are green for the commit of `main` it is made from. Look at the pictures of both.
+2. `os/VERSION`, and the notes: everything a person notices, and the problems that are still true. About in Settings shows them too.
+3. `git tag os-v<version>` on that commit, and push the tag. `image` builds the disk, starts it as a USB stick and makes a
+   **draft** release with the disk, the list of its packages and `SHA256SUMS`.
+4. Download the files, check the sums, start the disk. Then `gh release edit os-v<version> --draft=false --latest=false`. The
+   latest release stays the browser's: that is where it looks for its own new versions.

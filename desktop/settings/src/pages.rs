@@ -127,7 +127,7 @@ impl Settings {
             "bluetooth" => self.bluetooth(p, window, cx),
             "lock" => self.lock(p, window, cx),
             "keyboard" => self.keyboard(p, cx),
-            _ => self.about(p),
+            _ => self.about(p, cx),
         }
     }
 
@@ -326,19 +326,22 @@ impl Settings {
         all
     }
 
-    fn about(&self, p: &Palette) -> Vec<AnyElement> {
+    fn about(&self, p: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
         let Some(about) = &self.seen.about else { return Vec::new() };
+        if self.notes && let Some(notes) = &about.notes { return crate::notes::view(notes, p) }
         let rows = about.rows.iter().map(|(name, value)| setting("", *name, "", div().max_w_full().text_color(p.muted).child(value.clone()), p));
         let mut all = vec![
             // The arch has 6 of its 48 free at each side: without them it stands on the line of the words below.
             div().flex().items_center().gap(px(10.)).pt(px(14.)).pb(px(18.)).child(icon("mark", 48., p.text).ml(px(-6.)))
                 .child(div().flex_1().min_w_0().child(div().text_size(px(size::PAGE)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD).child("Varco OS"))
-                    .child(div().text_color(p.muted).child("Development version. Free software, under the MPL 2.0."))).into_any_element(),
+                    .child(div().text_color(p.muted).child(about.version.as_ref().map_or("Development version".to_owned(), |version| format!("Version {version}")))))
+                .when(about.notes.is_some(), |el| el.child(button("notes", "What is new", false, p).on_click(cx.listener(|this, _, window, cx| this.show_notes(true, window, cx))))).into_any_element(),
         ];
         if about.temporary == Some(true) {
             all.push(banner(Tone::Warning, "This is a live session: files in the home folder are lost when it ends. Start it with a data disk to keep them.", p).mb(px(8.)).into_any_element());
         }
         all.push(group(rows, p).into_any_element());
+        all.push(words("Free software, under the MPL 2.0. The programs it is made with keep their own licenses, in /usr/share/doc.", p).into_any_element());
         if about.temporary == Some(false) { all.push(words("Your home folder is on its own disk and stays between sessions.", p).into_any_element()); }
         all
     }

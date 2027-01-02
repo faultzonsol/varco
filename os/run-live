@@ -158,6 +158,12 @@ def check(vm, log, browser, *, network=False, packages=False):
     send("sendkey meta_l-comma")
     wait_for("varco-settings")
     capture("settings")
+    # With the search narrowed to one page: its cross, the page, and the button that opens the notes.
+    type_keys(["ctrl-f", *"about", "ret"])
+    time.sleep(1.5)
+    capture("about")
+    type_keys(["tab", "tab", "tab", "ret"])
+    capture("notes")
     wait_for_marker("Varco OS: a sleep waits for the lock screen")
     send("sendkey meta_l-d")
     wait_for_marker("Varco OS: windows on Minimized")
@@ -199,6 +205,7 @@ def parse_args(argv=None):
     modes.add_argument("--test-network", action="store_true", help="verify guest DHCP, DNS and HTTPS against example.com")
     parser.add_argument("--hardened", action="store_true",
                         help="offline, temporary home, software display and QEMU sandbox (requires non-root and KVM)")
+    parser.add_argument("--usb", action="store_true", help="start from the disk as from a USB stick")
     parser.add_argument("--offline", action="store_true", help="disable the virtual network adapter")
     parser.add_argument("--graphics", choices=("auto", "virgl", "software"), default="auto",
                         help="interactive display (default: try VirGL, fall back to software)")
@@ -258,7 +265,7 @@ def boot(args, image):
                "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={args.ovmf.resolve()}/OVMF_CODE_4M.fd",
                "-drive", f"if=pflash,unit=1,format=raw,file={variables}",
                "-drive", f"if=none,id=os,format=raw,file=varco.img,{disk_mode}",
-               "-device", "virtio-blk-pci,drive=os,bootindex=1", "-boot", "strict=on"]
+               "-device", f"{'usb-storage,removable=on' if args.usb else 'virtio-blk-pci'},drive=os,bootindex=1", "-boot", "strict=on"]
         cmd += ["-accel", "kvm", "-cpu", "host"] if kvm else ["-accel", "tcg", "-cpu", "max"]
         if args.hardened:
             # Unsupported sandbox settings must stop QEMU. Never retry without them.
@@ -283,7 +290,7 @@ def boot(args, image):
         cmd += ["-serial", "null" if args.hardened and not args.headless else "file:serial.log"]
         if not args.headless:
             sys.exit(subprocess.call(cmd, cwd=OUTPUT))
-        captures = ("network.png",) if args.test_network else ("workspace.png", "launcher.png", "browser.png", "lock.png", "search.png", "desktop.png", "settings.png", "minimized.png", "restored.png")
+        captures = ("network.png",) if args.test_network else ("workspace.png", "launcher.png", "browser.png", "lock.png", "search.png", "desktop.png", "settings.png", "about.png", "notes.png", "minimized.png", "restored.png")
         if args.test_packages:
             captures = ("packages.png",)
         for name in captures:

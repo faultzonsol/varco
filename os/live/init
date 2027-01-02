@@ -5,7 +5,8 @@ set -e
 busybox=/bin/busybox
 $busybox mount -t devtmpfs dev /dev
 $busybox mount -t sysfs sys /sys
-for module in /*.ko; do $busybox insmod "$module"; done
+# A module for hardware that is not here may refuse: the disk is found with the others.
+for module in /*.ko; do $busybox insmod "$module" || :; done
 until disk=$($busybox grep -lx PARTNAME=varco /sys/class/block/*/uevent); do $busybox sleep 0.1; done
 disk=${disk%/uevent}
 $busybox mount -t squashfs -o ro "/dev/${disk##*/}" /system

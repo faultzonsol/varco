@@ -25,6 +25,7 @@ TARGET = HERE.parent / "target"
 STAGE = TARGET / "varco-live/config/includes.chroot"
 OUTPUT = TARGET / "varco-vm"
 CACHE = TARGET / "debs"
+VERSION = (HERE / "VERSION").read_text().strip()
 
 
 def run(*args, **kwargs):
@@ -104,8 +105,15 @@ def assemble(root, manifest):
     (root / "etc/systemd/logind.conf.d/varco.conf").write_text("[Login]\nNAutoVTs=0\nReserveVT=0\n")
     (root / "etc/hostname").write_text("varco\n")
     (root / "etc/machine-id").touch()
-    (root / "etc/os-release").unlink(missing_ok=True)
-    (root / "etc/os-release").write_text('NAME="Varco OS"\nPRETTY_NAME="Varco OS (development)"\nID=varco\nID_LIKE=debian\n')
+    for name in ("etc/os-release", "usr/lib/os-release"):
+        (root / name).unlink(missing_ok=True)
+    (root / "usr/lib/os-release").write_text(
+        f'NAME="Varco OS"\nPRETTY_NAME="Varco OS {VERSION}"\nID=varco\nID_LIKE=debian\nVERSION_ID={VERSION}\n'
+        f'IMAGE_ID=varco\nIMAGE_VERSION={VERSION}\nHOME_URL="https://github.com/faultzonsol/varco"\n')
+    (root / "etc/os-release").symlink_to("../usr/lib/os-release")
+    notes = root / "usr/share/doc/varco-os/notes.md"
+    notes.parent.mkdir(parents=True)
+    shutil.copyfile(HERE / f"notes/{VERSION}.md", notes)
     shutil.copytree(HERE / "system", root, symlinks=True, dirs_exist_ok=True)
     shutil.copytree(STAGE, root, dirs_exist_ok=True)
     add_certificates(root)
@@ -177,6 +185,25 @@ def add_browser(root, package):
         return [root / member.name for member in archive if not member.isdir()]
 
 
+# The disks a computer starts from: USB sticks, SATA, NVMe, memory cards, those of virtual machines.
+FIRST = ("xhci_pci", "ehci_pci", "ohci_pci", "uhci_hcd", "usb_storage", "uas", "sd_mod", "ahci", "nvme", "vmd",
+         "sdhci_pci", "sdhci_acpi", "mmc_block", "virtio_blk", "virtio_scsi", "squashfs", "overlay")
+
+
+def first_modules(modules):
+    # Each one after those it needs, as depmod found them.
+    def name(path):
+        return Path(path).name.split(".")[0].replace("-", "_")
+    needs = {name(line.split(":")[0]): line.replace(":", "", 1).split() for line in (modules / "modules.dep").read_text().splitlines()}
+    builtin = {name(line) for line in (modules / "modules.builtin").read_text().splitlines()}
+    found = []
+    for module in FIRST:
+        if module in builtin:
+            continue
+        found += [path for path in reversed(needs[module]) if path not in found]
+    return [modules / path for path in found]
+
+
 def make_initrd(work, root, version):
     # Only what finds the system on the disk (live/init).
     first = work / "first"
@@ -184,10 +211,9 @@ def make_initrd(work, root, version):
         (first / name).mkdir(parents=True)
     shutil.copy(HERE / "live/init", first)
     shutil.copy(root / "usr/bin/busybox", first / "bin")
-    modules = root / "lib/modules" / version / "kernel"
-    for name in ("drivers/block/virtio_blk", "fs/squashfs/squashfs", "fs/overlayfs/overlay"):
-        module = modules / f"{name}.ko.xz"
-        (first / f"{module.stem}").write_bytes(lzma.decompress(module.read_bytes()))
+    for number, module in enumerate(first_modules(root / "lib/modules" / version)):
+        data = module.read_bytes()
+        (first / f"{number:02}-{module.name.split('.')[0]}.ko").write_bytes(lzma.decompress(data) if module.suffix == ".xz" else data)
     run("bash", "-o", "pipefail", "-c",
         "find . -print0 | LC_ALL=C sort -z | cpio --null -o -H newc --owner=0:0 --reproducible | zstd -q -o ../initrd.zst",
         cwd=first)
@@ -204,7 +230,7 @@ def make_disk(work, root, kernel):
     (esp / "loader/loader.conf").write_text("default varco.conf\ntimeout 0\neditor no\n")
     # KMS presents the desktop directly. A second fbcon damage worker can
     # issue updates after the virtio queue has been stopped during shutdown.
-    (esp / "loader/entries/varco.conf").write_text(f"""title Varco OS (development)
+    (esp / "loader/entries/varco.conf").write_text(f"""title Varco OS
 linux /vmlinuz
 initrd /initrd.zst
 options console=tty0 console=ttyS0,115200 systemd.unit=varco-live.service drm_kms_helper.fbdev_emulation=0
@@ -257,6 +283,7 @@ def main():
         # A supplied binary can predate the current checkout. Record its own
         # digest independently of the recipe revision and workspace lock.
         manifest["recipe"] = {
+            "version": VERSION,
             "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=HERE, text=True).strip(),
             "cargo_lock_sha256": digest(HERE.parent / "Cargo.lock"),
             "files_sha256": {p.relative_to(HERE.parent).as_posix(): digest(p) for p in [

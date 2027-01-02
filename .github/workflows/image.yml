@@ -1,11 +1,12 @@
 # The disk of Varco OS with the browser on it: built, started in a virtual machine, and a page opened there. The browser
 # is a package that is made already: by hand, that of a run of `browser` (its number) or of a version (`v0.1.0`);
-# otherwise the last version's.
+# otherwise the last version's. A tag `os-v1.2.3` makes a draft release of the disk.
 name: image
 
 on:
   push:
     branches: [main]
+    tags: ["os-v*"]
     paths:
       - os/build-live
       - os/run-live
@@ -15,6 +16,8 @@ on:
       - os/compositor/**
       - os/*.list*
       - os/*.py
+      - os/VERSION
+      - os/notes/**
       - .github/workflows/image.yml
   workflow_dispatch:
     inputs:
@@ -92,8 +95,8 @@ jobs:
           os/prepare target/release/varco-shell
           os/build-live --with-browser browser/*_amd64.deb --keyring keys/usr/share/keyrings/debian-archive-keyring.gpg
           echo "::notice::the disk is $(du -m target/varco-vm/varco.img | cut -f1) MB, the browser in it $(dpkg-deb -f browser/*_amd64.deb Installed-Size) KB"
-      - name: the desktop, without a network
-        run: os/run-live --test
+      - name: the desktop from a USB stick, without a network
+        run: os/run-live --test --usb
       - name: a page in the browser
         run: |
           os/run-live --test-network
@@ -107,3 +110,41 @@ jobs:
             target/varco-vm/serial.log
           if-no-files-found: ignore
           retention-days: 14
+      - name: the files of a version
+        if: startsWith(github.ref, 'refs/tags/os-v')
+        run: |
+          version=$(cat os/VERSION)
+          [ "os-v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::the tag is $GITHUB_REF_NAME, the version $version"; exit 1; }
+          mkdir files
+          mv target/varco-vm/varco.img "files/varco-os-$version.img"
+          cp target/varco-vm/manifest.json "files/varco-os-$version.json"
+          (cd files && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: startsWith(github.ref, 'refs/tags/os-v')
+        with:
+          name: varco-os
+          path: files
+          compression-level: 0
+          retention-days: 7
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/os-v')
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: varco-os
+          path: files
+      # Never the latest: that is the browser's, which looks there for its own new versions.
+      - name: a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cat os/VERSION)
+          gh release create "$GITHUB_REF_NAME" --draft --latest=false --verify-tag --title "Varco OS $version" \
+            --notes-file "os/notes/$version.md" files/*

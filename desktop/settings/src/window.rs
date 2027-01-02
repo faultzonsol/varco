@@ -60,6 +60,8 @@ pub struct Settings {
     pub again: Entity<InputState>,
     /// Whether the password of the lock screen is being changed.
     pub changing: bool,
+    /// The notes of this version are open, over the page About.
+    pub notes: bool,
     /// The question of the reset, and its two buttons.
     asking: Option<Subscription>,
     answers: [FocusHandle; 2],
@@ -121,7 +123,7 @@ impl Settings {
         let scroll = ScrollHandle::new();
         let mut this = Self {
             row: ScrollAnchor::for_handle(scroll.clone()), scroll,
-            column: false, wide: 0., high: 0., focus: cx.focus_handle(), changing: false, asking: None, answers: [cx.focus_handle(), cx.focus_handle()], done: None,
+            column: false, wide: 0., high: 0., focus: cx.focus_handle(), changing: false, notes: false, asking: None, answers: [cx.focus_handle(), cx.focus_handle()], done: None,
             page: "", prefs, seen: Seen::default(), ready: false, late: false, busy: None, asked: None, secret, again, pairing: None, code, message, search, reading: None, _subscriptions: subscriptions,
         };
         let message = this.message.take();
@@ -144,9 +146,17 @@ impl Settings {
             cx.background_executor().spawn(async move { let _ = seen.search(false); }).detach();
         }
         self.give_up(cx);
-        (self.page, self.ready, self.late, self.busy, self.asked, self.message, self.changing) = (page, false, false, None, None, None, false);
+        (self.page, self.ready, self.late, self.busy, self.asked, self.message, self.changing, self.notes) = (page, false, false, None, None, None, false, false);
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.look(cx);
+        cx.notify();
+    }
+
+    /// Opens the notes of this version, or goes back from them. The button that was pressed is gone.
+    pub fn show_notes(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.notes = open;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.focus.focus(window, cx);
         cx.notify();
     }
 
@@ -229,6 +239,7 @@ impl Settings {
             }
             "escape" if !self.search.read(cx).value().is_empty() => self.search.update(cx, |input, cx| input.set_value("", window, cx)),
             "escape" if self.column => self.leave_column(window, cx),
+            "escape" if self.notes => self.show_notes(false, window, cx),
             "escape" if self.asked.is_some() || self.changing => {
                 (self.asked, self.changing, self.message) = (None, false, None);
                 self.wipe(window, cx);
@@ -297,6 +308,8 @@ impl Render for Settings {
         self.column &= narrow;
         self.wide = (whole - if narrow { 0. } else { size::SIDE } - edge * 2.).min(720.);
         let name = SETTINGS.iter().find(|(_, page, _)| *page == self.page).map_or("", |(name, ..)| name);
+        let version = self.seen.about.as_ref().and_then(|about| about.version.as_ref());
+        let name = match version { Some(version) if self.notes => format!("What is new in {version}"), _ => name.to_owned() };
         let page = if self.late && !self.ready && matches!(self.page, "sound" | "network" | "bluetooth" | "about") {
             vec![div().flex().items_center().gap(px(10.)).h(px(44.)).text_color(p.muted).child(spinner("late", 16., p.muted)).child("Asking the system").into_any_element()]
         } else { self.body(&p, window, cx) };
@@ -310,7 +323,8 @@ impl Render for Settings {
                 this.search.update(cx, |input, cx| input.focus(window, cx));
                 cx.notify();
             }))))
-            .child(titlebar::title(name, window, &p).when(!narrow, |el| el.pl(px(20.))))
+            .when(self.notes, |el| el.child(tool("back", "arrow-left", "Back  Esc", true, &p).when(!narrow, |el| el.ml(px(12.))).on_click(cx.listener(|this, _, window, cx| this.show_notes(false, window, cx)))))
+            .child(titlebar::title(name, window, &p).when(!narrow && !self.notes, |el| el.pl(px(20.))))
             .child(div().flex_1())
             .children(titlebar::captions(window, &p, |_, window, _| window.remove_window()));
         let content = div().id(self.page).flex_1().min_h_0().w_full().overflow_y_scroll().track_scroll(&self.scroll)

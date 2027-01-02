@@ -82,7 +82,11 @@ the [pinned Debian indexes](#record-the-debian-session-packages). It needs Pytho
 and network access. The same `--keyring PATH` option applies here. Each downloaded package must
 match its recorded SHA-256 digest. The cache is in `target/debs`. The builder extracts packages
 without running maintainer scripts and creates the partition and FAT filesystem in a regular
-file without mounting anything. The disk is for VM development only.
+file without mounting anything.
+
+The number of the system is in [VERSION](VERSION) and what each version brought in [notes](notes). Settings shows both on its page
+About. [How a version is published](../CONTRIBUTING.md#publishing-a-version-of-varco-os). The disk can be written to a USB stick;
+`os/run-live --usb` starts it as one.
 
 [run-live](run-live) boots `target/varco-vm/varco.img` with QEMU and OVMF, four virtual CPUs,
 4 GiB of RAM, a virtual display and a virtio network adapter. It uses KVM when available and otherwise
@@ -156,7 +160,7 @@ terminal to create a folder and a file, searches for Files, then opens Settings.
 A [guest probe](live/check-session) checks mapped windows as user 1000, the file in the
 guest home, that a sleep would wait for the lock screen, the panel layer and the Show desktop cycle. The password is typed right after
 Super+L and the search right after Super+Space, over a terminal that writes down what it gets: it must get nothing. Inspect `workspace.png`, `launcher.png`, `browser.png` (when
-included), `lock.png`, `search.png`, `desktop.png`, `settings.png`, `minimized.png`, `restored.png` and `serial.log` in `target/varco-vm`.
+included), `lock.png`, `search.png`, `desktop.png`, `settings.png`, `about.png`, `notes.png`, `minimized.png`, `restored.png` and `serial.log` in `target/varco-vm`.
 Each test replaces these files and stops QEMU after capturing the desktop.
 The [two-boot test](#keep-the-guest-home-between-boots) also checks graceful shutdown.
 
