@@ -1,0 +1,58 @@
+name: trial
+on:
+  push:
+    branches: [trial]
+permissions: {contents: read, actions: read}
+jobs:
+  disk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: {GH_TOKEN: "${{ github.token }}", CARGO_INCREMENTAL: 0}
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          if [ -s trial/from ]; then exit 0; fi
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet &
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends build-essential cmake pkg-config libclang-dev libfontconfig1-dev libfreetype-dev libx11-dev libxcb1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev cpio zstd squashfs-tools fdisk mtools kmod e2fsprogs
+          curl -fsSL -o keys.deb https://snapshot.debian.org/archive/debian/20261201T000000Z/pool/main/d/debian-archive-keyring/debian-archive-keyring_2025.1_all.deb
+          dpkg-deb --extract keys.deb keys
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
+          gh release download -R "$GITHUB_REPOSITORY" -p '*_amd64.deb' -D browser
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v5
+        with:
+          path: |
+            target/rust-compositor/bin
+            target/rust-compositor/niri/LICENSE
+            target/rust-compositor/satellite/LICENSE
+          key: niri-debian-13-${{ hashFiles('os/compositor/build', 'os/compositor/varco.patch', 'rust-toolchain.toml') }}
+      - run: |
+          if [ -s trial/from ]; then exit 0; fi
+          if [ ! -x target/rust-compositor/bin/niri ]; then
+            needs=$(sed -n '/^```text$/,/^```$/p' os/compositor/README.md | grep -v '```' | tr '\n' ' ')
+            printf 'FROM debian:trixie\nRUN apt-get update -qq && apt-get install -y -qq --no-install-recommends %s\n' "$needs" | docker build -t compositor -
+            docker run --rm -u "$(id -u):$(id -g)" -v "$HOME:$HOME" -e HOME -e PATH="$HOME/.cargo/bin:/usr/bin:/bin" -w "$PWD" compositor os/compositor/build --release
+          fi
+          cargo build --locked --release -p varco-shell -p varco-panel -p varco-lock -p varco-files -p varco-terminal -p varco-settings -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad -p varco-chat
+          os/prepare target/release/varco-shell
+          os/build-live --with-browser browser/*_amd64.deb --keyring keys/usr/share/keyrings/debian-archive-keyring.gpg
+          ls -la target/varco-vm
+      - uses: actions/upload-artifact@v7
+        with: {name: disk, path: target/varco-vm/varco.img, compression-level: 0, retention-days: 2, if-no-files-found: ignore}
+  try:
+    needs: disk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: {GH_TOKEN: "${{ github.token }}"}
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet &
+          sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-system-gui ovmf e2fsprogs
+          sudo chmod 666 /dev/kvm
+          run=$(cat trial/from 2>/dev/null); gh run download "${run:-$GITHUB_RUN_ID}" -R "$GITHUB_REPOSITORY" -n disk -D .
+          cd trial; python3 -u "$(cat what)" ../varco.img
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: {name: pictures, path: "trial/pictures\ntrial/serial.log", retention-days: 7}
