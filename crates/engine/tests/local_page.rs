@@ -1551,6 +1551,7 @@ impl Engine {
              picture.onload = () => had[name] = 'had'; picture.onerror = () => had[name] = 'kept out'; picture.src = site + '/dot.svg' }}</script>"
         );
         std::fs::write(dir.join("dot.svg"), "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>").unwrap();
+        std::fs::write(dir.join("some.pdf"), "%PDF-1.4").unwrap();
         page("site.own.html", &things);
         page("site.own.boxed.html", &things);
 
@@ -1631,6 +1632,13 @@ impl Engine {
             go(window, "site.own.html");
             is(window, "who()", "/site.own.html", wanted, &format!("the window opened by {opener}, at a page with things of its site alone"));
             is(window, "had_all()", "/site.own.html", ITS_SITE, &format!("the things of that page, in the window opened by {opener}"));
+            // A file is the app's to open here too.
+            go(window, "some.pdf");
+            let told = self.until("a file", |event| match event {
+                Event::File { tab, url, mime, .. } if *tab == window => Some((url.clone(), mime.clone())),
+                _ => None,
+            });
+            assert_eq!(told, (format!("{there}/some.pdf"), "application/pdf".into()));
             for tab in [tab, window] {
                 self.browser.send(Command::Close { tab });
             }
@@ -2653,7 +2661,24 @@ impl Engine {
         answer(tab, true);
         self.browser.send(Command::Reload { tab });
         assert!(asks(tab, &pinned));
-        for tab in [tab, tab + 100, tab + 102] {
+        // In a tab that a sandboxed frame opened the app is asked too, for who showed the certificate alone.
+        let boxed = "<!doctype html><iframe sandbox='allow-scripts allow-popups' srcdoc=\"<script>open('/again.html')</script>\"></iframe>";
+        std::fs::write(dir.join("boxes.html"), boxed).unwrap();
+        // (Nobody clicks on this page: only an agent's opens a window by itself.)
+        self.browser.send(Command::Automated { tab: tab + 103 });
+        self.browser.send(Command::Open { tab: tab + 103, url: format!("{first}/boxes.html"), width: 800, height: 600, scale: 1.0, private: false });
+        let (url, flags) = self.until("window", |event| match event {
+            Event::OpenTab { url, sandbox, .. } => Some((url.clone(), *sandbox)),
+            _ => None,
+        });
+        assert_ne!(flags, 0);
+        self.browser.send(Command::Sandboxed { tab: tab + 104, flags });
+        self.open(tab + 104, &url);
+        self.becomes(tab + 104, "self.origin", "null");
+        go(tab + 104, &format!("{first}/to/{asked_for}"));
+        assert!(!asks(tab + 104, &asked_for));
+        answer(tab + 104, false);
+        for tab in [tab, tab + 100, tab + 102, tab + 103, tab + 104] {
             self.browser.send(Command::Close { tab });
         }
     }

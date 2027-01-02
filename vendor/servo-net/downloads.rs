@@ -25,9 +25,10 @@ use content_security_policy as csp;
 use http::{HeaderMap, StatusCode, header};
 use net_traits::FetchTaskTarget;
 use net_traits::http_status::HttpStatus;
+use net_traits::page_process::answered;
 use net_traits::request::{Download, Request};
 use net_traits::response::Response;
-use net_traits::{ResourceFetchTiming, ResourceTimingType};
+use net_traits::{NetworkError, ResourceFetchTiming, ResourceTimingType};
 use parking_lot::{Mutex, RwLock};
 use servo_base::id::WebViewId;
 use tempfile::SpooledTempFile;
@@ -237,6 +238,8 @@ pub(crate) struct OrDownload<T> {
     inner: T,
     /// `None` for what is not a page's navigation: never one.
     download: Option<Download>,
+    /// The process of the page that goes there, when it is the page of a whole webview.
+    page_process: Option<u64>,
     fetch: Arc<CancellationListener>,
     aside: Aside,
 }
@@ -252,13 +255,38 @@ impl<T> OrDownload<T> {
     pub(crate) fn new(
         inner: T,
         download: Option<Download>,
+        page_process: Option<u64>,
         fetch: Arc<CancellationListener>,
     ) -> Self {
         Self {
             inner,
             download,
+            page_process,
             fetch,
             aside: Aside::No,
+        }
+    }
+
+    /// The app's process keeps where the answer came from: what the page then says of it, of a
+    /// certificate or of a file, is measured by that (page_process.rs).
+    fn note(&self, request: &Request, response: &Response) {
+        let (Some(process), Some(webview)) = (self.page_process, request.target_webview_id) else {
+            return;
+        };
+        match response.get_network_error() {
+            Some(NetworkError::SslValidation(_, certificate, shown_by)) => {
+                answered(process, webview, shown_by, Some(certificate));
+            },
+            Some(_) => {},
+            None => {
+                let response = response.actual_response();
+                // On to where it is.
+                if !response.status.in_range(300..400) &&
+                    let Some(url) = response.url()
+                {
+                    answered(process, webview, url, None);
+                }
+            },
         }
     }
 
@@ -515,6 +543,7 @@ impl<T: FetchTaskTarget> FetchTaskTarget for OrDownload<T> {
 
     fn process_response(&mut self, request: &Request, response: &Response) {
         let Some(aside) = self.aside(request, response) else {
+            self.note(request, response);
             return self.inner.process_response(request, response);
         };
         self.aside = aside;

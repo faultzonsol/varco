@@ -20,7 +20,7 @@ use malloc_size_of_derive::MallocSizeOf;
 use net_traits::blob_url_store::{BlobTokenCommunicator, parse_blob_url};
 use net_traits::filemanager_thread::FileTokenCheck;
 use net_traits::pub_domains::public_suffix_list_size_of;
-use net_traits::request::{Destination, PreloadEntry, PreloadId, RequestBuilder, RequestId};
+use net_traits::request::{Destination, PreloadEntry, PreloadId, RequestBuilder, RequestId, RequestMode};
 use net_traits::response::{Response, ResponseInit};
 use net_traits::{
     AsyncRuntime, CookieData, CookieSource, CoreResourceMsg, CoreResourceThread,
@@ -878,7 +878,12 @@ impl CoreResourceManager {
             Destination::Document | Destination::Frame | Destination::IFrame
         )
         .then(|| request_builder.download.clone());
-        let mut sender = OrDownload::new(sender, download, cancellation_listener.clone());
+        let page_process = request_builder.page_process.filter(|_| {
+            request_builder.destination == Destination::Document &&
+                request_builder.mode == RequestMode::Navigate
+        });
+        let mut sender =
+            OrDownload::new(sender, download, page_process, cancellation_listener.clone());
 
         let request = request_builder.build();
         let url = request.current_url();

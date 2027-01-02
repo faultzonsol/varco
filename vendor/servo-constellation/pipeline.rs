@@ -101,6 +101,9 @@ impl Pipeline {
         webview_hidden: bool,
     ) -> Result<Self, SendError> {
         event_loop.enters(new_pipeline_info.webview_state.id);
+        if new_pipeline_info.parent_info.is_none() {
+            event_loop.leads(new_pipeline_info.webview_state.id);
+        }
         if let Err(error) = event_loop.send(ScriptThreadMessage::SpawnPipeline(
             new_pipeline_info.clone(),
         )) {

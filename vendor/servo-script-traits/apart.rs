@@ -379,6 +379,18 @@ pub fn is_its_own(process: &PageProcess, said: &ToApp) -> bool {
     if url.scheme() == "file" {
         return process.has_files();
     }
+    // A page in a sandbox is nobody's, and its process has no sites: there it is the app's network
+    // that says where the answer came from, and with which certificate.
+    let was_answered = match said {
+        ToApp::Unshown(..) => process.was_answered(*webview, &url, None),
+        ToApp::Failed(_, Failure { certificate, .. }) => {
+            process.was_answered(*webview, &url, certificate.as_deref())
+        },
+        _ => false,
+    };
+    if was_answered {
+        return true;
+    }
     !url.origin().is_tuple() || process.has(&url.origin())
 }
 

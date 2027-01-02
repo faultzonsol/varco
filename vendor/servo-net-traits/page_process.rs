@@ -6,9 +6,9 @@
 //! a process say of themselves is not to be believed once one has taken it over: whose pages it
 //! has is what the app started it for, and where the app's network has brought it since.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use log::warn;
 use servo_base::generic_channel;
@@ -32,6 +32,47 @@ pub struct PageProcess {
     sites: Mutex<HashSet<Host>>,
     webviews: Mutex<HashSet<WebViewId>>,
     has_files: bool,
+    /// The webviews whose page it was given, not a frame alone, and what the network last
+    /// answered there. Only of a process that is nobody's, which has no sites to be known by.
+    answers: Mutex<HashMap<WebViewId, Option<Answer>>>,
+}
+
+/// An answer of the network, as the app's process saw it come.
+#[derive(Debug)]
+struct Answer {
+    /// Who gave it.
+    from: ServoUrl,
+    /// The certificate that was not good, when that is why there is no page.
+    certificate: Option<Vec<u8>>,
+}
+
+/// The processes that are nobody's, for the network to tell of its answers.
+static NOBODYS: Mutex<Vec<Weak<PageProcess>>> = Mutex::new(Vec::new());
+
+fn without_fragment(url: &ServoUrl) -> ServoUrl {
+    let mut url = url.clone();
+    url.set_fragment(None);
+    url
+}
+
+/// The app's network answers the page that the process with this number has in `webview`: with
+/// what is at `from`, or with the certificate that is not good there.
+pub fn answered(number: u64, webview: WebViewId, from: &ServoUrl, certificate: Option<&[u8]>) {
+    let process = {
+        let nobodys = NOBODYS.lock().unwrap_or_else(PoisonError::into_inner);
+        nobodys.iter().filter_map(Weak::upgrade).find(|process| process.number == number)
+    };
+    let Some(process) = process else {
+        return;
+    };
+    let mut answers = process.answers.lock().unwrap_or_else(PoisonError::into_inner);
+    // (The webview is the one that the page said.)
+    if let Some(last) = answers.get_mut(&webview) {
+        *last = Some(Answer {
+            from: without_fragment(from),
+            certificate: certificate.map(<[u8]>::to_vec),
+        });
+    }
 }
 
 impl PageProcess {
@@ -46,9 +87,16 @@ impl PageProcess {
             sites: Default::default(),
             webviews: Default::default(),
             has_files: url.scheme() == "file" && !is_nobodys,
+            answers: Default::default(),
         };
         process.visits(url);
-        Arc::new(process)
+        let process = Arc::new(process);
+        if is_nobodys {
+            let mut nobodys = NOBODYS.lock().unwrap_or_else(PoisonError::into_inner);
+            nobodys.retain(|process| process.strong_count() > 0);
+            nobodys.push(Arc::downgrade(&process));
+        }
+        process
     }
 
     /// The app's own.
@@ -61,6 +109,7 @@ impl PageProcess {
             sites: Default::default(),
             webviews: Default::default(),
             has_files: true,
+            answers: Default::default(),
         })
     }
 
@@ -83,6 +132,14 @@ impl PageProcess {
         webviews.insert(webview)
     }
 
+    /// The app gives it the page of `webview`, not a frame in it.
+    pub fn leads(&self, webview: WebViewId) {
+        if self.is_nobodys {
+            let mut answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+            answers.entry(webview).or_default();
+        }
+    }
+
     /// Whether it has, or had, a page or a frame of `webview`.
     pub fn is_in(&self, webview: WebViewId) -> bool {
         let webviews = self.webviews.lock().unwrap_or_else(PoisonError::into_inner);
@@ -103,6 +160,16 @@ impl PageProcess {
         };
         let sites = self.sites.lock().unwrap_or_else(PoisonError::into_inner);
         sites.contains(&site)
+    }
+
+    /// Whether the network's last answer to its page in `webview` came from `url`, with this
+    /// certificate that is not good or with something to show. It gives the process nothing of
+    /// the site's: only the app hears of it.
+    pub fn was_answered(&self, webview: WebViewId, url: &ServoUrl, certificate: Option<&[u8]>) -> bool {
+        let answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        answers.get(&webview).and_then(Option::as_ref).is_some_and(|answer| {
+            answer.from == without_fragment(url) && answer.certificate.as_deref() == certificate
+        })
     }
 
     /// Whether what `origin` keeps on private pages (`true`) or on the others is its pages'.
@@ -196,6 +263,8 @@ impl PageProcess {
 
     /// The request as its pages can have made it.
     fn fetches(&self, mut request: RequestBuilder) -> RequestBuilder {
+        // Whatever it says itself.
+        request.page_process = Some(self.number);
         let url = request.url.url();
         if url.scheme() == "file" && !self.has_files {
             warn!("A page asked for {url}");

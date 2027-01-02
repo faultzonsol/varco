@@ -47,7 +47,7 @@ fn run(token: String) {
 
 #[cfg(test)]
 mod tests {
-    use net_traits::page_process::{PageProcess, threads_for};
+    use net_traits::page_process::{PageProcess, answered, threads_for};
     use net_traits::response::ResponseInit;
     use net_traits::request::{Origin, Referrer, RequestBuilder, RequestMode};
     use net_traits::{CookieSource, CoreResourceMsg, FetchChannels, ResourceThreads, blob_url_store::UrlWithBlobClaim};
@@ -167,5 +167,62 @@ mod tests {
         assert!(!is_its_own(&page, &ToApp::Arrived(own, "https://example.org".into(), true)));
         let withdraw = |webview| ToApp::Notification(NotificationRequest::Withdraw { webview, id: 1 });
         assert!(is_its_own(&page, &withdraw(own)) && !is_its_own(&page, &withdraw(other)));
+    }
+
+    #[test]
+    fn a_process_in_a_sandbox_names_only_who_answered_it() {
+        servo_base::id::PipelineNamespace::install(servo_base::id::PipelineNamespaceId(8));
+        let [own, framed, other] = [(); 3].map(|()| WebViewId::new(TEST_PAINTER_ID));
+        let (here, there) = ("https://example.com/x.pdf", "https://example.org/x.pdf");
+        let page = PageProcess::new(&url(here), false, true);
+        page.enters(own);
+        page.leads(own);
+        page.enters(framed);
+        let unshown = |tab, url: &str| is_its_own(&page, &ToApp::Unshown(tab, Unshown { url: url.into(), mime: "application/pdf".into() }));
+        let failed = |tab, url: &str, certificate: &[u8]| {
+            let certificate = Some(certificate.to_vec());
+            is_its_own(&page, &ToApp::Failed(tab, Failure { url: url.into(), reason: String::new(), certificate }))
+        };
+        // Before an answer, not even the site it was started for.
+        assert!(!unshown(own, here) && !failed(own, here, &[1]) && !failed(own, here, &[]));
+
+        let says = |tab, from: &str, certificate| answered(page.number(), tab, &url(from), certificate);
+        says(own, here, None);
+        assert!(unshown(own, here) && unshown(own, &format!("{here}#page=2")));
+        assert!(!unshown(own, there) && !unshown(own, "https://example.com/other") && !unshown(other, here));
+        // It had something to show: no certificate was in the way.
+        assert!(!failed(own, here, &[1]) && !failed(own, here, &[]));
+
+        says(own, there, Some(&[1, 2]));
+        assert!(failed(own, there, &[1, 2]));
+        assert!(!failed(own, there, &[1]) && !failed(own, there, &[]) && !failed(own, here, &[1, 2]) && !unshown(own, there));
+
+        // Of a webview where it has a frame alone, and of one where it has nothing.
+        for tab in [framed, other] {
+            says(tab, here, None);
+            assert!(!unshown(tab, here));
+            says(tab, here, Some(&[1]));
+            assert!(!failed(tab, here, &[1]));
+        }
+
+        // All this gives it nothing of those sites, nor the files of the person.
+        assert!(!page.has(&url(here).origin()) && !page.has(&url(there).origin()));
+        says(own, "file:///etc/passwd", None);
+        assert!(!unshown(own, "file:///etc/passwd"));
+        let arrived = ToApp::Arrived(own, "https://example.org".into(), true);
+        assert!(!is_its_own(&page, &arrived));
+    }
+
+    #[test]
+    fn the_network_hears_from_the_app_which_process_asks() {
+        let (page, heard) = network("https://example.com/", true);
+        let at = UrlWithBlobClaim::from_url_without_having_claimed_blob(url("https://example.com/"));
+        let mut request = RequestBuilder::new(None, at, Referrer::NoReferrer).mode(RequestMode::Navigate);
+        request.page_process = Some(u64::MAX);
+        page.core_thread.send(CoreResourceMsg::Fetch(request, FetchChannels::Prefetch)).unwrap();
+        let Ok(CoreResourceMsg::Fetch(request, _)) = heard.recv() else {
+            panic!("not the request");
+        };
+        assert!(request.page_process.is_some_and(|number| number != u64::MAX));
     }
 }

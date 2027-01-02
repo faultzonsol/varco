@@ -548,6 +548,8 @@ pub struct RequestBuilder {
     pub is_internal_request: InternalRequest,
     /// local patch
     pub download: Download,
+    /// local patch: the process of the page that asks (page_process.rs), written by the app's.
+    pub page_process: Option<u64>,
 }
 
 impl RequestBuilder {
@@ -593,6 +595,7 @@ impl RequestBuilder {
             is_internal_request: Default::default(),
             crash: None,
             download: Default::default(),
+            page_process: None,
         }
     }
 

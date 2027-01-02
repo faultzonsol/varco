@@ -215,6 +215,16 @@ impl EventLoop {
         let _ = webview;
     }
 
+    /// local patch: and it is the page of `webview`, not a frame in it.
+    pub(crate) fn leads(&self, webview: WebViewId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(process) = &self.process {
+            process.leads(webview);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = webview;
+    }
+
     /// Send a message to the event loop.
     pub fn send(&self, msg: ScriptThreadMessage) -> Result<(), SendError> {
         self.script_chan.send(msg)
