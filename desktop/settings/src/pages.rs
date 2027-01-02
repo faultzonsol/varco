@@ -6,7 +6,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use varco_preferences::{BACKGROUNDS, KEYBOARDS, password};
 use varco_shell::apps::Program;
-use varco_ui::controls::{Tone, app_icon, banner, button, choice, danger, field, group, heading, key, reachable, setting, switch, tool};
+use varco_ui::controls::{Tone, app_icon, banner, button, choice, danger, field, group, heading, icon, key, reachable, setting, switch, tool};
 use varco_ui::theme::{Palette, size};
 
 use crate::window::Settings;
@@ -330,7 +330,8 @@ impl Settings {
         let Some(about) = &self.seen.about else { return Vec::new() };
         let rows = about.rows.iter().map(|(name, value)| setting("", *name, "", div().max_w_full().text_color(p.muted).child(value.clone()), p));
         let mut all = vec![
-            div().flex().items_center().gap(px(16.)).pt(px(14.)).pb(px(18.)).child(app_icon("varco", 48.))
+            // The arch has 6 of its 48 free at each side: without them it stands on the line of the words below.
+            div().flex().items_center().gap(px(10.)).pt(px(14.)).pb(px(18.)).child(icon("mark", 48., p.text).ml(px(-6.)))
                 .child(div().flex_1().min_w_0().child(div().text_size(px(size::PAGE)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD).child("Varco OS"))
                     .child(div().text_color(p.muted).child("Development version. Free software, under the MPL 2.0."))).into_any_element(),
         ];
