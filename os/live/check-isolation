@@ -1,0 +1,62 @@
+#!/bin/sh
+# Runs only in the disposable test guest, as the desktop user.
+set -eu
+apps=/sys/fs/cgroup/system.slice/varco-live.service/apps
+test "$(cat "$apps/pids.max")" = 1024
+test "$(cat "$apps/isolated/pids.max")" = 512
+test "$(cat "$apps/isolated/memory.max")" -lt "$(cat "$apps/memory.max")"
+test ! -w "$apps/isolated/memory.max"
+test "$(cat "$apps/isolated/memory.oom.group")" = 1
+test "$(cat "$apps/cpu.max")" = "$(( $(nproc) * 80000 )) 100000"
+test -S "$NIRI_SOCKET"
+file=$(mktemp "$HOME/private.XXXXXX")
+trap 'rm -f "$file"' EXIT
+printf 'shared on request' > "$file"
+export PRIVATE_VALUE=hidden
+# Explicitly inherit a descriptor to a private file in the launcher.
+varco-isolate -- sh -ec '
+    test "$HOME" = /home/sandbox
+    test "$PWD" = "$HOME"
+    test -z "${PRIVATE_VALUE-}${NIRI_SOCKET-}${DBUS_SESSION_BUS_ADDRESS-}${WAYLAND_DISPLAY-}${DISPLAY-}"
+    test ! -e "$1"
+    test ! -e /home/varco
+    test ! -e /run
+    test ! -e /sys
+    test ! -e /dev/dri
+    test ! -e /dev/snd
+    test ! -e /dev/input
+    test ! -e /proc/self/fd/9
+    test ! -t 0
+    test ! -t 1
+    test ! -t 2
+    test "$(readlink /proc/self/ns/pid)" != "$2"
+    test "$(readlink /proc/self/ns/net)" != "$3"
+    test "$(readlink /proc/self/ns/user)" != "$4"
+    test "$5" = "literal *"
+    grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/self/status
+    grep -Eq "^CapEff:[[:space:]]+0+$" /proc/self/status
+    grep -Eq " /usr [^ ]+ ro," /proc/self/mounts
+    if touch /usr/varco-test 2>/dev/null; then exit 1; fi
+    touch "$HOME/private" /tmp/private
+' test "$file" "$(readlink /proc/self/ns/pid)" "$(readlink /proc/self/ns/net)" "$(readlink /proc/self/ns/user)" 'literal *' 9< "$file"
+result=$(varco-isolate --input "$file" -- sh -ec '
+    test ! -e "$HOME/private"
+    test ! -e /tmp/private
+    test ! -w /input
+    cat /input
+')
+test "$result" = 'shared on request'
+status=0
+varco-isolate -- sh -c 'exit 42' || status=$?
+test "$status" = 42
+# A script can be run without sharing the folder it came from.
+printf '#!/bin/sh\nprintf "isolated"\n' > "$file"
+test "$(varco-isolate --input "$file" -- /input)" = isolated
+# Reject invalid input before running the requested command.
+status=0
+varco-isolate --input "$HOME" -- true 2>/dev/null || status=$?
+test "$status" = 125
+status=0
+varco-isolate -- yes 2>/dev/null || status=$?
+test "$status" = 125
+echo "Varco OS: isolation test passed"

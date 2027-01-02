@@ -1,0 +1,45 @@
+#!/bin/sh
+# The service delegates controllers and puts niri and its helpers in desktop.
+# Keep a fixed set of leaves for the session. Reopening an app, forking, or
+# outliving the launcher doesn't create new budgets or leave stale groups.
+set -eu
+# The service uses a private umask for files in the home directory.
+# Its unprivileged children must be able to traverse these directories.
+umask 022
+root=/sys/fs/cgroup/system.slice/varco-live.service
+apps=$root/apps
+
+# ExecStartPre may run in the unit itself. A domain with controllers
+# enabled for its children must be empty.
+IFS= read -r here < /proc/self/cgroup
+if [ "$here" = "0::/system.slice/varco-live.service" ]; then
+    mkdir -p "$root/desktop"
+    echo 0 > "$root/desktop/cgroup.procs"
+fi
+echo '+cpu +memory +pids' > "$root/cgroup.subtree_control"
+mkdir -p "$apps"
+echo '+cpu +memory +pids' > "$apps/cgroup.subtree_control"
+
+# Leave capacity for the compositor, the panel and the lock screen. CPU
+# quota is expressed in microseconds per 100 ms across all available CPUs.
+ram=$(awk '$1 == "MemTotal:" {print $2}' /proc/meminfo)
+IFS= read -r limit < "$root/memory.max"
+ram=$((ram * 1024))
+if [ "$limit" != max ] && [ "$limit" -lt "$ram" ]; then ram=$limit; fi
+cpus=$(nproc)
+echo "$((ram * 80 / 100))" > "$apps/memory.max"
+echo "$((cpus * 80000)) 100000" > "$apps/cpu.max"
+echo 1024 > "$apps/pids.max"
+
+# Migration requires access to the destination and the common ancestor.
+# Keep the resource controls themselves owned by root.
+chown varco "$root/cgroup.procs" "$apps/cgroup.procs"
+for name in varco varco-terminal varco-files varco-settings varco-viewer \
+            varco-monitor varco-notepad varco-mail varco-chat external isolated; do
+    group=$apps/$name
+    mkdir -p "$group"
+    echo "$((ram * 70 / 100))" > "$group/memory.max"
+    echo 1 > "$group/memory.oom.group"
+    echo 512 > "$group/pids.max"
+    chown varco "$group/cgroup.procs"
+done

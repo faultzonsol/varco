@@ -41,7 +41,7 @@ index 0aa3cb4..78c11ed 100644
      DoScreenTransition {
          /// Delay in milliseconds for the screen to freeze before starting the transition.
 diff --git a/src/backend/tty.rs b/src/backend/tty.rs
-index 5368c7e..e3b17f7 100644
+index 5368c7e..4af773e 100644
 --- a/src/backend/tty.rs
 +++ b/src/backend/tty.rs
 @@ -784,10 +784,23 @@ impl Tty {
@@ -119,6 +119,25 @@ index 5368c7e..e3b17f7 100644
  
              // Create the dmabuf global.
              let primary_formats = renderer.dmabuf_formats();
+@@ -3210,7 +3234,17 @@ fn pick_mode(
+         mode = connector.modes().first();
+     }
+ 
+-    mode.map(|m| (*m, fallback))
++    let mode = *mode?;
++    // QEMU follows the host monitor, even at 240 Hz. Keep the guest size on
++    // every resize, but limit the default virtual mode to 60 Hz.
++    if target.is_none()
++        && connector.interface() == connector::Interface::Virtual
++        && mode.vrefresh() > 60
++    {
++        let (width, height) = mode.size();
++        return Some((calculate_mode_cvt(width, height, 60.), false));
++    }
++    Some((mode, fallback))
+ }
+ 
+ fn get_edid_info(
 diff --git a/src/input/mod.rs b/src/input/mod.rs
 index f1ad493..071fa72 100644
 --- a/src/input/mod.rs

@@ -38,9 +38,13 @@ After staging the Rust apps with `os/prepare`, run `os/build-live`
 to include the executable, configuration and packages from `niri.list`.
 Use `os/run-live --test` for the headless VM check.
 
-The guest needs no graphics card. niri skips a graphics device whose EGL only draws in software; the patch lets it use the
-computer's main one all the same, as in a virtual machine. Mesa's llvmpipe then draws on the processor, and applications hand over
-their windows in shared memory. The log says `no graphics card: the processor draws`.
+Interactive guests can use the host GPU through VirGL. Look for `+virgl` in the kernel log.
+When the main device only offers software EGL, the patch lets niri use Mesa's llvmpipe and
+applications hand over their windows in shared memory. The log says `no graphics card: the processor draws`.
+
+When QEMU advertises a refresh rate above 60 Hz, the patched compositor selects a 60 Hz
+mode at the same size, including after a window resize. This default applies only to
+virtual outputs. Explicit mode settings in the niri configuration take precedence.
 
 Launch `niri -c /etc/varco/config.kdl` on the guest seat. The config starts
 the Varco panel on an empty desktop. The systemd service runs the VM session check. Inside that session, the

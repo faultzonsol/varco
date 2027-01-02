@@ -26,7 +26,7 @@ when an installed system can be called ready for everyday use.
 | Display server | Build a Rust Wayland compositor with Smithay. | The [niri build](compositor) uses Smithay on DRM/KMS and is the only session. Without a graphics card, Mesa draws on the processor. |
 | Desktop and applications | Use Rust and shared Varco UI for the shell, panel, notifications, Files, Settings and terminal. Keep each application's lifetime independent. | The panel, Start, Files, Terminal and Settings use GPUI. The panel serves notifications and the light or dark preference over D-Bus. The [lock screen](../desktop/lock) is a separate program on the session-lock protocol. |
 | Installation and updates | Build Rust tools around complete, versioned system images, atomic activation and a recoverable previous deployment. | Not implemented. |
-| Application distribution | Keep application installation separate from the OS deployment. Integrate Flatpak and desktop entries; build host system packages into the OS image. | [varco-pkg](packages) installs standalone Debian commands in the guest home. npm supports project and user-local installs. Flatpak integration remains open. |
+| Application distribution | Keep application installation separate from the OS deployment. Integrate Flatpak and desktop entries; build host system packages into the OS image. | [My Apps](../desktop/README.md#my-apps) installs per-user AppImages and creates desktop entries. [varco-pkg](packages) installs standalone Debian commands in the guest home. npm supports project and user-local installs. Flatpak integration remains open. |
 | Browser and engine | Keep independent release and process boundaries. A browser failure must not end the desktop session. | The live image can carry Varco Browser from its own package, the one people download. Its engine is Servo with our patches, and pages run in closed processes. |
 
 polkit is retained: it is the privilege boundary that logind, NetworkManager and BlueZ ask, and a second one in Rust
@@ -65,6 +65,38 @@ filesystem before attaching it. The same open file descriptor identifies it thro
 validation and QEMU startup. Firmware boots only the OS image. The [guest mount service](live/varco-home.service)
 uses the data disk serial to mount it at `/home/varco` with `nosuid,nodev` before the compositor starts.
 A failed mount blocks that session. The default VM starts without the data disk.
+
+## Process isolation
+
+The [session service](live/varco-live.service) runs with a private temporary directory,
+a restrictive umask and read-only system directories. Its privileged [startup helper](live/app-groups)
+sets up cgroup v2 limits before the desktop starts. Start, the panel and application shortcuts
+place their children in these groups before execution. Descendants inherit the group.
+
+| Group | Memory limit | Task limit | CPU quota |
+| --- | --- | --- | --- |
+| All managed apps combined | 80% of guest memory | 1,024 | 80% of all CPUs |
+| Each built-in app, all instances together | 70% | 512 | Shared aggregate |
+| Other desktop entries combined | 70% | 512 | Shared aggregate |
+| All `varco-isolate` commands combined | 70% | 512 | Shared aggregate |
+
+The compositor, panel and lock screen stay outside the application budget. A group can
+lose all of its processes together under memory pressure. The desktop service can continue.
+These limits contain accidental resource exhaustion. Ordinary apps run under the same UID
+with access to the same files and session sockets. D-Bus activation and launches outside
+the managed paths can run elsewhere. The browser retains its [own limitations](../SECURITY.md).
+
+For [explicit command isolation](ROADMAP.md#isolate-a-command), `varco-isolate` requires
+its resource group and [bubblewrap](https://manpages.debian.org/trixie/bubblewrap/bwrap.1.en.html).
+It creates private mount, PID, user, network, IPC, UTS and cgroup namespaces, drops capabilities,
+disables nested user namespaces and sets no-new-privileges. The command sees read-only `/usr`,
+private `/proc`, minimal devices and temporary storage. It receives no inherited session
+environment, terminal or desktop sockets. This profile shares the guest kernel. Graphical
+games would require a separate policy for restricted display, graphics and sound access.
+
+The optional `--hardened` host profile limits QEMU devices and enables its seccomp sandbox.
+It does not change how ordinary graphical applications run inside the guest. The process
+still runs under the invoking host account. See [QEMU security](https://www.qemu.org/docs/master/system/security.html).
 
 ## System image and state
 

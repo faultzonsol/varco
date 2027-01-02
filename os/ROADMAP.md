@@ -89,16 +89,51 @@ file without mounting anything. The disk is for VM development only.
 requests software emulation. Pass `--ovmf DIRECTORY` if `OVMF_CODE_4M.fd` and `OVMF_VARS_4M.fd`
 are outside `/usr/share/OVMF`. Each boot uses a fresh variable store and a temporary disk overlay.
 
-Interactive boots, including `--persistent`, use QEMU user networking with IPv4 NAT and
+Ordinary interactive boots, including `--persistent`, use QEMU user networking with IPv4 NAT and
 no forwarded ports. The guest uses systemd-networkd for DHCP, the virtual DNS server at
 `10.0.2.3` and the Debian CA bundle for TLS. Use `--offline` to remove the virtual adapter.
 The desktop starts without waiting for connectivity. The guest terminal includes `ip`,
 `getent` and `curl` for checking routes, name resolution and HTTPS.
 
+For interactive boots, `--graphics auto` checks for an accessible DRM render node, QEMU's GTK
+display and a working VirGL device with EGL. If the check succeeds the desktop uses host OpenGL.
+Otherwise QEMU uses the software path. The launcher prints its choice. Use `--graphics software`
+if the display driver has problems, or `--graphics virgl` to try the accelerated device directly.
+Headless tests use software rendering so QEMU can capture the display.
+
+### Isolate a command
+
+For a disposable offline VM, run `./os/run-live --hardened` on the host. This mode requires
+KVM, an unprivileged user and QEMU with seccomp support. It opens the OS disk read-only,
+keeps writes in guest RAM, omits the network adapter and uses software graphics. It rejects
+`--persistent` and VirGL. QEMU still has the host user's file permissions.
+
+Inside Varco Terminal, use the following commands to try a private home or share one file.
+
+```sh
+varco-isolate -- sh -c 'echo "$HOME" && ls -a'
+printf 'one line\n' > sample.txt
+varco-isolate --input sample.txt -- wc -l /input
+```
+
+The [Rust launcher](packages/src/bin/varco-isolate.rs) runs non-interactive commands from
+the image. It can also run a standalone executable or script with
+`varco-isolate --input ./program -- /input`. Choose a regular file up to 64 MiB.
+The program sees a read-only copy at `/input`. It gets no desktop connection, audio,
+GPU or external network. Its private files disappear on exit. The launcher combines
+stdout and stderr, replaces control and non-ASCII bytes with `?` except for tabs and
+newlines, and prints up to 1 MiB after the command exits. It stops a command that
+exceeds this limit. A setup failure never retries outside the sandbox.
+
+`./os/run-live --hardened --test` exercises both layers. The [guest checks](live/check-isolation)
+also run in `--test-network` so they cover a guest with a network adapter. Normal graphical
+apps share the session. See the [isolation limits](ARCHITECTURE.md#process-isolation).
+
+### Browser and desktop tests
+
 Open Varco Browser and press **Ctrl+L**, type `example.com` and press **Enter**.
 This is the same browser people install, so [what it sends](../browser/README.md#what-it-sends-and-to-whom) and its
-[limits](../SECURITY.md#what-protects-you-and-what-does-not-yet) are the same. The guest has no graphics card:
-the desktop and the pages are drawn by the processor.
+[limits](../SECURITY.md#what-protects-you-and-what-does-not-yet) are the same.
 
 The system stays compressed on the disk and is read as it is used; only what changes is in memory. The disk with
 Varco 0.6.1 is 681 MiB, and this is what is left when it has `https://example.com/` open, on 1 January 2027:
@@ -131,6 +166,17 @@ versions, payload digests, staged files and disk digest. The launcher can come f
 build, so its digest identifies the supplied binary independently of the recipe revision.
 Keep this manifest and the logs together with the disk. Disk IDs, file timestamps and the
 builder's tools can still affect the bytes.
+
+### Install graphical apps in the guest
+
+Open **My Apps** from Start or **Applications** in the Files sidebar. Review a
+Linux x86-64 type 2 AppImage and drag the package to the folder or choose **Install**.
+The app appears in Start and only runs when opened. Use **My Apps** to remove it.
+See the [walkthrough and permissions](../desktop/README.md#my-apps).
+
+The default VM forgets installed apps at shutdown. Start with
+`os/run-live --persistent` to [keep the guest home](#keep-the-guest-home-between-boots).
+The hardened profile always uses a temporary home.
 
 ### Install command-line tools in the guest
 

@@ -14143,6 +14143,7 @@ dependencies = [
  "image",
  "libc",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "varco-documents",
  "varco-ui",
@@ -14259,6 +14260,7 @@ dependencies = [
 name = "varco-pkg"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "tempfile",
 ]
 

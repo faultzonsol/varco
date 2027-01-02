@@ -45,6 +45,12 @@ wait_for_app() {
 layers() { niri msg --json layers | sed 's/"namespace"/"app_id"/g'; }
 windows() { layers; }
 wait_for_app varco-panel
+if [ "$mode" = VarcoTest ] || [ "$mode" = VarcoNetwork ]; then
+    if ! timeout 15 /usr/lib/varco/check-isolation; then
+        echo "Varco OS: isolation test failed"
+        exit 1
+    fi
+fi
 windows() { niri msg --json windows; }
 echo "Varco OS: desktop ready"
 if [ "$mode" = VarcoPackages ]; then
@@ -117,10 +123,25 @@ if [ "$mode" != VarcoTest ]; then
     niri msg action quit --skip-confirmation 2>/dev/null || true
     exit 0
 fi
+# Check the actual processes launched from Start and a keyboard shortcut.
+check_group() {
+    group=/sys/fs/cgroup/system.slice/varco-live.service/$2
+    while read -r pid; do
+        if grep -qx "$1" "/proc/$pid/comm" 2>/dev/null; then
+            echo "Varco OS: $1 in $2"
+            return
+        fi
+    done < "$group/cgroup.procs"
+    echo "Varco OS: isolation test failed for $1 in $group"
+    exit 1
+}
+check_group varco-panel desktop
 if [ -x /usr/bin/varco ]; then
     wait_for_app varco
+    check_group varco apps/varco
 fi
 wait_for_app varco-terminal
+check_group varco-terminal apps/varco-terminal
 # The lock that waits for the idle time and for a sleep is there all along. The screen is one more.
 until_locks() {
     count=0

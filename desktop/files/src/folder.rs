@@ -62,6 +62,7 @@ impl Item {
     /// In words, for the list.
     pub fn kind_name(&self) -> String {
         if self.folder { return "Folder".into() }
+        if crate::appimage::matches(&self.path) { return "AppImage".into() }
         match self.kind() {
             Some(Kind::Markdown) => "Markdown".into(),
             Some(Kind::Table(_)) => "Table".into(),
@@ -85,6 +86,7 @@ impl Item {
 }
 
 pub fn glyph_of(name: &str) -> &'static str {
+    if crate::appimage::matches(Path::new(name)) { return "package" }
     match kind_of(name) {
         Some(Kind::Image) => "image",
         Some(Kind::Video) => "film",

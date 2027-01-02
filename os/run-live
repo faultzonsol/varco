@@ -27,6 +27,36 @@ def network_options(args):
     return ["-nic", "user,model=virtio-net-pci,ipv4=on,ipv6=off"]
 
 
+def virgl_available():
+    # Test the actual QEMU modules and EGL context without opening a window
+    # or attaching the guest disks. A render node alone isn't sufficient.
+    if not any(os.access(node, os.R_OK | os.W_OK) for node in Path("/dev/dri").glob("renderD*")):
+        return False
+    try:
+        displays = subprocess.check_output(["qemu-system-x86_64", "-display", "help"], timeout=5)
+        if b"gtk" not in displays.split():
+            return False
+        probe = subprocess.run(
+            ["qemu-system-x86_64", "-machine", "q35", "-nodefaults", "-S", "-nic", "none",
+             "-vga", "none", "-device", "virtio-vga-gl", "-display", "egl-headless", "-monitor", "stdio"],
+            input=b"quit\n", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        return probe.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def display_options(graphics, headless):
+    # QEMU's screendump can miss GL scanouts. Keep the tests reproducible
+    # on hosts both with and without a graphics card.
+    if headless:
+        return ["-vga", "virtio", "-display", "none"]
+    if graphics == "virgl" or (graphics == "auto" and virgl_available()):
+        print("Varco OS: VirGL (host OpenGL)", flush=True)
+        return ["-vga", "none", "-device", "virtio-vga-gl", "-display", "gtk,gl=on"]
+    print("Varco OS: software rendering", flush=True)
+    return ["-vga", "virtio"]
+
+
 def check(vm, log, browser, *, network=False, packages=False):
     def send(command):
         vm.stdin.write(command + "\n")
@@ -39,7 +69,9 @@ def check(vm, log, browser, *, network=False, packages=False):
             if marker in text:
                 print(marker, flush=True)
                 return
-            if "Varco OS: timed out waiting for " in text or any(f"Varco OS: {test} test failed" in text for test in ("network", "package", "keyboard")):
+            if "Varco OS: timed out waiting for " in text or any(
+                f"Varco OS: {test} test failed" in text for test in ("network", "package", "keyboard", "isolation")
+            ):
                 break
             time.sleep(0.2)
         sys.exit(f"Did not see {marker}. Check {log}")
@@ -163,12 +195,26 @@ def parse_args(argv=None):
     modes.add_argument("--test", action="store_true", help="test keyboard input and capture the guest display")
     modes.add_argument("--test-packages", action="store_true", help="test APT and npm over HTTPS in a disposable guest")
     modes.add_argument("--test-network", action="store_true", help="verify guest DHCP, DNS and HTTPS against example.com")
+    parser.add_argument("--hardened", action="store_true",
+                        help="offline, temporary home, software display and QEMU sandbox (requires non-root and KVM)")
     parser.add_argument("--offline", action="store_true", help="disable the virtual network adapter")
+    parser.add_argument("--graphics", choices=("auto", "virgl", "software"), default="auto",
+                        help="interactive display (default: try VirGL, fall back to software)")
     parser.add_argument("--memory", type=int, default=4096, metavar="MIB", help="memory of the guest")
     parser.add_argument("--ovmf", type=Path, default=Path("/usr/share/OVMF"))
     args = parser.parse_args(argv)
+    if args.hardened:
+        if args.persistent or args.test_home or args.test_network or args.test_packages:
+            parser.error("--hardened requires a temporary home and no network, only --test is supported")
+        if args.graphics == "virgl":
+            parser.error("--hardened requires software rendering")
+        args.offline = True
+        args.graphics = "software"
     if args.offline and (args.test_network or args.test_packages):
         parser.error("--offline cannot be used with --test-network or --test-packages")
+    args.headless = args.test or args.test_home or args.test_network or args.test_packages
+    if args.headless and args.graphics == "virgl":
+        parser.error("--graphics virgl requires an interactive display")
     return args
 
 
@@ -182,6 +228,12 @@ def main():
 
 
 def boot(args, image):
+    kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
+    if args.hardened:
+        if os.geteuid() == 0:
+            sys.exit("--hardened refuses to run QEMU as root")
+        if not kvm:
+            sys.exit("--hardened requires access to /dev/kvm")
     manifest = json.loads((OUTPUT / "manifest.json").read_text())
     with image.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != manifest["disk_sha256"]:
@@ -195,17 +247,21 @@ def boot(args, image):
     with tempfile.TemporaryDirectory(dir=OUTPUT) as work:
         variables = Path(work) / "vars.fd"
         shutil.copyfile(args.ovmf / "OVMF_VARS_4M.fd", variables)
+        # The live guest already stores changes in a RAM overlay.
+        disk_mode = "readonly=on" if args.hardened else "snapshot=on"
         cmd = ["qemu-system-x86_64", "-name", "Varco OS", "-machine", "q35", "-m", str(args.memory), "-smp", "4",
                *network_options(args),
-               "-vga", "virtio", "-device", "qemu-xhci", "-device", "usb-tablet", "-no-reboot",
+               *display_options(args.graphics, args.headless),
+               "-device", "qemu-xhci", "-device", "usb-tablet", "-no-reboot",
                "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={args.ovmf.resolve()}/OVMF_CODE_4M.fd",
                "-drive", f"if=pflash,unit=1,format=raw,file={variables}",
-               "-drive", "if=none,id=os,format=raw,file=varco.img,snapshot=on",
+               "-drive", f"if=none,id=os,format=raw,file=varco.img,{disk_mode}",
                "-device", "virtio-blk-pci,drive=os,bootindex=1", "-boot", "strict=on"]
-        cmd += ["-accel", "kvm", "-cpu", "host"] if os.access("/dev/kvm", os.R_OK | os.W_OK) else ["-accel", "tcg", "-cpu", "max"]
-        headless = args.test or args.test_home or args.test_network or args.test_packages
-        if headless:
-            cmd += ["-display", "none"]
+        cmd += ["-accel", "kvm", "-cpu", "host"] if kvm else ["-accel", "tcg", "-cpu", "max"]
+        if args.hardened:
+            # Unsupported sandbox settings must stop QEMU. Never retry without them.
+            cmd += ["-no-user-config", "-nodefaults", "-sandbox",
+                    "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny"]
         if args.persistent:
             directory = data_directory()
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -221,8 +277,9 @@ def boot(args, image):
                 sys.exit("The second boot did not see the first boot's file")
             print("Guest home survived a clean shutdown and a second UEFI boot")
             return
-        cmd += ["-serial", "file:serial.log"]
-        if not headless:
+        # Keep the kernel's serial console but discard guest output outside tests.
+        cmd += ["-serial", "null" if args.hardened and not args.headless else "file:serial.log"]
+        if not args.headless:
             sys.exit(subprocess.call(cmd, cwd=OUTPUT))
         captures = ("network.png",) if args.test_network else ("workspace.png", "launcher.png", "browser.png", "lock.png", "search.png", "desktop.png", "settings.png", "minimized.png", "restored.png")
         if args.test_packages:

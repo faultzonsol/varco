@@ -48,7 +48,8 @@ impl Program {
             Some(file) => {
                 let mut command = Command::new("gio");
                 command.arg("launch").arg(file);
-                start(command)
+                crate::groups::prepare(&mut command, &self.id)?;
+                spawn(command)
             }
         }
     }
@@ -56,6 +57,24 @@ impl Program {
 
 /// Starts a program and collects it when it ends.
 pub fn start(mut command: Command) -> io::Result<()> {
+    let name = command.get_program().to_string_lossy().into_owned();
+    // The panel starts the idle lock watcher as part of the desktop.
+    if name != "varco-lock" {
+        crate::groups::prepare(&mut command, &name)?;
+    }
+    spawn(command)
+}
+
+/// Niri keyboard shortcuts replace this process with the requested app.
+pub fn launch(program: &std::ffi::OsStr, args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let mut command = Command::new(program);
+    command.args(args);
+    crate::groups::prepare(&mut command, &program.to_string_lossy())?;
+    Err(command.exec())
+}
+
+fn spawn(mut command: Command) -> io::Result<()> {
     let name = command.get_program().to_string_lossy().into_owned();
     let mut child = command.spawn().map_err(|error| io::Error::new(error.kind(), format!("Could not open {name}: {error}")))?;
     std::thread::spawn(move || child.wait());
@@ -67,6 +86,7 @@ pub fn open_path(path: &Path) -> io::Result<()> {
     let end = path.extension().and_then(|end| end.to_str()).unwrap_or_default().to_lowercase();
     let own = match end.as_str() {
         _ if path.is_dir() => "varco-files",
+        "appimage" => "varco-files",
         "html" | "htm" => "varco",
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "svg" | "pdf"
         | "mp3" | "m4a" | "aac" | "ogg" | "oga" | "opus" | "flac" | "wav" | "mp4" | "m4v" | "mkv" | "webm" | "mov" | "avi" => "varco-viewer",

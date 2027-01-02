@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=My Apps
+Exec=varco-files --applications
+Icon=system-software-install
+Terminal=false
+Categories=System;FileTools;
+Keywords=Applications;Install;Remove;AppImage;Software;
+StartupWMClass=org.varco.Applications

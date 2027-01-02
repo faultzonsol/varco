@@ -92,12 +92,12 @@ binds {
     XF86AudioMicMute repeat=false allow-when-locked=true { spawn "varco-panel" "--mute-microphone"; }
     XF86MonBrightnessUp allow-when-locked=true { spawn "varco-panel" "--light-up"; }
     XF86MonBrightnessDown allow-when-locked=true { spawn "varco-panel" "--light-down"; }
-    Super+Return repeat=false { spawn "varco-terminal"; }
-    Super+N repeat=false { spawn "varco-notepad" "--toggle"; }
-    Ctrl+Shift+Escape repeat=false { spawn "varco-monitor"; }
-    Super+E repeat=false { spawn "varco-files"; }
-    Super+Comma repeat=false { spawn "varco-settings"; }
-    Super+I repeat=false { spawn "varco-settings"; }
+    Super+Return repeat=false { spawn "varco-shell" "--launch" "varco-terminal"; }
+    Super+N repeat=false { spawn "varco-shell" "--launch" "varco-notepad" "--toggle"; }
+    Ctrl+Shift+Escape repeat=false { spawn "varco-shell" "--launch" "varco-monitor"; }
+    Super+E repeat=false { spawn "varco-shell" "--launch" "varco-files"; }
+    Super+Comma repeat=false { spawn "varco-shell" "--launch" "varco-settings"; }
+    Super+I repeat=false { spawn "varco-shell" "--launch" "varco-settings"; }
     Super+D repeat=false { spawn "varco-panel" "--show-desktop"; }
     Super+Left repeat=false hotkey-overlay-title="Left half" { spawn "varco-panel" "--snap-left"; }
     Super+Right repeat=false hotkey-overlay-title="Right half" { spawn "varco-panel" "--snap-right"; }

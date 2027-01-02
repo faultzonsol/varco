@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 binary=${1:-target/release/varco-shell}
 bin=$(dirname "$binary")
-apps=(varco-shell varco-panel varco-lock varco-files varco-terminal varco-settings varco-pkg varco-mail varco-monitor varco-viewer varco-notepad varco-chat)
+apps=(varco-shell varco-panel varco-lock varco-files varco-terminal varco-settings varco-pkg varco-isolate varco-mail varco-monitor varco-viewer varco-notepad varco-chat)
 for app in "${apps[@]}"; do
     path=$bin/$app
     if [[ $app == varco-shell ]]; then path=$binary; fi
@@ -23,11 +23,13 @@ for app in "${apps[@]}"; do
     path=$bin/$app
     if [[ $app == varco-shell ]]; then path=$binary; fi
     install -Dm755 "$path" "$root/usr/bin/$app"
+    if [[ $app == varco-isolate ]]; then continue; fi # built and licensed with varco-pkg
     python3 packaging/licenses.py "$host" "$app" "$root/usr/share/doc/$app"
 done
 for entry in desktop/{chat,mail,monitor,notepad,viewer}/varco-*.desktop; do
     install -Dm644 "$entry" "$root/usr/share/applications/${entry##*/}"
 done
+install -Dm644 desktop/files/org.varco.Applications.desktop "$root/usr/share/applications/org.varco.Applications.desktop"
 install -Dm644 desktop/chat/varco-chat.svg "$root/usr/share/icons/hicolor/scalable/apps/varco-chat.svg"
 install -Dm644 os/compositor/varco.desktop "$root/usr/share/wayland-sessions/varco.desktop"
 install -Dm644 os/compositor/config.kdl "$root/etc/varco/config.kdl"

@@ -20,9 +20,21 @@ StandardInput=tty-force
 StandardOutput=journal+console
 StandardError=journal+console
 NoNewPrivileges=yes
+Delegate=cpu memory pids
+DelegateSubgroup=desktop
+OOMPolicy=continue
+Environment=VARCO_APP_GROUPS=1
+UMask=0077
+ProtectSystem=full
+ProtectKernelModules=yes
+ProtectClock=yes
+PrivateTmp=yes
+RestrictRealtime=yes
+LockPersonality=yes
 ExecStartPre=/usr/bin/udevadm settle --timeout=20
 ExecStartPre=/usr/bin/mkdir -p /run/varco/apt/lists/partial /run/varco/apt/archives/partial
 ExecStartPre=/usr/lib/varco/open-keyring
+ExecStartPre=+/usr/lib/varco/app-groups
 ExecStart=/usr/bin/dbus-run-session -- /usr/bin/niri -c /etc/varco/config.kdl
 ExecStartPost=/usr/lib/varco/check-session
 TimeoutStartSec=210

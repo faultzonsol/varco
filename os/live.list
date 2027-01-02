@@ -1,6 +1,7 @@
 linux-image-amd64
 systemd-boot-efi
 busybox-static
+bubblewrap
 udev
 kmod
 util-linux

@@ -1,6 +1,8 @@
 //! Varco Files: the person's folders, with the mouse or the keyboard. Every command is one `Act`,
 //! which a key, a button and the menu all share. Whatever reads or writes the disk is on a worker.
 
+mod appimage;
+mod applications;
 mod band;
 mod clip;
 mod folder;
@@ -919,7 +921,20 @@ impl Files {
         }
     }
 
+    fn applications(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        if paths.len() > 1 || paths.first().is_some_and(|path| !appimage::matches(path)) {
+            return self.fail("Choose one .AppImage file to install".into(), cx);
+        }
+        let mut command = program("varco-files");
+        command.arg("--applications").args(paths);
+        self.places = false;
+        self.launch(command, "My Apps", cx);
+    }
+
     fn open(&mut self, item: &Item, cx: &mut Context<Self>) {
+        if appimage::matches(&item.path) {
+            return self.applications(std::slice::from_ref(&item.path), cx);
+        }
         let (app, what) = match item.kind() {
             _ if item.bytes.is_none() => return self.fail(format!("“{}” cannot be opened: {}", item.name, if item.link { "what it points to is not there" } else { "it is not a regular file" }), cx),
             Some(Kind::Html) => ("varco", "The browser"),
@@ -951,6 +966,7 @@ impl Files {
                 self.show(At::Folder(path), Step::Visit, vec![], false, cx);
             }
             _ if self.choose.is_some() => self.choose_now(window, cx),
+            [one] if appimage::matches(&one.path) => self.open(one, cx),
             // What is in it first, and Enter again takes it out.
             [one] if one.archive() => if self.quick.is_some() { self.extract(cx) } else { self.look(cx) },
             many => {
@@ -1262,6 +1278,16 @@ impl Files {
 
 fn main() {
     let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|arg| arg == "--applications").is_some() {
+        return applications::show(args.next().map(PathBuf::from), None);
+    }
+    if args.next_if(|arg| arg == "--run-app").is_some() {
+        let id = args.next().unwrap_or_default();
+        if let Err(e) = appimage::Store::user().and_then(|store| store.launch(&id.to_string_lossy())) {
+            applications::show(None, Some(e.to_string()));
+        }
+        return;
+    }
     let mut name = String::new();
     let choose = match args.peek().and_then(|arg| arg.to_str()) {
         Some("--choose-file") => Some(Choose::File),
@@ -1276,6 +1302,9 @@ fn main() {
     let look = args.next_if(|arg| arg == "--show").is_none() && choose.is_none();
     args.next_if(|arg| arg == "--");
     let start = args.next().filter(|path| !path.is_empty()).map(PathBuf::from);
+    if look && start.as_deref().is_some_and(|path| appimage::matches(path) && !path.is_dir()) {
+        return applications::show(start, None);
+    }
     let title = match choose {
         None => "Files",
         Some(Choose::File) => "Open a file",

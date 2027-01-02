@@ -12,6 +12,7 @@ varco-notepad
 | --- | --- |
 | Notepad | Super+N shows the quick notes and puts them away. Ctrl+N opens a new text, Ctrl+O a file. See [Notepad](#notepad). |
 | Files | Super+E opens the home folder. Right-click for what can be done with an item. See [Files](#files). |
+| [My Apps](#my-apps) | Double-click an AppImage in Files or drag it to Applications in the sidebar. |
 | Viewer | Open a picture, a PDF, a sound or a video from Files, or run `varco-viewer FILE`. See [Viewer](#viewer). |
 | Monitor | Ctrl+Shift+Escape shows processor, memory, disk and network over the last minutes, and the programs using them, by the names Start has for them. Switch between programs and single processes, search by name or PID, sort by any column, pause, and end one: it is asked to close first and forced only if it does not. |
 | Mail | Open Mail from Start or run `varco-mail`. An address and a password are enough for most providers. |
@@ -121,6 +122,33 @@ behind. What was not safe to create is left out, and Files says how many. It doe
 Another program can ask for a file with a window of Files, as Notepad does:
 `varco-files --choose-file | --choose-files | --choose-folder | --choose-save NAME [-- FOLDER]` writes the paths on its
 standard output, each followed by a NUL, or nothing if the person cancels. `varco_documents::choose` wraps it.
+
+## My Apps
+
+Open **My Apps** from Start or click **Applications** in Files. Choose a local
+`.AppImage` file or drop it on the window. Double-clicking an AppImage in Files
+opens the same review. Check the name, path and size before dragging the package
+to the folder or pressing **Install**. Tab and Enter work too.
+
+![My Apps reviewing a sample AppImage in the temporary live session](../docs/varco-my-apps.png)
+
+Installation leaves the download in place. Press **Open** to start the installed
+copy or find it by name in Start. To uninstall, choose **Remove…** in My Apps and
+confirm. This deletes the copy and its launcher. The original download and any
+files created by the app stay in place.
+
+Only open software from a source you trust. My Apps checks the file format and
+compares SHA-256 digests when installing and opening the copy. It cannot verify
+the publisher. The app runs with normal desktop permissions and can access
+your files, session and available network. It does not use `varco-isolate`.
+
+This version accepts standalone Linux x86-64 type 2 AppImages with a runtime that
+supports [extract-and-run](https://docs.appimage.org/user-guide/troubleshooting/fuse.html).
+Some apps need extra libraries or a display protocol the VM does not provide.
+The [installer](files/src/appimage.rs) stores copies in `$XDG_DATA_HOME/varco/appimages`
+and launchers in `$XDG_DATA_HOME/applications`. The default data directory is
+`~/.local/share`. Two downloads with identical contents share one installation.
+Versions with different contents are separate installations.
 
 ## Notepad
 

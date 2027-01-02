@@ -3,4 +3,5 @@
 
 pub mod apps;
 pub mod find;
+mod groups;
 pub mod start;

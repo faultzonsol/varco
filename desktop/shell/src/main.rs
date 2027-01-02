@@ -7,7 +7,20 @@ fn main() {
     use varco_shell::start::{Ask, HEIGHT, Session, Start, WIDTH};
     use varco_ui::{theme::Palette, titlebar};
 
-    let toggle = std::env::args().nth(1).is_some_and(|arg| arg == "--toggle");
+    let mut args = std::env::args_os().skip(1);
+    let mode = args.next();
+    if mode.as_ref().is_some_and(|arg| arg == "--launch") {
+        let Some(program) = args.next() else {
+            eprintln!("Usage: varco-shell --launch PROGRAM [ARG ...]");
+            std::process::exit(2);
+        };
+        if let Err(error) = varco_shell::apps::launch(&program, args) {
+            eprintln!("Could not launch {program:?}: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let toggle = mode.is_some_and(|arg| arg == "--toggle");
     if toggle && varco_windows::talk::tell("panel", "start").is_ok() { return }
     varco_ui::run(|cx| {
         let options = WindowOptions {

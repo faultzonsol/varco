@@ -103,6 +103,9 @@ impl Files {
         let one = if let [one] = &chosen[..] { Some(one) } else { None };
         let mut rows = vec![entry(if one.is_some_and(|one| one.folder) { "folder-open" } else { "external-link" }, "Open", "Enter", Act::Open)];
         if let Some(one) = one {
+            if self.choose.is_none() && !one.folder && crate::appimage::matches(&one.path) {
+                rows[0] = entry("package", "Review and install…", "Enter", Act::Open);
+            }
             rows.push(entry("eye", "Quick look", "Space", Act::Look));
             if written(one) { rows.push(entry("file-pen", "Edit in Notepad", "Ctrl+E", Act::Edit)) }
             if self.search.is_some() { rows.push(entry("folder", "Show in its folder", "", Act::Reveal)) }
@@ -258,6 +261,20 @@ impl Files {
                     })));
             self.target(row, Some(place.path.clone()), p, cx)
         };
+        let wash = p.selected;
+        let applications = side_row("applications", "layout-grid", "Applications", false, p)
+            .on_click(cx.listener(|this, _, _, cx| this.applications(&[], cx)))
+            .drag_over::<Dragged>(move |style, _, _, _| style.bg(wash))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(wash))
+            .on_drop(cx.listener(|this, dragged: &Dragged, _, cx| {
+                cx.stop_propagation();
+                let paths: Vec<_> = dragged.0.iter().map(|(path, _)| path.clone()).collect();
+                this.applications(&paths, cx);
+            }))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                cx.stop_propagation();
+                this.applications(paths.paths(), cx);
+            }));
         let trash = side_row("trash", "trash", "Trash", self.at == At::Trash, p).on_click(cx.listener(|this, _, window, cx| {
             this.focus.focus(window, cx);
             this.show(At::Trash, crate::Step::Visit, vec![], false, cx);
@@ -265,6 +282,7 @@ impl Files {
         side(p).pr_0()
             .child(div().id("places").flex_1().min_h_0().flex().flex_col().gap(px(1.)).pr(px(8.)).overflow_y_scroll()
                 .children(self.personal.iter().map(|place| row(format!("place-{}", place.name), place, false)))
+                .when(self.choose.is_none(), |el| el.child(applications))
                 .children(self.pinned.iter().map(|path| {
                     row(format!("pin-{}", path.display()), &Place { name: display_name(path), glyph: "folder", path: path.clone() }, true)
                 }))
