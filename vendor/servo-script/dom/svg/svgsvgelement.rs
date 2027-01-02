@@ -206,7 +206,12 @@ impl SVGSVGElement {
         }
         self.serialize_and_cache_subtree(cx);
         self.copied_styles.set(styles);
-        self.has_other_copy(old)
+        let is_other = self.has_other_copy(old);
+        // What was at a point of it may be elsewhere.
+        if is_other {
+            *self.pointed.borrow_mut() = None;
+        }
+        is_other
     }
 
     /// Whether its copy is another one than this, which is forgotten.
@@ -443,8 +448,8 @@ impl SVGSVGElement {
         self.tree_with_ids(cx, target, None)
     }
 
-    /// local patch: the element of the drawing at this point of its border box, where the
-    /// drawing has links: layout knows the `<svg>` alone. `None` between its shapes.
+    /// local patch: the element of the drawing at this point of its border box: layout knows
+    /// the `<svg>` alone. `None` between its shapes.
     pub(crate) fn element_at(
         &self,
         cx: &mut JSContext,
@@ -467,12 +472,8 @@ impl SVGSVGElement {
         let tree = match known {
             Some((known, tree)) if known == size => tree,
             _ => {
-                let has_links = root
-                    .traverse_preorder(ShadowIncluding::No)
-                    .any(|node| node.is::<SVGAElement>());
-                let tree = has_links
-                    .then(|| self.tree_with_ids(cx, root, Some(size)))
-                    .flatten()
+                let tree = self
+                    .tree_with_ids(cx, root, Some(size))
                     .map(|(tree, _)| tree);
                 *self.pointed.borrow_mut() = Some((size, tree.clone()));
                 tree
