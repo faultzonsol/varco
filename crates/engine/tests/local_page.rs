@@ -1717,7 +1717,7 @@ impl Engine {
     }
 
     /// A link, a form and a script send a window or a frame that shows a page of another site somewhere
-    /// else by its name, and a page in a sandbox only as far as that lets it. What Firefox does.
+    /// else by its name, and a page in a sandbox only as far as that lets it.
     fn named_windows(&self, tab: TabId, dir: &std::path::Path) {
         let here = serve(dir.to_owned());
         let there = here.replace("127.0.0.1", "localhost");
@@ -1725,8 +1725,12 @@ impl Engine {
         // The page that is sent away says so if anyone runs a script in it.
         page("first.html", "<script>if (parent != window) parent.postMessage('first', '*')</script>");
         page("second.html", "<script>if (parent != window) parent.postMessage('second', '*')</script>");
-        page("moves.html", "<script>onload = () => setTimeout(() => { const a = document.createElement('a'); \
-             a.href = location.search.slice(1); a.target = '_top'; document.body.append(a); a.click() }, 50)</script>");
+        page("moves.html", "<body style='margin: 0'><script>onclick = e => { if (e.isTrusted) top.postMessage('clicked', '*') }; \
+             onmessage = () => { const a = document.createElement('a'); a.href = location.search.slice(1); a.target = '_top'; document.body.append(a); a.click() }; \
+             top.postMessage('ready', '*')</script>");
+        // It gives a frame of its own the permission.
+        page("lets.html", "<iframe sandbox='allow-scripts allow-top-navigation'></iframe><script>const inner = document.querySelector('iframe'); \
+             onmessage = e => inner.contentWindow.postMessage(e.data, '*'); inner.src = 'moves.html' + location.search</script>");
         page("names.html", "<script>window.told = []; onmessage = e => told.push(e.data); \
              const link = (href, target) => { const a = document.createElement('a'); a.href = href; a.target = target; document.body.append(a); a.click() }; \
              const form = (action, target, method) => { const form = document.createElement('form'); form.action = action; form.target = target; form.method = method; \
@@ -1744,7 +1748,7 @@ impl Engine {
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            wrong.push(format!("{what}: {answer}, in Firefox {wanted}"));
+            wrong.push(format!("{what}: {answer}, wanted {wanted}"));
         };
 
         let window = tab + 1;
@@ -1794,20 +1798,42 @@ impl Engine {
         }
 
         self.browser.send(Command::Close { tab });
-        let sandboxes = [
-            ("", &second),
-            ("allow-scripts", &start),
-            ("allow-scripts allow-top-navigation", &second),
-            ("allow-scripts allow-top-navigation-by-user-activation", &start),
+        // The page around a frame: one of another site sends it elsewhere only once the person has done something
+        // in it, now or before, or if the page lets it; what the frame says of itself does not count.
+        // To another page of its own site the page goes, whoever the frame is.
+        let another = there.as_str();
+        let (own, third) = (format!("{here}/second.html"), second.replace("localhost", "127.0.0.2"));
+        let other_scheme = own.replace("http:", "https:");
+        let cases = [
+            (another, "moves.html", "", false, &second, &start),
+            (another, "moves.html", "", true, &second, &second),
+            (another, "moves.html", "", false, &own, &own),
+            (another, "moves.html", "", false, &third, &start),
+            (another, "moves.html", "", false, &other_scheme, &start),
+            (&here, "moves.html", "", false, &second, &second),
+            (another, "moves.html", "allow-scripts", true, &second, &start),
+            (another, "moves.html", "allow-scripts", false, &own, &start),
+            (another, "moves.html", "allow-scripts allow-top-navigation", false, &second, &second),
+            (another, "moves.html", "allow-scripts allow-top-navigation-by-user-activation", false, &second, &start),
+            (another, "lets.html", "", false, &second, &start),
+            (another, "lets.html", "allow-scripts allow-top-navigation", false, &second, &second),
         ];
         // (Each in a tab of its own, that no word of the page before comes in between.)
-        for (tab, (sandbox, wanted)) in (tab + 2..).zip(sandboxes) {
+        for (tab, (site, page, sandbox, clicks, to, wanted)) in (tab + 2..).zip(cases) {
             self.open(tab, &start);
-            self.eval(tab, &format!("frame('{there}/moves.html?{second}', '{sandbox}'); ''"));
+            self.eval(tab, &format!("frame('{site}/{page}?{to}', '{sandbox}'); ''"));
+            is(tab, "told.join()", "ready", "the frame");
+            if clicks {
+                self.drag(tab, (100.0, 75.0), (100.0, 75.0));
+                is(tab, "told.join()", "ready,clicked", "the click in the frame");
+                // The click is some time ago, more than a window may be opened after: it still counts.
+                std::thread::sleep(Duration::from_millis(5500));
+            }
+            self.eval(tab, "document.querySelector('iframe').contentWindow.postMessage('go', '*'); ''");
             if wanted == &start {
                 std::thread::sleep(Duration::from_millis(600));
             }
-            is(tab, "document.URL", wanted, &format!("the page around a frame with the sandbox «{sandbox}»"));
+            is(tab, "document.URL", wanted, &format!("the page around {site}/{page}, sandbox «{sandbox}», click {clicks}, to {to}"));
             self.browser.send(Command::Close { tab });
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));

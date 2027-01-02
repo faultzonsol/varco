@@ -474,6 +474,7 @@ pub(crate) fn navigate_elsewhere(
         target,
         load_data,
         history_handling,
+        source.has_sticky_activation(),
     ));
 }
 

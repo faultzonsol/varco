@@ -126,7 +126,7 @@ use layout_api::{LayoutFactory, ScriptThreadFactory};
 use log::{debug, error, info, trace, warn};
 use media::WindowGLContext;
 use net::image_cache::ImageCacheFactoryImpl;
-use net_traits::pub_domains::registered_domain_name;
+use net_traits::pub_domains::{is_same_site, registered_domain_name};
 use net_traits::request::UpgradeInsecureNavigations;
 use net_traits::{self, AsyncRuntime, CoreResourceMsg, FetchThread, ResourceThreads};
 use paint_api::{
@@ -2102,12 +2102,14 @@ where
                 browsing_context_id,
                 load_data,
                 history_handling,
+                had_person,
             ) => {
                 self.handle_navigate_window(
                     source_pipeline_id,
                     browsing_context_id,
                     load_data,
                     history_handling,
+                    had_person,
                 );
             },
             ScriptToConstellationMessage::CloseWindow(browsing_context_id) => {
@@ -4515,6 +4517,7 @@ where
         target: BrowsingContextId,
         mut load_data: LoadData,
         history_handling: NavigationHistoryBehavior,
+        had_person: bool,
     ) {
         let Some(source) = self.pipelines.get(&source_id) else {
             return;
@@ -4531,6 +4534,25 @@ where
             load_data.url.scheme() == "javascript" ||
             !self.may_navigate(source.browsing_context_id, target, window, &load_data)
         {
+            return;
+        }
+        // An advertisement does not take the whole page away by itself, but to another page of the same
+        // site: a payment goes back to the shop that way. Not in the standard; these are Chrome's rules.
+        // (A frame of the page's own site is in its process, and does not come here.)
+        if BrowsingContextId::from(window) == target &&
+            source.webview_id == window &&
+            source.browsing_context_id != target &&
+            !had_person &&
+            !self.may_take_page_away(source.browsing_context_id) &&
+            self.browsing_contexts
+                .get(&target)
+                .and_then(|context| self.pipelines.get(&context.pipeline_id))
+                .is_none_or(|top| !is_same_site(&top.url.origin(), &load_data.url.origin()))
+        {
+            warn!(
+                "{} did not go to {}: it was sent there by a frame of another site, {}, that the person has done nothing in",
+                window, load_data.url, source.url
+            );
             return;
         }
         let Some(pipeline) = self
@@ -4616,6 +4638,25 @@ where
         // flag is set, then return false.
         // Step 6. Return true.
         !sandbox.contains(SandboxingFlagSet::SANDBOXED_NAVIGATION_BROWSING_CONTEXT_FLAG)
+    }
+
+    /// local patch: Whether a frame sends the page at the top elsewhere with no click of the person's: the
+    /// page gave it `allow-top-navigation`, and so did each frame in between. What a frame's own policy
+    /// says does not count: it would be its own permission.
+    fn may_take_page_away(&self, frame: BrowsingContextId) -> bool {
+        let Some(context) = self.browsing_contexts.get(&frame) else {
+            return false;
+        };
+        let Some(parent) = context
+            .parent_pipeline_id
+            .and_then(|parent| self.pipelines.get(&parent))
+        else {
+            return true;
+        };
+        let is_given = self.frame_sandboxes.get(&frame).is_some_and(|sandbox| {
+            !sandbox.contains(SandboxingFlagSet::SANDBOXED_TOP_LEVEL_NAVIGATION_WITHOUT_USER_ACTIVATION_BROWSING_CONTEXT_FLAG)
+        });
+        is_given && self.may_take_page_away(parent.browsing_context_id)
     }
 
     /// Perform a navigation previously requested by script, if approved by the embedder.

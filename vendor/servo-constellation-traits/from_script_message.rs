@@ -859,8 +859,9 @@ pub enum ScriptToConstellationMessage {
     /// local patch: Close the window of another process, if the page that asks may.
     CloseWindow(BrowsingContextId),
     /// local patch: Send a window or a frame that shows a page of another process somewhere else, if the
-    /// page that asks may. The sandbox in the load is that of the page that asks.
-    NavigateWindow(BrowsingContextId, LoadData, NavigationHistoryBehavior),
+    /// page that asks may. The sandbox in the load is that of the page that asks; the last is whether the
+    /// person has done anything in it yet (sticky activation).
+    NavigateWindow(BrowsingContextId, LoadData, NavigationHistoryBehavior, bool),
     /// Get the count of child browsing contexts for a given browsing context.
     GetChildBrowsingContextCount(BrowsingContextId, GenericSender<usize>),
     /// Get the nth child browsing context ID for a given browsing context, when sorted in
