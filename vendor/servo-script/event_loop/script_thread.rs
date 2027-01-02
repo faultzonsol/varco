@@ -4618,6 +4618,18 @@ impl ScriptThread {
             .initiate_fetch(&self.resource_threads.core_thread, response_init);
     }
 
+    /// local patch: the policy container of the page that sent a load where it goes, if a page did.
+    pub(crate) fn policy_of_who_navigates(
+        &self,
+        pipeline_id: PipelineId,
+    ) -> Option<Arc<net_traits::policy_container::PolicyContainer>> {
+        self.incomplete_loads
+            .borrow()
+            .iter()
+            .find(|load| load.pipeline_id == pipeline_id)
+            .and_then(|load| load.load_data.policy_container.clone())
+    }
+
     /// Synchronously fetch a page with fixed content. Stores the `InProgressLoad`
     /// argument until a notification is received that the fetch is complete.
     fn start_synchronous_page_load(

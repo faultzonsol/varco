@@ -201,7 +201,7 @@ impl Location {
 
         // Initiate navigation
         // TODO: rethrow exceptions, set exceptions enabled flag.
-        let load_data = LoadData::new(
+        let mut load_data = LoadData::new(
             LoadOrigin::Script(load_origin),
             url,
             source_document.about_base_url(),
@@ -217,6 +217,8 @@ impl Location {
             source_document.has_trustworthy_ancestor_origin(),
             source_document.creation_sandboxing_flag_set_considering_parent_iframe(),
         );
+        // local patch: for a page that inherits it.
+        load_data.policy_container = Some(source_window.as_global_scope().policy_container());
         navigate(cx, window, history_handling, reload_triggered, load_data);
     }
 

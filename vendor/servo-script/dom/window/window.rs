@@ -3828,7 +3828,7 @@ impl Window {
             .upgrade_insecure_navigations_set()
             .clone();
 
-        LoadData::new(
+        let mut load_data = LoadData::new(
             LoadOrigin::Script(self.origin().snapshot()),
             url,
             source_document.about_base_url(),
@@ -3840,7 +3840,10 @@ impl Window {
             upgrade_insecure_navigations_set,
             source_document.has_trustworthy_ancestor_origin(),
             source_document.creation_sandboxing_flag_set_considering_parent_iframe(),
-        )
+        );
+        // local patch: for a page that inherits it.
+        load_data.policy_container = Some(self.as_global_scope().policy_container());
+        load_data
     }
 
     /// Handle a potential change to the [`ViewportDetails`] of this [`Window`],

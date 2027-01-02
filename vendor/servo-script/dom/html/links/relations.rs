@@ -568,7 +568,7 @@ pub(crate) fn follow_hyperlink(
             .as_global_scope()
             .upgrade_insecure_navigations_set()
             .clone();
-        let load_data = LoadData::new(
+        let mut load_data = LoadData::new(
             LoadOrigin::Script(document.origin().snapshot()),
             url,
             document.about_base_url(),
@@ -581,6 +581,8 @@ pub(crate) fn follow_hyperlink(
             document.has_trustworthy_ancestor_origin(),
             document.creation_sandboxing_flag_set_considering_parent_iframe(),
         );
+        // local patch: for a page that inherits it.
+        load_data.policy_container = Some(window.as_global_scope().policy_container());
         debug!("following hyperlink to {}", load_data.url);
         navigate(cx, target_window, history_handling, false, load_data);
     };

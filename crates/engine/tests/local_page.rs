@@ -1646,6 +1646,76 @@ impl Engine {
         assert!(wrong.borrow().is_empty(), "{}", wrong.borrow().join("\n"));
     }
 
+    /// A page that comes from no server (`data:`, `blob:`, an empty one) takes things only from where
+    /// the page that made it may, in a frame and in a window.
+    fn policy_goes_along(&self, tab: TabId, dir: &std::path::Path) {
+        let here = serve(dir.to_owned());
+        let there = here.replace("127.0.0.1", "localhost");
+        std::fs::write(dir.join("dot.svg"), "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>").unwrap();
+        std::fs::write(dir.join("empty.html"), "<!doctype html>").unwrap();
+        // What each page says: the picture of the first page's site, and that of the other.
+        let script = format!(
+            "const kid = name => `<!doctype html><body><script>const had = {{}}; \
+             for (const [which, site] of [['near', '{there}'], ['far', '{here}']]) {{ const picture = new Image(); \
+             const say = how => {{ had[which] = how; if (had.near && had.far) (opener || parent).postMessage(['${{name}}', had.near + ' ' + had.far], '*') }}; \
+             picture.onload = () => say('had'); picture.onerror = () => say('kept out'); picture.src = site + '/dot.svg' }}<\\/script>`; \
+             const data = name => 'data:text/html,' + encodeURIComponent(kid(name)); \
+             const blob = name => URL.createObjectURL(new Blob([kid(name)], {{ type: 'text/html' }})); \
+             const write = (page, name) => {{ page.document.write(kid(name)); page.document.close() }}; \
+             window.told = {{}}; onmessage = e => {{ told[e.data[0]] = e.data[1] }}; \
+             const frame = (src, then) => {{ const frame = document.createElement('iframe'); frame.name = 'f' + document.querySelectorAll('iframe').length; \
+             frame.src = src; if (then) frame.onload = () => {{ frame.onload = null; then(frame.contentWindow, frame.name) }}; document.body.append(frame) }}; \
+             const link = (href, target) => {{ const a = document.createElement('a'); a.href = href; a.target = target; document.body.append(a); a.click() }}; \
+             const all = () => {{ frame(data('data')); frame(blob('blob')); \
+             frame('/empty.html', page => {{ page.location = data('data, sent there') }}); \
+             frame('/empty.html', page => {{ page.location = blob('blob, sent there') }}); \
+             frame('/empty.html', (_, name) => link(data('data, by a link'), name)); \
+             frame('/empty.html', (_, name) => open(blob('blob, by open'), name)) }};"
+        );
+        for (name, policy) in [("bound", "default-src 'self' 'unsafe-inline' data: blob:"), ("loose", "")] {
+            let page = format!("<!doctype html><meta http-equiv='Content-Security-Policy' content=\"{policy}\"><body><script>{script}</script>");
+            std::fs::write(dir.join(format!("{name}.html")), page).unwrap();
+        }
+
+        let mut wrong = Vec::new();
+        self.browser.send(Command::Automated { tab });
+        for (page, wanted) in [("bound", "had kept out"), ("loose", "had had")] {
+            self.open(tab, &format!("{there}/{page}.html"));
+            self.eval(tab, "all(); ''");
+            let mut is = |name: &str| {
+                let mut answer = String::new();
+                for _ in 0..100 {
+                    answer = self.eval(tab, &format!("String(told['{name}'])"));
+                    if answer != "undefined" {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                if answer != wanted {
+                    wrong.push(format!("{page}, {name}: {answer}, in Firefox {wanted}"));
+                }
+            };
+            for name in ["data", "blob", "data, sent there", "blob, sent there", "data, by a link", "blob, by open"] {
+                is(name);
+            }
+            for (name, script) in [("window, blob", "open(blob('window, blob'))"), ("window, empty", "write(open(''), 'window, empty')")] {
+                // (After the answer: what comes before it is not looked at.)
+                self.eval(tab, &format!("setTimeout(() => {script}, 200); ''"));
+                let (url, number) = self.until("a window", |event| match event {
+                    Event::OpenTab { url, window, .. } => Some((url.clone(), *window)),
+                    _ => None,
+                });
+                let window = tab + 1;
+                self.browser.send(Command::Window { tab: window, window: number });
+                self.browser.send(Command::Open { tab: window, url, width: 800, height: 600, scale: 1.0, private: false });
+                is(name);
+                self.browser.send(Command::Close { tab: window });
+            }
+        }
+        self.browser.send(Command::Close { tab });
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     /// A dead key and an input method, in a field, in one of many lines and in an editable
     /// element, as the app says them. The order is Firefox's, but for the `input` it adds
     /// after `compositionend`, which the standard has not.
@@ -2999,6 +3069,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     part("font_that_comes_late", &|| engine.font_that_comes_late(122, dir.path()));
     part("closes_itself", &|| engine.closes_itself(110, dir.path()));
     part("sandboxes", &|| engine.sandboxes(8, dir.path()));
+    part("policy_goes_along", &|| engine.policy_goes_along(130, dir.path()));
     part("composes", &|| engine.composes(10, dir.path()));
     part("notifies", &|| engine.notifies(14, dir.path()));
     part("arrows", &|| engine.arrows(12, dir.path()));

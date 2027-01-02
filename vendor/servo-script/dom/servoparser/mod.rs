@@ -1067,8 +1067,10 @@ impl ParserContext {
 
     /// <https://html.spec.whatwg.org/multipage/#creating-a-policy-container-from-a-fetch-response>
     fn create_policy_container_from_fetch_response(metadata: &Metadata) -> PolicyContainer {
-        // TODO Step 1. If response's URL's scheme is "blob", then return a clone of response's
+        // Step 1. If response's URL's scheme is "blob", then return a clone of response's
         // URL's blob URL entry's environment's policy container.
+        //
+        // local patch: see `process_response`.
 
         // Step 2. Let result be a new policy container.
         // TODO Step 6. Parse Integrity-Policy headers with response and result.
@@ -1450,12 +1452,27 @@ impl ParserContext {
         // Step 21.9. Set responsePolicyContainer to the result of creating a
         // policy container from a fetch response given response and request's
         // reserved client.
+        //
+        // local patch: a page that comes with no answer of its own (`data:`, `blob:`, `about:`)
+        // has the policy of the page that sent there; upstream gave it none. For a blob that
+        // is not always the page that made it: the standard says that one, Firefox does as here.
+        // <https://html.spec.whatwg.org/multipage/#determining-navigation-params-policy-container>
+        let inherited = metadata
+            .as_ref()
+            .filter(|metadata| metadata.final_url.is_local_scheme())
+            .and_then(|_| script_thread.policy_of_who_navigates(self.pipeline_id));
+        let is_blob = metadata
+            .as_ref()
+            .is_some_and(|metadata| metadata.final_url.scheme() == "blob");
         let (policy_container, endpoints_list, link_headers, content_language, redirect_taint) =
             metadata
                 .as_ref()
                 .map(|metadata| {
                     (
-                        Self::create_policy_container_from_fetch_response(metadata),
+                        match inherited {
+                            Some(ref inherited) if is_blob => (**inherited).clone(),
+                            _ => Self::create_policy_container_from_fetch_response(metadata),
+                        },
                         ReportingEndpoint::parse_reporting_endpoints_header(
                             &self.url,
                             &metadata.headers,
@@ -1567,7 +1584,7 @@ impl ParserContext {
             self.parser = Some(Trusted::new(&*parser));
         }
         self.navigation_params = NavigationParams {
-            policy_container: Arc::new(policy_container),
+            policy_container: inherited.unwrap_or_else(|| Arc::new(policy_container)),
             content_type,
             final_sandboxing_flag_set,
             link_headers,

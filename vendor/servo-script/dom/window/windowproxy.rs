@@ -362,6 +362,8 @@ impl WindowProxy {
             sandboxing_flag_set,
         );
         load_data.is_initial_about_blank = true;
+        // local patch: the empty page has the policy of the page that opens it.
+        load_data.policy_container = Some(document.global().policy_container());
         let load_info = AuxiliaryWebViewCreationRequest {
             load_data: load_data.clone(),
             opener_webview_id: window.webview_id(),
@@ -639,6 +641,8 @@ impl WindowProxy {
                     target_window.load_data_for_document(url_record, source_document.pipeline_id());
                 load_data.referrer = referrer;
                 load_data.referrer_policy = referrer_policy;
+                // local patch: of the page that opens, not of the one in the window so far.
+                load_data.policy_container = Some(source_document.global().policy_container());
                 load_data.has_trustworthy_ancestor_origin = has_trustworthy_ancestor_origin;
 
                 navigate(
@@ -665,6 +669,8 @@ impl WindowProxy {
                     target_window.load_data_for_document(url_record, target_window.pipeline_id());
                 load_data.referrer = referrer;
                 load_data.referrer_policy = referrer_policy;
+                // local patch: of the page that opens, not of the one in the window so far.
+                load_data.policy_container = Some(source_document.global().policy_container());
                 navigate(
                     cx,
                     target_window,

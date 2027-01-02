@@ -278,9 +278,16 @@ impl InProgressLoad {
             .inherited_insecure_requests_policy
             .unwrap_or(InsecureRequestsPolicy::DoNotUpgrade);
 
+        // local patch: every navigation by a page carries its policy, for a page that inherits it.
+        // The address itself is asked of it only when it is the page that holds the frame.
+        let policy_container = match self.load_data.destination {
+            Destination::IFrame => self.load_data.policy_container.clone().unwrap_or_default(),
+            _ => Default::default(),
+        };
+
         let request_client = RequestClient {
             preloaded_resources: PreloadedResources::default(),
-            policy_container: self.load_data.policy_container.clone().unwrap_or_default(),
+            policy_container: policy_container.clone(),
             origin: Origin::Origin(client_origin),
             is_nested_browsing_context: self.parent_info.is_some(),
             insecure_requests_policy,
@@ -315,7 +322,7 @@ impl InProgressLoad {
         .use_url_credentials(true)
         .pipeline_id(Some(id))
         .referrer_policy(self.load_data.referrer_policy)
-        .policy_container(self.load_data.policy_container.clone().unwrap_or_default())
+        .policy_container(policy_container)
         .headers(self.load_data.headers.clone())
         .body(self.load_data.data.clone())
         .redirect_mode(RedirectMode::Manual)

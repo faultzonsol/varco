@@ -1215,7 +1215,7 @@
 /content-security-policy/inheritance/blob-url-in-main-window-self-navigate-inherits.sub.html 1
 /content-security-policy/inheritance/blob-url-inherits-from-initiator.sub.html 0
 /content-security-policy/inheritance/history-iframe.sub.html 3
-/content-security-policy/inheritance/history-multi-frame-navigation.html 1
+/content-security-policy/inheritance/history-multi-frame-navigation.html 0
 /content-security-policy/inheritance/history.sub.html 1
 /content-security-policy/inheritance/iframe-all-local-schemes.sub.html 6
 /content-security-policy/inheritance/iframe-srcdoc-history-inheritance.html 0
