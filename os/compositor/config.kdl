@@ -1,5 +1,6 @@
 // The panel owns the wallpaper, Start, quick settings, notifications and the idle lock.
-spawn-at-startup "varco-panel"
+// What D-Bus starts, such as the desktop portal, has to find the displays.
+spawn-sh-at-startup "dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY NIRI_SOCKET XDG_CURRENT_DESKTOP XDG_SESSION_TYPE; exec varco-panel"
 // Sound. Without a sound card they wait.
 spawn-at-startup "pipewire"
 spawn-at-startup "pipewire-pulse"
@@ -118,3 +119,5 @@ binds {
 
 // The keyboard layout chosen in Settings.
 include optional=true "~/.config/varco/niri.kdl"
+// The displays set there.
+include optional=true "~/.config/varco/displays.kdl"

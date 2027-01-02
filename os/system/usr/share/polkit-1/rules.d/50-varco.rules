@@ -1,0 +1,6 @@
+// Who sits at the computer sets its clock and its printers, and uses its disks, without a password.
+polkit.addRule(function(action, subject) {
+    var free = ["org.freedesktop.timedate1.set-timezone", "org.freedesktop.timedate1.set-ntp",
+                "org.freedesktop.udisks2.filesystem-mount", "org.freedesktop.udisks2.eject-media", "org.freedesktop.udisks2.power-off-drive"];
+    if (free.indexOf(action.id) >= 0 && subject.local && subject.active) { return polkit.Result.YES; }
+});

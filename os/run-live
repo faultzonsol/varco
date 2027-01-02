@@ -19,6 +19,8 @@ from vm_home import data_directory, exclusive, home_disk, verify_home
 OUTPUT = Path(__file__).resolve().parents[1] / "target/varco-vm"
 # live/check-session gives the guest its hash.
 PASSWORD = "a quiet harbour"
+# The kernel was started by the firmware, with its first file system.
+EFI = re.compile(r"efi: .*INITRD=0x")
 
 
 def network_options(args):
@@ -93,7 +95,7 @@ def check(vm, log, browser, *, network=False, packages=False):
 
     wait_for_marker("Varco OS: desktop ready")
     wait_for("varco-panel")
-    if "EFI stub: Loaded initrd" not in log.read_text(errors="replace"):
+    if not EFI.search(log.read_text(errors="replace")):
         sys.exit(f"Missing EFI boot evidence in {log}")
     if packages:
         send("sendkey meta_l-ret")
@@ -181,7 +183,7 @@ def boot_home(cmd, directory, mode, *, headless=False):
             log = log.replace(OUTPUT / log.name)
             text = log.read_text(errors="replace")
             marker = re.search(rf"Varco OS: {mode} ([0-9a-f-]{{36}})", text)
-            if not marker or "EFI stub: Loaded initrd" not in text or "Power down" not in text:
+            if not marker or not EFI.search(text) or "Power down" not in text:
                 sys.exit(f"Missing home test or guest shutdown evidence in {log}")
             print(f"{mode}: {marker[1]}", flush=True)
             return marker[1]
