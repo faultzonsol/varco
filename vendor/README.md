@@ -209,6 +209,7 @@ knows which site the process is for.
 - The height of an "x", for `ex`, of a font that does not say it (platform/freetype/).
 - On Linux a character that none of the usual families has is looked for in every font of the system, as on macOS (platform/freetype/font_list.rs).
 - The shapes that commas and brackets have in vertical text (font.rs, shapers/).
+- A private character (U+E000 and the like, of the fonts with icons) is looked for only in the families that the page names, as the standard says: not in the generic ones, which Firefox still does, nor in the other fonts of the system (font.rs). Where none has it, it is the first font's, whatever that draws.
 
 ## servo-script 0.9.0
 

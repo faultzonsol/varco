@@ -1021,6 +1021,11 @@ pub struct FontGroup {
     fallbacks: RwLock<HashMap<FallbackKey, FontRef>>,
 }
 
+/// local patch: whether Unicode leaves this character to whoever makes the font.
+fn is_private_use(character: char) -> bool {
+    matches!(character, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}')
+}
+
 impl FontGroup {
     pub(crate) fn new(style: &FontStyleStruct, descriptor: FontDescriptor) -> FontGroup {
         let families: SmallVec<[FontGroupFamily; 8]> = style
@@ -1084,12 +1089,20 @@ impl FontGroup {
         let char_in_template =
             |template: FontTemplateRef| template.char_in_unicode_range(options.character);
 
+        // local patch: <https://drafts.csswg.org/css-fonts-4/#char-handling-issues>
+        // What a private character is, only the font that the page names knows: not the generic
+        // families, nor the other fonts of the system.
+        let is_private = is_private_use(options.character);
         if let Some(font) = self.find(
             font_context,
+            &|family| !is_private || !matches!(family, SingleFontFamily::Generic(_)),
             &char_in_template,
             &font_has_glyph_and_presentation,
         ) {
             return font_or_synthesized_small_caps(font);
+        }
+        if is_private {
+            return self.first(font_context);
         }
 
         let fallback_key = FallbackKey::new(&options);
@@ -1141,7 +1154,7 @@ impl FontGroup {
         // > Note: it does not matter whether that font actually has a glyph for the space character.
         let space_in_template = |template: FontTemplateRef| template.char_in_unicode_range(' ');
         let font_predicate = |_: &FontRef| true;
-        self.find(font_context, &space_in_template, &font_predicate)
+        self.find(font_context, &|_| true, &space_in_template, &font_predicate)
             .or_else(|| {
                 self.find_fallback_using_system_font_list(
                     font_context,
@@ -1158,12 +1171,16 @@ impl FontGroup {
     fn find(
         &self,
         font_context: &FontContext,
+        family_predicate: &impl Fn(&SingleFontFamily) -> bool,
         template_predicate: &impl Fn(FontTemplateRef) -> bool,
         font_predicate: &impl Fn(&FontRef) -> bool,
     ) -> Option<FontRef> {
         // local patch: a face whose font is still to come stands for its family:
         // the next family is used meanwhile, and the other faces of this one are not needed.
         self.families.iter().find_map(|family| {
+            if !family_predicate(&family.family_descriptor.family) {
+                return None;
+            }
             for template in family.templates(font_context, &self.descriptor) {
                 if !template_predicate(template.template.clone()) {
                     continue;

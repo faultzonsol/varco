@@ -2129,6 +2129,12 @@ impl Engine {
         std::fs::write(dir.join("late.html"), page).unwrap();
         self.open(tab, &format!("{}/late.html", serve(dir.to_owned())));
         self.becomes(tab, "String(window.had).split(' ').pop() + (window.first != 96)", "96true");
+        // A private character is not looked for in the other fonts of the system: where the page's have none it
+        // is as wide as one that no font has, as in Firefox.
+        let wide = "(c, font) => { other.innerHTML = '<span>' + c + '</span>'; other.style.font = '40px ' + font; \
+            return other.firstChild.getBoundingClientRect().width }";
+        let same = format!("(wide => ['serif', 'Nope'].map(font => wide('\\uf000', font) == wide('\\uf8f0', font)).join())({wide})");
+        self.becomes(tab, &same, "true,true");
         self.browser.send(Command::Close { tab });
     }
 
