@@ -208,7 +208,8 @@ impl Render for Bar {
         let letters = day.as_ref().map_or(0, |day| day.len() + 1) + time.len();
         let state_wide = 20. + icons.iter().map(|(_, wide, _)| wide).sum::<f32>() + 12. * (icons.len() - 1) as f32;
         let clock_wide = 20. + letters as f32 * 8. + if desk.prefs.quiet { 22. } else { 0. } + if unread { 14. } else { 0. };
-        let room = width - 8. - SLOT - state_wide - clock_wide - CORNER - 5. * GAP;
+        let shared_wide = if crate::ask::shares(cx).is_empty() { 0. } else { SLOT + GAP };
+        let room = width - 8. - SLOT - shared_wide - state_wide - clock_wide - CORNER - 5. * GAP;
         let (shown, hidden) = fit(slots(&desk.apps, &desk.prefs.pins, &desk.tasks), (room / (SLOT + GAP)).max(1.) as usize);
         let state = self.named(Self::part("state", open(&Popup::Quick), &p), words, cx).gap(px(12.)).px(px(10.))
             .children(icons.into_iter().map(|(name, wide, ink)| icon(name, wide, ink)))
@@ -230,6 +231,8 @@ impl Render for Bar {
                 .when(!hidden.is_empty(), |el| el.child(self.named(Self::part("more", others, &p), format!("{} more", hidden.len()), cx).w(px(SLOT)).h(px(36.)).justify_center()
                     .child(icon(if desk.prefs.bottom { "chevron-up" } else { "chevron-down" }, 16., p.muted))
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.press(Popup::More(more.clone(), event.position().x), cx))))))
+            .children(crate::ask::words(cx).map(|words| self.named(Self::part("shared", false, &p), words, cx).justify_center().w(px(SLOT)).h(px(36.))
+                .child(icon("monitor", 16., p.accent)).on_click(|_, _, cx| crate::ask::stop(cx))))
             .child(state).child(clock)
             // Up to the corner of the screen, where the pointer lands without aiming.
             .child(self.named(div().id("desktop").role(Role::Button), "Show the desktop", cx).flex_none().w(px(CORNER)).h_full().border_l_1().border_color(transparent_black())

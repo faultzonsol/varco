@@ -4,6 +4,9 @@
 #![cfg(target_os = "linux")]
 
 pub mod bluetooth;
+pub mod clock;
+pub mod disks;
+pub mod monitor;
 pub mod network;
 mod pairing;
 pub mod power;
@@ -22,6 +25,14 @@ fn system() -> zbus::Result<Connection> {
     if let Some(open) = bus.as_ref() { return Ok(open.clone()) }
     let open = Builder::system()?.method_timeout(Duration::from_secs(8)).build()?;
     Ok(bus.insert(open).clone())
+}
+
+/// One for what may wait for a password: nobody types it in eight seconds.
+fn patient() -> zbus::Result<Connection> {
+    static BUS: Mutex<Option<Connection>> = Mutex::new(None);
+    let mut bus = BUS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(open) = bus.as_ref() { return Ok(open.clone()) }
+    Ok(bus.insert(Connection::system()?).clone())
 }
 
 /// The bus when `service` is already running on it. Asking never starts a service.

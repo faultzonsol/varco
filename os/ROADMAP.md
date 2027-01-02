@@ -31,17 +31,18 @@ corner to show the desktop. See the [complete shortcut list](compositor/README.m
 | [Monitor](../desktop/monitor) | Ctrl+Shift+Escape shows processor, memory, disk and network, and ends the program that uses too much of them. |
 | [Mail](../desktop/mail) | Search Start for Mail. [Sign in with an address and a password](../desktop/README.md#mail). |
 | [Terminal](../desktop/terminal) | Super+Enter starts Bash on a pseudoterminal using [Alacritty's Rust terminal library](https://github.com/alacritty/alacritty/tree/master/alacritty_terminal). Tabs, search and links. Drag to select and use Ctrl+Shift+C or Ctrl+Shift+V to copy or paste. |
-| [Settings](../desktop/settings) | Super+I. Light, dark or automatic colours for every app, backgrounds, panel, the order of its apps, clock, notifications, sound, network, Bluetooth, lock screen, keyboard layout. Ctrl+F searches the pages; in a narrow window the first icon opens them. Preferences are saved in `$XDG_CONFIG_HOME/varco/desktop.json` or `~/.config/varco/desktop.json`. |
+| [Settings](../desktop/settings) | Super+I. Light, dark or automatic colours for every app, backgrounds, panel, the order of its apps, clock, notifications, sound, network, Bluetooth, [displays](../desktop/README.md#settings), lock screen, default apps, keyboard layout, time zone. Ctrl+F searches the pages; in a narrow window the first icon opens them. Preferences are saved in `$XDG_CONFIG_HOME/varco/desktop.json` or `~/.config/varco/desktop.json`. |
 | [Panel](../desktop/panel) | On every display: apps, windows, the state of the computer and the clock. Super+A or the icons at the right open quick settings; Super+V or the clock the notifications and the month. |
 | [Lock screen](../desktop/lock) | Super+L. Choose its password in Settings: it then also locks after some minutes away. |
 
 Files does not search inside files yet, nor open archives with a password.
 Terminal programs that ask for the mouse receive its events. Hold Shift to select text over them.
 Mail and Chat keep their accounts in the [secret storage](#what-the-secret-storage-protects) of the session and open without asking again.
-Sound goes through WirePlumber. Wi-Fi needs NetworkManager and Bluetooth BlueZ: the image has neither,
-as a VM has no device for them, and the session shows those controls only where they answer. Suspend, restart
+Sound goes through WirePlumber, Wi-Fi and cables through NetworkManager, Bluetooth through BlueZ: the session shows
+those controls where they answer, and a VM has neither radio. Suspend, restart
 and shut down appear where logind allows them without an administrator. A Bluetooth
 keyboard is paired by typing on it the code that Settings shows. Pairing with codes was tried with a stand-in for BlueZ, not yet with real devices.
+NVIDIA cards use the free drivers, nouveau with NVK: games run slower than with the maker's own, and CUDA is not there.
 
 ![Settings, on the page for colours and backgrounds](../docs/varco-settings.png)
 

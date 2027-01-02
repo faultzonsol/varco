@@ -442,7 +442,8 @@ mod tests {
         let apps = apps::tests::own();
         let file = File { path: "/home/a/sound of rain.txt".into(), name: "sound of rain.txt".into(), changed: std::time::UNIX_EPOCH, folder: false };
         let found = hits(&apps, std::slice::from_ref(&file), &[], "sound", true);
-        assert!(found[0] == Hit::Setting(3) && found.contains(&Hit::File(file)));
+        let sound = crate::find::SETTINGS.iter().position(|(_, page, _)| *page == "sound").unwrap();
+        assert!(found[0] == Hit::Setting(sound) && found.contains(&Hit::File(file)));
         assert_eq!(found.last(), Some(&Hit::Web("sound".into())));
         assert_eq!(hits(&apps, &[], &[], "2*21", true)[0], Hit::Sum("42".into()));
         assert_eq!(hits(&apps, &[], &[], "", true).len(), apps.len());

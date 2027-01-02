@@ -1,6 +1,10 @@
 //! The Varco desktop in one process: the panel and the background of every display, Start, quick
 //! settings, notifications and what floats for a moment. Applications are processes of their own.
 #[cfg(target_os = "linux")]
+mod agent;
+#[cfg(target_os = "linux")]
+mod ask;
+#[cfg(target_os = "linux")]
 mod bar;
 #[cfg(target_os = "linux")]
 mod bus;
@@ -12,6 +16,8 @@ mod desk;
 mod float;
 #[cfg(target_os = "linux")]
 mod popup;
+#[cfg(target_os = "linux")]
+mod portal;
 #[cfg(target_os = "linux")]
 mod quick;
 #[cfg(target_os = "linux")]

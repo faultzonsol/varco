@@ -121,6 +121,9 @@ impl Settings {
         match self.page {
             "appearance" => self.appearance(p, cx),
             "panel" => self.panel(p, cx),
+            "displays" => self.displays(p, cx),
+            "time" => self.time(p, window, cx),
+            "defaults" => self.openers(p, cx),
             "notifications" => self.notifications(p, cx),
             "sound" => self.sound(p, cx),
             "network" => self.network(p, window, cx),

@@ -6,4 +6,4 @@ Icon=multimedia-player
 Terminal=false
 Categories=AudioVideo;Player;
 Keywords=PDF;Photos;Image;Music;Video;Audio;
-MimeType=application/pdf;image/png;image/jpeg;image/webp;image/gif;image/bmp;image/tiff;image/svg+xml;audio/mpeg;audio/ogg;audio/flac;video/mp4;video/webm;
+MimeType=application/pdf;image/png;image/jpeg;image/webp;image/gif;image/bmp;image/tiff;image/svg+xml;audio/mpeg;audio/mp4;audio/aac;audio/ogg;audio/flac;audio/x-wav;audio/vnd.wave;video/mp4;video/webm;video/x-matroska;video/matroska;video/quicktime;video/x-msvideo;video/vnd.avi;

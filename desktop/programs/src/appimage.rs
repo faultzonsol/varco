@@ -5,7 +5,6 @@ use std::fs::{self, File, Permissions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use tempfile::NamedTempFile;
 
 #[derive(Clone, Debug)]
@@ -240,6 +239,20 @@ impl Store {
         Ok(image)
     }
 
+    /// The installed copy, if it is as it was.
+    pub fn file(&self, id: &str) -> io::Result<PathBuf> {
+        self.verified(id)
+    }
+
+    /// Installs `new` in the place of `id`, and gives its id. What runs from the old copy goes on.
+    pub fn replace(&self, id: &str, new: &Path) -> io::Result<String> {
+        let old = self.read(id)?;
+        let app = inspect(new)?;
+        self.install(new, &app)?;
+        self.remove(&old)?;
+        Ok(app.id)
+    }
+
     pub fn remove(&self, app: &AppImage) -> io::Result<()> {
         let _lock = self.lock()?;
         let image = self.verified(&app.id)?;
@@ -252,29 +265,11 @@ impl Store {
 
     pub fn launch(&self, id: &str) -> io::Result<()> {
         let image = self.verified(id)?;
-        let mut cmd = if std::env::var_os("VARCO_APP_GROUPS").is_some() {
-            let mut cmd = varco_documents::choose::program("varco-shell");
-            cmd.arg("--launch").arg(image);
-            cmd
-        } else {
-            Command::new(image)
-        };
-        let mut child = cmd.arg("--appimage-extract-and-run").spawn()?;
-        // Surface immediate runtime errors such as a missing dependency.
-        for _ in 0..10 {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            if let Some(status) = child.try_wait()? {
-                return if status.success() {
-                    Ok(())
-                } else {
-                    Err(io::Error::other(
-                        "The app stopped during startup. Check that it supports extract-and-run and that its libraries are installed.",
-                    ))
-                };
-            }
-        }
-        std::thread::spawn(move || child.wait());
-        Ok(())
+        crate::start(
+            image.as_os_str(),
+            &["--appimage-extract-and-run"],
+            "The app stopped during startup. Check that it supports extract-and-run and that its libraries are installed.",
+        )
     }
 }
 
@@ -308,6 +303,19 @@ mod tests {
         assert!(store.verified(&app.id).is_ok());
         store.remove(&app).unwrap();
         assert!(path.exists() && store.list().unwrap().is_empty());
+    }
+    #[test]
+    fn a_newer_copy_takes_the_place_of_the_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store(dir.path().into());
+        let path = sample(dir.path());
+        let app = inspect(&path).unwrap();
+        store.install(&path, &app).unwrap();
+        File::options().append(true).open(&path).unwrap().write_all(b"newer").unwrap();
+        let id = store.replace(&app.id, &path).unwrap();
+        let all = store.list().unwrap();
+        assert!(all.len() == 1 && all[0].id == id && id != app.id);
+        assert!(store.file(&app.id).is_err() && !store.launcher(&app.id).exists());
     }
     #[test]
     fn reject_invalid_sources_and_launcher_injection() {

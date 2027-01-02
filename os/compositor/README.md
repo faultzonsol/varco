@@ -65,7 +65,7 @@ Look for a non-null `current_mode` on an output, the panel surfaces in
 
 The panel has one icon for all the windows of an app. The [window controls](../../desktop/windows)
 use niri IPC to focus a window by ID or park it on the named `Minimized` workspace
-without switching away from `Desktop`. The process keeps running. The taskbar
+without switching away from `Desktop`. With several displays each has one, `Minimized DP-1`, and a window comes back to the display it was on. The process keeps running. The taskbar
 uses workspace membership to distinguish minimized windows after a restart.
 A maximized window covers the others while it is in use: niri alone would leave them in front of it,
 which the patch changes. A new window opens in the middle, or a step to the right and down from one it would hide.
@@ -74,6 +74,8 @@ will land, and dragging it away gives it its size again. The patch also takes ni
 What is typed right after Super+Space, or another shortcut that opens something of the panel, is for what opens. The patch adds
 `spawn-sh-holding-keys` for it: niri keeps the keys until the command ends, then gives them to who has the keyboard, and
 `varco-panel --start --wait` ends when Start has it. After ten seconds the keys are dropped, never given to the window in front.
+
+A display with a variable refresh rate uses it while something fills it, without a rule for each game.
 
 The lock is stricter, with `spawn-sh-locking` for its shortcut and the request `HoldForLock` for the menu, the idle time and the
 sleep. From the moment it is asked for no window has the keyboard or gets a click: what is typed waits for the lock screen and goes

@@ -4,11 +4,17 @@
 #[cfg(target_os = "linux")]
 mod about;
 #[cfg(target_os = "linux")]
+mod defaults;
+#[cfg(target_os = "linux")]
 mod devices;
+#[cfg(target_os = "linux")]
+mod displays;
 #[cfg(target_os = "linux")]
 mod notes;
 #[cfg(target_os = "linux")]
 mod pages;
+#[cfg(target_os = "linux")]
+mod time;
 #[cfg(target_os = "linux")]
 mod window;
 

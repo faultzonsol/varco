@@ -12,7 +12,8 @@ varco-notepad
 | --- | --- |
 | Notepad | Super+N shows the quick notes and puts them away. Ctrl+N opens a new text, Ctrl+O a file. See [Notepad](#notepad). |
 | Files | Super+E opens the home folder. Right-click for what can be done with an item. See [Files](#files). |
-| [My Apps](#my-apps) | Double-click an AppImage in Files or drag it to Applications in the sidebar. |
+| [My Apps](#my-apps) | Search Flathub and install. Or double-click an AppImage in Files, or drag it to Applications in the sidebar. |
+| [Settings](#settings) | Super+I. |
 | Viewer | Open a picture, a PDF, a sound or a video from Files, or run `varco-viewer FILE`. See [Viewer](#viewer). |
 | Monitor | Ctrl+Shift+Escape shows processor, memory, disk and network over the last minutes, and the programs using them, by the names Start has for them. Switch between programs and single processes, search by name or PID, sort by any column, pause, and end one: it is asked to close first and forced only if it does not. |
 | Mail | Open Mail from Start or run `varco-mail`. An address and a password are enough for most providers. |
@@ -113,6 +114,10 @@ What the operations promise, tested in [`crates/documents/tests/files.rs`](../cr
 Copies keep permissions, times and `user.` attributes. They do not keep owners, access lists or holes in sparse files.
 Files does not search inside files, or connect to other computers.
 
+A USB stick or a disk that is plugged in appears at the side: a click mounts and opens it, and the button beside it writes
+what is left and lets it go. A program downloaded as one file, such as an installer, asks before it starts.
+What opens a file is chosen in Settings, on the page Default apps.
+
 Enter on an archive shows what is in it, and Enter again takes it out beside it. It reads zip, tar and single files, plain or
 compressed with gzip, bzip2, xz or zstd, and it makes zip files. An archive is not trusted, as tested in
 [`crates/documents/tests/archive.rs`](../crates/documents/tests/archive.rs): nothing lands outside the new folder, through a
@@ -125,7 +130,12 @@ standard output, each followed by a NUL, or nothing if the person cancels. `varc
 
 ## My Apps
 
-Open **My Apps** from Start or click **Applications** in Files. Choose a local
+Open **My Apps** from Start or click **Applications** in Files. Type a name to search
+[Flathub](https://flathub.org) and press **Install**: the app is for you alone and asks no
+administrator. *Verified* means that who made the app put it there. Removing an app keeps what
+you made with it. Flathub's apps run with the permissions that their page there lists.
+
+For a program that is not on Flathub, choose a local
 `.AppImage` file or drop it on the window. Double-clicking an AppImage in Files
 opens the same review. Check the name, path and size before dragging the package
 to the folder or pressing **Install**. Tab and Enter work too.
@@ -145,10 +155,29 @@ your files, session and available network. It does not use `varco-isolate`.
 This version accepts standalone Linux x86-64 type 2 AppImages with a runtime that
 supports [extract-and-run](https://docs.appimage.org/user-guide/troubleshooting/fuse.html).
 Some apps need extra libraries or a display protocol the VM does not provide.
-The [installer](files/src/appimage.rs) stores copies in `$XDG_DATA_HOME/varco/appimages`
+The [installer](programs/src/appimage.rs) stores copies in `$XDG_DATA_HOME/varco/appimages`
 and launchers in `$XDG_DATA_HOME/applications`. The default data directory is
 `~/.local/share`. Two downloads with identical contents share one installation.
 Versions with different contents are separate installations.
+
+Both kinds are updated one by one, with the system left as it is ([varco-programs](programs)).
+An AppImage can name in itself where its new versions are; for one that does not, nobody can tell
+whether there is a newer one.
+
+After Varco OS took the place of another Linux with the same home folder, My Apps offers once to
+**bring your programs**: it installs those it knows from Flathub and copies their accounts and settings to
+where they look for them. Steam uses its games where they are. The old folders are not changed.
+What was locked with a key of the old desktop's wallet needs a new sign-in, and the list says which.
+
+## Settings
+
+**Displays** has a map: drag each display to where it stands, and it touches the others without having to
+line up with them. Each keeps its size, scale, rotation, refresh rate and, over its cable, its light, also after it was
+off. After a change the displays go back by themselves in 15 seconds unless you press Keep. The variable refresh rate
+works while something fills the display. Minimizing a window takes it back to the same display.
+
+**Date and time** sets the clock from the network and finds the time zone by the name of a city.
+**Default apps** chooses what opens links, mail, pictures, video, music, PDF and text, among the apps that can.
 
 ## Notepad
 

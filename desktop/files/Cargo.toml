@@ -9,10 +9,12 @@ publish.workspace = true
 [dependencies]
 gpui-kit.workspace = true
 varco-ui.workspace = true
+varco-preferences = { path = "../preferences" }
+varco-programs = { path = "../programs" }
+varco-system = { path = "../system" }
 varco-documents = { workspace = true, features = ["archive", "pdf", "picture"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json.workspace = true
 libc = "0.2"
-sha2 = "0.10"
 tempfile.workspace = true

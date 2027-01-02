@@ -235,17 +235,20 @@ impl Files {
 
     fn sidebar(&self, p: &Palette, cx: &Context<Self>) -> Div {
         // The place this folder is in: of those above it, the nearest.
-        let places = self.personal.iter().chain(&self.disks).map(|place| &place.path).chain(&self.pinned);
+        let places = self.personal.iter().chain(&self.disks).map(|place| &place.path).chain(&self.pinned).filter(|path| !path.as_os_str().is_empty());
         let here = if let At::Folder(dir) = &self.at { places.filter(|path| dir.starts_with(path)).max_by_key(|path| path.components().count()) } else { None };
         let row = |id: String, place: &Place, pinned: bool| {
             let path = place.path.clone();
             let (unpin, open) = (path.clone(), path.clone());
             let group = SharedString::from(id.clone());
             let row = side_row(SharedString::from(id), place.glyph, place.name.clone(), here == Some(&place.path), p).group(group.clone())
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_click(cx.listener({ let disk = place.disk.clone(); move |this, _, window, cx| {
                     this.focus.focus(window, cx);
-                    this.go(path.clone(), false, cx);
-                }))
+                    match &disk { Some(disk) if disk.path.is_none() => this.mount(disk.clone(), cx), _ => this.go(path.clone(), false, cx) }
+                }}))
+                .children(place.disk.clone().filter(|disk| disk.path.is_some()).map(|disk| small_tool("eject", "eject", if disk.away { "Eject" } else { "Let go" }, p)
+                    .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.eject(disk.clone(), cx); }))))
+                .when(place.disk.as_ref().is_some_and(|disk| disk.path.is_some()), |row| row.pr(px(4.)))
                 .when(pinned, |row| row.pr(px(4.)).child(div().invisible().group_hover(group, |el| el.visible()).child(
                     small_tool("unpin", "x", "Unpin", p).on_click(cx.listener({ let path = unpin.clone(); move |this, _, _, cx| {
                         cx.stop_propagation();
@@ -259,7 +262,7 @@ impl Files {
                             Some(menu::row("pin-off", "Unpin from the side", "", move |_, cx| other.update(cx, |files, cx| files.unpin(&unpin, cx)))),
                         ], event.position, window, cx);
                     })));
-            self.target(row, Some(place.path.clone()), p, cx)
+            self.target(row, Some(place.path.clone()).filter(|path| !path.as_os_str().is_empty()), p, cx)
         };
         let wash = p.selected;
         let applications = side_row("applications", "layout-grid", "Applications", false, p)
@@ -284,10 +287,10 @@ impl Files {
                 .children(self.personal.iter().map(|place| row(format!("place-{}", place.name), place, false)))
                 .when(self.choose.is_none(), |el| el.child(applications))
                 .children(self.pinned.iter().map(|path| {
-                    row(format!("pin-{}", path.display()), &Place { name: display_name(path), glyph: "folder", path: path.clone() }, true)
+                    row(format!("pin-{}", path.display()), &Place { name: display_name(path), glyph: "folder", path: path.clone(), disk: None }, true)
                 }))
                 .child(heading("Disks", p).px(px(10.)).pt(px(14.)).pb(px(6.)))
-                .children(self.disks.iter().map(|place| row(format!("disk-{}", place.path.display()), place, false)))
+                .children(self.disks.iter().map(|place| row(format!("disk-{}-{}", place.name, place.path.display()), place, false)))
                 .when(self.choose.is_none(), |el| el.child(self.target(trash, None, p, cx))))
             .child(div().flex().flex_col().flex_none().gap(px(12.)).pt(px(8.)).pl(px(10.)).pr(px(12.)).pb(px(4.)).text_size(px(size::SMALL)).line_height(px(16.)).text_color(p.muted)
                 .children(self.working(p, cx)).child(div().truncate().child(self.status())))

@@ -1,0 +1,2 @@
+# It gives a program nothing but its own waits.
+KERNEL=="ntsync", MODE="0666"

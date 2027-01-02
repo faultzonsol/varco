@@ -8,3 +8,10 @@ shared-mime-info
 desktop-file-utils
 hicolor-icon-theme
 libnotify-bin
+steam-devices
+printer-driver-brlaser
+printer-driver-escpr
+printer-driver-foo2zjs
+printer-driver-hpcups
+printer-driver-splix
+bsdutils

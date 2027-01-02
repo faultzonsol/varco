@@ -1,4 +1,5 @@
 //! Settings and Panel share this file. A new complete document replaces the old one.
+pub mod defaults;
 pub mod password;
 
 use serde::{Deserialize, Serialize};

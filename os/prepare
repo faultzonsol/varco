@@ -26,7 +26,7 @@ for app in "${apps[@]}"; do
     if [[ $app == varco-isolate ]]; then continue; fi # built and licensed with varco-pkg
     python3 packaging/licenses.py "$host" "$app" "$root/usr/share/doc/$app"
 done
-for entry in desktop/{chat,mail,monitor,notepad,viewer}/varco-*.desktop; do
+for entry in desktop/{chat,files,mail,monitor,notepad,viewer}/varco-*.desktop; do
     install -Dm644 "$entry" "$root/usr/share/applications/${entry##*/}"
 done
 install -Dm644 desktop/files/org.varco.Applications.desktop "$root/usr/share/applications/org.varco.Applications.desktop"

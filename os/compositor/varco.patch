@@ -757,7 +757,7 @@ index 49548a8..5860b65 100644
      }
  
 diff --git a/src/niri.rs b/src/niri.rs
-index ec40e01..dd4de7e 100644
+index ec40e01..f680a43 100644
 --- a/src/niri.rs
 +++ b/src/niri.rs
 @@ -324,6 +324,8 @@ pub struct Niri {
@@ -794,7 +794,17 @@ index ec40e01..dd4de7e 100644
              suppressed_buttons: HashSet::new(),
              bind_cooldown_timers: HashMap::new(),
              bind_repeat_timer: Option::default(),
-@@ -5827,6 +5831,17 @@ impl Niri {
+@@ -4719,7 +4723,8 @@ impl Niri {
+         }
+ 
+         let current = self.layout.windows_for_output(output).any(|mapped| {
+-            mapped.rules().variable_refresh_rate == Some(true) && {
++            // Without a rule for each game: what fills the display sets its pace.
++            (mapped.rules().variable_refresh_rate == Some(true) || mapped.sizing_mode().is_fullscreen()) && {
+                 let mut visible = false;
+                 mapped.window.with_surfaces(|surface, states| {
+                     if !visible
+@@ -5827,6 +5832,17 @@ impl Niri {
          }
      }
  
@@ -812,7 +822,7 @@ index ec40e01..dd4de7e 100644
      pub fn lock(&mut self, confirmation: SessionLocker) {
          // Check if another client is in the process of locking.
          if matches!(
-@@ -5860,6 +5875,7 @@ impl Niri {
+@@ -5860,6 +5876,7 @@ impl Niri {
  
          if self.output_state.is_empty() {
              // There are no outputs, lock the session right away.
@@ -820,7 +830,7 @@ index ec40e01..dd4de7e 100644
              self.screenshot_ui.close();
              self.cursor_manager
                  .set_cursor_image(CursorImageStatus::default_named());
-@@ -5920,6 +5936,7 @@ impl Niri {
+@@ -5920,6 +5937,7 @@ impl Niri {
              } => {
                  self.event_loop.remove(deadline_token);
  

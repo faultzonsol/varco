@@ -1,12 +1,9 @@
-//! What other programs reach on the session bus: notifications, and the light or dark setting of
-//! the desktop portal, which toolkits follow while they run.
-use std::{collections::HashMap, sync::{Arc, atomic::{AtomicBool, AtomicU32, Ordering}}};
+//! Notifications, which other programs send over the session bus.
+use std::{collections::HashMap, sync::atomic::{AtomicU32, Ordering}};
 use chrono::{DateTime, Local};
 use zbus::{blocking::{Connection, connection::Builder}, zvariant::{OwnedValue, Value}};
 
 const NOTES: &str = "/org/freedesktop/Notifications";
-const PORTAL: &str = "/org/freedesktop/portal/desktop";
-const LOOK: &str = "org.freedesktop.appearance";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Note {
@@ -81,59 +78,19 @@ impl Notes {
     fn close_notification(&self, id: u32) { let _ = self.events.try_send(Event::Closed(id)); }
 }
 
-struct Portal(Arc<AtomicBool>);
-
-impl Portal {
-    fn value(&self) -> OwnedValue { OwnedValue::from(if self.0.load(Ordering::Relaxed) { 1u32 } else { 2 }) }
-}
-
-#[zbus::interface(name = "org.freedesktop.portal.Settings")]
-impl Portal {
-    fn read_one(&self, namespace: &str, key: &str) -> zbus::fdo::Result<OwnedValue> {
-        if (namespace, key) == (LOOK, "color-scheme") { Ok(self.value()) }
-        else { Err(zbus::fdo::Error::Failed("Requested setting not found".into())) }
-    }
-
-    /// The first version of the call wraps the value twice.
-    fn read(&self, namespace: &str, key: &str) -> zbus::fdo::Result<OwnedValue> {
-        let value = Value::from(self.read_one(namespace, key)?);
-        Value::Value(Box::new(value)).try_to_owned().map_err(|error| zbus::fdo::Error::Failed(error.to_string()))
-    }
-
-    fn read_all(&self, namespaces: Vec<String>) -> HashMap<&str, HashMap<&str, OwnedValue>> {
-        let wanted = namespaces.is_empty() || namespaces.iter().any(|name| name.is_empty() || name == LOOK || name.strip_suffix('*').is_some_and(|start| LOOK.starts_with(start)));
-        if wanted { HashMap::from([(LOOK, HashMap::from([("color-scheme", self.value())]))]) } else { HashMap::new() }
-    }
-
-    #[zbus(property, name = "version")]
-    fn version(&self) -> u32 { 2 }
-}
-
 #[derive(Clone)]
-pub struct Bus { connection: Connection, dark: Arc<AtomicBool> }
+pub struct Bus { connection: Connection }
 
 impl Bus {
-    pub fn serve(events: async_channel::Sender<Event>, dark: bool) -> zbus::Result<Self> {
-        let dark = Arc::new(AtomicBool::new(dark));
+    pub fn serve(events: async_channel::Sender<Event>) -> zbus::Result<Self> {
         let connection = Builder::session()?
             .serve_at(NOTES, Notes { events, last: AtomicU32::new(0) })?
-            .serve_at(PORTAL, Portal(dark.clone()))?
             .name("org.freedesktop.Notifications")?.build()?;
-        // Where a whole portal is installed it has the name already, and its own settings.
-        if let Err(error) = connection.request_name("org.freedesktop.portal.Desktop") {
-            eprintln!("Applications will not follow the light or dark setting: {error}");
-        }
-        Ok(Self { connection, dark })
+        Ok(Self { connection })
     }
 
     fn signal<B: zbus::export::serde::Serialize + zbus::zvariant::DynamicType>(&self, path: &str, interface: &str, name: &str, body: &B) {
         if let Err(error) = self.connection.emit_signal(None::<&str>, path, interface, name, body) { eprintln!("Could not send {name}: {error}"); }
-    }
-
-    pub fn set_dark(&self, dark: bool) {
-        if self.dark.swap(dark, Ordering::Relaxed) != dark {
-            self.signal(PORTAL, "org.freedesktop.portal.Settings", "SettingChanged", &(LOOK, "color-scheme", Value::from(if dark { 1u32 } else { 2 })));
-        }
     }
 
     pub fn action(&self, id: u32, key: &str) { self.signal(NOTES, "org.freedesktop.Notifications", "ActionInvoked", &(id, key)); }

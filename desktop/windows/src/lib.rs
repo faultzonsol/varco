@@ -1,7 +1,8 @@
-//! Window management for the single-output Varco session.
+//! Window management for the Varco session.
 //! Keep compositor identifiers separate from the (untrusted) window captions.
 #![cfg(target_os = "linux")]
 
+pub mod displays;
 pub mod talk;
 
 use serde_json::{Value, json};
@@ -57,12 +58,10 @@ fn task(window: &Value, minimized: bool) -> Option<Task> {
 }
 
 fn niri_tasks(workspaces: &Value, windows: &Value, own: bool) -> io::Result<Vec<Task>> {
-    let hidden = workspaces["Workspaces"].as_array()
-        .and_then(|list| list.iter().find(|ws| ws["name"] == "Minimized"))
-        .and_then(|ws| ws["id"].as_u64());
+    let parked: Vec<_> = workspaces["Workspaces"].as_array().into_iter().flatten().filter(|ws| parking(ws)).filter_map(|ws| ws["id"].as_u64()).collect();
     let windows = windows["Windows"].as_array().ok_or_else(|| io::Error::other("Missing niri windows"))?;
     Ok(windows.iter().filter(|w| !own || w["pid"] == std::process::id()).filter_map(|w| {
-        let minimized = hidden.is_some() && w["workspace_id"].as_u64() == hidden;
+        let minimized = w["workspace_id"].as_u64().is_some_and(|id| parked.contains(&id));
         task(w, minimized)
     }).collect())
 }
@@ -171,10 +170,27 @@ impl Session {
 
     pub fn minimize_own(self) -> io::Result<()> { self.hide(self.own_id()?) }
 
-    pub fn hide(self, id: u64) -> io::Result<()> { move_window(id, "Minimized") }
+    /// niri has no such action. Live windows wait on a workspace of their own display that is never
+    /// shown, without moving the keyboard there. The panel can tell them from it after a restart.
+    pub fn hide(self, id: u64) -> io::Result<()> {
+        let (spaces, output) = around(id)?;
+        let here = |ws: &&Value| ws["output"] == output;
+        if let Some(place) = spaces.iter().filter(here).find(|ws| parking(ws)) { return move_window(id, &place["id"]) }
+        // The last workspace of a display is always an empty one.
+        let last = spaces.iter().filter(here).max_by_key(|ws| ws["idx"].as_u64()).ok_or_else(|| io::Error::other("The window is on no display"))?;
+        move_window(id, &last["id"])?;
+        let name = format!("{PARKING} {}", output.as_str().unwrap_or_default());
+        niri(json!({"Action":{"SetWorkspaceName":{"name": name, "workspace": {"Id": last["id"]}}}})).map(drop)
+    }
 
     fn raise(self, task: &Task) -> io::Result<()> {
-        if task.minimized { move_window(task.id, "Desktop")?; }
+        if task.minimized {
+            let (spaces, output) = around(task.id)?;
+            // Back on the display where it was, or the one that took its place.
+            let open = |ws: &&Value| ws["is_active"] == true && !parking(ws);
+            let place = spaces.iter().filter(open).find(|ws| ws["output"] == output).or_else(|| spaces.iter().find(open));
+            move_window(task.id, &place.ok_or_else(|| io::Error::other("No display for the window"))?["id"])?;
+        }
         niri(json!({"Action":{"FocusWindow":{"id":task.id}}})).map(drop)
     }
 
@@ -215,11 +231,24 @@ impl Session {
     }
 }
 
-// niri has no minimize action. Park live windows on a named workspace without
-// moving keyboard focus there. The taskbar can reconstruct this state on restart.
-fn move_window(id: u64, name: &str) -> io::Result<()> {
+/// The start of the name of the workspaces where minimized windows wait.
+const PARKING: &str = "Minimized";
+
+fn parking(workspace: &Value) -> bool { workspace["name"].as_str().is_some_and(|name| name.starts_with(PARKING)) }
+
+/// Every workspace, and the display that the window is on.
+fn around(id: u64) -> io::Result<(Vec<Value>, Value)> {
+    let mut spaces = niri(json!("Workspaces"))?;
+    let windows = niri(json!("Windows"))?;
+    let window = windows["Windows"].as_array().and_then(|all| all.iter().find(|window| window["id"] == id)).ok_or(io::ErrorKind::NotFound)?;
+    let Value::Array(spaces) = spaces["Workspaces"].take() else { return Err(io::Error::other("Missing niri workspaces")) };
+    let output = spaces.iter().find(|ws| ws["id"] == window["workspace_id"]).map_or(Value::Null, |ws| ws["output"].clone());
+    Ok((spaces, output))
+}
+
+fn move_window(id: u64, workspace: &Value) -> io::Result<()> {
     niri(json!({"Action":{"MoveWindowToWorkspace":{
-        "window_id": id, "reference":{"Name":name}, "focus":false
+        "window_id": id, "reference":{"Id":workspace}, "focus":false
     }}}))?;
     Ok(())
 }
@@ -230,7 +259,7 @@ mod tests {
 
     #[test]
     fn niri_tracks_distinct_windows() {
-        let spaces = json!({"Workspaces":[{"id":91,"name":"Minimized"}]});
+        let spaces = json!({"Workspaces":[{"id":90,"name":"Desktop"},{"id":1,"name":null},{"id":91,"name":"Minimized DP-2"}]});
         let windows = json!({"Windows":[
             {"id":7,"workspace_id":1,"app_id":"varco","title":"A\nB","is_focused":true,"pid":std::process::id()},
             {"id":8,"workspace_id":91,"app_id":"varco","title":"Second"}

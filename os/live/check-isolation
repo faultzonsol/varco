@@ -2,12 +2,13 @@
 # Runs only in the disposable test guest, as the desktop user.
 set -eu
 apps=/sys/fs/cgroup/system.slice/varco-live.service/apps
-test "$(cat "$apps/pids.max")" = 1024
+test "$(cat "$apps/pids.max")" = 16384
 test "$(cat "$apps/isolated/pids.max")" = 512
 test "$(cat "$apps/isolated/memory.max")" -lt "$(cat "$apps/memory.max")"
 test ! -w "$apps/isolated/memory.max"
 test "$(cat "$apps/isolated/memory.oom.group")" = 1
-test "$(cat "$apps/cpu.max")" = "$(( $(nproc) * 80000 )) 100000"
+test "$(cat "$apps/cpu.max")" = "max 100000"
+test "$(cat "${apps%/apps}/desktop/cpu.weight")" -gt "$(cat "$apps/cpu.weight")"
 test -S "$NIRI_SOCKET"
 file=$(mktemp "$HOME/private.XXXXXX")
 trap 'rm -f "$file"' EXIT

@@ -22,11 +22,11 @@ when an installed system can be called ready for everyday use.
 | Kernel, drivers and firmware | Use maintained Linux and redistributable firmware. Record versions and security updates in each image. | Debian amd64 kernel and modules in the live disk. OVMF runs outside the disk. |
 | System base | Use Debian 13 packages from a recorded snapshot for the initial image. Keep package resolution in the image build. | `prepare` stages files for Debian live-build. The VM builder assembles the system from verified packages. |
 | Boot and service management | Reuse a maintained UEFI bootloader, systemd, udev and D-Bus. Do not write a Rust PID 1 or bootloader for language uniformity. | systemd-boot, systemd, udev and D-Bus run inside the guest. |
-| Device and session services | Integrate NetworkManager, BlueZ, PipeWire/WirePlumber, UPower, logind and polkit through their supported interfaces. | The panel and Settings share [varco-system](../desktop/system): PipeWire through `wpctl`, NetworkManager, BlueZ and logind over D-Bus, battery and backlight from the kernel. The live image carries PipeWire, WirePlumber, logind and polkit. polkit is there for logind, which asks it whether a program may hold a sleep: the [lock screen](../desktop/lock) does, until it covers the session. UPower and polkit prompts are open. |
+| Device and session services | Integrate NetworkManager, BlueZ, PipeWire/WirePlumber, UPower, logind and polkit through their supported interfaces. | The panel and Settings share [varco-system](../desktop/system): PipeWire through `wpctl`, NetworkManager, BlueZ and logind over D-Bus, battery and backlight from the kernel. The live image carries PipeWire, WirePlumber, logind and polkit. polkit asks for the password in a dialog of the panel; the [rules](system/usr/share/polkit-1/rules.d/50-varco.rules) let the person at the computer set the time and use disks that are plugged in without one. UDisks2 mounts those in Files, CUPS prints, `ddcutil` sets the light of external displays. The [list for real computers](hardware.list) has the firmware too: NVIDIA cards use the free drivers. UPower is open. |
 | Display server | Build a Rust Wayland compositor with Smithay. | The [niri build](compositor) uses Smithay on DRM/KMS and is the only session. Without a graphics card, Mesa draws on the processor. |
 | Desktop and applications | Use Rust and shared Varco UI for the shell, panel, notifications, Files, Settings and terminal. Keep each application's lifetime independent. | The panel, Start, Files, Terminal and Settings use GPUI. The panel serves notifications and the light or dark preference over D-Bus. The [lock screen](../desktop/lock) is a separate program on the session-lock protocol. |
 | Installation and updates | Build Rust tools around complete, versioned system images, atomic activation and a recoverable previous deployment. | Not implemented. |
-| Application distribution | Keep application installation separate from the OS deployment. Integrate Flatpak and desktop entries; build host system packages into the OS image. | [My Apps](../desktop/README.md#my-apps) installs per-user AppImages and creates desktop entries. [varco-pkg](packages) installs standalone Debian commands in the guest home. npm supports project and user-local installs. Flatpak integration remains open. |
+| Application distribution | Keep application installation separate from the OS deployment. Integrate Flatpak and desktop entries; build host system packages into the OS image. | [My Apps](../desktop/README.md#my-apps) installs per-user AppImages and creates desktop entries. [varco-pkg](packages) installs standalone Debian commands in the guest home. npm supports project and user-local installs. My Apps searches Flathub and installs its apps for one person. The panel answers for the [desktop portal](https://flatpak.github.io/xdg-desktop-portal/): files, the screen, light or dark. |
 | Browser and engine | Keep independent release and process boundaries. A browser failure must not end the desktop session. | The live image can carry Varco Browser from its own package, the one people download. Its engine is Servo with our patches, and pages run in closed processes. |
 
 polkit is retained: it is the privilege boundary that logind, NetworkManager and BlueZ ask, and a second one in Rust
@@ -73,15 +73,19 @@ a restrictive umask and read-only system directories. Its privileged [startup he
 sets up cgroup v2 limits before the desktop starts. Start, the panel and application shortcuts
 place their children in these groups before execution. Descendants inherit the group.
 
-| Group | Memory limit | Task limit | CPU quota |
-| --- | --- | --- | --- |
-| All managed apps combined | 80% of guest memory | 1,024 | 80% of all CPUs |
-| Each built-in app, all instances together | 70% | 512 | Shared aggregate |
-| Other desktop entries combined | 70% | 512 | Shared aggregate |
-| All `varco-isolate` commands combined | 70% | 512 | Shared aggregate |
+| Group | Memory limit | Task limit |
+| --- | --- | --- |
+| All managed apps combined | All but a fifth, and all but 2 GiB from 10 GiB on | 16,384 |
+| Each built-in app, all instances together | 70% | 512, Terminal 4,096 |
+| Other desktop entries combined | As all managed apps | 12,288 |
+| All `varco-isolate` commands combined | 70% | 512 |
 
-The compositor, panel and lock screen stay outside the application budget. A group can
-lose all of its processes together under memory pressure. The desktop service can continue.
+There is no ceiling on the processor: one would stop a game in the middle of a frame. When all of it
+is asked for, the compositor, the panel and the lock screen come first, ten to one.
+Flatpak puts each app in a group of its own of the user manager, outside these.
+
+The compositor, panel and lock screen stay outside the application budget. Under memory pressure a
+built-in app loses all of its processes together, and other programs the largest one. The desktop service can continue.
 These limits contain accidental resource exhaustion. Ordinary apps run under the same UID
 with access to the same files and session sockets. D-Bus activation and launches outside
 the managed paths can run elsewhere. The browser retains its [own limitations](../SECURITY.md).

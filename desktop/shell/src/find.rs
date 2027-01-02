@@ -6,12 +6,15 @@ use std::{fs, path::{Path, PathBuf}, time::SystemTime};
 pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("Appearance", "appearance", "dark light theme background wallpaper colours night"),
     ("Panel and desktop", "panel", "taskbar position clock seconds pins desktop files"),
+    ("Displays", "displays", "monitor screen resolution scale refresh rate hertz arrange main brightness rotate second"),
     ("Notifications", "notifications", "do not disturb alerts messages mute"),
     ("Sound", "sound", "volume speaker headphones microphone audio"),
     ("Network", "network", "wi-fi wifi internet ethernet password"),
     ("Bluetooth", "bluetooth", "headphones mouse keyboard pair device"),
     ("Lock screen", "lock", "password idle security"),
+    ("Default apps", "defaults", "open with browser mail links files program"),
     ("Keyboard", "keyboard", "layout language shortcuts keys hotkeys help"),
+    ("Date and time", "time", "clock zone timezone hour network"),
     ("About", "about", "version system memory disk computer"),
 ];
 

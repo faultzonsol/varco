@@ -1,6 +1,6 @@
 //! What the desktop knows, and what happens when something of it changes.
 
-use std::{collections::HashMap, fs, path::PathBuf, sync::{Arc, mpsc::{self, RecvTimeoutError}}, time::{Duration, Instant, SystemTime}};
+use std::{collections::HashMap, fs, path::PathBuf, sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::{self, RecvTimeoutError}}, time::{Duration, Instant, SystemTime}};
 
 use chrono::{DateTime, Local, Timelike};
 use gpui_kit::*;
@@ -11,7 +11,7 @@ use varco_system::{bluetooth, network::{self, Network}, power::{self, Battery}, 
 use varco_ui::theme::Palette;
 use varco_windows::{Session, Task};
 
-use crate::{bar::{Bar, HEIGHT}, bus::{Bus, Event, Note}, float::{self, Osd}, popup::{self, Popup}, wall::{Shade, Wall}};
+use crate::{ask, bar::{Bar, HEIGHT}, bus::{Bus, Event, Note}, float::{self, Osd}, popup::{self, Popup}, portal::Portal, wall::{Shade, Wall}};
 
 /// What a key of the compositor may ask, as `varco-panel --name`.
 pub const COMMANDS: &[&str] = &[
@@ -60,6 +60,9 @@ pub struct Desk {
     /// The displays by name, with their sizes, as the compositor has them now.
     sizes: Vec<(String, (u32, u32))>,
     bus: Option<Bus>,
+    portal: Option<Portal>,
+    /// The light or dark setting as the portal says it.
+    told: Arc<AtomicBool>,
 }
 
 struct Shared(Entity<Desk>);
@@ -75,13 +78,18 @@ pub fn run() {
         let file = config::path().ok();
         let prefs = file.as_deref().and_then(|file| Preferences::load(file).ok()).unwrap_or_default();
         let now = Local::now();
-        let bus = Bus::serve(events, prefs.dark(now.hour())).map_err(|error| eprintln!("Panel notifications unavailable: {error}")).ok();
+        let bus = Bus::serve(events).map_err(|error| eprintln!("Panel notifications unavailable: {error}")).ok();
+        let (asks, asked) = async_channel::unbounded();
+        let told = Arc::new(AtomicBool::new(prefs.dark(now.hour())));
+        let portal = Portal::serve(told.clone(), asks.clone()).map_err(|error| eprintln!("The desktop portal is unavailable: {error}")).ok();
         let desk = cx.new(|_| Desk {
             prefs, now, apps: apps::own(), tasks: Vec::new(), session: Session::current(), status: Status::default(),
             notes: Vec::new(), unread: 0, toasts: Vec::new(), temporary: temporary(), desktop: Vec::new(), shade: None, power: Vec::new(), popup: None, asked: Vec::new(), floats: Default::default(),
-            read: changed(file), screens: HashMap::new(), sizes: Vec::new(), bus,
+            read: changed(file), screens: HashMap::new(), sizes: Vec::new(), bus, portal, told,
         });
         cx.set_global(Shared(desk.clone()));
+        ask::follow(asked, cx);
+        ask::serve(asks, cx);
 
         // Every second: the clock, the settings file, displays that come and go.
         cx.spawn(async move |cx| loop {
@@ -188,7 +196,7 @@ fn tick(desk: &Entity<Desk>, cx: &mut App) {
         if files != desk.desktop { desk.desktop = files; cx.notify(); }
         if desk.clock() != before || desk.now.date_naive() != day { cx.notify(); }
         let dark = desk.dark();
-        if let Some(bus) = &desk.bus { bus.set_dark(dark); }
+        if desk.told.swap(dark, Ordering::Relaxed) != dark && let Some(portal) = &desk.portal { portal.set_dark(dark); }
         let now = Instant::now();
         let over: Vec<_> = desk.toasts.iter().filter(|(_, until)| until.is_some_and(|until| now >= until)).map(|(note, _)| (note.id, note.passing)).collect();
         for (id, passing) in over {
@@ -541,6 +549,9 @@ pub fn ask(what: start::Ask, cx: &mut App) {
 }
 
 impl Desk {
+    /// A program no longer sees the screen.
+    pub fn over(&self, path: String) { if let Some(portal) = &self.portal { portal.over(&path); } }
+
     pub fn dark(&self) -> bool { self.prefs.dark(self.now.hour()) }
 
     pub fn palette(&self) -> Palette { if self.dark() { Palette::dark() } else { Palette::light() } }

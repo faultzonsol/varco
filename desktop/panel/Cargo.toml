@@ -12,6 +12,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 gpui-kit.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 uuid = { version = "1", features = ["v5"] }
+varco-documents.workspace = true
 varco-preferences = { path = "../preferences" }
 varco-shell = { path = "../shell" }
 varco-system = { path = "../system" }

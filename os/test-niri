@@ -326,6 +326,39 @@ def lock_at_once(hands):
     print("What is typed after the lock is asked for goes to the password, or nowhere")
 
 
+def others(hands):
+    """What comes from elsewhere: an X11 program, a file another program asks for, and the windows that bring programs."""
+    def look(name, app, *command, after=1.5):
+        ask("niri", "msg", "action", "spawn", "--", *command)
+        window = until(f"{app} for {name}", lambda: focused(app))
+        picture(name, after)
+        return window["id"]
+    def close(window):
+        ask("niri", "msg", "action", "close-window", "--id", str(window))
+        until("a window closed", lambda: not any(one["id"] == window for one in niri("windows")))
+    close(look("x11", "XClock", "xclock"))
+    print("An X11 program runs beside the others")
+    for page in ("displays", "time", "defaults"):
+        close(look(f"settings-{page}", "varco-settings", "varco-settings", page))
+    look("apps", "org.varco.Applications", "varco-files", "--applications")
+    # Escape goes back to what is installed, and out from there.
+    hands.press("Escape")
+    until("My Apps closed", lambda: not focused("org.varco.Applications"))
+    look("start-a-program", "org.varco.Applications", "varco-files", "--applications", "/usr/bin/xclock")
+    hands.press("Escape")
+    until("the question closed", lambda: not focused("org.varco.Applications"))
+    # As xdg-desktop-portal asks it for a program in a box of its own.
+    asked = subprocess.Popen(["gdbus", "call", "--session", "--timeout", "60", "--dest", "org.freedesktop.impl.portal.desktop.varco", "--object-path", "/org/freedesktop/portal/desktop",
+        "--method", "org.freedesktop.impl.portal.FileChooser.OpenFile", "/org/freedesktop/portal/desktop/request/1/check", "org.example.App", "", "Open", "{}"], stdout=subprocess.PIPE, text=True)
+    until("Files asks which one", lambda: focused("varco-files"))
+    picture("portal-open")
+    hands.press("Escape")
+    answer = asked.communicate(timeout=20)[0]
+    if "uint32 1" not in answer:
+        raise SystemExit(f"Leaving the question of a program without a file answers {answer!r}")
+    print("Another program's question for a file opens Files, and hears that nobody chose")
+
+
 def session(hands):
     hands.move(SIZE[0] // 2, 40)
     until("the bar and the background", lambda: {"varco-panel", "varco-background"} <= {layer["namespace"] for layer in niri("layers")}, 60)
@@ -584,6 +617,7 @@ def session(hands):
     prefer(lock_after=0)
     lock_at_once(hands)
 
+    others(hands)
     hands.press("Ctrl+Alt+Delete")
     shows("power")
     picture("end")

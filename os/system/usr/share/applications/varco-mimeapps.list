@@ -1,0 +1,36 @@
+# What opens what until the person chooses otherwise, in Settings or in a program that asks.
+[Default Applications]
+text/html=varco.desktop
+application/xhtml+xml=varco.desktop
+x-scheme-handler/http=varco.desktop
+x-scheme-handler/https=varco.desktop
+x-scheme-handler/mailto=varco-mail.desktop
+inode/directory=varco-files.desktop
+application/vnd.appimage=varco-files.desktop
+application/pdf=varco-viewer.desktop
+image/png=varco-viewer.desktop
+image/jpeg=varco-viewer.desktop
+image/webp=varco-viewer.desktop
+image/gif=varco-viewer.desktop
+image/bmp=varco-viewer.desktop
+image/tiff=varco-viewer.desktop
+image/svg+xml=varco-viewer.desktop
+audio/mpeg=varco-viewer.desktop
+audio/mp4=varco-viewer.desktop
+audio/aac=varco-viewer.desktop
+audio/ogg=varco-viewer.desktop
+audio/flac=varco-viewer.desktop
+audio/x-wav=varco-viewer.desktop
+audio/vnd.wave=varco-viewer.desktop
+video/mp4=varco-viewer.desktop
+video/webm=varco-viewer.desktop
+video/x-matroska=varco-viewer.desktop
+video/matroska=varco-viewer.desktop
+video/quicktime=varco-viewer.desktop
+video/x-msvideo=varco-viewer.desktop
+video/vnd.avi=varco-viewer.desktop
+text/plain=varco-notepad.desktop
+text/markdown=varco-notepad.desktop
+text/csv=varco-notepad.desktop
+text/tab-separated-values=varco-notepad.desktop
+application/json=varco-notepad.desktop

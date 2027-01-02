@@ -1,7 +1,6 @@
 //! Varco Files: the person's folders, with the mouse or the keyboard. Every command is one `Act`,
 //! which a key, a button and the menu all share. Whatever reads or writes the disk is on a worker.
 
-mod appimage;
 mod applications;
 mod band;
 mod clip;
@@ -15,6 +14,8 @@ use folder::{At, Item, Sort, arrange, items_of, location, resolve};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use places::Place;
+use varco_programs::appimage;
+use varco_system::disks::Disk;
 use quick::{Content, Image};
 use serde_json::json;
 use std::cell::Cell;
@@ -352,6 +353,38 @@ impl Files {
         if self.search.is_some() { self.search_again(cx) } else { self.show(self.at.clone(), Step::Stay, select, false, cx) }
     }
 
+    /// Makes the files of a disk reachable, then goes there.
+    fn mount(&mut self, disk: Disk, cx: &mut Context<Self>) {
+        let open = cx.background_executor().spawn(async move { disk.open().map_err(|error| error.to_string()) });
+        cx.spawn(async move |this, cx| {
+            let opened = open.await;
+            let _ = this.update(cx, |this, cx| match opened {
+                Ok(path) => { this.check(cx); this.go(path, false, cx) }
+                Err(error) => this.fail(format!("This disk cannot be opened: {error}"), cx),
+            });
+        }).detach();
+    }
+
+    fn eject(&mut self, disk: Disk, cx: &mut Context<Self>) {
+        // A folder in sight would keep the disk in use.
+        if let (At::Folder(dir), Some(path)) = (&self.at, &disk.path) && dir.starts_with(path) { self.go(self.home.clone(), false, cx); }
+        self.say(Tone::Info, format!("Writing to {}. Wait before you unplug it.", disk.name), false, cx);
+        let (name, away) = (disk.name.clone(), disk.away);
+        let gone = cx.background_executor().spawn(async move { disk.eject().map_err(|error| error.to_string()) });
+        cx.spawn(async move |this, cx| {
+            let gone = gone.await;
+            let _ = this.update(cx, |this, cx| {
+                match gone {
+                    Ok(()) if away => this.say(Tone::Good, format!("You can unplug {name}."), false, cx),
+                    Ok(()) => this.say(Tone::Good, format!("{name} is closed."), false, cx),
+                    Err(error) if error.contains("busy") => this.fail(format!("{name} is in use. Close what has files open on it, then try again."), cx),
+                    Err(error) => this.fail(format!("{name} cannot be let go: {error}"), cx),
+                }
+                this.check(cx);
+            });
+        }).detach();
+    }
+
     /// Follows what other programs do in the folder.
     fn check(&mut self, cx: &mut Context<Self>) {
         if self.loading || self.search.is_some() || matches!(self.edit, Some(Edit::Rename(_))) || self.at == At::Trash { return }
@@ -360,7 +393,7 @@ impl Files {
         cx.spawn(async move |this, cx| {
             let (stamp, disks, personal) = task.await;
             let _ = this.update(cx, |this, cx| {
-                if this.disks.len() != disks.len() || this.personal.len() != personal.len() { cx.notify() }
+                if this.disks != disks || this.personal.len() != personal.len() { cx.notify() }
                 (this.disks, this.personal) = (disks, personal);
                 let renaming = matches!(this.edit, Some(Edit::Rename(_)));
                 if this.turn == turn && stamp != seen && !renaming { this.reload(vec![], cx) }
@@ -935,11 +968,18 @@ impl Files {
         if appimage::matches(&item.path) {
             return self.applications(std::slice::from_ref(&item.path), cx);
         }
+        // An installer, as it comes from a download: a question first.
+        if item.bytes.is_some() && item.trashed.is_none() && varco_programs::executable(&item.path) {
+            let mut command = program("varco-files");
+            command.arg("--applications").arg(&item.path);
+            return self.launch(command, "My Apps", cx);
+        }
+        let chosen = item.bytes.is_some() && varco_preferences::defaults::elsewhere(&item.path);
         let (app, what) = match item.kind() {
             _ if item.bytes.is_none() => return self.fail(format!("“{}” cannot be opened: {}", item.name, if item.link { "what it points to is not there" } else { "it is not a regular file" }), cx),
-            Some(Kind::Html) => ("varco", "The browser"),
-            Some(Kind::Image | Kind::Pdf | Kind::Audio | Kind::Video) => ("varco-viewer", "Viewer"),
-            _ if quick::read_text(&item.path, 4096).is_ok_and(|text| text.is_some()) => ("varco-notepad", "Notepad"),
+            Some(Kind::Html) if !chosen => ("varco", "The browser"),
+            Some(Kind::Image | Kind::Pdf | Kind::Audio | Kind::Video) if !chosen => ("varco-viewer", "Viewer"),
+            _ if !chosen && quick::read_text(&item.path, 4096).is_ok_and(|text| text.is_some()) => ("varco-notepad", "Notepad"),
             _ => {
                 // Something for a program that was added. It says itself whether there is one.
                 let (path, name) = (item.path.clone(), item.name.clone());
@@ -1278,6 +1318,7 @@ impl Files {
 
 fn main() {
     let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|arg| arg == "--bring").is_some() { return applications::ask() }
     if args.next_if(|arg| arg == "--applications").is_some() {
         return applications::show(args.next().map(PathBuf::from), None);
     }

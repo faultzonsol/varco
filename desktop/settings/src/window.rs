@@ -5,16 +5,16 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use varco_preferences::{self as config, Preferences};
 use varco_shell::{apps::{self, Program}, find::SETTINGS};
-use varco_system::{bluetooth::{self, Bluetooth, Code, Device}, network::{self, Network, Spot}, sound::{self, Sound}};
+use varco_system::{bluetooth::{self, Bluetooth, Code, Device}, clock::{self, Clock}, network::{self, Network, Spot}, sound::{self, Sound}};
 use varco_ui::controls::{FOOT, Tone, banner, button, danger, dialog, field, foot, foot_action, side, side_over, side_row, small, spinner, tool};
 use varco_ui::menu;
 use varco_ui::theme::{self, Palette, size};
 use varco_ui::titlebar;
-use varco_windows::Session;
+use varco_windows::{Session, displays::Display};
 
-use crate::about::About;
+use crate::{about::About, displays::Places};
 
-const GLYPHS: [&str; 9] = ["palette", "panel-bottom", "bell", "volume-2", "wifi", "bluetooth", "lock", "keyboard", "info"];
+const GLYPHS: [&str; 12] = ["palette", "panel-bottom", "monitor", "bell", "volume-2", "wifi", "bluetooth", "lock", "app-window", "keyboard", "clock", "info"];
 
 /// What the open page shows of the computer, read again while it is open.
 #[derive(Default)]
@@ -26,6 +26,10 @@ pub struct Seen {
     pub about: Option<About>,
     pub pictures: Vec<PathBuf>,
     pub apps: Vec<Program>,
+    pub displays: Vec<Display>,
+    pub clock: Option<Clock>,
+    pub zones: Vec<String>,
+    pub openers: Vec<crate::defaults::Opener>,
 }
 
 /// What was just done, at the foot of the window for a while.
@@ -68,6 +72,9 @@ pub struct Settings {
     /// The device that is being paired.
     pub pairing: Option<Pairing>,
     pub code: Entity<InputState>,
+    /// The city whose time it is.
+    pub zone: Entity<InputState>,
+    pub places: Places,
     /// The column of the pages is open over a narrow window.
     column: bool,
     /// The page: its width, for what goes in columns, and the height a page with nothing in it takes.
@@ -95,6 +102,9 @@ fn read(page: &str) -> Seen {
         "about" => seen.about = Some(About::read()),
         "appearance" => seen.pictures = crate::pages::pictures(),
         "panel" => seen.apps = apps::all(),
+        "defaults" => seen.openers = crate::defaults::read(&apps::all()),
+        "displays" => seen.displays = crate::displays::read(),
+        "time" => { seen.clock = clock::read(); seen.zones = clock::zones(); }
         _ => {}
     }
     seen
@@ -106,6 +116,7 @@ impl Settings {
         let hidden = |words: &'static str, window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx).placeholder(words).masked(true));
         let (secret, again) = (hidden("Password", window, cx), hidden("The same again", window, cx));
         let code = cx.new(|cx| InputState::new(window, cx).placeholder("Code"));
+        let zone = cx.new(|cx| InputState::new(window, cx).placeholder("A city"));
         let subscriptions = vec![
             cx.subscribe_in(&search, window, |this, _, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) && let Some((_, page, _)) = this.found(cx).first() { this.open(page, cx); this.column = false; }
@@ -114,6 +125,7 @@ impl Settings {
             cx.subscribe_in(&secret, window, |this, _, event: &InputEvent, window, cx| if matches!(event, InputEvent::PressEnter { .. }) { this.entered(window, cx) }),
             cx.subscribe_in(&again, window, |this, _, event: &InputEvent, window, cx| if matches!(event, InputEvent::PressEnter { .. }) { this.entered(window, cx) }),
             cx.subscribe_in(&code, window, |this, _, event: &InputEvent, window, cx| if matches!(event, InputEvent::PressEnter { .. }) { this.entered(window, cx) }),
+            cx.subscribe_in(&zone, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
         ];
         let (prefs, message) = match config::path().and_then(|path| Preferences::load(&path)) {
@@ -124,7 +136,7 @@ impl Settings {
         let mut this = Self {
             row: ScrollAnchor::for_handle(scroll.clone()), scroll,
             column: false, wide: 0., high: 0., focus: cx.focus_handle(), changing: false, notes: false, asking: None, answers: [cx.focus_handle(), cx.focus_handle()], done: None,
-            page: "", prefs, seen: Seen::default(), ready: false, late: false, busy: None, asked: None, secret, again, pairing: None, code, message, search, reading: None, _subscriptions: subscriptions,
+            page: "", prefs, seen: Seen::default(), ready: false, late: false, busy: None, asked: None, secret, again, pairing: None, code, zone, places: Places::default(), message, search, reading: None, _subscriptions: subscriptions,
         };
         let message = this.message.take();
         this.open(page(first), cx);
@@ -148,6 +160,7 @@ impl Settings {
         self.give_up(cx);
         (self.page, self.ready, self.late, self.busy, self.asked, self.message, self.changing, self.notes) = (page, false, false, None, None, None, false, false);
         self.scroll.set_offset(point(px(0.), px(0.)));
+        if page == "displays" { self.find_lamps(cx); }
         self.look(cx);
         cx.notify();
     }
@@ -161,7 +174,7 @@ impl Settings {
     }
 
     /// Reads the page now and every few seconds. A new call takes the place of the one before.
-    fn look(&mut self, cx: &mut Context<Self>) {
+    pub fn look(&mut self, cx: &mut Context<Self>) {
         let page = self.page;
         if !self.ready {
             cx.spawn(async move |this, cx| {
@@ -355,7 +368,7 @@ impl Render for Settings {
         ], &p));
         div().id("settings").track_focus(&self.focus).capture_key_down(cx.listener(Self::key))
             .relative().size_full().flex().font_family(varco_ui::assets::FONT).text_size(px(size::TEXT)).line_height(px(18.)).bg(p.page).text_color(p.text)
-            .children(docked).child(main).children(over).children(done).children(question)
+            .children(docked).child(main).children(over).children(done).children(question).children(self.trial(&p, cx))
             .children(titlebar::frame(window, cx, &p))
     }
 }

@@ -18,6 +18,8 @@ pub struct Program {
     pub words: String,
     /// The program it runs, then what its desktop file always tells it.
     pub run: Vec<String>,
+    /// What it can open, as MIME types.
+    pub types: Vec<String>,
     /// Its desktop file. `None` runs the program named by `id`.
     pub file: Option<PathBuf>,
 }
@@ -32,7 +34,7 @@ const OWN: &[(&str, &str, &str)] = &[
 
 impl Program {
     fn own((id, name, words): &(&str, &str, &str)) -> Self {
-        Self { id: (*id).into(), name: (*name).into(), window: (*id).into(), picture: None, words: format!("{name} {words}").to_lowercase(), run: vec![(*id).into()], file: None }
+        Self { id: (*id).into(), name: (*name).into(), window: (*id).into(), picture: None, words: format!("{name} {words}").to_lowercase(), run: vec![(*id).into()], types: Vec::new(), file: None }
     }
 
     /// Whether `window` is one of its windows, by `app_id`.
@@ -86,6 +88,7 @@ pub fn open_path(path: &Path) -> io::Result<()> {
     let end = path.extension().and_then(|end| end.to_str()).unwrap_or_default().to_lowercase();
     let own = match end.as_str() {
         _ if path.is_dir() => "varco-files",
+        _ if varco_preferences::defaults::elsewhere(path) => "gio",
         "appimage" => "varco-files",
         "html" | "htm" => "varco",
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "svg" | "pdf"
@@ -113,7 +116,9 @@ pub fn all() -> Vec<Program> {
         .filter_map(|key| env::var(key).ok()).find(|s| !s.is_empty()).unwrap_or_default();
     let mut apps = own();
     let own: HashSet<_> = OWN.iter().map(|(id, ..)| *id).collect();
-    apps.extend(discover(&data, &desktop, &locale).into_iter().filter(|app| match app.id.as_str() {
+    let found = discover(&data, &desktop, &locale);
+    for app in &mut apps { if let Some(file) = found.iter().find(|file| file.id == app.id) { app.types.clone_from(&file.types); } }
+    apps.extend(found.into_iter().filter(|app| match app.id.as_str() {
         "varco-shell" => false,
         // Its desktop file can be there without the program, in a session made from a build.
         id if id.starts_with("varco-") => !own.contains(id) && executable(id),
@@ -188,6 +193,7 @@ fn discover(data: &[PathBuf], desktop: &str, locale: &str) -> Vec<Program> {
         let mut first = true;
         run.retain(|word| std::mem::take(&mut first) || (Some(word.as_str()) != app.icon() && word != name));
         apps.push(Program {
+            types: app.mime_type().unwrap_or_default().into_iter().filter(|kind| !kind.is_empty()).map(str::to_owned).collect(),
             run,
             name: name.strip_prefix("Varco ").unwrap_or(name).to_owned(),
             window: app.startup_wm_class().unwrap_or_default().to_owned(), picture, words, file: Some(app.path.clone()), id,

@@ -1,6 +1,8 @@
 // The panel owns the wallpaper, Start, quick settings, notifications and the idle lock.
 // What D-Bus starts, such as the desktop portal, has to find the displays.
 spawn-sh-at-startup "dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY NIRI_SOCKET XDG_CURRENT_DESKTOP XDG_SESSION_TYPE; exec varco-panel"
+// After this system took the place of another: once, until it is answered.
+spawn-sh-at-startup "[ ! -e ~/.local/state/varco/moved ] || exec varco-files --bring"
 // Sound. Without a sound card they wait.
 spawn-at-startup "pipewire"
 spawn-at-startup "pipewire-pulse"
