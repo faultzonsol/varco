@@ -396,7 +396,7 @@ pub(crate) fn determine_the_origin(
 }
 
 /// <https://html.spec.whatwg.org/multipage/#navigate-fragid>
-fn navigate_to_fragment(
+pub(crate) fn navigate_to_fragment(
     cx: &mut JSContext,
     window: &Window,
     url: &ServoUrl,
@@ -449,6 +449,32 @@ fn navigate_to_fragment(
 /// local patch: only a page that is a file goes to another file.
 pub(crate) fn may_open(origin: &ImmutableOrigin, url: &ServoUrl) -> bool {
     url.scheme() != "file" || origin.is_file_origin()
+}
+
+/// local patch: sends a window or a frame whose page is in another process somewhere else. The
+/// constellation knows the page, and whether this one may send it.
+pub(crate) fn navigate_elsewhere(
+    source: &Window,
+    target: BrowsingContextId,
+    history_handling: NavigationHistoryBehavior,
+    mut load_data: LoadData,
+) {
+    // A script is for the page it finds there, which is of another site.
+    if load_data.url.scheme() == "javascript" {
+        return;
+    }
+    let document = source.Document();
+    if !may_open(document.origin().immutable(), &load_data.url) {
+        warn!("Not sending a window to a file of this computer: the page is not one");
+        return;
+    }
+    load_data.has_transient_activation = source.has_transient_activation();
+    load_data.creation_sandboxing_flag_set = document.active_sandboxing_flag_set();
+    source.send_to_constellation(ScriptToConstellationMessage::NavigateWindow(
+        target,
+        load_data,
+        history_handling,
+    ));
 }
 
 /// <https://html.spec.whatwg.org/multipage/#navigate>

@@ -79,6 +79,7 @@ impl MixedMessage {
                 ScriptThreadMessage::SetThrottled(id, ..) => Some(*id),
                 ScriptThreadMessage::SetUnseen(id, ..) => Some(*id),
                 ScriptThreadMessage::NavigateIframe(id, ..) => Some(*id),
+                ScriptThreadMessage::NavigateToFragment(id, ..) => Some(*id),
                 ScriptThreadMessage::PostMessage { target: id, .. } => Some(*id),
                 ScriptThreadMessage::UpdatePipelineId(_, _, _, id, _) => Some(*id),
                 ScriptThreadMessage::UpdateHistoryState(id, ..) => Some(*id),

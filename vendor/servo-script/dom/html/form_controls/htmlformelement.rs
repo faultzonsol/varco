@@ -85,10 +85,10 @@ use crate::dom::nodelist::{NodeList, RadioListMode};
 use crate::dom::radionodelist::RadioNodeList;
 use crate::dom::submitevent::SubmitEvent;
 use crate::dom::types::{DocumentFragment, HTMLIFrameElement};
-use crate::dom::window::Window;
+use crate::dom::window::windowproxy::WindowProxy;
 use crate::event_loop::script_thread::ScriptThread;
 use crate::fetch::body::Extractable;
-use crate::navigation::navigate;
+use crate::navigation::{navigate, navigate_elsewhere};
 
 /// <https://html.spec.whatwg.org/multipage/#the-form-element>
 #[dom_struct]
@@ -915,14 +915,15 @@ impl HTMLFormElement {
             return;
         };
 
-        let Some(target_document) = chosen.document() else {
-            return;
-        };
+        // local patch: a page of another process may be in the window; upstream did nothing. What the
+        // load takes from the page that is there, it then takes from this one.
+        let there = chosen.document();
+        let target_document = there.as_ref().unwrap_or(&doc);
 
         // Step 24. Let historyHandling be "auto".
         // Step 25. If form document equals targetNavigable's active document, and form
         // document has not yet completely loaded, then set historyHandling to "replace".
-        let history_handling = if doc == target_document && !doc.completely_loaded() {
+        let history_handling = if there.as_ref() == Some(&doc) && !doc.completely_loaded() {
             NavigationHistoryBehavior::Replace
         } else {
             NavigationHistoryBehavior::Auto
@@ -961,7 +962,7 @@ impl HTMLFormElement {
                 load_data
                     .headers
                     .typed_insert(ContentType::from(mime::APPLICATION_WWW_FORM_URLENCODED));
-                self.mutate_action_url(&mut form_data, load_data, target_window, history_handling);
+                self.mutate_action_url(&mut form_data, load_data, &chosen, history_handling);
             },
             // https://html.spec.whatwg.org/multipage/#submit-body
             ("http", FormMethod::Post) | ("https", FormMethod::Post) => {
@@ -972,7 +973,7 @@ impl HTMLFormElement {
                     load_data,
                     enctype,
                     encoding,
-                    target_window,
+                    &chosen,
                     history_handling,
                 );
             },
@@ -982,7 +983,7 @@ impl HTMLFormElement {
             ("data", FormMethod::Post) |
             ("ftp", _) |
             ("javascript", _) => {
-                self.plan_to_navigate(load_data, target_window, history_handling);
+                self.plan_to_navigate(load_data, &chosen, history_handling);
             },
             ("mailto", FormMethod::Post) => {
                 // TODO: Mail as body
@@ -1001,7 +1002,7 @@ impl HTMLFormElement {
         &self,
         form_data: &mut [FormDatum],
         mut load_data: LoadData,
-        target: &Window,
+        target: &WindowProxy,
         history_handling: NavigationHistoryBehavior,
     ) {
         self.set_url_query_pairs(
@@ -1026,7 +1027,7 @@ impl HTMLFormElement {
         mut load_data: LoadData,
         enctype: FormEncType,
         encoding: &'static Encoding,
-        target: &Window,
+        target: &WindowProxy,
         history_handling: NavigationHistoryBehavior,
     ) {
         let boundary = generate_boundary();
@@ -1111,7 +1112,7 @@ impl HTMLFormElement {
     fn plan_to_navigate(
         &self,
         mut load_data: LoadData,
-        target: &Window,
+        target: &WindowProxy,
         history_handling: NavigationHistoryBehavior,
     ) {
         // 1. Let referrerPolicy be the empty string.
@@ -1145,11 +1146,34 @@ impl HTMLFormElement {
         // seems instead to imply that a `window.stop` should only cancel the navigation
         // that has already started (here the task is queued, but the navigation starts only
         // in the task). See <https://github.com/whatwg/html/issues/11562>.
-        let ongoing_navigation = target.set_ongoing_navigation();
+        // (local patch: done below, in a window of this process.)
 
         let referrer_policy = document.get_referrer_policy();
         load_data.referrer = referrer;
         load_data.referrer_policy = referrer_policy;
+
+        let form = Trusted::new(self);
+        // local patch: see `submit`.
+        let Some(target_document) = target.document() else {
+            let target = target.browsing_context_id();
+            self.global()
+                .task_manager()
+                .dom_manipulation_task_source()
+                .queue(task!(navigate_to_form_elsewhere: move || {
+                    let form = form.root();
+                    if planned_navigation == form.planned_navigation.get() {
+                        navigate_elsewhere(
+                            &form.owner_window(),
+                            target,
+                            history_handling,
+                            load_data,
+                        );
+                    }
+                }));
+            return;
+        };
+        let target = target_document.window();
+        let ongoing_navigation = target.set_ongoing_navigation();
 
         // Note the pending form navigation if this is an iframe;
         // necessary for deciding whether to run the iframe load event steps.
@@ -1163,7 +1187,6 @@ impl HTMLFormElement {
 
         // 4. Queue an element task on the DOM manipulation task source
         // given the form element and the following steps:
-        let form = Trusted::new(self);
         let window = Trusted::new(target);
         let task = task!(navigate_to_form_planned_navigation: move |cx| {
             // 4.1 Set the form's planned navigation to null.

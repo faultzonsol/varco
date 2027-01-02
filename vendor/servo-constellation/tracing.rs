@@ -176,6 +176,7 @@ mod from_script {
                 Self::Named(..) => target!("Named"),
                 Self::IsWindowClosed(..) => target!("IsWindowClosed"),
                 Self::CloseWindow(..) => target!("CloseWindow"),
+                Self::NavigateWindow(..) => target!("NavigateWindow"),
                 Self::GetChildBrowsingContextCount(..) => target!("GetChildBrowsingContextCount"),
                 Self::GetChildBrowsingContextId(..) => target!("GetChildBrowsingContextId"),
                 Self::LoadFinished { .. } => target!("LoadFinished"),

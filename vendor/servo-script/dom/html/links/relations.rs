@@ -27,7 +27,7 @@ use crate::dom::svg::svgaelement::SVGAElement;
 use crate::dom::types::Element;
 use crate::dom::window::windowproxy::WindowOpenType;
 use crate::fetch::fetch::RequestWithGlobalScope;
-use crate::navigation::navigate;
+use crate::navigation::{navigate, navigate_elsewhere};
 use crate::url::ensure_blob_referenced_by_url_is_kept_alive;
 
 bitflags::bitflags! {
@@ -534,56 +534,66 @@ pub(crate) fn follow_hyperlink(
         None => return,
     };
 
-    if let Some(target_document) = chosen.document() {
-        let target_window = target_document.window();
-        // Step 9: Let urlString be the result of applying the URL serializer to urlRecord.
-        // TODO: Implement this.
+    // local patch: a page of another process may be in the window; upstream did nothing.
+    let target_document = chosen.document();
+    let target_window = target_document
+        .as_ref()
+        .map_or(window, |document| document.window());
+    // Step 9: Let urlString be the result of applying the URL serializer to urlRecord.
+    // TODO: Implement this.
 
-        let mut href = subject.link_href().unwrap();
+    let mut href = subject.link_href().unwrap();
 
-        // Step 10: If hyperlinkSuffix is non-null, then append it to urlString.
-        if let Some(suffix) = hyperlink_suffix {
-            href.push_str(&suffix);
-        }
-        let Ok(url) = document.encoding_parse_a_url(&href) else {
-            return;
-        };
-
-        // Step 11: Let referrerPolicy be the current state of subject's referrerpolicy content attribute.
-        let referrer_policy = referrer_policy_for_element(subject);
-
-        // Step 12: If subject's link types includes the noreferrer keyword, then set
-        //          referrerPolicy to "no-referrer".
-        let referrer = if relations.contains(LinkRelations::NO_REFERRER) {
-            Referrer::NoReferrer
-        } else {
-            target_window.as_global_scope().get_referrer()
-        };
-
-        // Step 13: Navigate targetNavigable to urlString using subject's node document,
-        //          with referrerPolicy set to referrerPolicy, userInvolvement set to
-        //          userInvolvement, and sourceElement set to subject.
-        let secure = target_window.as_global_scope().is_secure_context();
-        let upgrade_insecure_navigations_set = window
-            .as_global_scope()
-            .upgrade_insecure_navigations_set()
-            .clone();
-        let mut load_data = LoadData::new(
-            LoadOrigin::Script(document.origin().snapshot()),
-            url,
-            document.about_base_url(),
-            Some(window.pipeline_id()),
-            referrer,
-            referrer_policy,
-            Some(secure),
-            Some(document.insecure_requests_policy()),
-            upgrade_insecure_navigations_set,
-            document.has_trustworthy_ancestor_origin(),
-            document.creation_sandboxing_flag_set_considering_parent_iframe(),
-        );
-        // local patch: for a page that inherits it.
-        load_data.policy_container = Some(window.as_global_scope().policy_container());
-        debug!("following hyperlink to {}", load_data.url);
-        navigate(cx, target_window, history_handling, false, load_data);
+    // Step 10: If hyperlinkSuffix is non-null, then append it to urlString.
+    if let Some(suffix) = hyperlink_suffix {
+        href.push_str(&suffix);
+    }
+    let Ok(url) = document.encoding_parse_a_url(&href) else {
+        return;
     };
+
+    // Step 11: Let referrerPolicy be the current state of subject's referrerpolicy content attribute.
+    let referrer_policy = referrer_policy_for_element(subject);
+
+    // Step 12: If subject's link types includes the noreferrer keyword, then set
+    //          referrerPolicy to "no-referrer".
+    let referrer = if relations.contains(LinkRelations::NO_REFERRER) {
+        Referrer::NoReferrer
+    } else {
+        target_window.as_global_scope().get_referrer()
+    };
+
+    // Step 13: Navigate targetNavigable to urlString using subject's node document,
+    //          with referrerPolicy set to referrerPolicy, userInvolvement set to
+    //          userInvolvement, and sourceElement set to subject.
+    let secure = target_window.as_global_scope().is_secure_context();
+    let upgrade_insecure_navigations_set = window
+        .as_global_scope()
+        .upgrade_insecure_navigations_set()
+        .clone();
+    let mut load_data = LoadData::new(
+        LoadOrigin::Script(document.origin().snapshot()),
+        url,
+        document.about_base_url(),
+        Some(window.pipeline_id()),
+        referrer,
+        referrer_policy,
+        Some(secure),
+        Some(document.insecure_requests_policy()),
+        upgrade_insecure_navigations_set,
+        document.has_trustworthy_ancestor_origin(),
+        document.creation_sandboxing_flag_set_considering_parent_iframe(),
+    );
+    // local patch: for a page that inherits it.
+    load_data.policy_container = Some(window.as_global_scope().policy_container());
+    debug!("following hyperlink to {}", load_data.url);
+    match target_document {
+        Some(_) => navigate(cx, target_window, history_handling, false, load_data),
+        None => navigate_elsewhere(
+            window,
+            chosen.browsing_context_id(),
+            history_handling,
+            load_data,
+        ),
+    }
 }

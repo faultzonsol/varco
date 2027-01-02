@@ -2098,6 +2098,18 @@ where
                 let _ = response_sender
                     .send(self.window_for(webview_id, browsing_context_id).is_none());
             },
+            ScriptToConstellationMessage::NavigateWindow(
+                browsing_context_id,
+                load_data,
+                history_handling,
+            ) => {
+                self.handle_navigate_window(
+                    source_pipeline_id,
+                    browsing_context_id,
+                    load_data,
+                    history_handling,
+                );
+            },
             ScriptToConstellationMessage::CloseWindow(browsing_context_id) => {
                 // Only a window that a page opened, and only for a page that has to do with it.
                 if let Some(window) = self.window_for(webview_id, browsing_context_id) &&
@@ -4492,6 +4504,118 @@ where
                 ),
             );
         }
+    }
+
+    /// local patch: A page sends a window or a frame that shows a page of another process somewhere else.
+    /// The page that is there does not hear of the address, nor of what a form sends; so it is not asked
+    /// whether it wants to stay either.
+    fn handle_navigate_window(
+        &mut self,
+        source_id: PipelineId,
+        target: BrowsingContextId,
+        mut load_data: LoadData,
+        history_handling: NavigationHistoryBehavior,
+    ) {
+        let Some(source) = self.pipelines.get(&source_id) else {
+            return;
+        };
+        // Only the page on show, in a window that has to do with the other, and out of its sandbox
+        // only as far as that lets it; and a script is never for a page of another site.
+        let Some(window) = self.window_for(source.webview_id, target) else {
+            return;
+        };
+        if self
+            .browsing_contexts
+            .get(&source.browsing_context_id)
+            .is_none_or(|context| context.pipeline_id != source_id) ||
+            load_data.url.scheme() == "javascript" ||
+            !self.may_navigate(source.browsing_context_id, target, window, &load_data)
+        {
+            return;
+        }
+        let Some(pipeline) = self
+            .browsing_contexts
+            .get(&target)
+            .and_then(|context| self.pipelines.get(&context.pipeline_id))
+        else {
+            return;
+        };
+        let pipeline_id = pipeline.id;
+        let is_same_page = load_data.url.fragment().is_some() &&
+            load_data.data.is_none() &&
+            load_data.url.is_equal_excluding_fragments(&pipeline.url);
+        if is_same_page {
+            let message = ScriptThreadMessage::NavigateToFragment(pipeline_id, load_data.url);
+            if let Err(error) = pipeline.event_loop.send(message) {
+                self.handle_send_error(pipeline_id, error);
+            }
+            return;
+        }
+        let history_handling = match history_handling {
+            NavigationHistoryBehavior::Auto => NavigationHistoryBehavior::Push,
+            other => other,
+        };
+        // The next page has the sandbox of its window or frame, not that of who sends it there; but for
+        // files, which neither may be kept from having.
+        load_data.creation_sandboxing_flag_set &=
+            SandboxingFlagSet::SANDBOXED_DOWNLOADS_BROWSING_CONTEXT_FLAG;
+        if BrowsingContextId::from(window) == target {
+            load_data.inherited_secure_context = None;
+        }
+        self.schedule_navigation(
+            window,
+            pipeline_id,
+            load_data,
+            history_handling,
+            TargetSnapshotParams::default(),
+        );
+    }
+
+    /// local patch: What the sandbox of the page that asks says of it.
+    /// <https://html.spec.whatwg.org/multipage/#allowed-to-navigate>
+    fn may_navigate(
+        &self,
+        source: BrowsingContextId,
+        target: BrowsingContextId,
+        window: WebViewId,
+        load_data: &LoadData,
+    ) -> bool {
+        let sandbox = load_data.creation_sandboxing_flag_set;
+        let is_around = |outer: BrowsingContextId, inner: BrowsingContextId| {
+            std::iter::successors(Some(inner), |id| {
+                let parent = self.browsing_contexts.get(id)?.parent_pipeline_id?;
+                Some(self.pipelines.get(&parent)?.browsing_context_id)
+            })
+            .any(|id| id == outer)
+        };
+        // Step 1. If source is target, then return true.
+        // Step 2. If source is an ancestor of target, then return true.
+        if is_around(source, target) {
+            return true;
+        }
+        if BrowsingContextId::from(window) == target {
+            // Step 3. If target is a top-level traversable and is an ancestor of source, then the flag
+            // is the one for with or without a click or a key of the person's.
+            if is_around(target, source) {
+                return !sandbox.contains(if load_data.has_transient_activation {
+                    SandboxingFlagSet::SANDBOXED_TOP_LEVEL_NAVIGATION_WITH_USER_ACTIVATION_BROWSING_CONTEXT_FLAG
+                } else {
+                    SandboxingFlagSet::SANDBOXED_TOP_LEVEL_NAVIGATION_WITHOUT_USER_ACTIVATION_BROWSING_CONTEXT_FLAG
+                });
+            }
+            // Step 4. If target is a top-level traversable and source is the one permitted sandboxed
+            // navigator of target, then return true.
+            let is_its_own = self.pipelines.values().any(|pipeline| {
+                pipeline.browsing_context_id == target && pipeline.opener == Some(source)
+            });
+            if is_its_own {
+                return true;
+            }
+        }
+        // Step 5. If sourceSnapshotParams's sandboxing flags's sandboxed navigation browsing context
+        // flag is set, then return false.
+        // Step 6. Return true.
+        !sandbox.contains(SandboxingFlagSet::SANDBOXED_NAVIGATION_BROWSING_CONTEXT_FLAG)
     }
 
     /// Perform a navigation previously requested by script, if approved by the embedder.

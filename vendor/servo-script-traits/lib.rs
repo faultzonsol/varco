@@ -222,6 +222,9 @@ pub enum ScriptThreadMessage {
         NavigationHistoryBehavior,
         TargetSnapshotParams,
     ),
+    /// local patch: A page of another process sends this one to another place in it: the address is
+    /// that of the page, but for what comes after the `#`.
+    NavigateToFragment(PipelineId, ServoUrl),
     /// Post a message to a given window.
     PostMessage {
         /// The target of the message.

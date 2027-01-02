@@ -172,7 +172,7 @@ use crate::messaging::{
     ScriptThreadReceivers, ScriptThreadSenders,
 };
 use crate::mime::{APPLICATION, CHARSET, MimeExt, TEXT, XML};
-use crate::navigation::{InProgressLoad, NavigationListener, opener_policy};
+use crate::navigation::{InProgressLoad, NavigationListener, navigate_to_fragment, opener_policy};
 use crate::realms::enter_auto_realm;
 use crate::runtime::job_queue::{MicrotaskRunnable, job_queue_microtask_checkpoint};
 use crate::runtime::script_runtime::{
@@ -1941,6 +1941,16 @@ impl ScriptThread {
                 new_pipeline_id,
                 reason,
             ),
+            ScriptThreadMessage::NavigateToFragment(pipeline_id, url) => {
+                let window = self.documents.borrow().find_window(pipeline_id);
+                // (The page may have changed its address since.)
+                if let Some(window) = window &&
+                    url.fragment().is_some() &&
+                    url.is_equal_excluding_fragments(&window.Document().url())
+                {
+                    navigate_to_fragment(cx, &window, &url, NavigationHistoryBehavior::Push);
+                }
+            },
             ScriptThreadMessage::UpdateHistoryState(pipeline_id, history_state_id, url) => {
                 self.handle_update_history_state_msg(cx, pipeline_id, history_state_id, url)
             },
@@ -4194,6 +4204,13 @@ impl ScriptThread {
             .borrow()
             .find_iframe(parent_pipeline_id, browsing_context_id);
         if let Some(iframe) = iframe {
+            // local patch: nor whether the pages around the frame are secure.
+            let document = iframe.owner_document();
+            let mut load_data = load_data;
+            load_data.has_trustworthy_ancestor_origin =
+                document.has_trustworthy_ancestor_or_current_origin();
+            load_data.inherited_secure_context =
+                Some(document.window().as_global_scope().is_secure_context());
             // local patch: who sent the frame elsewhere may be of another origin, and
             // not know its element's sandbox and referrer policy.
             let target_snapshot_params = snapshot_self(&iframe);

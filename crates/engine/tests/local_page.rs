@@ -1716,6 +1716,103 @@ impl Engine {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    /// A link, a form and a script send a window or a frame that shows a page of another site somewhere
+    /// else by its name, and a page in a sandbox only as far as that lets it. What Firefox does.
+    fn named_windows(&self, tab: TabId, dir: &std::path::Path) {
+        let here = serve(dir.to_owned());
+        let there = here.replace("127.0.0.1", "localhost");
+        let page = |name: &str, body: &str| std::fs::write(dir.join(name), format!("<!doctype html><body>{body}")).unwrap();
+        // The page that is sent away says so if anyone runs a script in it.
+        page("first.html", "<script>if (parent != window) parent.postMessage('first', '*')</script>");
+        page("second.html", "<script>if (parent != window) parent.postMessage('second', '*')</script>");
+        page("moves.html", "<script>onload = () => setTimeout(() => { const a = document.createElement('a'); \
+             a.href = location.search.slice(1); a.target = '_top'; document.body.append(a); a.click() }, 50)</script>");
+        page("names.html", "<script>window.told = []; onmessage = e => told.push(e.data); \
+             const link = (href, target) => { const a = document.createElement('a'); a.href = href; a.target = target; document.body.append(a); a.click() }; \
+             const form = (action, target, method) => { const form = document.createElement('form'); form.action = action; form.target = target; form.method = method; \
+             document.body.append(form); form.submit() }; \
+             const frame = (src, sandbox) => { const frame = document.createElement('iframe'); frame.name = 'f'; if (sandbox) frame.sandbox = sandbox; frame.src = src; document.body.append(frame) }</script>");
+        let (start, first, second) = (format!("{here}/names.html"), format!("{there}/first.html"), format!("{there}/second.html"));
+        let mut wrong = Vec::new();
+        let mut is = |tab: TabId, script: &str, wanted: &str, what: &str| {
+            let mut answer = String::new();
+            for _ in 0..100 {
+                // (A page that is being left runs nothing.)
+                answer = self.try_eval(tab, script).unwrap_or_default();
+                if answer == wanted {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            wrong.push(format!("{what}: {answer}, in Firefox {wanted}"));
+        };
+
+        let window = tab + 1;
+        for todo in [
+            format!("open('{second}', 'w')"),
+            format!("link('{second}', 'w')"),
+            format!("form('{second}', 'w', 'post')"),
+            format!("w.location = '{second}'"),
+            format!("w.location.replace('{second}')"),
+        ] {
+            // (Nobody clicks on this page: only an agent's opens a window by itself.)
+            self.browser.send(Command::Automated { tab });
+            self.open(tab, &start);
+            // (After the answer: what comes before it is not looked at.)
+            self.eval(tab, &format!("setTimeout(() => window.w = open('{first}', 'w'), 200); ''"));
+            let (url, number) = self.until("a window", |event| match event {
+                Event::OpenTab { url, window, .. } => Some((url.clone(), *window)),
+                _ => None,
+            });
+            self.browser.send(Command::Window { tab: window, window: number });
+            self.browser.send(Command::Open { tab: window, url, width: 800, height: 600, scale: 1.0, private: false });
+            is(window, "document.URL + document.readyState", &format!("{first}complete"), "the window");
+            // A script is not for it, and a place in the page is no other page.
+            self.eval(window, "window.stays = 'the same page'; ''");
+            self.eval(tab, "open(\"javascript:window.stays = 'a script of the other'\", 'w'); ''");
+            self.eval(tab, &format!("open('{first}#place', 'w'); ''"));
+            is(window, "location.hash + ' ' + window.stays", "#place the same page", "a place in the page of the window");
+            self.eval(tab, &format!("{todo}; ''"));
+            is(window, "document.URL", &second, &todo);
+            assert_eq!(self.eval(tab, "String(w.closed)"), "false", "{todo}");
+            for tab in [window, tab] {
+                self.browser.send(Command::Close { tab });
+            }
+        }
+
+        for todo in [
+            format!("open('{second}', 'f')"),
+            format!("link('{second}', 'f')"),
+            format!("form('{second}', 'f', 'post')"),
+            format!("document.querySelector('iframe').contentWindow.location = '{second}'"),
+        ] {
+            self.open(tab, &start);
+            self.eval(tab, &format!("frame('{first}'); ''"));
+            is(tab, "told.join()", "first", "the frame");
+            self.eval(tab, &format!("{todo}; ''"));
+            is(tab, "told.join()", "first,second", &format!("in a frame, {todo}"));
+        }
+
+        self.browser.send(Command::Close { tab });
+        let sandboxes = [
+            ("", &second),
+            ("allow-scripts", &start),
+            ("allow-scripts allow-top-navigation", &second),
+            ("allow-scripts allow-top-navigation-by-user-activation", &start),
+        ];
+        // (Each in a tab of its own, that no word of the page before comes in between.)
+        for (tab, (sandbox, wanted)) in (tab + 2..).zip(sandboxes) {
+            self.open(tab, &start);
+            self.eval(tab, &format!("frame('{there}/moves.html?{second}', '{sandbox}'); ''"));
+            if wanted == &start {
+                std::thread::sleep(Duration::from_millis(600));
+            }
+            is(tab, "document.URL", wanted, &format!("the page around a frame with the sandbox «{sandbox}»"));
+            self.browser.send(Command::Close { tab });
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     /// A dead key and an input method, in a field, in one of many lines and in an editable
     /// element, as the app says them. The order is Firefox's, but for the `input` it adds
     /// after `compositionend`, which the standard has not.
@@ -3065,6 +3162,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     part("private_tabs", &|| engine.private_tabs(20, dir.path()));
     part("app_with_a_worker", &|| engine.app_with_a_worker(90));
     part("windows", &|| engine.windows(200, dir.path()));
+    part("named_windows", &|| engine.named_windows(140, dir.path()));
     part("links_in_drawings", &|| engine.links_in_drawings(120, dir.path()));
     part("font_that_comes_late", &|| engine.font_that_comes_late(122, dir.path()));
     part("closes_itself", &|| engine.closes_itself(110, dir.path()));

@@ -92,7 +92,7 @@ use crate::dom::node::node::NodeTraits;
 use crate::dom::window::Window;
 use crate::event_loop::script_thread::{ScriptThread, with_script_thread};
 use crate::event_loop::script_window_proxies::ScriptWindowProxies;
-use crate::navigation::navigate;
+use crate::navigation::{navigate, navigate_elsewhere};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum WindowOpenType {
@@ -599,7 +599,28 @@ impl WindowProxy {
         };
         let target_document = match chosen.document() {
             Some(target_document) => target_document,
-            None => return Ok(None),
+            // local patch: a page of another process is in the window; upstream did nothing.
+            None => {
+                if let Some(url_record) = url_record {
+                    let source_window = source_document.window();
+                    let mut load_data = source_window
+                        .load_data_for_document(url_record, source_document.pipeline_id());
+                    if noreferrer {
+                        load_data.referrer = Referrer::NoReferrer;
+                    }
+                    load_data.referrer_policy = referrer_policy;
+                    navigate_elsewhere(
+                        source_window,
+                        chosen.browsing_context_id(),
+                        NavigationHistoryBehavior::Push,
+                        load_data,
+                    );
+                }
+                let is_keyword = ["_self", "_parent", "_top"]
+                    .iter()
+                    .any(|keyword| non_empty_target.eq_ignore_ascii_case(keyword));
+                return Ok((!noopener || is_keyword).then_some(chosen));
+            },
         };
         let target_window = target_document.window();
         let referrer = if noreferrer {
