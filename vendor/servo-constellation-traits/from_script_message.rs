@@ -985,6 +985,8 @@ pub enum ScriptToConstellationMessage {
     ReleaseWakeLock(WakeLockType),
     /// Add tuple to upgrade insecure navigations set to keep in sync with global scope.
     AddTupleToUpgradeInsecureNavigationsSet(UpgradeInsecureNavigations),
+    /// local patch: the policy of the page is this from now on.
+    SetPolicyContainer(Arc<PolicyContainer>),
 }
 
 impl fmt::Debug for ScriptToConstellationMessage {

@@ -4,10 +4,12 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use embedder_traits::{AnimationState, FocusSequenceNumber};
 use layout_api::ScriptThreadFactory;
 use log::{debug, error, warn};
+use net_traits::policy_container::PolicyContainer;
 use paint_api::{CompositionPipeline, PaintMessage, PaintProxy};
 use rustc_hash::FxHashSet;
 use script_traits::{
@@ -90,6 +92,10 @@ pub struct Pipeline {
 
     /// local patch: whether the frame of this [`Pipeline`], or one around it, is out of view.
     unseen: bool,
+
+    /// local patch: the policy of its page, for what the frames in it load. Until the page says
+    /// its own it is that of who made it, which a page without an address keeps.
+    pub policy_container: Option<Arc<PolicyContainer>>,
 }
 
 impl Pipeline {
@@ -149,6 +155,7 @@ impl Pipeline {
             document_callbacks_active: false,
             worker_callbacks_active: FxHashSet::default(),
             last_callbacks_active_sent_to_paint: false,
+            policy_container: load_data.policy_container.clone(),
             load_data,
             history_state_id: None,
             completely_loaded: false,

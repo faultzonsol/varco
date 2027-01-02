@@ -1134,6 +1134,8 @@ where
             user_content_manager_id,
             target_snapshot_params,
             frame_name: name,
+            holder_policy: parent_pipeline_id
+                .and_then(|parent| self.pipelines.get(&parent)?.policy_container.clone()),
         };
         let pipeline = match Pipeline::spawn(new_pipeline_info, event_loop, self, webview_hidden) {
             Ok(pipeline) => pipeline,
@@ -2326,6 +2328,11 @@ where
                         warn!("Failed to release screen wake lock: {e}");
                     }
                 },
+            },
+            ScriptToConstellationMessage::SetPolicyContainer(policy) => {
+                if let Some(pipeline) = self.pipelines.get_mut(&source_pipeline_id) {
+                    pipeline.policy_container = Some(policy);
+                }
             },
             ScriptToConstellationMessage::AddTupleToUpgradeInsecureNavigationsSet(tuple) => {
                 let browsing_context_id = match self.pipelines.get(&source_pipeline_id) {

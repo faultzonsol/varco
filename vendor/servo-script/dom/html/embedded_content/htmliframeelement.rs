@@ -351,6 +351,7 @@ impl HTMLIFrameElement {
                     .unwrap();
 
                 let new_pipeline_info = NewPipelineInfo {
+                    holder_policy: None,
                     webview_state: (*window.webview_state()).clone(),
                     parent_info: Some(window.pipeline_id()),
                     new_pipeline_id,

@@ -16,6 +16,7 @@ pub mod kept;
 
 use std::cell::Cell;
 use std::fmt;
+use std::sync::Arc;
 
 use accesskit::ActionRequest;
 use bitflags::bitflags;
@@ -36,6 +37,7 @@ use malloc_size_of::malloc_size_of_is_0;
 use malloc_size_of_derive::MallocSizeOf;
 use media::WindowGLContext;
 use net_traits::ResourceThreads;
+use net_traits::policy_container::PolicyContainer;
 use paint_api::{CrossProcessPaintApi, PinchZoomInfos};
 use pixels::PixelFormat;
 use profile_traits::mem;
@@ -110,6 +112,8 @@ pub struct NewPipelineInfo {
     pub target_snapshot_params: TargetSnapshotParams,
     /// Name of this iframe, if any
     pub frame_name: Option<String>,
+    /// local patch: for a frame, the policy of the page that holds it, whoever sends it somewhere.
+    pub holder_policy: Option<Arc<PolicyContainer>>,
 }
 
 /// When a pipeline is closed, should its browsing context be discarded too?

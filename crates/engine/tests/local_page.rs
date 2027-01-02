@@ -1727,6 +1727,67 @@ impl Engine {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    /// A page that says from where its frames may come (`frame-src`) is asked wherever they go, whoever sends
+    /// them there: the frame itself, also by a redirect, the page, or another frame by the name.
+    fn frames_stay_where_they_may(&self, tab: TabId, dir: &std::path::Path) {
+        let far = serve(dir.to_owned());
+        let near = far.replace("127.0.0.1", "localhost");
+        let page = |name: &str, body: &str| std::fs::write(dir.join(name), format!("<!doctype html><body>{body}")).unwrap();
+        page("empty.html", "");
+        page("landed.html", "<script>top.postMessage(decodeURIComponent(location.search.slice(1)), '*')</script>");
+        page("mover.html", "<script>location = decodeURIComponent(location.search.slice(1))</script>");
+        page("clicker.html", "<script>const a = document.createElement('a'); a.href = decodeURIComponent(location.search.slice(1)); \
+            document.body.append(a); a.click()</script>");
+        page("namer.html", "<script>const [url, name] = location.search.slice(1).split('&'); open(decodeURIComponent(url), name)</script>");
+        page("holder.html", "<script>const frame = document.createElement('iframe'); frame.src = '/mover.html' + location.search; \
+            document.body.append(frame)</script>");
+        for (name, policy) in [("bound", "frame-src 'self'"), ("loose", "")] {
+            let all = format!(
+                "<!doctype html><meta http-equiv='Content-Security-Policy' content=\"{policy}\"><body><script>window.told = {{}}; onmessage = e => {{ told[e.data] = 1 }}; \
+                 const to = name => encodeURIComponent('{far}/landed.html?' + name); \
+                 const frame = (src, then) => {{ const frame = document.createElement('iframe'); frame.name = 'f' + document.querySelectorAll('iframe').length; \
+                 frame.src = src; if (then) frame.onload = () => {{ frame.onload = null; then(frame.contentWindow, frame.name) }}; document.body.append(frame) }}</script>"
+            );
+            std::fs::write(dir.join(format!("{name}.html")), all).unwrap();
+        }
+        let ways = [
+            ("itself", "frame('/mover.html?' + to('itself'))".into()),
+            ("a link in it", "frame('/clicker.html?' + to('a link in it'))".into()),
+            ("a redirect", format!("frame('/mover.html?' + encodeURIComponent('{near}/to/{far}/landed.html'))")),
+            ("data", "frame('/mover.html?' + encodeURIComponent(\"data:text/html,<script>top.postMessage('data', '*')<\\/script>\"))".into()),
+            ("the page", "frame('/empty.html', page => { page.location = decodeURIComponent(to('the page')) })".into()),
+            ("its name", "frame('/empty.html', (_, name) => open(decodeURIComponent(to('its name')), name))".into()),
+            ("another frame", "frame('/empty.html', (_, name) => frame('/namer.html?' + to('another frame') + '&' + name))".into()),
+            // These go: what is in a frame asks the page of the frame, and the page's own site may be there.
+            ("deeper", "frame('/holder.html?' + to('deeper'))".into()),
+            ("own site", format!("frame('/mover.html?' + encodeURIComponent('{near}/landed.html?own site'))")),
+        ];
+        let mut wrong = Vec::new();
+        for page in ["loose", "bound"] {
+            self.open(tab, &format!("{near}/{page}.html"));
+            for (_, way) in &ways {
+                self.eval(tab, &format!("{way}; ''"));
+            }
+            // The last to start are among those that go.
+            let goes = |name: &str| page == "loose" || ["deeper", "own site"].contains(&name);
+            let landed = |name: &str| self.eval(tab, &format!("String('{}' in told)", if name == "a redirect" { "" } else { name })) == "true";
+            for _ in 0..200 {
+                if ways.iter().all(|(name, _)| landed(name) || !goes(name)) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            for (name, _) in &ways {
+                if landed(name) != goes(name) {
+                    wrong.push(format!("{page}, by {name}: it goes there is {}, in Firefox {}", landed(name), goes(name)));
+                }
+            }
+        }
+        self.browser.send(Command::Close { tab });
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     /// A link, a form and a script send a window or a frame that shows a page of another site somewhere
     /// else by its name, and a page in a sandbox only as far as that lets it.
     fn named_windows(&self, tab: TabId, dir: &std::path::Path) {
@@ -3205,6 +3266,7 @@ fn clicks_in_an_iframe_and_webdriver() {
     part("closes_itself", &|| engine.closes_itself(110, dir.path()));
     part("sandboxes", &|| engine.sandboxes(8, dir.path()));
     part("policy_goes_along", &|| engine.policy_goes_along(130, dir.path()));
+    part("frames_stay_where_they_may", &|| engine.frames_stay_where_they_may(132, dir.path()));
     part("composes", &|| engine.composes(10, dir.path()));
     part("notifies", &|| engine.notifies(14, dir.path()));
     part("arrows", &|| engine.arrows(12, dir.path()));

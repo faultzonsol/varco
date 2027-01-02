@@ -8,6 +8,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use crossbeam_channel::Sender;
@@ -17,6 +18,7 @@ use http::header;
 use js::context::JSContext;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::fetch::fetch_controller::FetchController;
+use net_traits::policy_container::PolicyContainer;
 use net_traits::pub_domains::Site;
 use net_traits::request::{
     CredentialsMode, Destination, Download, InsecureRequestsPolicy, Origin, PreloadedResources,
@@ -199,6 +201,11 @@ pub(crate) struct InProgressLoad {
     /// local patch
     #[no_trace]
     pub(crate) opener_policies: Vec<(ImmutableOrigin, OpenerPolicy)>,
+    /// The policy of the page that holds the frame being loaded.
+    ///
+    /// local patch
+    #[no_trace]
+    pub(crate) holder_policy: Option<Arc<PolicyContainer>>,
 }
 
 /// local patch: The policy of a response for the page at the top of a window.
@@ -255,6 +262,7 @@ impl InProgressLoad {
             frame_name: new_pipeline_info.frame_name,
             site_of_page: None,
             opener_policies: Vec::new(),
+            holder_policy: new_pipeline_info.holder_policy,
         }
     }
 
@@ -279,11 +287,16 @@ impl InProgressLoad {
             .unwrap_or(InsecureRequestsPolicy::DoNotUpgrade);
 
         // local patch: every navigation by a page carries its policy, for a page that inherits it.
-        // The address itself is asked of it only when it is the page that holds the frame.
-        let policy_container = match self.load_data.destination {
+        // The address itself, and each it is redirected to, is asked of the page that holds the
+        // frame (`frame-src`), also where the frame moves itself or another window moves it.
+        let mut policy_container = match self.load_data.destination {
             Destination::IFrame => self.load_data.policy_container.clone().unwrap_or_default(),
             _ => Default::default(),
         };
+        if let Some(holder) = &self.holder_policy {
+            Arc::make_mut(&mut policy_container)
+                .set_csp_list(holder.csp_list.clone(), holder.csp_self_origin.clone());
+        }
 
         let request_client = RequestClient {
             preloaded_resources: PreloadedResources::default(),

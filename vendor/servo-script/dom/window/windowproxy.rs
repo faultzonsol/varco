@@ -377,6 +377,7 @@ impl WindowProxy {
         let response = response_receiver.recv().unwrap()?;
         let new_browsing_context_id = BrowsingContextId::from(response.new_webview_id);
         let new_pipeline_info = NewPipelineInfo {
+            holder_policy: None,
             webview_state: WebViewState {
                 id: response.new_webview_id,
                 // Use the current `WebView`'s theme initially, but the embedder may change

@@ -2209,6 +2209,7 @@ impl Document {
 
     pub(crate) fn set_policy_container(&self, policy_container: StdArc<PolicyContainer>) {
         *self.policy_container.borrow_mut() = policy_container;
+        self.tell_policy();
         self.update_upgrade_insecure_navigations_set();
     }
 
@@ -2217,7 +2218,25 @@ impl Document {
         let from = from.policy_container().clone();
         StdArc::make_mut(&mut *self.policy_container.borrow_mut())
             .set_csp_list(from.csp_list.clone(), from.csp_self_origin.clone());
+        self.tell_policy();
         self.update_upgrade_insecure_navigations_set();
+    }
+
+    /// local patch: the constellation asks the policy of this page where the frames in it go,
+    /// also when it is not this page that sends them there.
+    fn tell_policy(&self) {
+        if !self.has_browsing_context() {
+            return;
+        }
+        let mut policy = self.policy_container.borrow().clone();
+        if policy.csp_self_origin.is_none() {
+            StdArc::make_mut(&mut policy).csp_self_origin = Some(self.origin().immutable().clone());
+        }
+        let _ = self
+            .window
+            .as_global_scope()
+            .script_to_constellation_chan()
+            .send(ScriptToConstellationMessage::SetPolicyContainer(policy));
     }
 
     /// <https://w3c.github.io/webappsec-upgrade-insecure-requests/#delivery> Step 3-4
@@ -2254,6 +2273,7 @@ impl Document {
         let mut csp_list = self.get_csp_list().clone().unwrap_or(CspList(vec![]));
         csp_list.push(policy);
         StdArc::make_mut(&mut *self.policy_container.borrow_mut()).csp_list = Some(csp_list);
+        self.tell_policy();
     }
 
     pub(crate) fn get_csp_list(&self) -> Ref<'_, Option<CspList>> {
