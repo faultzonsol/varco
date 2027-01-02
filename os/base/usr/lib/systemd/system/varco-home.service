@@ -1,6 +1,8 @@
 [Unit]
 Description=Mount the optional Varco VM home
-After=systemd-udev-trigger.service
+ConditionKernelCommandLine=varco.live
+After=varco-live.service
+Before=varco-login.service
 
 [Service]
 Type=oneshot

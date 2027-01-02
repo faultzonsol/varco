@@ -1,0 +1,10 @@
+#!/bin/sh
+# What greetd starts once the person is known: the desktop, as a service of their own manager.
+set -eu
+systemctl --user reset-failed
+systemctl --user import-environment XDG_SESSION_ID XDG_SEAT XDG_VTNR
+status=0
+systemctl --user --wait start varco-session.service || status=$?
+systemctl --user stop graphical-session.target || :
+systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY NIRI_SOCKET XDG_SESSION_ID XDG_SEAT XDG_VTNR
+exit "$status"

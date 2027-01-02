@@ -1,0 +1,11 @@
+[Unit]
+Description=Look after the start of a computer that had another system
+ConditionPathExists=/data/varco/before.json
+RequiresMountsFor=/boot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/varco-setup start
+IOSchedulingClass=idle
+Nice=10
+TimeoutStartSec=infinity

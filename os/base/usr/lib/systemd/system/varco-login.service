@@ -1,0 +1,13 @@
+[Unit]
+Description=Varco login
+After=systemd-user-sessions.service systemd-logind.service varco-live.service getty@tty1.service
+Conflicts=getty@tty1.service
+
+[Service]
+ExecStart=/usr/lib/varco/login
+Restart=always
+RestartSec=1
+IgnoreSIGPIPE=no
+SendSIGHUP=yes
+TimeoutStopSec=30
+KeyringMode=shared

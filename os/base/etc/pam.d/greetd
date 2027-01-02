@@ -1,0 +1,8 @@
+# The login opens the secret storage with the same password.
+@include common-auth
+auth optional pam_gnome_keyring.so
+@include common-account
+@include common-password
+session required pam_loginuid.so
+@include common-session
+session optional pam_gnome_keyring.so auto_start

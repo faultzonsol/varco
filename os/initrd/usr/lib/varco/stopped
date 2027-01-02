@@ -1,0 +1,30 @@
+#!/bin/sh
+# The system did not start. A version that is being tried gives way by itself: each start takes one of its
+# tries, and then the boot menu goes to the one before.
+set -u
+dmesg -n 1 || :
+printf '\n\n  Varco OS could not start.\n\n'
+if [ -s /run/varco-repair ]; then
+    part=$(cat /run/varco-repair)
+    # The repair is the person's choice: it can cost files that a copy of the disk would still have.
+    printf '  The disk has damage that is not repaired by itself.\n'
+    printf '  If files on it have no copy, turn the computer off and make one first.\n\n'
+    printf '  Type repair and press Enter to repair it now. Press only Enter to restart.\n\n  '
+    read -r answer || answer=
+    if [ "$answer" = repair ]; then
+        e2fsck -f -y "$part"
+        printf '\n  Done. What has lost its name is in the folder lost+found of the disk. Press Enter to restart.\n\n'
+        read -r _ || sleep 60
+    fi
+    systemctl reboot --force
+    exit
+fi
+systemctl --failed --no-legend --plain | sed 's/^/  /'
+if ls /sys/firmware/efi/efivars/LoaderBootCountPath-* > /dev/null 2>&1; then
+    printf '\n  The computer restarts in 20 seconds.\n'
+    sleep 20
+else
+    printf '\n  Press Enter to restart. Hold the space bar while it starts to choose another version.\n\n'
+    read -r _ || sleep 3600
+fi
+systemctl reboot --force

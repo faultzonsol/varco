@@ -1,0 +1,5 @@
+[Unit]
+Description=Questions for who writes the disk
+
+[Path]
+PathExists=/run/varco-setup/ask

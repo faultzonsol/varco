@@ -16,6 +16,10 @@ on:
       - os/compositor/**
       - os/*.list*
       - os/*.py
+      - os/base/**
+      - os/initrd/**
+      - os/setup/**
+      - os/test-*
       - os/VERSION
       - os/notes/**
       - .github/workflows/image.yml
@@ -49,7 +53,7 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends build-essential cmake pkg-config libclang-dev \
             libfontconfig1-dev libfreetype-dev libx11-dev libxcb1-dev libx11-xcb-dev libxkbcommon-dev \
             libxkbcommon-x11-dev libwayland-dev libasound2-dev \
-            cpio zstd squashfs-tools fdisk mtools kmod qemu-system-x86 qemu-system-gui ovmf e2fsprogs
+            cpio zstd squashfs-tools fdisk mtools kmod qemu-system-x86 qemu-system-gui ovmf e2fsprogs fakeroot
           # Ubuntu's copy of Debian's keys does not have those of Debian 13.
           curl -fsSL -o keys.deb https://snapshot.debian.org/archive/debian/20261201T000000Z/pool/main/d/debian-archive-keyring/debian-archive-keyring_2025.1_all.deb
           echo "9ea7778e443144ca490668737a8ab22dd3e748bb99e805e22ec055abeb3c7fac  keys.deb" | sha256sum -c
@@ -59,6 +63,8 @@ jobs:
           sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: the browser's package
         run: |
           case "$FROM" in
@@ -91,7 +97,7 @@ jobs:
           key: ${{ steps.niri.outputs.cache-primary-key }}
       - name: the disk
         run: |
-          cargo build --locked --release -p varco-shell -p varco-panel -p varco-lock -p varco-files -p varco-terminal -p varco-settings -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad -p varco-chat
+          cargo build --locked --release -p varco-shell -p varco-panel -p varco-lock -p varco-files -p varco-terminal -p varco-settings -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad -p varco-chat -p varco-install -p varco-setup
           os/prepare target/release/varco-shell
           os/build-live --with-browser browser/*_amd64.deb --keyring keys/usr/share/keyrings/debian-archive-keyring.gpg
           echo "::notice::the disk is $(du -m target/varco-vm/varco.img | cut -f1) MB, the browser in it $(dpkg-deb -f browser/*_amd64.deb Installed-Size) KB"
@@ -110,6 +116,12 @@ jobs:
             target/varco-vm/serial.log
           if-no-files-found: ignore
           retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: disk
+          path: target/varco-vm/varco.img
+          compression-level: 0
+          retention-days: 1
       - name: the files of a version
         if: startsWith(github.ref, 'refs/tags/os-v')
         run: |
@@ -127,9 +139,58 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  # Installed as a person does it, each way on a machine of its own.
+  install:
+    needs: image
+    strategy:
+      fail-fast: false
+      matrix:
+        how: [empty, encrypted, beside, second, replace]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+      - name: what it needs
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet &
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-system-gui qemu-utils ovmf fdisk dosfstools e2fsprogs squashfs-tools
+          sudo chmod 666 /dev/kvm
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: disk
+          path: target/varco-vm
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: matrix.how == 'beside' || matrix.how == 'second'
+        with:
+          path: other.qcow2
+          key: debian-13-nocloud-20270102-2711
+      - name: another system
+        if: matrix.how == 'beside' || matrix.how == 'second'
+        run: |
+          [ -f other.qcow2 ] || curl -fsSL -o other.qcow2 https://cloud.debian.org/images/cloud/trixie/20270102-2711/debian-13-nocloud-amd64-20270102-2711.qcow2
+          echo "e759f3af6711893e877225aea2e2f30c856efef9b1f084f1bd754e1de6255d568bb2c85944654e10b679efb7104c972bd55f7f4a2add882714e08ea935761f1b  other.qcow2" | sha512sum -c
+      - name: a KDE neon that was used for years
+        if: matrix.how == 'replace'
+        run: |
+          curl -fsSL --retry 3 -o neon.iso https://files.kde.org/neon/images/desk/user/20261025-1825/neon-user-desk-20261025-1825.iso
+          sudo os/test-old neon.iso neon.img
+          rm neon.iso
+          sudo chown "$USER" neon.img
+      - run: os/test-install ${{ matrix.how }} ${{ (matrix.how == 'beside' || matrix.how == 'second') && '--other other.qcow2' || matrix.how == 'replace' && '--other neon.img' || '' }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: install-${{ matrix.how }}
+          path: |
+            target/varco-vm/install/*.png
+            target/varco-vm/install/*.log
+          if-no-files-found: ignore
+          retention-days: 14
+
   release:
     if: startsWith(github.ref, 'refs/tags/os-v')
-    needs: image
+    needs: [image, install]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

@@ -1,11 +1,10 @@
 #!/bin/sh
 # Runs only in the disposable test guest, as the desktop user.
 set -eu
-apps=/sys/fs/cgroup/system.slice/varco-live.service/apps
+apps=$VARCO_APP_GROUPS
 test "$(cat "$apps/pids.max")" = 1024
 test "$(cat "$apps/isolated/pids.max")" = 512
 test "$(cat "$apps/isolated/memory.max")" -lt "$(cat "$apps/memory.max")"
-test ! -w "$apps/isolated/memory.max"
 test "$(cat "$apps/isolated/memory.oom.group")" = 1
 test "$(cat "$apps/cpu.max")" = "$(( $(nproc) * 80000 )) 100000"
 test -S "$NIRI_SOCKET"

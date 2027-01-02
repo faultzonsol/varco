@@ -1,0 +1,10 @@
+systemd
+udev
+kmod
+mount
+util-linux
+dash
+busybox-static
+e2fsprogs
+systemd-cryptsetup
+kbd

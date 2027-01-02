@@ -14146,6 +14146,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "varco-documents",
+ "varco-preferences",
  "varco-ui",
 ]
 
@@ -14162,12 +14163,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "varco-install"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "varco-preferences",
+ "varco-setup",
+ "varco-system",
+ "varco-ui",
+]
+
+[[package]]
 name = "varco-lock"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "chrono",
  "image",
+ "serde_json",
  "smithay-client-toolkit",
  "varco-preferences",
  "varco-system",
@@ -14290,10 +14303,22 @@ dependencies = [
  "async-channel",
  "gpui-kit",
  "varco-preferences",
+ "varco-setup",
  "varco-shell",
  "varco-system",
  "varco-ui",
  "varco-windows",
+]
+
+[[package]]
+name = "varco-setup"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]

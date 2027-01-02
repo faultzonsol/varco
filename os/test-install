@@ -1,0 +1,591 @@
+#!/usr/bin/env python3
+"""Install from the disk in a VM as a person does, on virtual disks only: empty, beside another system, cut short."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+OUTPUT = Path(__file__).resolve().parents[1] / "target/varco-vm"
+PICTURES = OUTPUT / "install"
+OVMF = Path("/usr/share/OVMF")
+PASSWORD = "a quiet harbour"
+KEYS = {" ": "spc", ".": "dot", "-": "minus", "/": "slash", ">": "shift-dot", "\n": "ret"}
+
+
+class Machine:
+    """One computer: its firmware remembers, its disks are files. The stick is there or not."""
+
+    def __init__(self, name, disks, *, stick=False, product="VarcoInstalled", variables=None, first=None):
+        self.name = name
+        self.log = PICTURES / f"{name}.log"
+        self.log.write_text("")
+        cmd = ["qemu-system-x86_64", "-name", name, "-machine", "q35", "-m", "4096", "-smp", "4", "-accel", "kvm", "-cpu", "host",
+               "-nic", "none", "-vga", "virtio", "-display", "none", "-device", "qemu-xhci", "-device", "usb-tablet", "-no-reboot",
+               "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={OVMF}/OVMF_CODE_4M.fd",
+               "-drive", f"if=pflash,unit=1,format=raw,file={variables}",
+               "-smbios", f"type=1,product={product}",
+               "-smbios", "type=11,value=io.systemd.boot.kernel-cmdline-extra=console=ttyS0,,115200 systemd.journald.forward_to_console=1",
+               "-serial", f"file:{self.log}", "-monitor", "stdio"]
+        for i, disk in enumerate(disks):
+            # A copy that only has what changed is a disk of a laptop, which says how it is.
+            kind, device = ("qcow2", "nvme") if disk.suffix == ".qcow2" else ("raw", "virtio-blk-pci")
+            cmd += ["-drive", f"if=none,id=d{i},format={kind},file={disk},discard=unmap", "-device", f"{device},drive=d{i},serial=disk{i}" + (",bootindex=0" if first == i else "")]
+        if stick:
+            cmd += ["-drive", f"if=none,id=stick,format=raw,file={OUTPUT}/varco.img,snapshot=on", "-device", "usb-storage,drive=stick,removable=on,bootindex=0"]
+        self.vm = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        if self.vm.poll() is None:
+            self.vm.kill()
+        self.vm.wait()
+
+    def send(self, command):
+        self.vm.stdin.write(command + "\n")
+        self.vm.stdin.flush()
+
+    def key(self, *keys):
+        for key in keys:
+            self.send(f"sendkey {key} 40")
+            time.sleep(0.12)
+
+    def type(self, text):
+        self.key(*(KEYS.get(c, c if c.islower() or c.isdigit() else f"shift-{c.lower()}") for c in text))
+
+    def text(self):
+        return self.log.read_text(errors="replace")
+
+    def wait(self, words, seconds=240):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if words in self.text():
+                print(f"{self.name}: {words}", flush=True)
+                return
+            if self.vm.poll() is not None:
+                break
+            time.sleep(0.3)
+        self.picture("stuck")
+        sys.exit(f"{self.name}: did not see {words!r}. Look at {self.log}")
+
+    def picture(self, name):
+        time.sleep(1.2)
+        if self.vm.poll() is None:
+            self.send(f"screendump {PICTURES}/{self.name}-{name}.png -f png")
+            time.sleep(0.6)
+
+    def ends(self, seconds=120):
+        try:
+            self.vm.wait(seconds)
+        except subprocess.TimeoutExpired:
+            self.picture("stuck")
+            sys.exit(f"{self.name}: still on after {seconds} seconds")
+
+    def cut(self):
+        """The power goes."""
+        self.vm.kill()
+        self.vm.wait()
+
+
+def blank(name, gibibytes):
+    path = PICTURES / name
+    path.unlink(missing_ok=True)
+    with path.open("xb") as disk:
+        disk.truncate(gibibytes << 30)
+    return path
+
+
+def variables(name):
+    path = PICTURES / f"{name}.vars"
+    shutil.copyfile(OVMF / "OVMF_VARS_4M.fd", path)
+    return path
+
+
+def table(disk):
+    return json.loads(subprocess.check_output(["sfdisk", "--json", disk]))["partitiontable"]
+
+
+def sums(disk, parts):
+    """What is in each of these partitions, byte for byte, and where they are."""
+    result = []
+    with open(disk, "rb") as stream:
+        for part in parts:
+            stream.seek(part["start"] * 512)
+            left, digest = part["size"] * 512, hashlib.sha256()
+            while left:
+                data = stream.read(min(left, 4 << 20))
+                digest.update(data)
+                left -= len(data)
+            result.append((part["start"], part["size"], part["type"], part["uuid"], part.get("name"), digest.hexdigest()))
+    return result
+
+
+def installer(vm):
+    vm.wait("Varco OS: desktop ready")
+    time.sleep(3)
+    vm.picture("desktop")
+    vm.key("meta_l-spc")
+    time.sleep(1.5)
+    vm.type("install")
+    time.sleep(1)
+    vm.key("ret")
+    time.sleep(6)
+    vm.picture("1-disk")
+
+
+def answers(vm, *, encrypt=False, until="Varco OS: installed"):
+    """The pages of the installer, by keyboard, up to the writing."""
+    installer(vm)
+    vm.key("ret")
+    time.sleep(1.5)
+    vm.picture("2-place")
+    vm.key("ret")
+    time.sleep(1)
+    vm.type("Robin Vale")
+    vm.key("tab", "tab")
+    vm.type(PASSWORD)
+    vm.key("tab")
+    vm.type(PASSWORD)
+    if encrypt:
+        vm.key("tab", "spc")
+        time.sleep(0.5)
+        vm.picture("3-you")
+        vm.key("shift-tab")
+    else:
+        vm.picture("3-you")
+    vm.key("ret")
+    time.sleep(1.5)
+    vm.picture("4-review")
+    vm.key("ret")
+    go(vm, until)
+
+
+def go(vm, until):
+    time.sleep(1)
+    vm.picture("5-question")
+    vm.key("tab", "ret")
+    vm.wait("Copying the system", 60)
+    vm.picture("6-writing")
+    if until:
+        vm.wait(until, 900)
+        time.sleep(2)
+        vm.picture("7-done")
+
+
+def take_over(vm, *, until="Varco OS: installed"):
+    """The same where a Linux gives its place."""
+    installer(vm)
+    vm.key("ret")
+    time.sleep(1)
+    vm.picture("2-checking")
+    vm.wait("Varco OS: checked", 600)
+    time.sleep(2)
+    vm.picture("3-review")
+    # The first time it brings the last question in sight, which the space bar answers.
+    vm.key("ret")
+    time.sleep(1)
+    vm.key("spc")
+    time.sleep(1)
+    vm.picture("4-review-end")
+    vm.key("ret")
+    go(vm, until)
+
+
+def enter(vm, *, encrypted=False):
+    """From the start to the desktop of the installed system."""
+    if encrypted:
+        vm.wait("varco-data", 120)
+        time.sleep(4)
+        vm.picture("unlock")
+        vm.type(PASSWORD + "\n")
+    vm.wait("Varco OS: login ready", 240)
+    time.sleep(2)
+    vm.picture("login")
+    vm.type("not this one\n")
+    time.sleep(4)
+    vm.picture("wrong")
+    vm.type(PASSWORD + "\n")
+    vm.wait("Varco OS: desktop ready", 120)
+    time.sleep(3)
+    vm.picture("session")
+
+
+def use(vm):
+    """A file is made, the screen locks and opens with the same password, and the computer goes off."""
+    vm.key("meta_l-ret")
+    time.sleep(3)
+    vm.type("echo kept > kept.txt\n")
+    time.sleep(1)
+    vm.key("meta_l-l")
+    time.sleep(3)
+    vm.picture("locked")
+    vm.type(PASSWORD + "\n")
+    time.sleep(3)
+    vm.picture("unlocked")
+    vm.type("sync; systemctl poweroff\n")
+    vm.ends()
+
+
+def empty(encrypt):
+    name = "encrypted" if encrypt else "empty"
+    disk, firmware = blank(f"{name}.img", 40), variables(name)
+    with Machine(name, [disk], stick=True, product="VarcoLive", variables=firmware) as vm:
+        answers(vm, encrypt=encrypt)
+        vm.key("ret")
+        vm.ends()
+    names = [part.get("name") for part in table(disk)["partitions"]]
+    print(f"{name}: {names}", flush=True)
+    with Machine(f"{name}-first", [disk], variables=firmware) as vm:
+        enter(vm, encrypted=encrypt)
+        use(vm)
+    with Machine(f"{name}-second", [disk], variables=firmware) as vm:
+        enter(vm, encrypted=encrypt)
+        vm.wait("Varco OS: home has kept.txt", 20)
+    # The disk alone in another computer, whose firmware knows nothing of it.
+    with Machine(f"{name}-moved", [disk], variables=variables(f"{name}-moved")) as vm:
+        vm.wait("varco-data" if encrypt else "Varco OS: login ready", 240)
+    disk.unlink()
+
+
+def other_starts(name, disk, firmware):
+    with Machine(name, [disk], product="Other", variables=firmware) as vm:
+        vm.wait("login:", 300)
+
+
+def beside(other):
+    """Another Linux is on the disk. It stays, byte for byte, through a cut installation and a whole one."""
+    disk = PICTURES / "beside.img"
+    subprocess.run(["qemu-img", "convert", "-O", "raw", other, disk], check=True)
+    other_starts("other-before", disk, variables("other-before"))
+    with disk.open("r+b") as stream:
+        stream.truncate(60 << 30)
+    # As a larger disk has it: the table ends where the disk does.
+    subprocess.run(["sfdisk", "--quiet", "--relocate", "gpt-bak-std", disk], check=True)
+    theirs = table(disk)["partitions"]
+    before = sums(disk, theirs)
+
+    firmware = variables("beside")
+    with Machine("cut", [disk], stick=True, product="VarcoLive", variables=firmware) as vm:
+        answers(vm, until=None)
+        time.sleep(4)
+        vm.cut()
+    now = table(disk)["partitions"]
+    print("cut:", [part.get("name") for part in now], flush=True)
+    if sums(disk, [part for part in now if part["uuid"] in {old["uuid"] for old in theirs}]) != before:
+        sys.exit("The cut installation changed the other system")
+    saved = PICTURES / "after-cut.img"
+    subprocess.run(["cp", "--sparse=always", "--reflink=auto", disk, saved], check=True)
+    other_starts("other-after-cut", saved, variables("other-after-cut"))
+    saved.unlink()
+
+    with Machine("beside", [disk], stick=True, product="VarcoLive", variables=firmware) as vm:
+        answers(vm)
+        vm.key("ret")
+        vm.ends()
+    now = table(disk)["partitions"]
+    print("beside:", [part.get("name") for part in now], flush=True)
+    if len(now) != len(theirs) + 2:
+        sys.exit("The cut installation is still on the disk")
+    if sums(disk, [part for part in now if part["uuid"] in {old["uuid"] for old in theirs}]) != before:
+        sys.exit("The installation changed the other system")
+    with Machine("beside-first", [disk], variables=firmware) as vm:
+        enter(vm)
+        use(vm)
+    if sums(disk, [part for part in table(disk)["partitions"] if part["uuid"] in {old["uuid"] for old in theirs}]) != before:
+        sys.exit("The installed system changed the other one")
+    print("beside: the other system is the same, byte for byte", flush=True)
+    # With a firmware that has no list, its own partition for the start comes first.
+    other_starts("other-after", disk, variables("other-after"))
+    disk.unlink()
+
+
+def second(other):
+    """The other Linux has a disk of its own, full. Varco OS goes on the empty one, and that disk is not written at all."""
+    theirs, ours, firmware = PICTURES / "theirs.img", blank("ours.img", 40), variables("second")
+    subprocess.run(["qemu-img", "convert", "-O", "raw", other, theirs], check=True)
+
+    def whole():
+        with theirs.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    before = whole()
+    with Machine("second", [theirs, ours], stick=True, product="VarcoLive", variables=firmware) as vm:
+        answers(vm)
+        vm.key("ret")
+        vm.ends()
+    with Machine("second-first", [theirs, ours], variables=firmware) as vm:
+        enter(vm)
+        use(vm)
+    if whole() != before:
+        sys.exit("The disk of the other system was written")
+    print("second: the disk of the other system is the same, byte for byte", flush=True)
+    # Chosen in the start menu of the computer, which still knows Varco OS too.
+    with Machine("second-other", [theirs, ours], product="Other", variables=firmware, first=0) as vm:
+        vm.wait("login:", 300)
+    with Machine("second-again", [theirs, ours], variables=firmware) as vm:
+        vm.wait("Varco OS: login ready", 240)
+    theirs.unlink()
+    ours.unlink()
+
+
+class Inside:
+    """The file system and the start of a disk that is off, for who may mount it."""
+
+    def __init__(self, disk, *, repair=False):
+        self.disk, self.repair, self.root, self.start = disk, repair, PICTURES / "root", PICTURES / "start"
+
+    def __enter__(self):
+        for path in (self.root, self.start):
+            path.mkdir(exist_ok=True)
+        root("modprobe", "nbd", "max_part=8")
+        root("qemu-nbd", "--connect=/dev/nbd0", "--format=qcow2", self.disk)
+        root("udevadm", "settle")
+        for _ in range(50):
+            if Path("/dev/nbd0p2").exists():
+                break
+            time.sleep(0.2)
+        if self.repair:
+            # As the system that is there does when it starts.
+            root("e2fsck", "-p", "/dev/nbd0p2", fine=(0, 1))
+        root("mount", "-o", "ro,noload", "/dev/nbd0p2", self.root)
+        root("mount", "-o", "ro", "/dev/nbd0p1", self.start)
+        return self
+
+    def __exit__(self, *_):
+        root("umount", self.root, self.start)
+        root("qemu-nbd", "--disconnect", "/dev/nbd0")
+        time.sleep(1)
+
+    def files(self, folder="."):
+        """All there is to know of every file, but for when it was last read."""
+        listed = subprocess.run(["sudo", sys.executable, "-c", LIST, self.root / folder], check=True, stdout=subprocess.PIPE).stdout
+        return json.loads(listed)
+
+
+LIST = """
+import hashlib, json, os, stat, sys
+os.chdir(sys.argv[1])
+found = {}
+def look(path):
+    info = os.lstat(path)
+    about = [oct(info.st_mode), info.st_uid, info.st_gid, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_nlink, info.st_ino]
+    about += [[name, os.getxattr(path, name, follow_symlinks=False).hex()] for name in sorted(os.listxattr(path, follow_symlinks=False))]
+    if stat.S_ISLNK(info.st_mode):
+        about.append(os.readlink(path))
+    # What was only reserved reads as nothing at all.
+    elif stat.S_ISREG(info.st_mode) and not path.endswith("Videos/archive.bin"):
+        with open(path, "rb") as file:
+            about.append(hashlib.file_digest(file, "sha256").hexdigest())
+    found[ascii(path)] = about
+    if stat.S_ISDIR(info.st_mode):
+        for name in sorted(os.listdir(path)):
+            if path != "." or name != "varco" and name != "varco.new":
+                look(os.path.join(path, name))
+look(".")
+json.dump(found, sys.stdout)
+"""
+
+
+def root(*command, fine=(0,)):
+    done = subprocess.run(["sudo", *command])
+    if done.returncode not in fine:
+        sys.exit(f"{command}: {done.returncode}")
+
+
+def compare(when, before, after, *, ours=(), touched=()):
+    """`ours` may be new, and of `touched` only the times may be others: those are the folders ours are in."""
+    wrong = [f"gone: {name}" for name in before if name not in after]
+    for name, about in after.items():
+        if name not in before:
+            if not any(name.strip("'") == new or name.startswith(f"'{new}/") for new in ours):
+                wrong.append(f"new: {name}")
+        elif about != before[name]:
+            was = before[name]
+            if name.strip("'") not in touched or about[:3] + about[7:] != was[:3] + was[7:]:
+                wrong.append(f"changed: {name}: {was} {about}")
+    if wrong:
+        sys.exit(f"{when}: {len(wrong)} files are not as they were\n" + "\n".join(wrong[:20]))
+    print(f"{when}: {len(before)} files are as they were", flush=True)
+
+
+OURS = ("./home/robin/.config/varco", "./home/robin/.local/state")
+TOUCHED = (".", "./home/robin", "./home/robin/.config", "./home/robin/.local")
+
+
+def either(vm, one, other, seconds=300):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline and vm.vm.poll() is None:
+        for words in (one, other):
+            if words in vm.text():
+                return words
+        time.sleep(0.5)
+    vm.picture("stuck")
+    sys.exit(f"{vm.name}: neither {one!r} nor {other!r}")
+
+
+def say(vm, command):
+    vm.type(command + "\n")
+    time.sleep(1.5)
+
+
+def replace(old):
+    """Varco OS in the place of the KDE neon that is on the disk, cut at each step, and then the end of the old one."""
+    base = old.resolve()
+    disk, firmware = PICTURES / "replace.qcow2", variables("replace")
+
+    def layer(path, on, kind):
+        path.unlink(missing_ok=True)
+        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-b", on, "-F", kind, path], check=True)
+
+    layer(disk, base, "raw")
+    with Machine("old-before", [disk], product="Other", variables=firmware) as vm:
+        vm.wait("harbour login:", 400)
+        time.sleep(15)
+        vm.picture("login")
+        vm.send("system_powerdown")
+        vm.ends(180)
+    # Turned off by the power going: this is not taken over.
+    unclean = PICTURES / "unclean.qcow2"
+    layer(unclean, disk, "qcow2")
+    with Machine("old-cut", [unclean], product="Other", variables=variables("old-cut")) as vm:
+        vm.wait("harbour login:", 400)
+        vm.cut()
+    with Machine("unclean", [unclean], stick=True, product="VarcoLive", variables=variables("unclean")) as vm:
+        installer(vm)
+    unclean.unlink()
+    with Inside(disk) as inside:
+        before = inside.files()
+
+    for i, step in enumerate(("Copying the system", "Writing your account", "Writing the start", "Telling the firmware")):
+        with Machine(f"cut-{i}", [disk], stick=True, product="VarcoLive", variables=firmware) as vm:
+            take_over(vm, until=None)
+            vm.wait(step, 600)
+            time.sleep(3 if i == 0 else 0)
+            vm.cut()
+        with Inside(disk, repair=True) as inside:
+            compare(f"cut at {step!r}", before, inside.files(), ours=OURS, touched=TOUCHED)
+        # Who starts is the old one, until the firmware knows the new one. Looked at on a copy, or the files would change.
+        look = PICTURES / "look.qcow2"
+        layer(look, disk, "qcow2")
+        shutil.copyfile(firmware, PICTURES / "look.vars")
+        with Machine(f"after-cut-{i}", [look], variables=PICTURES / "look.vars") as vm:
+            who = either(vm, "harbour login:", "Varco OS: login ready")
+            print(f"cut at {step!r}: then starts {who}", flush=True)
+        look.unlink()
+        if who != "harbour login:":
+            break
+    else:
+        with Machine("replace", [disk], stick=True, product="VarcoLive", variables=firmware) as vm:
+            take_over(vm)
+            vm.key("ret")
+            vm.ends()
+    with Inside(disk) as inside:
+        compare("Varco OS is there", before, inside.files(), ours=OURS, touched=TOUCHED)
+        root("df", "-B1M", inside.root, inside.start)
+        root("find", inside.start, "-type", "f", "-size", "+0", "-printf", "%s %P\n")
+
+    with Machine("replace-first", [disk], variables=firmware) as vm:
+        enter(vm)
+        vm.key("meta_l-ret")
+        time.sleep(3)
+        say(vm, "(id; hostname; readlink /etc/localtime; echo $LANG; nmcli -g NAME connection; df -h /data /boot) > report.txt 2>&1; cat report.txt")
+        vm.picture("report")
+        say(vm, "varco-settings about &")
+        time.sleep(3)
+        vm.picture("about")
+        say(vm, "varco-settings before")
+        time.sleep(8)
+        vm.picture("before")
+        # The power goes while it is used.
+        vm.cut()
+    with Machine("replace-once", [disk], variables=firmware) as vm:
+        enter(vm)
+        vm.key("meta_l-ret")
+        time.sleep(3)
+        vm.type("echo '\"start\"' > /run/varco-setup/ask\n")
+        vm.ends()
+    with Machine("old-again", [disk], product="Other", variables=firmware) as vm:
+        vm.wait("The old system wrote its start again", 500)
+        vm.picture("login")
+        vm.send("system_powerdown")
+        vm.ends(180)
+    # The old one is first in the firmware's list now, and Varco OS is started once by hand.
+    with Machine("replace-noticed", [disk], variables=firmware) as vm:
+        vm.wait("had put itself first", 300)
+        enter(vm)
+        vm.key("meta_l-ret")
+        time.sleep(3)
+        say(vm, "varco-settings before &")
+        time.sleep(8)
+        vm.picture("notice")
+        vm.key("alt-f4")
+        time.sleep(1)
+        # No room at all, and it still starts and opens the desktop.
+        vm.type("cat /dev/zero > full; sync; df -h /data; systemctl poweroff\n")
+        vm.ends(600)
+    with Machine("full", [disk], variables=firmware) as vm:
+        enter(vm)
+        vm.key("meta_l-ret")
+        time.sleep(3)
+        say(vm, "rm full; sync")
+        vm.type("echo '{\"remove\":{\"keep\":[\"srv/site\",\"opt/tool\",\"etc\"]}}' > /run/varco-setup/ask\n")
+        time.sleep(4)
+        vm.picture("removing")
+        vm.cut()
+    with Machine("removed", [disk], variables=firmware) as vm:
+        enter(vm)
+        vm.key("meta_l-ret")
+        time.sleep(3)
+        say(vm, "while [ -e /data/varco/before.json ]; do sleep 1; done; df -h /data; ls /data; sync; echo 'Varco OS: the old system is gone' > /dev/kmsg; ls From*")
+        time.sleep(60)
+        vm.picture("gone")
+        say(vm, "systemctl poweroff")
+        vm.ends()
+    with Inside(disk) as inside:
+        was = {name: about for name, about in before.items() if name.startswith("'./home/robin/Documents") or name.startswith('"./home/robin/Documents')}
+        now = inside.files()
+        compare("the old system is gone", was, {name: about for name, about in now.items() if name in was})
+        left = sorted({name.strip("'").split("/")[1] for name in now if "/" in name})
+        kept = [name for name in now if "/From " in name and name.strip("'").endswith(("srv/site/index.html", "opt/tool/run", "etc/fstab"))]
+        print("on the disk:", left, kept, flush=True)
+        if left != ["home", "lost+found"] or len(kept) != 3:
+            sys.exit("The old system was not removed as it should be")
+        root("find", inside.start, "-type", "f")
+    # A firmware that forgot its list starts Varco OS.
+    with Machine("forgotten", [disk], variables=variables("forgotten")) as vm:
+        vm.wait("Varco OS: login ready", 300)
+    # Damage that is not put right by itself is said, and nothing is done to it.
+    subprocess.run(["sudo", "qemu-nbd", "--connect=/dev/nbd0", "--format=qcow2", disk], check=True)
+    time.sleep(2)
+    root("debugfs", "-w", "-R", "clri /home/robin/Documents", "/dev/nbd0p2")
+    root("debugfs", "-w", "-R", "set_super_value state 2", "/dev/nbd0p2")
+    root("qemu-nbd", "--disconnect", "/dev/nbd0")
+    with Machine("damaged", [disk], variables=firmware) as vm:
+        vm.wait("needs a repair", 200)
+        time.sleep(3)
+        vm.picture("says")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("what", choices=("empty", "encrypted", "beside", "second", "replace"))
+    parser.add_argument("--other", type=Path, help="a disk with another system, for `beside`, `second` and `replace` (from os/test-old)")
+    args = parser.parse_args()
+    if not os.access("/dev/kvm", os.R_OK | os.W_OK):
+        sys.exit("It needs /dev/kvm")
+    PICTURES.mkdir(parents=True, exist_ok=True)
+    if args.what in ("beside", "second", "replace"):
+        {"beside": beside, "second": second, "replace": replace}[args.what](args.other)
+    else:
+        empty(args.what == "encrypted")
+
+
+if __name__ == "__main__":
+    main()

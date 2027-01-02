@@ -1,5 +1,5 @@
-//! Resource limits for applications launched from the live session.
-//! The live service sets up the parent and a fixed set of leaves before
+//! Resource limits for applications launched from the Varco session.
+//! Its service sets up the parent and a fixed set of leaves before
 //! starting the desktop. Outside the image, leave host policy alone.
 
 use std::{
@@ -11,8 +11,6 @@ use std::{
     process::Command,
 };
 
-const ROOT: &str = "/sys/fs/cgroup/system.slice/varco-live.service/apps";
-
 fn group(id: &str) -> &str {
     // Desktop file IDs can come from the user's home directory.
     match id {
@@ -23,10 +21,11 @@ fn group(id: &str) -> &str {
 }
 
 pub(crate) fn prepare(command: &mut Command, id: &str) -> io::Result<()> {
-    if env::var_os("VARCO_APP_GROUPS").is_some() {
+    // Where the groups are: os/live/app-groups made them for this session.
+    if let Some(root) = env::var_os("VARCO_APP_GROUPS") {
         attach(
             command,
-            &Path::new(ROOT).join(group(id)).join("cgroup.procs"),
+            &Path::new(&root).join(group(id)).join("cgroup.procs"),
         )?;
     }
     Ok(())

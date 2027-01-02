@@ -117,7 +117,8 @@ binds {
     Ctrl+Alt+Delete repeat=false allow-inhibiting=false hotkey-overlay-title=null { spawn-sh-holding-keys "varco-panel --power --wait || niri msg action quit"; }
 }
 
-// The keyboard layout chosen in Settings.
+// The keyboard chosen when the system was installed, and then the one chosen in Settings.
+include optional=true "/etc/varco/keyboard.kdl"
 include optional=true "~/.config/varco/niri.kdl"
 // The displays set there.
 include optional=true "~/.config/varco/displays.kdl"

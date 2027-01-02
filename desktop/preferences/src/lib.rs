@@ -4,6 +4,17 @@ pub mod password;
 use serde::{Deserialize, Serialize};
 use std::{env, fs, io, path::{Path, PathBuf}};
 
+/// Whether this is the session of a disk that is not installed: nobody has a password, and nothing stays.
+pub fn live() -> bool { fs::read_to_string("/proc/cmdline").is_ok_and(|line| line.split_whitespace().any(|word| word == "varco.live")) }
+
+/// Whether this is Varco OS, installed on the computer.
+pub fn installed() -> bool { !live() && fs::read_to_string("/etc/os-release").is_ok_and(|text| text.lines().any(|line| line == "IMAGE_ID=varco")) }
+
+/// Whether the home folder goes away with the session: a live one, without a disk of its own for it.
+pub fn temporary() -> bool { live() && fs::read_to_string("/proc/self/mountinfo").is_ok_and(|mounts| !mounted(&mounts, "/home/varco")) }
+
+fn mounted(mounts: &str, place: &str) -> bool { mounts.lines().any(|line| line.split_ascii_whitespace().nth(4) == Some(place)) }
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -182,6 +193,12 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_of_its_own_disk_is_told_from_one_that_goes_away() {
+        assert!(!mounted("2 1 1:0 / /home/varco/tmp rw - tmpfs tmpfs rw", "/home/varco"));
+        assert!(mounted("2 1 1:0 / /home/varco rw - ext4 /dev/vdb rw", "/home/varco"));
+    }
     #[test]
     fn new_settings_and_existing_partial_documents() {
         let dir = tempfile::tempdir().unwrap();

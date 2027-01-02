@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 binary=${1:-target/release/varco-shell}
 bin=$(dirname "$binary")
-apps=(varco-shell varco-panel varco-lock varco-files varco-terminal varco-settings varco-pkg varco-isolate varco-mail varco-monitor varco-viewer varco-notepad varco-chat)
+apps=(varco-shell varco-panel varco-lock varco-files varco-terminal varco-settings varco-pkg varco-isolate varco-mail varco-monitor varco-viewer varco-notepad varco-chat varco-install varco-setup)
 for app in "${apps[@]}"; do
     path=$bin/$app
     if [[ $app == varco-shell ]]; then path=$binary; fi

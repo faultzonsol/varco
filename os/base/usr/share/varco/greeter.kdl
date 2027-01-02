@@ -1,0 +1,9 @@
+// The compositor under the login: one program, and no key of its own.
+spawn-sh-at-startup "varco-lock --login; niri msg action quit --skip-confirmation"
+xwayland-satellite { off; }
+cursor { xcursor-theme "Adwaita"; }
+hotkey-overlay { skip-at-startup; }
+layout { background-color "#1c1b1a"; }
+binds {}
+// The keyboard chosen when the system was installed.
+include optional=true "/etc/varco/keyboard.kdl"

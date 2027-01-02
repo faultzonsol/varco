@@ -1,0 +1,8 @@
+[Unit]
+Description=Write Varco OS to a disk, or remove the system before it
+RequiresMountsFor=/boot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/varco-setup
+TimeoutStartSec=infinity

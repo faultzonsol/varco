@@ -78,7 +78,7 @@ pub fn run() {
         let bus = Bus::serve(events, prefs.dark(now.hour())).map_err(|error| eprintln!("Panel notifications unavailable: {error}")).ok();
         let desk = cx.new(|_| Desk {
             prefs, now, apps: apps::own(), tasks: Vec::new(), session: Session::current(), status: Status::default(),
-            notes: Vec::new(), unread: 0, toasts: Vec::new(), temporary: temporary(), desktop: Vec::new(), shade: None, power: Vec::new(), popup: None, asked: Vec::new(), floats: Default::default(),
+            notes: Vec::new(), unread: 0, toasts: Vec::new(), temporary: config::temporary(), desktop: Vec::new(), shade: None, power: Vec::new(), popup: None, asked: Vec::new(), floats: Default::default(),
             read: changed(file), screens: HashMap::new(), sizes: Vec::new(), bus,
         });
         cx.set_global(Shared(desk.clone()));
@@ -138,16 +138,6 @@ fn keyboard(prefs: &Preferences, session: Option<Session>, cx: &App) {
 }
 
 fn changed(file: Option<PathBuf>) -> Option<SystemTime> { fs::metadata(file?).ok()?.modified().ok() }
-
-/// The home of the live disk without a data disk on it.
-fn temporary() -> bool {
-    std::env::home_dir().is_some_and(|home| home == PathBuf::from("/home/varco"))
-        && fs::read_to_string("/proc/self/mountinfo").is_ok_and(|mounts| !persistent(&mounts))
-}
-
-fn persistent(mounts: &str) -> bool {
-    mounts.lines().any(|line| line.split_ascii_whitespace().nth(4) == Some("/home/varco"))
-}
 
 /// The Desktop folder, under the name the session gives it.
 pub fn desktop_folder() -> Option<PathBuf> {
@@ -582,17 +572,5 @@ impl Desk {
             pins: Some(self.prefs.pins.clone()), lock: apps::executable("varco-lock"), log_out: self.session.is_some(), screenshot: self.session.is_some(),
             power: self.power.iter().map(|action| (action.label(), action.glyph())).collect(),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::persistent;
-
-    #[test]
-    fn only_a_home_mount_keeps_the_files() {
-        assert!(!persistent("1 0 0:1 / / rw - rootfs rootfs rw"));
-        assert!(!persistent("2 1 1:0 / /home/varco/tmp rw - tmpfs tmpfs rw"));
-        assert!(persistent("2 1 1:0 / /home/varco rw - ext4 /dev/vdb rw"));
     }
 }

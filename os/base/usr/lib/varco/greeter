@@ -1,0 +1,5 @@
+#!/bin/sh
+# The screen that asks who it is, on a compositor of its own. It ends when greetd has opened the session.
+set -eu
+export XDG_CACHE_HOME=/var/lib/greetd/cache XCURSOR_THEME=Adwaita LANG=C.UTF-8
+exec /usr/bin/niri -c /usr/share/varco/greeter.kdl

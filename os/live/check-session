@@ -4,7 +4,7 @@
 set -eu
 mode=$(cat /sys/class/dmi/id/product_name)
 case "$mode" in
-    VarcoTest|VarcoPackages|VarcoNetwork|VarcoHomeWrite|VarcoHomeRead) ;;
+    VarcoTest|VarcoPackages|VarcoNetwork|VarcoHomeWrite|VarcoHomeRead|VarcoLive|VarcoInstalled) ;;
     *) exit 0 ;;
 esac
 test "$(id -u)" = 1000
@@ -54,6 +54,11 @@ fi
 windows() { niri msg --json windows; }
 echo "Varco OS: desktop ready"
 echo "Varco OS: desktop after $(cut -d. -f1 /proc/uptime) s, memory in MiB: $(awk '/^(MemTotal|MemAvailable|Shmem):/ {printf "%s %d ", $1, $2 / 1024}' /proc/meminfo)"
+if [ "$mode" = VarcoLive ]; then exit 0; fi
+if [ "$mode" = VarcoInstalled ]; then
+    for file in "$HOME"/*.txt; do if [ -e "$file" ]; then echo "Varco OS: home has ${file##*/}"; fi; done
+    exit 0
+fi
 if [ "$mode" = VarcoPackages ]; then
     wait_for_app varco-terminal
     if timeout 135 /usr/lib/varco/check-packages; then
@@ -121,13 +126,13 @@ if [ "$mode" != VarcoTest ]; then
         test "$previous" != "$(cat /proc/sys/kernel/random/boot_id)"
     fi
     echo "Varco OS: $mode $previous"
-    # niri may close IPC before replying. The host checks for a clean poweroff.
-    niri msg action quit --skip-confirmation 2>/dev/null || true
+    # The host checks for a clean poweroff.
+    systemctl poweroff
     exit 0
 fi
 # Check the actual processes launched from Start and a keyboard shortcut.
 check_group() {
-    group=/sys/fs/cgroup/system.slice/varco-live.service/$2
+    group=${VARCO_APP_GROUPS%/apps}/$2
     while read -r pid; do
         if grep -qx "$1" "/proc/$pid/comm" 2>/dev/null; then
             echo "Varco OS: $1 in $2"

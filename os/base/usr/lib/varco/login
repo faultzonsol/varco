@@ -1,0 +1,5 @@
+#!/bin/sh
+# greetd opens the session: on the disk of a stick at once, on an installed system after the password.
+set -eu
+if grep -qw varco.live /proc/cmdline; then exec greetd --config /usr/share/varco/login-live.toml; fi
+exec greetd --config /usr/share/varco/login.toml

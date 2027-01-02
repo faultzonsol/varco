@@ -1,0 +1,53 @@
+#!/bin/sh
+# Puts an installed system together. One file system has everything: the home folders, and in /varco the versions of
+# the system, one file each, with what they keep between them: /var, /root and the changes made to /etc. Another
+# system may be on it too, and is left alone. Which one it is stands in a file the installer left beside the boot menu.
+set -eu
+part=/dev/disk/by-partuuid/$(cat /etc/varco/disk)
+version=$(sed -n 's/.*varco\.system=\([0-9.]*\).*/\1/p' /proc/cmdline)
+count=0
+until [ -b "$part" ]; do
+    count=$((count + 1))
+    if [ "$count" -ge 600 ]; then echo "The disk with the files of this computer is not there"; exit 1; fi
+    sleep 0.1
+done
+if [ "$(blkid -p -s TYPE -o value "$part")" = crypto_LUKS ]; then
+    # The keyboard chosen when the system was installed, for who types the password.
+    if [ -f /etc/varco/keys.map ]; then loadkeys -q /etc/varco/keys.map || :; fi
+    systemd-cryptsetup attach varco-data "$part" none luks,discard,tries=0
+    part=/dev/mapper/varco-data
+fi
+# Before anything is read from it, after a power cut too: this finishes what was being written.
+status=0
+e2fsck -p "$part" || status=$?
+if [ "$status" -ge 4 ]; then
+    echo "$part" > /run/varco-repair
+    echo "The file system with the files of this computer needs a repair"
+    exit 1
+fi
+disk=/run/varco-disk
+mkdir -p "$disk"
+mount -t ext4 -o noatime "$part" "$disk"
+modprobe -q loop || :
+mount -t squashfs -o ro,loop "$disk/varco/system/varco-os_$version.squashfs" /sysroot
+mount --bind "$disk" /sysroot/data
+# It stays where the system sees it, and has no other name.
+umount -l "$disk"
+mount --bind /sysroot/data/home /sysroot/home
+mount --bind /sysroot/data/varco/var /sysroot/var
+mount --bind /sysroot/data/varco/root /sysroot/root
+mount -t overlay -o lowerdir=/sysroot/etc,upperdir=/sysroot/data/varco/etc,workdir=/sysroot/data/varco/etc-work,index=off,metacopy=off,redirect_dir=off varco-etc /sysroot/etc
+# From here on there may be files of the person in it: no installer takes it for one that was cut short.
+if [ ! -e /sysroot/data/varco/started ]; then touch /sysroot/data/varco/started || :; fi
+# The partition with the boot menu, mounted only for who changes it.
+mkdir -p /run/systemd/system
+cat > /run/systemd/system/boot.mount <<EOF
+[Unit]
+Description=The boot menu
+
+[Mount]
+What=/dev/disk/by-partuuid/$(cat /etc/varco/start)
+Where=/boot
+Type=vfat
+Options=umask=0077
+EOF

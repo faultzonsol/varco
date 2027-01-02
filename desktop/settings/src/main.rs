@@ -4,6 +4,8 @@
 #[cfg(target_os = "linux")]
 mod about;
 #[cfg(target_os = "linux")]
+mod before;
+#[cfg(target_os = "linux")]
 mod devices;
 #[cfg(target_os = "linux")]
 mod notes;

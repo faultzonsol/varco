@@ -1,0 +1,16 @@
+[Unit]
+Description=The person of a session without an installation
+ConditionKernelCommandLine=varco.live
+Before=varco-login.service systemd-user-sessions.service
+After=systemd-sysusers.service systemd-tmpfiles-setup.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemd-sysusers /usr/share/varco/live-person.conf
+ExecStart=/usr/bin/passwd -d varco
+ExecStart=/usr/bin/mkdir -p -m 0700 /home/varco
+ExecStart=/usr/bin/chown varco:varco /home/varco
+ExecStart=/usr/bin/install -d -m 0700 -o varco -g varco /run/varco-setup
+ExecStart=/usr/bin/install -D -m 0644 -o varco -g varco /usr/share/varco/varco-install.desktop /home/varco/.local/share/applications/varco-install.desktop
+ExecStart=/usr/bin/chown -R varco:varco /home/varco
+RemainAfterExit=yes

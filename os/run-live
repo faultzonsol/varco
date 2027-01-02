@@ -247,7 +247,7 @@ def boot(args, image):
     with image.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != manifest["disk_sha256"]:
             sys.exit("Disk does not match manifest.json")
-    if (args.persistent or args.test_home) and "os/live/varco-home.service" not in manifest["recipe"]["files_sha256"]:
+    if (args.persistent or args.test_home) and "os/base/usr/lib/systemd/system/varco-home.service" not in manifest["recipe"]["files_sha256"]:
         sys.exit("Rebuild with os/build-live to enable the optional home disk")
     if args.test_network and "os/system/usr/lib/systemd/system/varco-devices.target" not in manifest["recipe"]["files_sha256"]:
         sys.exit("Rebuild with os/build-live to test guest networking")
@@ -266,6 +266,8 @@ def boot(args, image):
                "-drive", f"if=pflash,unit=1,format=raw,file={variables}",
                "-drive", f"if=none,id=os,format=raw,file=varco.img,{disk_mode}",
                "-device", f"{'usb-storage,removable=on' if args.usb else 'virtio-blk-pci'},drive=os,bootindex=1", "-boot", "strict=on"]
+        # The system says nothing on a serial line by itself. Here it does, for the tests.
+        cmd += ["-smbios", "type=11,value=io.systemd.boot.kernel-cmdline-extra=console=ttyS0,,115200 systemd.journald.forward_to_console=1"]
         cmd += ["-accel", "kvm", "-cpu", "host"] if kvm else ["-accel", "tcg", "-cpu", "max"]
         if args.hardened:
             # Unsupported sandbox settings must stop QEMU. Never retry without them.

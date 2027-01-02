@@ -1,0 +1,145 @@
+#!/bin/bash
+# Makes the disk of a computer that has KDE neon, out of its own live disk, as its installer leaves it: a small
+# partition for the start and one ext4 with all the rest, nearly full. A regular file, and nothing else is written.
+#     sudo os/test-old neon.iso neon.img
+set -euo pipefail
+iso=$1 disk=$2
+work=$(mktemp -d)
+finish() {
+    for path in "$work"/root/{boot/efi,dev,proc,sys,run} "$work/root" "$work/iso"; do if mountpoint -q "$path"; then umount -R "$path"; fi; done
+    if [ -n "${loop:-}" ]; then losetup -d "$loop"; fi
+    rm -rf "$work"
+}
+trap finish EXIT
+mkdir "$work/iso" "$work/root"
+rm -f "$disk"
+truncate -s 80G "$disk"
+printf 'label: gpt\nsize=512M, type=U\ntype=L\n' | sfdisk --quiet "$disk"
+loop=$(losetup --find --show --partscan "$disk")
+mkfs.vfat -F 32 "${loop}p1" > /dev/null
+mkfs.ext4 -q "${loop}p2"
+mount "${loop}p2" "$work/root"
+mount -o loop,ro "$iso" "$work/iso"
+unsquashfs -quiet -no-progress -force -dest "$work/root" "$work/iso/casper/filesystem.squashfs"
+root=$work/root
+mkdir -p "$root/boot/efi"
+mount "${loop}p1" "$root/boot/efi"
+kernel=$(ls "$root/usr/lib/modules" | sort -V | tail -1)
+if [ ! -s "$root/boot/vmlinuz-$kernel" ]; then cp "$work/iso/casper/vmlinuz" "$root/boot/vmlinuz-$kernel"; fi
+cat > "$root/etc/fstab" <<EOF
+UUID=$(blkid -s UUID -o value "${loop}p2") / ext4 defaults 0 1
+UUID=$(blkid -s UUID -o value "${loop}p1") /boot/efi vfat umask=0077 0 2
+/swapfile none swap sw 0 0
+EOF
+echo harbour > "$root/etc/hostname"
+echo 'LANG=pt_PT.UTF-8' > "$root/etc/default/locale"
+printf 'XKBMODEL="pc105"\nXKBLAYOUT="us"\nXKBVARIANT="altgr-intl"\nXKBOPTIONS=""\n' > "$root/etc/default/keyboard"
+ln -sf /usr/share/zoneinfo/Europe/Lisbon "$root/etc/localtime"
+# A network as its NetworkManager keeps it, through netplan, and one whose password is with the person's desktop.
+cat > "$root/etc/netplan/90-NM-5d1ab1f5-1c50-4c0f-9a39-0f1f1c0a0001.yaml" <<'EOF'
+network:
+  version: 2
+  wifis:
+    NM-5d1ab1f5-1c50-4c0f-9a39-0f1f1c0a0001:
+      renderer: NetworkManager
+      match: {}
+      dhcp4: true
+      access-points:
+        "Lighthouse":
+          auth:
+            key-management: "psk"
+            password: "beacon and bell"
+          networkmanager:
+            uuid: "5d1ab1f5-1c50-4c0f-9a39-0f1f1c0a0001"
+            name: "Lighthouse"
+      networkmanager:
+        uuid: "5d1ab1f5-1c50-4c0f-9a39-0f1f1c0a0001"
+        name: "Lighthouse"
+EOF
+chmod 600 "$root"/etc/netplan/*.yaml
+mkdir -p "$root/etc/NetworkManager/system-connections"
+cat > "$root/etc/NetworkManager/system-connections/Pier.nmconnection" <<'EOF'
+[connection]
+id=Pier
+uuid=5d1ab1f5-1c50-4c0f-9a39-0f1f1c0a0002
+type=wifi
+
+[wifi]
+ssid=Pier
+
+[wifi-security]
+key-mgmt=wpa-psk
+psk-flags=1
+EOF
+chmod 600 "$root/etc/NetworkManager/system-connections/Pier.nmconnection"
+for name in dev proc sys run; do mount --rbind --make-rslave "/$name" "$root/$name"; done
+# Once Varco OS has started here, this one behaves as its own updates do: it writes its start again and goes first.
+cat > "$root/etc/systemd/system/writes-its-start.service" <<'EOF'
+[Unit]
+ConditionPathExists=/varco/started
+After=multi-user.target
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'grub-install --efi-directory=/boot/efi && update-grub && efibootmgr -n "$(efibootmgr | sed -n "s/^Boot\\(....\\).*Varco OS.*/\\1/p" | head -1)" && efibootmgr && echo "The old system wrote its start again"'
+StandardOutput=journal+console
+EOF
+chroot "$root" /bin/bash -euo pipefail <<'EOF'
+export DEBIAN_FRONTEND=noninteractive
+useradd --uid 1000 --create-home --shell /bin/bash --comment 'Robin Vale,,,' --groups sudo,adm,cdrom,plugdev robin
+echo 'robin:a quiet harbour' | chpasswd
+groupadd --gid 1500 crew
+usermod --append --groups crew robin
+systemctl enable writes-its-start.service 2> /dev/null || ln -s ../writes-its-start.service /etc/systemd/system/graphical.target.wants/
+fallocate -l 512M /swapfile; chmod 600 /swapfile; mkswap -q /swapfile
+sed -i 's/^GRUB_CMDLINE_LINUX=.*/GRUB_CMDLINE_LINUX="console=tty0 console=ttyS0,115200"/; s/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=2/' /etc/default/grub
+rm -f /etc/dpkg/dpkg.cfg.d/casper /usr/share/initramfs-tools/scripts/casper* /usr/share/initramfs-tools/hooks/casper
+update-initramfs -c -k "$(ls /usr/lib/modules | sort -V | tail -1)" > /dev/null
+grub-install --target=x86_64-efi --efi-directory=/boot/efi --uefi-secure-boot --no-nvram
+update-grub
+mkdir -p /boot/efi/EFI/BOOT
+cp /usr/lib/shim/shimx64.efi.signed.latest /boot/efi/EFI/BOOT/BOOTX64.EFI 2> /dev/null || cp /usr/lib/shim/shimx64.efi.signed /boot/efi/EFI/BOOT/BOOTX64.EFI
+cp /usr/lib/shim/fbx64.efi /boot/efi/EFI/BOOT/
+# What a person has: many files of every kind, and some outside the home folder.
+runuser -u robin -- python3 - <<'PY'
+import os, random
+random.seed(5)
+os.chdir("/home/robin")
+for i in range(40000):
+    folder = f"Documents/{i % 97}/{i % 13}"
+    os.makedirs(folder, exist_ok=True)
+    with open(f"{folder}/{i}.txt", "wb") as file:
+        file.write(random.randbytes(random.choice((0, 10, 900, 5000, 40000))))
+for i in range(6):
+    with open(f"Documents/film {i}.bin", "wb") as file:
+        for _ in range(100):
+            file.write(random.randbytes(1 << 20))
+odd = "Documents/odd names"
+os.makedirs(odd)
+for name in ("new\nline", "maçã às três", "-rf", " spaces ", "x" * 255, ".hidden"):
+    open(f"{odd}/{name}", "w").write(name)
+os.link("Documents/film 0.bin", "Documents/film 0 again.bin")
+os.symlink("/home/robin/Documents/film 1.bin", "Documents/link")
+os.symlink("nowhere", "Documents/broken link")
+os.mkfifo("Documents/pipe")
+with open("Documents/holes", "wb") as file:
+    file.truncate(3 << 30)
+    file.write(b"start")
+os.setxattr("Documents/film 2.bin", "user.note", b"seen twice")
+os.chmod("Documents/film 3.bin", 0o400)
+for name in (".config/app/settings", ".mozilla/firefox/a.default/prefs.js", "snap/app/common/data"):
+    os.makedirs(os.path.dirname(name), exist_ok=True)
+    open(name, "w").write(name)
+PY
+chown root:crew "/home/robin/Documents/film 4.bin"
+mkdir -p /srv/site /opt/tool /var/lib/notes-db
+echo page > /srv/site/index.html
+echo tool > /opt/tool/run
+echo rows > /var/lib/notes-db/rows
+EOF
+# As full as a disk that was used for years: blocks that are taken, and cost nothing here.
+size=$(df --output=size -B1 "$root" | tail -1)
+used=$(df --output=used -B1 "$root" | tail -1)
+install -d -o 1000 -g 1000 "$root/home/robin/Videos"
+fallocate -l $((size / 100 * 80 - used)) "$root/home/robin/Videos/archive.bin"
+chown 1000:1000 "$root/home/robin/Videos/archive.bin"
+df -h "$root" "$root/boot/efi"

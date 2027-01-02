@@ -10,6 +10,8 @@ pub struct About {
     pub notes: Option<String>,
     pub rows: Vec<(&'static str, String)>,
     pub temporary: Option<bool>,
+    /// The system that this one took the place of, while it is still on the disk.
+    pub before: Option<String>,
 }
 
 /// `NAME="value"` of os-release.
@@ -51,12 +53,12 @@ impl About {
             ("Home folder", disk(&df)),
             ("Battery", power::battery().map(|battery| battery.words())),
         ];
-        let live = home == std::path::Path::new("/home/varco");
         Self {
             notes: Some(read("/usr/share/doc/varco-os/notes.md")).filter(|notes| version.is_some() && !notes.is_empty()),
             version,
             rows: rows.into_iter().filter_map(|(name, value)| Some((name, value.filter(|value| !value.is_empty())?))).collect(),
-            temporary: live.then(|| !read("/proc/self/mountinfo").lines().any(|line| line.split_ascii_whitespace().nth(4) == Some("/home/varco"))),
+            before: varco_setup::before(),
+            temporary: varco_preferences::live().then(varco_preferences::temporary),
         }
     }
 }

@@ -1,0 +1,25 @@
+[Unit]
+Description=Varco desktop
+BindsTo=graphical-session.target
+Before=graphical-session.target
+Wants=graphical-session-pre.target
+After=graphical-session-pre.target
+
+[Service]
+Slice=session.slice
+WorkingDirectory=~
+Environment=XDG_CURRENT_DESKTOP=Varco:niri XDG_SESSION_TYPE=wayland VARCO_SESSION=1
+Environment=LANG=C.UTF-8 XCURSOR_THEME=Adwaita APT_CONFIG=/etc/varco/apt.conf
+Environment=VARCO_APP_GROUPS=/sys/fs/cgroup/user.slice/user-%U.slice/user@%U.service/session.slice/varco-session.service/apps
+Delegate=cpu memory pids
+DelegateSubgroup=desktop
+OOMPolicy=continue
+UMask=0077
+EnvironmentFile=-/etc/locale.conf
+ExecStartPre=/usr/bin/mkdir -p /run/varco/apt/lists/partial /run/varco/apt/archives/partial
+ExecStartPre=/usr/lib/varco/open-keyring
+ExecStartPre=/usr/lib/varco/app-groups
+ExecStart=/usr/bin/niri -c /etc/varco/config.kdl
+ExecStartPost=/usr/lib/varco/session-ready
+ExecStartPost=/usr/lib/varco/check-session
+TimeoutStartSec=210

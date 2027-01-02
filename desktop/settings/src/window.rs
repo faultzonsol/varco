@@ -12,7 +12,7 @@ use varco_ui::theme::{self, Palette, size};
 use varco_ui::titlebar;
 use varco_windows::Session;
 
-use crate::about::About;
+use crate::{about::About, before::Before};
 
 const GLYPHS: [&str; 9] = ["palette", "panel-bottom", "bell", "volume-2", "wifi", "bluetooth", "lock", "keyboard", "info"];
 
@@ -44,6 +44,12 @@ pub struct Pairing {
     pub answer: async_channel::Sender<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Inner { Notes, Before }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Question { Reset, Remove }
+
 pub struct Settings {
     pub page: &'static str,
     pub prefs: Preferences,
@@ -57,13 +63,17 @@ pub struct Settings {
     /// The network whose password is asked.
     pub asked: Option<Spot>,
     pub secret: Entity<InputState>,
+    /// The password of now, where changing it wants that.
+    pub old: Entity<InputState>,
     pub again: Entity<InputState>,
     /// Whether the password of the lock screen is being changed.
     pub changing: bool,
-    /// The notes of this version are open, over the page About.
-    pub notes: bool,
-    /// The question of the reset, and its two buttons.
-    asking: Option<Subscription>,
+    /// What is open over the page About.
+    pub inner: Option<Inner>,
+    /// The system that was on the disk before this one.
+    pub before: Before,
+    /// The question before something that cannot be undone, and its two buttons.
+    asking: Option<(Question, Subscription)>,
     answers: [FocusHandle; 2],
     /// The device that is being paired.
     pub pairing: Option<Pairing>,
@@ -104,7 +114,7 @@ impl Settings {
     fn new(first: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let hidden = |words: &'static str, window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx).placeholder(words).masked(true));
-        let (secret, again) = (hidden("Password", window, cx), hidden("The same again", window, cx));
+        let (secret, again, old) = (hidden("Password", window, cx), hidden("The same again", window, cx), hidden("Password of now", window, cx));
         let code = cx.new(|cx| InputState::new(window, cx).placeholder("Code"));
         let subscriptions = vec![
             cx.subscribe_in(&search, window, |this, _, event: &InputEvent, _, cx| {
@@ -113,6 +123,7 @@ impl Settings {
             }),
             cx.subscribe_in(&secret, window, |this, _, event: &InputEvent, window, cx| if matches!(event, InputEvent::PressEnter { .. }) { this.entered(window, cx) }),
             cx.subscribe_in(&again, window, |this, _, event: &InputEvent, window, cx| if matches!(event, InputEvent::PressEnter { .. }) { this.entered(window, cx) }),
+            cx.subscribe_in(&old, window, |this, _, event: &InputEvent, window, cx| if matches!(event, InputEvent::PressEnter { .. }) { this.entered(window, cx) }),
             cx.subscribe_in(&code, window, |this, _, event: &InputEvent, window, cx| if matches!(event, InputEvent::PressEnter { .. }) { this.entered(window, cx) }),
             cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
         ];
@@ -123,11 +134,11 @@ impl Settings {
         let scroll = ScrollHandle::new();
         let mut this = Self {
             row: ScrollAnchor::for_handle(scroll.clone()), scroll,
-            column: false, wide: 0., high: 0., focus: cx.focus_handle(), changing: false, notes: false, asking: None, answers: [cx.focus_handle(), cx.focus_handle()], done: None,
-            page: "", prefs, seen: Seen::default(), ready: false, late: false, busy: None, asked: None, secret, again, pairing: None, code, message, search, reading: None, _subscriptions: subscriptions,
+            column: false, wide: 0., high: 0., focus: cx.focus_handle(), changing: false, inner: None, before: Before::default(), asking: None, answers: [cx.focus_handle(), cx.focus_handle()], done: None,
+            page: "", prefs, seen: Seen::default(), ready: false, late: false, busy: None, asked: None, secret, old, again, pairing: None, code, message, search, reading: None, _subscriptions: subscriptions,
         };
         let message = this.message.take();
-        this.open(page(first), cx);
+        this.open_named(first, cx);
         this.message = message;
         this
     }
@@ -140,21 +151,31 @@ impl Settings {
         found
     }
 
+    /// A page by its name, or what opens over one.
+    fn open_named(&mut self, name: &str, cx: &mut Context<Self>) {
+        let before = name == "before";
+        self.open(if before { "about" } else { page(name) }, cx);
+        if before && varco_setup::before().is_some() {
+            self.inner = Some(Inner::Before);
+            self.look_before(cx);
+        }
+    }
+
     pub fn open(&mut self, page: &'static str, cx: &mut Context<Self>) {
         if self.page == page { return }
         if self.page == "bluetooth" && let Some(seen) = self.seen.bluetooth.take().filter(|seen| seen.searching) {
             cx.background_executor().spawn(async move { let _ = seen.search(false); }).detach();
         }
         self.give_up(cx);
-        (self.page, self.ready, self.late, self.busy, self.asked, self.message, self.changing, self.notes) = (page, false, false, None, None, None, false, false);
+        (self.page, self.ready, self.late, self.busy, self.asked, self.message, self.changing, self.inner) = (page, false, false, None, None, None, false, None);
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.look(cx);
         cx.notify();
     }
 
-    /// Opens the notes of this version, or goes back from them. The button that was pressed is gone.
-    pub fn show_notes(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.notes = open;
+    /// Opens something over the page, or goes back from it. The button that was pressed is gone.
+    pub fn show(&mut self, inner: Option<Inner>, window: &mut Window, cx: &mut Context<Self>) {
+        self.inner = inner;
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.focus.focus(window, cx);
         cx.notify();
@@ -202,11 +223,11 @@ impl Settings {
         cx.notify();
     }
 
-    /// Asks before every choice is put back. The keys stay between the two answers.
-    pub fn ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks before something that cannot be undone. The keys stay between the two answers.
+    pub fn ask(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {
         let answers = self.answers.clone();
         let this = cx.weak_entity();
-        self.asking = Some(cx.intercept_keystrokes(move |event, window, cx| match event.keystroke.key.as_str() {
+        self.asking = Some((question, cx.intercept_keystrokes(move |event, window, cx| match event.keystroke.key.as_str() {
             "tab" | "left" | "right" => {
                 cx.stop_propagation();
                 answers[usize::from(answers[0].is_focused(window))].focus(window, cx);
@@ -218,7 +239,7 @@ impl Settings {
                 window.defer(cx, move |window, cx| { let _ = this.update(cx, |this, cx| this.answered(window, cx)); });
             }
             _ => {}
-        }));
+        })));
         self.answers[0].focus(window, cx);
         cx.notify();
     }
@@ -239,7 +260,7 @@ impl Settings {
             }
             "escape" if !self.search.read(cx).value().is_empty() => self.search.update(cx, |input, cx| input.set_value("", window, cx)),
             "escape" if self.column => self.leave_column(window, cx),
-            "escape" if self.notes => self.show_notes(false, window, cx),
+            "escape" if self.inner.is_some() => self.show(None, window, cx),
             "escape" if self.asked.is_some() || self.changing => {
                 (self.asked, self.changing, self.message) = (None, false, None);
                 self.wipe(window, cx);
@@ -285,7 +306,7 @@ impl Settings {
     }
 
     pub fn wipe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for input in [&self.secret, &self.again] { input.update(cx, |input, cx| input.set_value("", window, cx)); }
+        for input in [&self.secret, &self.old, &self.again] { input.update(cx, |input, cx| input.set_value("", window, cx)); }
         self.secret.update(cx, |input, cx| input.set_placeholder("Password", window, cx));
     }
 }
@@ -309,7 +330,7 @@ impl Render for Settings {
         self.wide = (whole - if narrow { 0. } else { size::SIDE } - edge * 2.).min(720.);
         let name = SETTINGS.iter().find(|(_, page, _)| *page == self.page).map_or("", |(name, ..)| name);
         let version = self.seen.about.as_ref().and_then(|about| about.version.as_ref());
-        let name = match version { Some(version) if self.notes => format!("What is new in {version}"), _ => name.to_owned() };
+        let name = match version { Some(version) if self.inner == Some(Inner::Notes) => format!("What is new in {version}"), _ if self.inner == Some(Inner::Before) => self.before.left.name.clone(), _ => name.to_owned() };
         let page = if self.late && !self.ready && matches!(self.page, "sound" | "network" | "bluetooth" | "about") {
             vec![div().flex().items_center().gap(px(10.)).h(px(44.)).text_color(p.muted).child(spinner("late", 16., p.muted)).child("Asking the system").into_any_element()]
         } else { self.body(&p, window, cx) };
@@ -323,8 +344,8 @@ impl Render for Settings {
                 this.search.update(cx, |input, cx| input.focus(window, cx));
                 cx.notify();
             }))))
-            .when(self.notes, |el| el.child(tool("back", "arrow-left", "Back  Esc", true, &p).when(!narrow, |el| el.ml(px(12.))).on_click(cx.listener(|this, _, window, cx| this.show_notes(false, window, cx)))))
-            .child(titlebar::title(name, window, &p).when(!narrow && !self.notes, |el| el.pl(px(20.))))
+            .when(self.inner.is_some(), |el| el.child(tool("back", "arrow-left", "Back  Esc", true, &p).when(!narrow, |el| el.ml(px(12.))).on_click(cx.listener(|this, _, window, cx| this.show(None, window, cx)))))
+            .child(titlebar::title(name, window, &p).when(!narrow && self.inner.is_none(), |el| el.pl(px(20.))))
             .child(div().flex_1())
             .children(titlebar::captions(window, &p, |_, window, _| window.remove_window()));
         let content = div().id(self.page).flex_1().min_h_0().w_full().overflow_y_scroll().track_scroll(&self.scroll)
@@ -345,14 +366,26 @@ impl Render for Settings {
                 this.change(cx, move |prefs| prefs.pins = before);
             }))
         }), &p));
-        let question = self.asking.is_some().then(|| dialog("Reset the desktop?", "Every choice about the desktop goes back to how it was at first. Your files and passwords stay.", None, [
-            button("keep", "Cancel", false, &p).track_focus(&self.answers[0]).on_click(cx.listener(|this, _, window, cx| this.answered(window, cx))),
-            danger("reset", "Reset", &p).track_focus(&self.answers[1]).on_click(cx.listener(|this, _, window, cx| {
-                this.answered(window, cx);
-                this.change(cx, |prefs| *prefs = Default::default());
-                if this.message.is_none() { this.say("The desktop is as it was at first.", None, cx); }
-            })),
-        ], &p));
+        let question = self.asking.as_ref().map(|(question, _)| {
+            let question = *question;
+            let (title, words, yes) = match question {
+                Question::Reset => ("Reset the desktop?".to_owned(), "Every choice about the desktop goes back to how it was at first. Your files and passwords stay.".to_owned(), "Reset"),
+                Question::Remove => (format!("Remove {}?", self.before.left.name), "It cannot be started again. Your home folder stays as it is. What you kept goes to a folder in it.".to_owned(), "Remove"),
+            };
+            dialog(title, words, None, [
+                button("keep", "Cancel", false, &p).track_focus(&self.answers[0]).on_click(cx.listener(|this, _, window, cx| this.answered(window, cx))),
+                danger("yes", yes, &p).track_focus(&self.answers[1]).on_click(cx.listener(move |this, _, window, cx| {
+                    this.answered(window, cx);
+                    match question {
+                        Question::Reset => {
+                            this.change(cx, |prefs| *prefs = Default::default());
+                            if this.message.is_none() { this.say("The desktop is as it was at first.", None, cx); }
+                        }
+                        Question::Remove => this.remove_before(cx),
+                    }
+                })),
+            ], &p)
+        });
         div().id("settings").track_focus(&self.focus).capture_key_down(cx.listener(Self::key))
             .relative().size_full().flex().font_family(varco_ui::assets::FONT).text_size(px(size::TEXT)).line_height(px(18.)).bg(p.page).text_color(p.text)
             .children(docked).child(main).children(over).children(done).children(question)
@@ -410,7 +443,7 @@ pub fn run(first: String) {
             if let Err(error) = varco_windows::talk::listen("settings", |line| { let _ = tell.try_send(line); String::new }) { eprintln!("Settings will open more than once: {error}"); }
         });
         cx.spawn(async move |cx| while let Ok(line) = told.recv().await {
-            cx.update(|cx| if !line.is_empty() { settings.update(cx, |settings, cx| settings.open(page(&line), cx)); });
+            cx.update(|cx| if !line.is_empty() { settings.update(cx, |settings, cx| settings.open_named(&line, cx)); });
         }).detach();
     });
 }

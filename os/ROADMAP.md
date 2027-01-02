@@ -57,7 +57,7 @@ following VM tools as well.
 
 ```sh
 sudo apt install python3 apt ca-certificates debian-archive-keyring curl dpkg kmod cpio zstd \
-  squashfs-tools fdisk mtools qemu-system-x86 qemu-system-gui ovmf e2fsprogs
+  squashfs-tools fdisk mtools qemu-system-x86 qemu-system-gui ovmf e2fsprogs fakeroot
 ```
 
 As an ordinary user, run these commands at the repository root. The builder includes the entire
@@ -65,7 +65,7 @@ As an ordinary user, run these commands at the repository root. The builder incl
 Use a release build to keep the boot image small.
 
 ```sh
-cargo build --locked --release -p varco-shell -p varco-panel -p varco-lock -p varco-files -p varco-terminal -p varco-settings -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad -p varco-chat
+cargo build --locked --release -p varco-shell -p varco-panel -p varco-lock -p varco-files -p varco-terminal -p varco-settings -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad -p varco-chat -p varco-install -p varco-setup
 os/prepare
 os/compositor/build --release
 os/build-live --with-browser varco_*_amd64.deb
@@ -274,8 +274,8 @@ From the repository root, with Sway, grim, gnome-keyring, secret-tool, dbus-run-
 driver and what [the compositor needs](compositor/README.md#build) installed, run the same checks as [desktop CI](../.github/workflows/desktop.yml).
 
 ```sh
-cargo test --locked -p varco-documents -p varco-mail-core -p varco-metrics -p varco-player -p varco-system -p varco-lock -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad -p varco-chat
-cargo build --locked -p varco-shell -p varco-panel -p varco-lock -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad -p varco-chat
+cargo test --locked -p varco-documents -p varco-mail-core -p varco-metrics -p varco-player -p varco-system -p varco-lock -p varco-shell -p varco-panel -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad -p varco-chat -p varco-install -p varco-setup
+cargo build --locked -p varco-shell -p varco-panel -p varco-lock -p varco-settings -p varco-terminal -p varco-files -p varco-preferences -p varco-windows -p varco-ui -p varco-pkg -p varco-mail -p varco-monitor -p varco-viewer -p varco-notepad -p varco-chat -p varco-install -p varco-setup
 python3 -B -m unittest discover -s os
 os/prepare target/debug/varco-shell
 os/compositor/build

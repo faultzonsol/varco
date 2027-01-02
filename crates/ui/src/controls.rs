@@ -22,7 +22,7 @@ pub fn icon(name: &str, size: f32, color: Hsla) -> Svg {
 pub fn app_icon(app: &str, size: f32) -> Img {
     let app = match app {
         "varco-browser" => "varco",
-        "varco" | "varco-chat" | "varco-files" | "varco-mail" | "varco-monitor" | "varco-notepad" | "varco-settings" | "varco-terminal" | "varco-viewer" => app,
+        "varco" | "varco-chat" | "varco-files" | "varco-install" | "varco-mail" | "varco-monitor" | "varco-notepad" | "varco-settings" | "varco-terminal" | "varco-viewer" => app,
         _ => "generic",
     };
     img(SharedString::from(format!("app/{size:.0}/{app}.svg"))).flex_none().size(px(size))

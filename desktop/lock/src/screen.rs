@@ -42,7 +42,8 @@ const CASE: Lines = &[&[(4., 6.), (16., 6.), (17.4, 6.6), (18., 8.), (18., 16.),
 const BOLT: Lines = &[&[(11., 7.), (8., 12.), (12., 12.), (9., 17.)]];
 const BARS: Lines = &[&[(6., 10.), (6., 14.)], &[(10., 10.), (10., 14.)], &[(14., 10.), (14., 14.)]];
 
-pub fn lock() -> Result<(), Box<dyn std::error::Error>> {
+/// Over the session, or before it for an account and the name of its person.
+pub fn lock(login: Option<(String, String)>) -> Result<(), Box<dyn std::error::Error>> {
     let connection = Connection::connect_to_env()?;
     let (globals, mut queue) = registry_queue_init(&connection)?;
     let handle = queue.handle();
@@ -50,11 +51,14 @@ pub fn lock() -> Result<(), Box<dyn std::error::Error>> {
     let shm = Shm::bind(&globals, &handle)?;
     let prefs = varco_preferences::path().and_then(|file| Preferences::load(&file)).unwrap_or_default();
     let dark = prefs.dark(Local::now().hour());
+    let (account, person) = login.map_or_else(|| (None, varco_preferences::person()), |(account, name)| (Some(account), name));
+    // Nobody has a password on a disk that is not installed, and any key opens.
+    let secret = if account.is_some() { !varco_preferences::live() } else { password::is_set() };
     let mut screen = Screen {
         registry: RegistryState::new(&globals), seats: SeatState::new(&globals, &handle), outputs: OutputState::new(&globals, &handle),
         compositor: CompositorState::bind(&globals, &handle)?, pool: SlotPool::new(1024 * 1024, &shm)?, shm,
         events: events.handle(), lock: None, surfaces: Vec::new(), keyboard: None, mouse: None, over: false,
-        picture: prefs.picture(dark).and_then(|path| image::open(path).ok()), secret: password::is_set(), prefs, dark, person: varco_preferences::person(),
+        picture: prefs.picture(dark).and_then(|path| image::open(path).ok()), secret, prefs, dark, person, account, failed: None,
         battery: battery(),
         typed: String::new(), wrong: 0, wait: None, capitals: false, lit: false, shown: String::new(),
     };
@@ -98,6 +102,10 @@ struct Screen {
     person: String,
     battery: Option<Battery>,
     picture: Option<DynamicImage>,
+    /// The account to open, before there is a session.
+    account: Option<String>,
+    /// Why the session did not open, when it is not the password.
+    failed: Option<String>,
     /// Whether a password was chosen. Without one any key opens: the screen only covers.
     secret: bool,
     typed: String,
@@ -114,6 +122,7 @@ impl Screen {
 
     /// What is under the field, and whether something went wrong.
     fn note(&self) -> (String, bool) {
+        if let Some(why) = &self.failed { return (why.clone(), true) }
         if !self.secret { return ("Press any key to open".into(), false) }
         if let Some(until) = self.wait { return (format!("Wait {} seconds", until.saturating_duration_since(Instant::now()).as_secs() + 1), true) }
         if self.wrong > 0 && self.typed.is_empty() { return ("That is not the password. Try again".into(), true) }
@@ -156,13 +165,26 @@ impl Screen {
     /// locked, a moment after it is first seen.
     fn hears(&mut self) -> bool {
         if !self.lock.as_ref().is_some_and(SessionLock::is_locked) { return false }
-        if !self.secret { self.open(); }
+        if !self.secret && self.right("") { self.open(); }
         self.secret && self.wait.is_none()
+    }
+
+    /// Asks whoever knows the password. At the login a right one opens the session too.
+    fn right(&mut self, typed: &str) -> bool {
+        self.failed = None;
+        let Some(account) = &self.account else { return !self.secret || password::check(typed) };
+        crate::login::open(account, typed).unwrap_or_else(|error| {
+            eprintln!("The session did not open: {error}");
+            self.failed = Some("The session did not open. Try again".into());
+            false
+        })
     }
 
     fn enter(&mut self) {
         if self.typed.is_empty() { return }
-        if password::check(&std::mem::take(&mut self.typed)) { return self.open() }
+        let typed = std::mem::take(&mut self.typed);
+        if self.right(&typed) { return self.open() }
+        if self.failed.is_some() { return }
         self.wrong += 1;
         if self.wrong > FREE_TRIES { self.wait = Some(Instant::now() + Duration::from_secs(5 << (self.wrong - FREE_TRIES - 1).min(5))); }
     }
@@ -273,6 +295,7 @@ impl SessionLockHandler for Screen {
     fn locked(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: SessionLock) {
         // Nothing of the session is on a display any more: `--watch` lets the computer sleep now.
         let _ = writeln!(std::io::stdout(), "Locked");
+        if self.account.is_some() { eprintln!("Varco OS: login ready"); }
         self.cover_all(qh);
     }
 

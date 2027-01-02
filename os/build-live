@@ -6,7 +6,6 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import json
-import lzma
 import os
 from pathlib import Path
 import shutil
@@ -73,6 +72,11 @@ def add_certificates(root):
             stream.write(certificate.read_bytes().rstrip() + b"\n")
 
 
+def lay(folder, root):
+    # What is ours takes the place of what a package brought, a link too.
+    run("cp", "-a", "--remove-destination", f"{folder}/.", root)
+
+
 def assemble(root, manifest):
     root.mkdir()
     with ThreadPoolExecutor(6) as pool:
@@ -93,16 +97,21 @@ def assemble(root, manifest):
     # make it the link that it is on every system.
     shutil.rmtree(root / "var/run", ignore_errors=True)
     (root / "var/run").symlink_to("../run")
-    for name in ("dev", "proc", "sys", "run", "tmp", "home", "etc/sysusers.d", "etc/tmpfiles.d", "etc/systemd/logind.conf.d",
+    for name in ("dev", "proc", "sys", "run", "tmp", "home", "root", "data",
                  "usr/lib/varco", "usr/share/doc/varco-shell"):
         (root / name).mkdir(parents=True, exist_ok=True)
     (root / "tmp").chmod(0o1777)
     for name in ("passwd", "group"):
         shutil.copyfile(root / f"usr/share/base-passwd/{name}.master", root / f"etc/{name}")
-    (root / "etc/sysusers.d/varco.conf").write_text('u varco 1000 "Varco Live" /home/varco /bin/bash\n')
-    (root / "etc/tmpfiles.d/varco.conf").write_text("d /home/varco 0700 varco varco -\n")
-    # logind is there for the lid, the power key and sleep: no login prompt on the other consoles.
-    (root / "etc/systemd/logind.conf.d/varco.conf").write_text("[Login]\nNAutoVTs=0\nReserveVT=0\n")
+    # Passwords are in a file of their own, as Debian's scripts leave it.
+    for name, rest in (("passwd", "20000:0:99999:7:::"), ("group", ":")):
+        lines = [line.split(":") for line in (root / f"etc/{name}").read_text().splitlines()]
+        (root / f"etc/{name}").write_text("".join(":".join([line[0], "x", *line[2:]]) + "\n" for line in lines))
+        secret = root / ("etc/shadow" if name == "passwd" else "etc/gshadow")
+        secret.write_text("".join(f"{line[0]}:*:{rest}\n" for line in lines))
+        os.chown(secret, 0, 42)
+        secret.chmod(0o640)
+    (root / "etc/shells").write_text("/bin/sh\n/bin/bash\n/bin/dash\n")
     (root / "etc/hostname").write_text("varco\n")
     (root / "etc/machine-id").touch()
     for name in ("etc/os-release", "usr/lib/os-release"):
@@ -114,7 +123,7 @@ def assemble(root, manifest):
     notes = root / "usr/share/doc/varco-os/notes.md"
     notes.parent.mkdir(parents=True)
     shutil.copyfile(HERE / f"notes/{VERSION}.md", notes)
-    shutil.copytree(HERE / "system", root, symlinks=True, dirs_exist_ok=True)
+    lay(HERE / "system", root)
     shutil.copytree(STAGE, root, dirs_exist_ok=True)
     add_certificates(root)
     # Debian gives these to root in the packages' scripts.
@@ -123,13 +132,13 @@ def assemble(root, manifest):
     shutil.copy(HERE / "live/debian.sources", root / "etc/apt/sources.list.d")
     shutil.copy(HERE / "live/apt.conf", root / "etc/varco")
     (root / "etc/npmrc").write_text("prefix=${HOME}/.local\n")
-    shutil.copy(HERE / "live/varco-live.service", root / "etc/systemd/system")
-    shutil.copy(HERE / "live/varco-home.service", root / "etc/systemd/system")
-    shutil.copy(HERE / "live/check-session", root / "usr/lib/varco")
-    shutil.copy(HERE / "live/check-isolation", root / "usr/lib/varco")
-    shutil.copy(HERE / "live/app-groups", root / "usr/lib/varco")
-    shutil.copy(HERE / "live/check-packages", root / "usr/lib/varco")
-    shutil.copy(HERE / "live/open-keyring", root / "usr/lib/varco")
+    for name in ("check-session", "check-isolation", "app-groups", "check-packages", "open-keyring"):
+        shutil.copy(HERE / "live" / name, root / "usr/lib/varco")
+    lay(HERE / "base", root)
+    # Where it cannot go on, the system says so as the first part of the start does.
+    for name in ("usr/lib/varco/stopped", "usr/lib/systemd/system/emergency.service"):
+        (root / name).unlink(missing_ok=True)
+        shutil.copy(HERE / "initrd" / name, root / name)
     kernel, = (root / "usr/lib/modules").glob("*/vmlinuz")
     run("depmod", "-b", root, kernel.parent.name)
     return kernel
@@ -149,7 +158,32 @@ def build_caches(root):
         fc-cache -s
     """
     run("unshare", "--map-root-user", "--mount", "sh", "-c",
-        'mount --rbind /dev "$0/dev" && exec chroot "$0" /bin/sh -ec "$1"', root, script)
+        'mount --rbind /dev "$0/dev" && exec chroot "$0" /bin/sh -ec "$1"', root, script,
+        env={name: value for name, value in os.environ.items() if name not in ("LD_PRELOAD", "FAKEROOTKEY")})
+
+
+def keep_var(root):
+    # An installed system has its own /var, which outlives the versions. What the packages bring there is
+    # written down for systemd-tmpfiles, which makes what is missing at each start. The list of the packages
+    # belongs to this version and goes with it.
+    packages = root / "usr/lib/sysimage/dpkg"
+    packages.parent.mkdir(parents=True, exist_ok=True)
+    (root / "var/lib/dpkg").rename(packages)
+    (root / "var/lib/dpkg").symlink_to("../../usr/lib/sysimage/dpkg")
+    factory = root / "usr/share/factory"
+    lines = []
+    for path in sorted((root / "var").rglob("*")):
+        name, info = path.relative_to(root), path.lstat()
+        if path.is_symlink():
+            lines.append(f"L+ /{name} - - - - {os.readlink(path)}")
+        elif path.is_dir():
+            lines.append(f"d /{name} {info.st_mode & 0o7777:04o} {info.st_uid} {info.st_gid} -")
+        elif path.is_file():
+            (factory / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, factory / name)
+            lines.append(f"C /{name} {info.st_mode & 0o7777:04o} {info.st_uid} {info.st_gid} -")
+    # Before those of the packages, whose owners count.
+    (root / "usr/lib/tmpfiles.d/zz-varco-var.conf").write_text("\n".join(lines) + "\n")
 
 
 def add_niri(root):
@@ -185,62 +219,116 @@ def add_browser(root, package):
         return [root / member.name for member in archive if not member.isdir()]
 
 
-# The disks a computer starts from: USB sticks, SATA, NVMe, memory cards, those of virtual machines.
-FIRST = ("xhci_pci", "ehci_pci", "ohci_pci", "uhci_hcd", "usb_storage", "uas", "sd_mod", "ahci", "nvme", "vmd",
-         "sdhci_pci", "sdhci_acpi", "mmc_block", "virtio_blk", "virtio_scsi", "squashfs", "overlay")
+# What the first part of the start needs of the kernel: the disks a computer starts from, the file systems, a
+# keyboard for the password of an encrypted disk.
+FIRST = ("drivers/ata", "drivers/nvme", "drivers/usb/host", "drivers/usb/storage", "drivers/mmc", "drivers/hid", "drivers/virtio",
+         "drivers/input/keyboard/atkbd", "drivers/input/serio", "drivers/scsi/sd_mod", "drivers/scsi/virtio_scsi",
+         "drivers/block/virtio_blk", "drivers/block/loop", "drivers/pci/controller/vmd", "drivers/md/dm-mod", "drivers/md/dm-crypt",
+         "drivers/gpu/drm/tiny/simpledrm", "fs/squashfs", "fs/overlayfs", "fs/ext4", "fs/efivarfs", "fs/nls",
+         "arch/x86/crypto/aesni-intel", "crypto/xts", "crypto/cbc", "crypto/essiv")
 
 
 def first_modules(modules):
-    # Each one after those it needs, as depmod found them.
-    def name(path):
-        return Path(path).name.split(".")[0].replace("-", "_")
-    needs = {name(line.split(":")[0]): line.replace(":", "", 1).split() for line in (modules / "modules.dep").read_text().splitlines()}
-    builtin = {name(line) for line in (modules / "modules.builtin").read_text().splitlines()}
-    found = []
-    for module in FIRST:
-        if module in builtin:
-            continue
-        found += [path for path in reversed(needs[module]) if path not in found]
-    return [modules / path for path in found]
+    # Each with those it needs, as depmod found them.
+    needs = {line.split(":")[0]: line.replace(":", "", 1).split() for line in (modules / "modules.dep").read_text().splitlines()}
+    found = set()
+    for module, all_needed in needs.items():
+        name = module.removeprefix("kernel/")
+        if any(name.startswith(f"{first}/") or name.split(".ko")[0] == first for first in FIRST):
+            found.update(all_needed)
+    return sorted(found)
 
 
-def make_initrd(work, root, version):
-    # Only what finds the system on the disk (live/init).
+def make_initrd(work, root, version, manifest):
+    # systemd itself finds the system, asks for the password of an encrypted disk and goes on into the system.
     first = work / "first"
-    for name in ("bin", "dev", "sys", "system", "changes", "root"):
-        (first / name).mkdir(parents=True)
-    shutil.copy(HERE / "live/init", first)
-    shutil.copy(root / "usr/bin/busybox", first / "bin")
-    for number, module in enumerate(first_modules(root / "lib/modules" / version)):
-        data = module.read_bytes()
-        (first / f"{number:02}-{module.name.split('.')[0]}.ko").write_bytes(lzma.decompress(data) if module.suffix == ".xz" else data)
+    first.mkdir()
+    for name in ("bin", "sbin", "lib", "lib64"):
+        (first / "usr" / name).mkdir(parents=True)
+        (first / name).symlink_to(f"usr/{name}")
+    with ThreadPoolExecutor(6) as pool:
+        for deb in pool.map(download, manifest["packages"].values()):
+            run("dpkg-deb", "--extract", deb, first)
+    for name in ("usr/share", "usr/lib/udev/hwdb.d", "usr/lib/udev/hwdb.bin", "usr/include", "usr/lib/systemd/user", "var/lib/dpkg",
+                 "usr/lib/systemd/system-generators/systemd-gpt-auto-generator", "etc/init.d", "usr/lib/kernel",
+                 "usr/lib/systemd/system/ldconfig.service", "usr/lib/systemd/system/sysinit.target.wants/ldconfig.service"):
+        path = first / name
+        shutil.rmtree(path) if path.is_dir() else path.unlink(missing_ok=True)
+    for name in ("dev", "proc", "sys", "run", "tmp", "sysroot", "etc"):
+        (first / name).mkdir(exist_ok=True)
+    for name in ("passwd", "group"):
+        shutil.copyfile(root / f"etc/{name}", first / f"etc/{name}")
+    for name in ("sed", "ls", "cat", "sleep", "dmesg", "mkdir", "touch"):
+        if not (first / "usr/bin" / name).exists():
+            (first / "usr/bin" / name).symlink_to("busybox")
+    lay(HERE / "initrd", first)
+    modules = first / "usr/lib/modules" / version
+    for name in first_modules(root / "usr/lib/modules" / version):
+        (modules / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / "usr/lib/modules" / version / name, modules / name)
+    for name in ("modules.order", "modules.builtin", "modules.builtin.modinfo"):
+        shutil.copyfile(root / "usr/lib/modules" / version / name, modules / name)
+    run("depmod", "-b", first, version)
     run("bash", "-o", "pipefail", "-c",
-        "find . -print0 | LC_ALL=C sort -z | cpio --null -o -H newc --owner=0:0 --reproducible | zstd -q -o ../initrd.zst",
+        "find . -print0 | LC_ALL=C sort -z | cpio --null -o -H newc --owner=0:0 --reproducible --quiet | zstd -q -15 -o ../initrd.zst",
         cwd=first)
-    return work / "initrd.zst"
+    # Before the rest and not compressed: the kernel corrects the processor with it before anything else.
+    early = work / "early/kernel/x86/microcode"
+    early.mkdir(parents=True)
+    for maker, pattern in (("GenuineIntel", "intel-ucode/*"), ("AuthenticAMD", "amd-ucode/*.bin")):
+        parts = [path for path in sorted((root / "usr/lib/firmware").glob(pattern)) if path.is_file()]
+        if parts:
+            (early / f"{maker}.bin").write_bytes(b"".join(path.read_bytes() for path in parts))
+    if not any(early.iterdir()):
+        return work / "initrd.zst"
+    run("bash", "-o", "pipefail", "-c",
+        "find . -print0 | LC_ALL=C sort -z | cpio --null -o -H newc --owner=0:0 --reproducible --quiet > ../initrd && cat ../initrd.zst >> ../initrd",
+        cwd=work / "early")
+    return work / "initrd"
 
 
-def make_disk(work, root, kernel):
-    esp = work / "esp"
-    (esp / "EFI/BOOT").mkdir(parents=True)
-    (esp / "loader/entries").mkdir(parents=True)
-    shutil.copyfile(root / "usr/lib/systemd/boot/efi/systemd-bootx64.efi", esp / "EFI/BOOT/BOOTX64.EFI")
-    make_initrd(work, root, kernel.parent.name).rename(esp / "initrd.zst")
-    kernel.rename(esp / "vmlinuz")
-    (esp / "loader/loader.conf").write_text("default varco.conf\ntimeout 0\neditor no\n")
-    # KMS presents the desktop directly. A second fbcon damage worker can
-    # issue updates after the virtio queue has been stopped during shutdown.
-    (esp / "loader/entries/varco.conf").write_text(f"""title Varco OS
-linux /vmlinuz
-initrd /initrd.zst
-options console=tty0 console=ttyS0,115200 systemd.unit=varco-live.service drm_kms_helper.fbdev_emulation=0
-""")
-    # The system belongs to uid 0, regardless of the user who built the disk.
-    system = work / "system"
-    run("mksquashfs", root, system, "-quiet", "-no-progress", "-all-root", "-no-xattrs", "-mkfs-time", "0",
+def boot_entry(title, files, options):
+    # systemd-boot puts the newest version first. `files` are on the partition it starts from.
+    linux, *initrds = files
+    return "".join([f"title {title}\n", f"version {VERSION}\n", "sort-key varco\n", f"linux {linux}\n",
+                    *(f"initrd {path}\n" for path in initrds), f"options {options}\n"])
+
+
+def make_version(work, root, kernel, first):
+    # The four files of a version, as the updates take them: the system, the kernel, the first part of the
+    # start, and the entry of the boot menu, which goes last.
+    files = work / "version"
+    files.mkdir()
+    name = f"varco-os_{VERSION}"
+    make_initrd(work, root, kernel.parent.name, first).rename(files / f"{name}.initrd")
+    kernel.rename(files / f"{name}.vmlinuz")
+    # Under fakeroot every file has the owner its package gives it.
+    run("mksquashfs", root, files / f"{name}.squashfs", "-quiet", "-no-progress", "-no-xattrs", "-mkfs-time", "0",
         "-comp", "zstd", "-Xcompression-level", "19")
+    (files / f"{name}.conf").write_text(boot_entry(
+        f"Varco OS {VERSION}", [f"/varco/{name}.vmlinuz", "/varco/machine.cpio", f"/varco/{name}.initrd"],
+        f"varco.system={VERSION} systemd.gpt_auto=0 ro quiet panic=30"))
+    return files
+
+
+def make_disk(work, root, files):
+    esp = work / "esp"
+    name = f"varco-os_{VERSION}"
+    for folder in ("EFI/BOOT", "loader/entries", "varco"):
+        (esp / folder).mkdir(parents=True)
+    shutil.copyfile(root / "usr/lib/systemd/boot/efi/systemd-bootx64.efi", esp / "EFI/BOOT/BOOTX64.EFI")
+    (esp / "loader/loader.conf").write_text("timeout 0\neditor no\n")
+    (esp / "loader/entries/varco-live.conf").write_text(boot_entry(
+        f"Varco OS {VERSION}", [f"/varco/{name}.vmlinuz", f"/varco/{name}.initrd"],
+        f"root=PARTLABEL=varco-live_{VERSION} rootfstype=squashfs ro systemd.volatile=overlay systemd.gpt_auto=0 varco.live quiet"))
+    # The installer copies these, and the system beside them, once it has read that they are whole.
+    for end in ("vmlinuz", "initrd", "conf"):
+        shutil.copyfile(files / f"{name}.{end}", esp / f"varco/{name}.{end}")
+    system = files / f"{name}.squashfs"
+    about = {"version": VERSION, "files": {path.name: {"size": path.stat().st_size, "sha256": digest(path)} for path in sorted(files.iterdir())}}
+    (esp / "varco/version.json").write_text(json.dumps(about, indent=2) + "\n")
     # Both partitions between the two GPTs, on whole MiB.
-    esp_mib, system_mib = 64, (system.stat().st_size >> 20) + 1
+    esp_mib, system_mib = 256, (system.stat().st_size >> 20) + 1
     sectors = esp_mib * 2048
     image = work / "varco.img"
     with image.open("xb") as disk:
@@ -249,8 +337,8 @@ options console=tty0 console=ttyS0,115200 systemd.unit=varco-live.service drm_km
         with system.open("rb") as stream:
             shutil.copyfileobj(stream, disk)
     run("sfdisk", "--quiet", "--no-reread", "--no-tell-kernel", image,
-        input=(f"label: gpt\nstart=2048,size={sectors},type=U\n"
-               f"start={2048 + sectors},size={system_mib * 2048},type=L,name=varco\n").encode())
+        input=(f"label: gpt\nstart=2048,size={sectors},type=U,name=varco-live-start\n"
+               f"start={2048 + sectors},size={system_mib * 2048},type=L,name=varco-live_{VERSION}\n").encode())
     fat = str(image) + "@@1048576"
     run("mformat", "-i", fat, "-T", str(sectors), "-F", "-v", "VARCO", "::")
     run("mcopy", "-i", fat, "-s", *esp.iterdir(), "::/")
@@ -261,10 +349,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--with-browser", type=Path, metavar="DEB", help="include Varco Browser from its .deb package")
     parser.add_argument("--keyring", type=Path, default=Path("/usr/share/keyrings/debian-archive-keyring.gpg"))
+    parser.add_argument("--resolved", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if os.geteuid() == 0:
+    if os.geteuid() == 0 and not args.resolved:
         sys.exit("Run the image builder as an ordinary user")
-    for app in ("shell", "panel", "lock", "isolate", "settings", "terminal", "files", "pkg", "mail", "notepad", "monitor", "viewer", "chat"):
+    for app in ("shell", "panel", "lock", "isolate", "settings", "terminal", "files", "pkg", "mail", "notepad", "monitor", "viewer", "chat", "install", "setup"):
         if not os.access(STAGE / f"usr/bin/varco-{app}", os.X_OK):
             sys.exit("Stage the Rust desktop with os/prepare first")
     if not os.access(TARGET / "rust-compositor/bin/niri", os.X_OK):
@@ -274,8 +363,17 @@ def main():
     lists = ("varco.list.chroot", "live.list", "hardware.list", "programs.list", "compositor/niri.list")
     names = requested_packages("\n".join((HERE / name).read_text() for name in lists))
     names += browser_needs(args.with_browser) if args.with_browser else []
-    with tempfile.TemporaryDirectory() as state:
-        manifest = resolve(Path(state), args.keyring, names)
+    if not args.resolved:
+        both = []
+        for wanted in (names, requested_packages((HERE / "initrd.list").read_text())):
+            with tempfile.TemporaryDirectory() as state:
+                both.append(resolve(Path(state), args.keyring, wanted))
+        # The rest under fakeroot: the files get the owners their packages give them.
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as resolved:
+            json.dump(both, resolved)
+            resolved.flush()
+            sys.exit(subprocess.call(["fakeroot", sys.executable, __file__, *sys.argv[1:], "--resolved", resolved.name]))
+    manifest, first = json.loads(args.resolved.read_text())
     with tempfile.TemporaryDirectory(dir=OUTPUT) as temp:
         work = Path(temp)
         root = work / "root"
@@ -288,7 +386,7 @@ def main():
             "cargo_lock_sha256": digest(HERE.parent / "Cargo.lock"),
             "files_sha256": {p.relative_to(HERE.parent).as_posix(): digest(p) for p in [
                 HERE / "build-live", HERE / "package_inventory.py", HERE / "vm_home.py", HERE / "resolve_packages.py", HERE / "varco.list.chroot",
-                *sorted(HERE.glob("*.list")), *sorted((HERE / "system").rglob("*")), *sorted((HERE / "compositor").glob("*")), *sorted((HERE / "live").glob("*"))] if p.is_file()},
+                *(path for folder in ("system", "base", "initrd", "compositor", "live") for path in sorted((HERE / folder).rglob("*"))), *sorted(HERE.glob("*.list"))] if p.is_file()},
         }
         manifest["staged_files_sha256"] = {
             p.relative_to(STAGE).as_posix(): digest(root / p.relative_to(STAGE))
@@ -300,11 +398,16 @@ def main():
             for path in add_browser(root, args.with_browser):
                 manifest["staged_files_sha256"][path.relative_to(root).as_posix()] = digest(path)
         build_caches(root)
-        image = make_disk(work, root, kernel)
+        manifest["initrd"] = first["packages"]
+        keep_var(root)
+        files = make_version(work, root, kernel, first)
+        image = make_disk(work, root, files)
         manifest["disk_sha256"] = digest(image)
         (work / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
         with exclusive(OUTPUT):
             image.replace(OUTPUT / image.name)
+            shutil.rmtree(OUTPUT / "version", ignore_errors=True)
+            files.rename(OUTPUT / "version")
             (work / "manifest.json").replace(OUTPUT / "manifest.json")
         print(OUTPUT / image.name)
 

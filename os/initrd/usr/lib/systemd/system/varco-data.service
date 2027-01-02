@@ -1,0 +1,15 @@
+[Unit]
+Description=The files of this computer
+DefaultDependencies=no
+ConditionKernelCommandLine=!varco.live
+After=systemd-udevd.service systemd-vconsole-setup.service
+Before=initrd-root-fs.target initrd-parse-etc.service
+OnFailure=emergency.target
+OnFailureJobMode=replace-irreversibly
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/varco/data
+TimeoutStartSec=infinity
+StandardOutput=journal+console

@@ -6,13 +6,13 @@ set -eu
 # The service uses a private umask for files in the home directory.
 # Its unprivileged children must be able to traverse these directories.
 umask 022
-root=/sys/fs/cgroup/system.slice/varco-live.service
-apps=$root/apps
+apps=$VARCO_APP_GROUPS
+root=${apps%/apps}
 
 # ExecStartPre may run in the unit itself. A domain with controllers
 # enabled for its children must be empty.
 IFS= read -r here < /proc/self/cgroup
-if [ "$here" = "0::/system.slice/varco-live.service" ]; then
+if [ "$here" = "0::${root#/sys/fs/cgroup}" ]; then
     mkdir -p "$root/desktop"
     echo 0 > "$root/desktop/cgroup.procs"
 fi
@@ -31,9 +31,6 @@ echo "$((ram * 80 / 100))" > "$apps/memory.max"
 echo "$((cpus * 80000)) 100000" > "$apps/cpu.max"
 echo 1024 > "$apps/pids.max"
 
-# Migration requires access to the destination and the common ancestor.
-# Keep the resource controls themselves owned by root.
-chown varco "$root/cgroup.procs" "$apps/cgroup.procs"
 for name in varco varco-terminal varco-files varco-settings varco-viewer \
             varco-monitor varco-notepad varco-mail varco-chat external isolated; do
     group=$apps/$name
@@ -41,5 +38,4 @@ for name in varco varco-terminal varco-files varco-settings varco-viewer \
     echo "$((ram * 70 / 100))" > "$group/memory.max"
     echo 1 > "$group/memory.oom.group"
     echo 512 > "$group/pids.max"
-    chown varco "$group/cgroup.procs"
 done

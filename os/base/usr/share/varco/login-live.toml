@@ -1,0 +1,11 @@
+[terminal]
+vt = 1
+
+# Nobody has a password here: the session opens by itself, and again with any key after Log out.
+[initial_session]
+command = "/usr/lib/varco/session"
+user = "varco"
+
+[default_session]
+command = "/usr/lib/varco/greeter"
+user = "_greetd"

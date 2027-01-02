@@ -67,10 +67,7 @@ impl Applications {
         self.page = Page::Busy(label);
         cx.notify();
         let task = cx.background_executor().spawn(async move {
-            let temporary = std::env::var_os("VARCO_SESSION").is_some()
-                && !std::fs::read_to_string("/proc/self/mounts")
-                    .unwrap_or_default()
-                    .contains(" /home/varco ext4 ");
+            let temporary = varco_preferences::temporary();
             (Store::user().and_then(action), temporary)
         });
         cx.spawn(async move |this, cx| {

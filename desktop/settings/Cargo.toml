@@ -13,6 +13,7 @@ varco-preferences = { path = "../preferences" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 async-channel = "2"
+varco-setup = { path = "../../os/setup" }
 varco-shell = { path = "../shell" }
 varco-system = { path = "../system" }
 varco-windows = { path = "../windows" }

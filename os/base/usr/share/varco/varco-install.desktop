@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Install Varco OS
+Comment=Put Varco OS on a disk of this computer
+Exec=varco-install
+Icon=varco-install
+Terminal=false
+Categories=System;
+Keywords=Setup;Disk;

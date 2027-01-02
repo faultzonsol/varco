@@ -1,0 +1,13 @@
+[Unit]
+Description=The system did not start
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+ExecStart=/usr/lib/varco/stopped
+Type=idle
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=tty
+KillMode=process

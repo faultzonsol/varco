@@ -22,9 +22,9 @@ mod linux {
     use std::fs::{self, File};
     use std::io::{self, Read, Write};
     use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Path;
     use std::process::{Command, Stdio};
 
-    const GROUP: &str = "/sys/fs/cgroup/system.slice/varco-live.service/apps/isolated/cgroup.procs";
     const USAGE: &str = "Usage: varco-isolate [--input FILE] -- COMMAND [ARG ...]";
     const OUTPUT_LIMIT: usize = 1024 * 1024;
 
@@ -64,7 +64,10 @@ mod linux {
         if args.next().is_none_or(|s| s != "--") || args.peek().is_none() {
             return Err(io::Error::other(USAGE));
         }
-        fs::write(GROUP, "0")?;
+        // Made for the session by os/live/app-groups.
+        let groups = env::var_os("VARCO_APP_GROUPS")
+            .ok_or_else(|| io::Error::other("run it inside the Varco session"))?;
+        fs::write(Path::new(&groups).join("isolated/cgroup.procs"), "0")?;
         // SAFETY: integer-only Linux calls in this single-threaded launcher.
         // Leave the caller's descriptors open here but close them on exec.
         unsafe {

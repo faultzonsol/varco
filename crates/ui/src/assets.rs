@@ -201,7 +201,7 @@ macro_rules! apps {
 }
 
 apps!(
-    "generic", "varco", "varco-chat", "varco-files", "varco-mail", "varco-monitor", "varco-notepad", "varco-settings",
+    "generic", "varco", "varco-chat", "varco-files", "varco-install", "varco-mail", "varco-monitor", "varco-notepad", "varco-settings",
     "varco-terminal", "varco-viewer",
 );
 

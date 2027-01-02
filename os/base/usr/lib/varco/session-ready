@@ -1,0 +1,14 @@
+#!/bin/sh
+# Waits for the compositor, then tells the services of this person where it is.
+set -eu
+count=0
+until set -- "$XDG_RUNTIME_DIR"/niri.*.sock && [ -S "$1" ]; do
+    count=$((count + 1))
+    if [ "$count" -ge 200 ]; then echo "The compositor did not start"; exit 1; fi
+    sleep 0.1
+done
+name=${1##*/niri.}
+export NIRI_SOCKET=$1 WAYLAND_DISPLAY=${name%%.*} XDG_CURRENT_DESKTOP=Varco:niri XDG_SESSION_TYPE=wayland
+systemctl --user import-environment NIRI_SOCKET WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
+busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus UpdateActivationEnvironment 'a{ss}' 4 \
+    NIRI_SOCKET "$NIRI_SOCKET" WAYLAND_DISPLAY "$WAYLAND_DISPLAY" XDG_CURRENT_DESKTOP "$XDG_CURRENT_DESKTOP" XDG_SESSION_TYPE wayland > /dev/null

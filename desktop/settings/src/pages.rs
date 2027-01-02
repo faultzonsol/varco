@@ -9,7 +9,7 @@ use varco_shell::apps::Program;
 use varco_ui::controls::{Tone, app_icon, banner, button, choice, danger, field, group, heading, icon, key, reachable, setting, switch, tool};
 use varco_ui::theme::{Palette, size};
 
-use crate::window::Settings;
+use crate::window::{Inner, Question, Settings};
 
 const KEYS: &[(&str, &[(&str, &str)])] = &[
     ("Find and open", &[
@@ -228,7 +228,7 @@ impl Settings {
             section("Desktop", p).into_any_element(),
             group([
                 self.toggle("Files on the desktop", "What is in your Desktop folder", prefs.desktop_files, p, cx, |prefs| prefs.desktop_files = !prefs.desktop_files),
-                setting("", "Every choice about the desktop", "Your files and passwords stay", danger("ask", "Reset…", p).on_click(cx.listener(|this, _, window, cx| this.ask(window, cx))), p),
+                setting("", "Every choice about the desktop", "Your files and passwords stay", danger("ask", "Reset…", p).on_click(cx.listener(|this, _, window, cx| this.ask(Question::Reset, window, cx))), p),
             ], p).into_any_element(),
         ]
     }
@@ -243,8 +243,10 @@ impl Settings {
     }
 
     pub fn protect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (first, second) = (self.secret.read(cx).value().to_string(), self.again.read(cx).value().to_string());
-        if first.is_empty() { return }
+        let (first, second, old) = (self.secret.read(cx).value().to_string(), self.again.read(cx).value().to_string(), self.old.read(cx).value().to_string());
+        let account = password::of_account();
+        if account && old.is_empty() { return self.old.update(cx, |input, cx| input.focus(window, cx)) }
+        if first.is_empty() { return self.secret.update(cx, |input, cx| input.focus(window, cx)) }
         if second.is_empty() {
             self.again.update(cx, |input, cx| input.focus(window, cx));
             return;
@@ -258,6 +260,23 @@ impl Settings {
             return cx.notify();
         }
         self.message = None;
+        if account {
+            self.changing = false;
+            self.wipe(window, cx);
+            self.focus.focus(window, cx);
+            // It takes its time, more when the password of now is wrong.
+            let done = cx.background_executor().spawn(async move { password::change(&old, &first) });
+            return cx.spawn(async move |this, cx| {
+                let result = done.await;
+                let _ = this.update(cx, |this, cx| {
+                    match result {
+                        Ok(()) => this.say("This is now the password of the computer.", None, cx),
+                        Err(error) => this.message = Some((Tone::Bad, format!("The password did not change. {error}"))),
+                    }
+                    cx.notify();
+                });
+            }).detach();
+        }
         match password::set(&first) {
             Ok(()) => self.say("The screen now asks for this password.", None, cx),
             Err(error) => self.message = Some((Tone::Bad, format!("Could not save the password: {error}"))),
@@ -270,31 +289,32 @@ impl Settings {
     }
 
     fn lock(&self, p: &Palette, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
-        let set = password::is_set();
+        let (set, account) = (password::is_set(), password::of_account());
         const AFTER: [u32; 5] = [0, 5, 10, 20, 60];
         let after = AFTER.iter().rposition(|minutes| *minutes <= self.prefs.lock_after).unwrap_or(0);
         let editing = !set || self.changing;
         let written = |input: &Entity<component::input::InputState>| div().flex_1().min_w(px(170.)).child(field(input, Some("key-round"), input.read(cx).focus_handle(cx).is_focused(window), p));
         let actions = div().flex().gap(px(size::GAP)).when(!editing, |el| el
-            .child(button("remove", "Remove", false, p).on_click(cx.listener(|this, _, window, cx| {
+            .when(!account, |el| el.child(button("remove", "Remove", false, p).on_click(cx.listener(|this, _, window, cx| {
                 this.message = None;
                 this.focus.focus(window, cx);
                 match password::remove() { Ok(()) => this.say("The screen no longer asks for a password.", None, cx), Err(error) => this.message = Some((Tone::Bad, error.to_string())) }
                 cx.notify();
-            })))
-            .child(button("change", "Change", false, p).on_click(cx.listener(|this, _, window, cx| {
+            }))))
+            .child(button("change", "Change", false, p).on_click(cx.listener(move |this, _, window, cx| {
                 this.changing = true;
                 this.secret.update(cx, |input, cx| {
                     input.set_placeholder("New password", window, cx);
                     input.focus(window, cx);
                 });
+                if account { this.old.update(cx, |input, cx| input.focus(window, cx)); }
                 cx.notify();
             }))));
-        let row = setting("", if set { "Asked by the lock screen" } else { "No password" }, if set { "" } else { "Any key opens the locked screen" }, actions, p);
+        let row = setting("", if account { "Asked at the start and by the lock screen" } else if set { "Asked by the lock screen" } else { "No password" }, if set { "" } else { "Any key opens the locked screen" }, actions, p);
         vec![
             section("Password", p).into_any_element(),
             div().child(row).when(editing, |el| el.child(div().flex().flex_wrap().items_center().gap(px(size::GAP)).pt(px(2.)).pb(px(8.))
-                .child(written(&self.secret)).child(written(&self.again))
+                .when(account, |el| el.child(written(&self.old))).child(written(&self.secret)).child(written(&self.again))
                 .child(div().flex().gap(px(size::GAP))
                     .when(set, |el| el.child(button("cancel", "Cancel", false, p).on_click(cx.listener(|this, _, window, cx| {
                         (this.changing, this.message) = (false, None);
@@ -303,7 +323,7 @@ impl Settings {
                         cx.notify();
                     }))))
                     .child(button("save", "Set password", true, p).on_click(cx.listener(|this, _, window, cx| this.protect(window, cx))))))).into_any_element(),
-            words("It keeps out who passes by while you are away. It does not encrypt your files.", p).into_any_element(),
+            words(if account { "It is the password of your account. The one of an encrypted disk is another, and does not change with it." } else { "It keeps out who passes by while you are away. It does not encrypt your files." }, p).into_any_element(),
             section("When you are away", p).into_any_element(),
             group([
                 self.select("after", "Lock after", if set { "Without a key or the mouse" } else { "Once there is a password" }, &["Never", "5 minutes", "10 minutes", "20 minutes", "1 hour"], after, p, cx, |i, prefs| prefs.lock_after = AFTER[i]),
@@ -328,17 +348,27 @@ impl Settings {
 
     fn about(&self, p: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
         let Some(about) = &self.seen.about else { return Vec::new() };
-        if self.notes && let Some(notes) = &about.notes { return crate::notes::view(notes, p) }
+        match (self.inner, &about.notes) {
+            (Some(Inner::Notes), Some(notes)) => return crate::notes::view(notes, p),
+            (Some(Inner::Before), _) => return self.before(p, cx),
+            _ => {}
+        }
         let rows = about.rows.iter().map(|(name, value)| setting("", *name, "", div().max_w_full().text_color(p.muted).child(value.clone()), p));
         let mut all = vec![
             // The arch has 6 of its 48 free at each side: without them it stands on the line of the words below.
             div().flex().items_center().gap(px(10.)).pt(px(14.)).pb(px(18.)).child(icon("mark", 48., p.text).ml(px(-6.)))
                 .child(div().flex_1().min_w_0().child(div().text_size(px(size::PAGE)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD).child("Varco OS"))
                     .child(div().text_color(p.muted).child(about.version.as_ref().map_or("Development version".to_owned(), |version| format!("Version {version}")))))
-                .when(about.notes.is_some(), |el| el.child(button("notes", "What is new", false, p).on_click(cx.listener(|this, _, window, cx| this.show_notes(true, window, cx))))).into_any_element(),
+                .when(about.notes.is_some(), |el| el.child(button("notes", "What is new", false, p).on_click(cx.listener(|this, _, window, cx| this.show(Some(Inner::Notes), window, cx))))).into_any_element(),
         ];
         if about.temporary == Some(true) {
             all.push(banner(Tone::Warning, "This is a live session: files in the home folder are lost when it ends. Start it with a data disk to keep them.", p).mb(px(8.)).into_any_element());
+        }
+        if let Some(name) = &about.before {
+            all.push(group([setting("", name.clone(), "The system before Varco OS is still on this disk", button("before", "Open", false, p).on_click(cx.listener(|this, _, window, cx| {
+                this.show(Some(Inner::Before), window, cx);
+                this.look_before(cx);
+            })), p)], p).mb(px(8.)).into_any_element());
         }
         all.push(group(rows, p).into_any_element());
         all.push(words("Free software, under the MPL 2.0. The programs it is made with keep their own licenses, in /usr/share/doc.", p).into_any_element());
